@@ -65,6 +65,13 @@ export function webOffWords(message: string): string {
   return `Web is off in this chat, so ${asked === 'the web' ? 'nothing was looked up on the web' : `${asked} was not opened`}: this answer is from what the model already knows. Switch Web on (under the message box) and send again to use it.`;
 }
 
+/** Said under the answer when Web is on and the message asked for it, but the model looked nothing up ('' when it did not ask). */
+export function webUnusedWords(message: string): string {
+  const asked = asksForWeb(message);
+  if (!asked) return '';
+  return `Web is on, but the model did not use it: ${asked === 'the web' ? 'nothing was looked up on the web' : `${asked} was not opened`}, so this answer is from what the model already knows and may be made up. Ask again, or try a larger model.`;
+}
+
 /** How long a permit card waits for an answer before the answer goes on without it. */
 export const PERMIT_WAIT_MS = 5 * 60_000;
 

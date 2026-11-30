@@ -6,7 +6,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
@@ -282,7 +282,10 @@ test('R-05: with more than 500 image sources, the newest are not among those lis
     const base = { id: 'x', prompt: 'p', modelPrompt: 'p', negative: '', mode: 'custom', model: 'm', modelName: 'M', seed: 1, steps: 4, cfg: 1, sampler: 'euler', generated: { width: 512, height: 512 }, target: { width: 512, height: 512 }, fit: 'crop', device: 'cpu', seconds: 1, draft: false, original: '', format: 'png', bytes: 1 } as any;
     for (const [i, month] of ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05'].entries()) {
       mkdirSync(join(dir, month));
-      await writeSource(join(dir, month), sourceOf({ ...base, output: `${month}/pic.png`, at: `${month}-0${i + 1}T00:00:00.000Z` }));
+      const name = await writeSource(join(dir, month), sourceOf({ ...base, output: `${month}/pic.png`, at: `${month}-0${i + 1}T00:00:00.000Z` }));
+      // Written a minute apart, as real pictures are: files written in the same millisecond have no newest.
+      const t = new Date(`${month}-0${i + 1}T00:00:00.000Z`);
+      utimesSync(join(dir, month, name), t, t);
     }
     const r = await readSources(dir, 3);
     assert.equal(r.more, true);

@@ -4,7 +4,7 @@
 // says and asks again every second while a download or Mint runs. Uses app.js's helpers (el, api, $) and mute.js's
 // showSettingsPage.
 
-const usbUi = { view: null, timer: 0, drive: '', said: '', kinds: null, kindsSaid: '', rate: {} };
+const usbUi = { view: null, timer: 0, drive: '', said: '', kinds: null, kindsSaid: '', rate: {}, minting: false };
 
 const usbMb = n => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 const usbStep = (n, title, ...body) => el('section', { class: 'set-part usb-step', 'aria-label': `Step ${n}: ${title}` },
@@ -30,6 +30,13 @@ async function usbLoad() {
     usbUi.said = e.message;
   }
   usbDraw();
+  // A Mint this page watched run has finished well: said in a pop-up once, then the page as it is.
+  const mint = usbUi.view?.tasks?.mint;
+  if (mint && !mint.done) usbUi.minting = true;
+  else if (usbUi.minting && mint?.done) {
+    usbUi.minting = false;
+    if (!mint.error) alert('Usb has been updated\nit is now ready to be used');
+  }
   clearTimeout(usbUi.timer);
   // While a download or Mint runs, its lines are asked for every second; the drive list every 5 s while the page is open.
   const going = Object.values(usbUi.view?.tasks ?? {}).some(t => t && !t.done);
@@ -71,13 +78,14 @@ function usbSticksPart(v) {
     el('td', { text: usbAgo(s.lastSeen) }),
     el('td', {}, s.lost
       ? el('button', { class: 'btn', type: 'button', text: 'Found', title: 'It may link again', onclick: () => usbDo({ action: 'stick-found', id: s.id }) })
-      : el('button', { class: 'btn', type: 'button', text: 'Mark lost', title: 'Never linked again, and its link here is removed', onclick: () => { if (confirm(`Mark "${s.name}" (${s.shown}) lost? This PC removes its link and will not link it again until you press Found.`)) usbDo({ action: 'stick-lost', id: s.id }); } })));
+      : el('button', { class: 'btn', type: 'button', text: 'Mark lost', title: 'Never linked again, and its link here is removed', onclick: () => { if (confirm(`Mark "${s.name}" (${s.shown}) lost? This PC removes its link and will not link it again until you press Found.`)) usbDo({ action: 'stick-lost', id: s.id }); } })),
+    el('td', {}, el('button', { class: 'icon-btn', type: 'button', title: 'Remove this stick from the list', 'aria-label': `Remove ${s.name} (${s.shown}) from the list`, onclick: () => { if (confirm('Are you sure? This removes the PC that was connected.')) usbDo({ action: 'stick-delete', id: s.id }); } }, trashIcon())));
   return el('section', { class: 'set-part', 'aria-labelledby': 'usb-sticks-title' },
     el('h3', { id: 'usb-sticks-title', text: `Sticks minted here (${list.length})` }),
     el('div', { class: 'set-card usb-card' },
       el('p', { class: 'hint', text: 'Last seen is when this PC last heard from the PC started from the stick, linked or found by a scan. Mark a stick lost if it goes missing: a copy of it then reaches nothing.' }),
       el('table', { class: 'set-table usb-sticks' },
-        el('thead', {}, el('tr', {}, el('th', { text: 'Stick' }), el('th', { text: 'Minted' }), el('th', { text: 'PC' }), el('th', { text: 'Last seen' }), el('th', {}))),
+        el('thead', {}, el('tr', {}, el('th', { text: 'Stick' }), el('th', { text: 'Minted' }), el('th', { text: 'PC' }), el('th', { text: 'Last seen' }), el('th', {}), el('th', {}))),
         el('tbody', {}, ...list.map(row)))));
 }
 
@@ -187,12 +195,10 @@ function usbDraw() {
       el('button', { class: 'btn', type: 'button', text: 'Look again', onclick: () => usbLoad() })),
     chosen?.why ? el('p', { class: 'hint', text: chosen.why }) : null,
     el('label', { class: 'field' }, el('span', { text: 'Name the PCs started from it take at first (you can rename each one later)' }), name),
-    tick('usb-lend', 'Allow to be used as part of a cluster', v.allow.lend),
-    tick('usb-plain', 'Allow unencrypted cluster links (faster; anything on the home network could read them)', false),
     chosen?.minted && chosen.tag && chosen.tag !== v.tag ? tick('usb-take', 'Mint over another admin\'s stick (the PCs started from it become yours)', false) : null,
     el('div', { class: 'usb-row' },
-      el('button', { class: 'btn primary', type: 'button', text: 'Mint', disabled: on('stick') || on('parts') || !v.key || !chosen || !!chosen.why || partsMissing.length > 0, title: 'Writes TOMLIN and a new identity for this stick onto it (never the admin key), and puts "TOMLIN node" first in its boot menu', onclick: () => usbDo({ action: 'mint', drive: usbUi.drive, name: $('#usb-name').value, cuda: $('#usb-cuda').checked, plainLinks: $('#usb-plain').checked, allow: { lend: $('#usb-lend').checked }, takeOver: $('#usb-take')?.checked === true }) }),
-      chosen?.minted ? el('button', { class: 'btn', type: 'button', text: 'Remove from stick', disabled: on('stick'), onclick: () => usbDo({ action: 'remove', drive: usbUi.drive }) }) : null),
+      el('button', { class: 'btn primary', type: 'button', text: 'Mint', disabled: on('stick') || on('parts') || !v.key || !chosen || !!chosen.why || partsMissing.length > 0, title: 'Writes TOMLIN and a new identity for this stick onto it (never the admin key), and puts "TOMLIN node" first in its boot menu', onclick: () => usbDo({ action: 'mint', drive: usbUi.drive, name: $('#usb-name').value, cuda: $('#usb-cuda').checked, takeOver: $('#usb-take')?.checked === true }) }),
+      chosen?.minted ? el('button', { class: 'btn', type: 'button', text: 'Take TOMLIN off the stick', title: 'Takes TOMLIN and its boot menu entry off this stick. The stick stays plugged in, and the rest of what is on it is left alone.', disabled: on('stick'), onclick: () => usbDo({ action: 'remove', drive: usbUi.drive }) }) : null),
     !v.key ? el('p', { class: 'hint', text: 'Make the admin key first (above).' }) : partsMissing.length ? el('p', { class: 'hint', text: 'Download the extra parts first (step 2, B).' }) : null,
     tk.stick ? usbTaskBox(tk.stick) : null,
     el('h4', { text: 'Then' }),

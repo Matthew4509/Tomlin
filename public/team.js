@@ -183,7 +183,7 @@ function brainChoices(m) {
     // A Default level says nothing about size, so "matches the level" is left off.
     // A picture model also says how it fits this PC's graphics card (src/calc.ts pictureFit): tight, or too big for
     // the card with about how long a picture takes on the processor.
-    ...m.models.map(x => ({ id: x.id, name: [x.name, `about ${x.sizeB}${x.unit}`, x.moe ? 'MoE' : '', image && !x.installed ? 'not downloaded' : '', image ? x.cardFit?.short ?? '' : '', x.against === 'any' ? (FIT[x.fit] ?? '').trim().replace(/^\(|\)$/g, '') : `${AGAINST[x.against] ?? ''}${FIT[x.fit] ?? ''}`, x.audition ? `audition ${x.audition.score}/${x.audition.of}` : ''].filter(Boolean).join(' · '), audition: x.audition, hidden: x.hidden })),
+    ...m.models.map(x => ({ id: x.id, name: [x.name, !image && x.toolGroup ? x.toolGroup.label : '', `about ${x.sizeB}${x.unit}`, x.moe ? 'MoE' : '', image && !x.installed ? 'not downloaded' : '', image ? x.cardFit?.short ?? '' : '', x.against === 'any' ? (FIT[x.fit] ?? '').trim().replace(/^\(|\)$/g, '') : `${AGAINST[x.against] ?? ''}${FIT[x.fit] ?? ''}`, x.audition ? `audition ${x.audition.score}/${x.audition.of}` : ''].filter(Boolean).join(' · '), audition: x.audition, hidden: x.hidden })),
     ...(m.pcBrains ?? []).map(x => ({ id: x.id, name: `${x.name}${x.audition ? ` · audition ${x.audition.score}/${x.audition.of}` : ''}`, audition: x.audition, hidden: x.hidden })),
   ];
 }
@@ -212,6 +212,8 @@ function modelPick(m, key, label, none) {
     if (savedPick?.id === m.id && savedPick.key === key && $('#team-fault').hidden) {
       savedPick.ok = true;
       if (dlg.open) drawEdit();
+      // Another model picked for them: the speed test is offered when it was never run on it.
+      if (key === 'model' && sel.value) await app.offerTest?.(m.id);
     }
   });
   const fresh = savedPick && savedPick.ok && savedPick.id === m.id && savedPick.key === key && Date.now() - savedPick.at < 5000;
@@ -230,7 +232,7 @@ function modelWarning(m) {
   const verb = m.kind === 'video' ? 'make clips' : m.kind === 'image' ? 'draw' : 'answer';
   const text = m.use.state === 'none'
     ? `${first} has no model of their own and no model is loaded here, so ${first} cannot ${verb}. Pick one below.`
-    : `${m.use.text.replace(/, (no longer)/, ' is $1')}. ${first} cannot ${verb} until you pick another model below.`;
+    : `${m.use.text.replace(/, (no longer)/, ' is $1')}. ${first} cannot ${verb} until you ${hirePcGone(m) ? 'choose a machine' : 'pick another model'} below.`;
   return el('p', { class: 'model-warn', role: 'status' }, el('span', { class: 'model-warn-mark', 'aria-hidden': 'true', text: '!' }), ` ${text}`);
 }
 
@@ -239,6 +241,12 @@ function modelOptions(m) {
   const choices = brainChoices(m).filter(onPcOf(hirePcOf(m)));
   const warn = modelWarning(m);
   if (warn) box.append(warn);
+  if (!choices.length && hirePcGone(m)) {
+    // Their PC is gone: there is nowhere to get a model to, so the one way on is said, with its button.
+    box.append(el('p', { class: 'hint' }, 'The PC this person worked on is no longer linked. ',
+      el('button', { class: 'link', type: 'button', text: 'Choose a PC and model', onclick: () => app.openMove?.(m, '') }), '.'));
+    return box;
+  }
   if (!choices.length) {
     box.append(el('p', { class: 'hint' }, 'No model is on the PC this person works on yet. Get one there, or move them to another PC under Works on. ',
       el('button', { class: 'link', type: 'button', text: 'Get models', onclick: () => { dlg.close(); app.openModels?.(m.kind === 'video' ? 'video' : undefined); } }), '.'));
@@ -362,10 +370,19 @@ function staffCard(m) {
 }
 
 /** "Pick a model" on a hire who cannot answer as they are (m.use.pick): Edit staff opens at Select model. */
+// When the PC they work on has no model to pick (it is no longer linked, or holds none), Select model would be empty
+// and the press did nothing: the window for choosing a PC and a model opens for them instead (hire.js app.openMove).
 function pickButton(m) {
   if (!m.use?.pick) return null;
-  return el('button', { class: 'btn pick-model', type: 'button', text: 'Pick a model', title: `Give ${m.name} a model to answer on`, onclick: () => openProfile(m.id, { pick: true }) });
+  return el('button', { class: 'btn pick-model', type: 'button', text: 'Pick a model', title: `Give ${m.name} a model to answer on`, onclick: () => {
+    const pc = hirePcOf(m);
+    if (app.openMove && !brainChoices(m).filter(onPcOf(pc)).length) return void app.openMove(m, hirePcGone(m) ? '' : pc);
+    openProfile(m.id, { pick: true });
+  } });
 }
+
+/** The PC a hire's model names is no longer linked (a stick minted again, a PC removed): nothing can be picked on it. */
+const hirePcGone = m => { const pc = hirePcOf(m); return !!pc && !pcChoices().some(p => p.id === pc); };
 
 // The model a person was given is picked in the chat's model list (nothing loads until Connect).
 async function useModelOf(m) {
@@ -470,6 +487,44 @@ function askStartChat(hired, offerAsk) {
     }).catch(() => undefined);
   });
 }
+
+/**
+ * After a hire is moved to another PC or given another model: when that model has never been through the speed test
+ * there, one small window offers it, as "X is hired" does. Optimize opens the test, which runs only on its own Start.
+ * Nothing is asked for a model already tested, a picture or video hire, or a PC that cannot run the test.
+ */
+app.offerTest = async id => {
+  const m = team.data?.staff?.find(s => s.id === id);
+  if (!m?.model || (m.kind ?? 'chat') !== 'chat' || !app.finderOffer) return;
+  const offer = await app.finderOffer(m.model).catch(() => null);
+  if (!offer) return;
+  const box = $('#hired-dlg');
+  const name = m.use?.name || `${m.name.split(/\s+/)[0]}'s model`;
+  const mins = offer.minutes ? ` (Quick: about ${offer.minutes} minute${offer.minutes === 1 ? '' : 's'})` : '';
+  const pick = await new Promise(done => {
+    let answered = false;
+    const end = v => {
+      if (answered) return;
+      answered = true;
+      box.close();
+      done(v);
+    };
+    box.replaceChildren(el('div', { class: 'help-body' },
+      el('h2', { id: 'hired-title', text: `${m.name} now works on ${name}.` }),
+      el('p', { text: `${name} has not been speed tested yet${m.use?.state === 'pc' && m.use.pc ? ` on ${m.use.pc}` : ''}.` }),
+      el('p', { class: 'hint', text: `Optimize starts the model a few ways, times each and recommends one${mins}. It starts only when you press Start the test, and nothing changes until you choose. You can also run it later from Edit staff.` }),
+      el('div', { class: 'team-actions' },
+        el('button', { class: 'btn primary', type: 'button', text: 'Optimize', onclick: () => end(true) }),
+        el('button', { class: 'btn', type: 'button', text: 'Not now', onclick: () => end(false) }))));
+    box.oncancel = e => {
+      e.preventDefault();
+      end(false);
+    };
+    box.showModal();
+    box.querySelector('.btn.primary').focus();
+  });
+  if (pick) await app.openFinder?.(m.model, { name: m.name, who: `staff:${m.id}` });
+};
 
 app.afterHire = async hired => {
   const pressed = useTurn;
@@ -940,7 +995,7 @@ function pcCard(m, now) {
   // A model they cannot answer on is said in full, with Pick a model (it was cut to "Uses a model no longer here on").
   const uses = m.use?.pick && !(m.active && m.active !== m.model)
     ? el('p', { class: 'person-uses model-gone' }, `Model: ${m.use.text}. `, pickButton(m))
-    : el('p', { class: 'person-uses', text: `Uses ${String(now ?? '').replace(/ on ".*$/, '') || 'no model yet'} on` });
+    : el('p', { class: 'person-uses' }, `Uses ${String(now ?? '').replace(/ on ".*$/, '') || 'no model yet'} `, ...(m.kind === 'chat' && m.models?.some(x => x.id === m.model) ? toolMarks(m.models.find(x => x.id === m.model)) : []), ' on');
   return el('div', { class: 'person-pc' },
     uses,
     el('ul', { class: 'rail-list person-pc-card' }, card));
@@ -953,6 +1008,7 @@ function pcCard(m, now) {
  */
 function workPart(m, theirModels) {
   const first = m.name.split(/\s+/)[0];
+  if (hirePcGone(m)) return lostPcPart(m, first);
   const at = hirePcOf(m);
   const x = pcChoices().find(p => p.id === at);
   const now = el('div', { class: 'pc-pick-here' },
@@ -964,10 +1020,35 @@ function workPart(m, theirModels) {
   return el('div', { class: 'work-part' }, now, fold);
 }
 
+/**
+ * Works on, for a hire whose PC is no longer linked (a stick minted again, a PC removed): what is wrong, then every
+ * machine as a tile with its memory and whether their model fits there. One press on a machine opens the move window
+ * for it (home.js deskMove), where their model is kept, copied there, or another is picked.
+ */
+function lostPcPart(m, first) {
+  const row = homeRowOf(m);
+  const tiles = pcChoices().map(p => {
+    const fit = row ? app.deskFit?.(row, p.id) ?? null : null;
+    const why = p.backupsOnly ? 'Keeps backups only' : p.activity === 'offline' ? 'Off now' : p.activity === 'owner' ? 'In use by its owner' : fit && !fit.drop ? fit.hint : '';
+    const cost = why || (fit?.fit === 'maybe' ? 'Their model can be put there' : fit?.hint ?? 'Choose a model there');
+    return el('button', { class: `move-tile${why ? ' off' : ''}`, type: 'button', disabled: !!why, title: `Put ${first} on ${p.name}`,
+      onclick: () => (row && app.deskMove ? app.deskMove(row, p.id, p.name) : app.openMove?.(m, p.id)) },
+      el('strong', { text: p.name }), el('span', { class: 'hint', text: p.mem || 'memory not known' }), el('span', { class: 'move-cost', text: cost }));
+  });
+  return el('div', { class: 'work-part' },
+    el('p', { class: 'hint', text: `The PC ${first} worked on is no longer linked.` }),
+    modelWarning(m),
+    el('h4', { text: `Choose a machine for ${first}` }),
+    el('div', { class: 'move-tiles lost-pc-tiles' }, ...tiles),
+    el('p', { class: 'hint', text: `The next window shows the model beside the machine: it keeps ${first}'s model there, copies it there, or offers the models that fit. ${first}'s chats and memory stay as they are.` }));
+}
+
 /** Moved (hire.js, move mode): the lists are read again and Edit staff shows where they work now. */
-app.afterMove = async () => {
+app.afterMove = async id => {
   if (typeof refresh === 'function') await refresh().catch(() => undefined);
   if (dlg.open) drawEdit();
+  // A model never speed tested where they work now: the test is offered once they are there.
+  if (id) await app.offerTest?.(id);
 };
 
 function drawEdit() {
@@ -1042,7 +1123,7 @@ function drawEdit() {
       image ? null : el('details', { class: 'sub profile-speed-fold' },
         el('summary', { text: `Speed: ${speed ? app.speedWords(speed, true) : 'not measured yet'}` }),
         el('div', { class: 'profile-speed' }, app.speedBox(`staff:${m.id}`, m.speed, () => api('/api/staff').then(d => { team.data = d; }).catch(() => undefined), { split: true }),
-          m.model ? el('div', { class: 'team-actions' }, app.finderButton(m.model)) : null))),
+          m.model ? el('div', { class: 'team-actions' }, app.finderButton(m.model, { name: m.name, who: `staff:${m.id}` })) : null))),
     SHOW_AUDITION && !video ? section('Audition', el('p', { class: 'hint', text: image ? 'Draws three set pictures on the connected picture model for you to judge.' : own ? `Asks ${m.name.split(/\s+/)[0]}'s own model three set jobs for this role and marks the answers.` : 'Asks the connected model three set jobs for this role and marks the answers.' }), el('div', { class: 'team-actions' }, audition),
       run?.error ? el('p', { class: 'fault', text: run.error }) : run?.result ? auditionView(run.result) : null) : null,
   ];
@@ -1057,12 +1138,20 @@ function drawEdit() {
   });
 }
 
-/** The foot of their page: the tokens their answers used, folded (rarely needed), and Fire beside them. */
+/**
+ * The foot of their page: Save (every change here is kept as it is made, so Save says so; pressing it also takes the
+ * focus off a name being typed, which keeps it), then a line, then Fire on the left and the tokens their answers used,
+ * folded (rarely needed), beside it.
+ */
 function footer(m) {
   const usage = notChat(m) ? null : usageSection(m, (_t, ...kids) => el('div', {}, ...kids));
-  return el('div', { class: 'profile-foot' },
-    usage ? el('details', { class: 'sub profile-tokens' }, el('summary', { text: tokensSummary(m) }), usage) : el('span'),
-    fireSection(m));
+  const said = el('span', { class: 'hint ok', role: 'status' });
+  const save = el('button', { class: 'btn primary', type: 'button', text: 'Save', onclick: () => { said.textContent = '✓ Saved. Changes here are kept as you make them.'; } });
+  return el('div', { class: 'profile-end' },
+    el('div', { class: 'profile-save' }, save, said),
+    el('div', { class: 'profile-foot' },
+      fireSection(m),
+      usage ? el('details', { class: 'sub profile-tokens' }, el('summary', { text: tokensSummary(m) }), usage) : el('span')));
 }
 /** "Tokens used: 1,326" (or "none yet"): the folded line at the foot. */
 function tokensSummary(m) {

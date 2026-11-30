@@ -115,7 +115,9 @@
       onclick: () => (planned ? app.openJob(p.id) : app.planProject(p.id, p.goal || p.name)) });
     keepFocus(box, [
       el('div', { class: 'pt-head' }, el('h3', { class: 'pt-project', text: p.name, title: p.goal || p.name }), open),
-      el('button', { class: 'btn quiet pt-page', type: 'button', 'data-key': `${key}:page`, text: 'Project page', title: `${p.name}'s chats, and its code, pictures, writing and videos`, onclick: () => app.openProjectPage?.(p.id) }),
+      el('div', { class: 'pt-pages' },
+        el('button', { class: 'btn quiet pt-page', type: 'button', 'data-key': `${key}:page`, text: 'Project page', title: `${p.name}'s chats, and its code, pictures, writing and videos`, onclick: () => app.openProjectPage?.(p.id) }),
+        el('button', { class: 'btn quiet pt-page', type: 'button', 'data-key': `${key}:board`, text: 'Production board', title: `${p.name}'s cast, the PCs drawing for it and its line of pictures, with Share out`, onclick: () => app.openBoard?.(p.id) })),
       ...groups.map(k => el('section', { class: 'pt-kind', 'aria-label': k.name }, el('h4', { text: k.name }), el('ul', { class: 'pt-people' }, ...k.people.map(person)))),
       el('button', { class: 'btn quiet pt-new', type: 'button', 'data-key': `${key}:new`, text: '+ New chat in this project', title: `New chat, with ${p.name} picked as its project`, onclick: () => $('#rail-new').click() }),
     ]);

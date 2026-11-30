@@ -107,6 +107,8 @@ export interface GenerateOptions {
 interface Job {
   id: string;
   state: 'queued' | 'starting' | 'drawing' | 'decoding' | 'finishing' | 'done' | 'failed' | 'cancelled';
+  /** When "Turning it into pixels" began: its time left is counted down from here (the runner prints nothing while it decodes). */
+  decodeAt?: number;
   opts: GenerateOptions;
   mode: Mode;
   modeWhy: string;
@@ -418,6 +420,7 @@ export class Images {
       job.image = Number(img[1]);
       job.step = 0;
       job.state = 'drawing';
+      job.decodeAt = undefined;
     }
     const steps = [...line.matchAll(/\|\s*(\d+)\/(\d+) - ([\d.]+)(s\/it|it\/s)/g)].pop();
     if (steps && job.state !== 'decoding') {
@@ -427,7 +430,11 @@ export class Images {
       job.stepAt = Date.now();
       job.state = 'drawing';
     }
-    if (/decoding \d+ latents|decode_first_stage/.test(line) && !/completed/.test(line)) job.state = 'decoding';
+    if (/decoding \d+ latents|decode_first_stage/.test(line) && !/completed/.test(line)) {
+      // When this decode began: a picture drawn again (run sets it back to drawing) decodes again from its whole estimate.
+      if (job.state !== 'decoding' || job.decodeAt === undefined) job.decodeAt = Date.now();
+      job.state = 'decoding';
+    }
     void this.updateEta(job);
   }
 
@@ -442,8 +449,10 @@ export class Images {
     const decode = t?.decode ?? perStep;
     // All pictures are drawn first, then all are decoded.
     const stepsLeft = (job.count - Math.max(1, job.image)) * job.steps + Math.max(0, job.steps - job.step);
-    const left = job.state === 'decoding' ? (job.count * decode) / 2 : stepsLeft * perStep + job.count * decode;
-    job.etaSeconds = Math.round(left);
+    // Decoding: the whole of it, counted down in jobView (etaLeft) since it began.
+    const left = job.state === 'decoding' ? job.count * decode : stepsLeft * perStep + job.count * decode;
+    // A decode timed at under half a second would round to 0, which reads "taking longer than usual" from its start.
+    job.etaSeconds = job.state === 'decoding' ? Math.max(1, Math.round(left)) : Math.round(left);
   }
 
   /**
@@ -462,7 +471,7 @@ export class Images {
     const forPc = j.opts.forPc;
     return {
       id: j.id, state: j.state, mode: j.mode, modeWhy: j.modeWhy, target: j.target, generated: j.generated, count: j.count, steps: j.steps, step: j.step, image: j.image,
-      perStep: j.perStep, etaSeconds: j.etaSeconds, elapsed: Math.round((Date.now() - j.startedAt) / 1000), results: j.results, error: j.error, note: [j.sizeNote, j.note].filter(Boolean).join(' ') || null,
+      perStep: j.perStep, etaSeconds: etaLeft(j.state, j.etaSeconds, j.decodeAt), elapsed: Math.round((Date.now() - j.startedAt) / 1000), results: j.results, error: j.error, note: [j.sizeNote, j.note].filter(Boolean).join(' ') || null,
       finalOf: j.opts.finalOf ?? null, queued: this.jobs.length, prompt: j.opts.prompt,
       chat: j.opts.chat ?? null,
       // The artist it is drawn as: a queued picture (no chat) shows as in progress only in that artist's chats.
@@ -665,6 +674,8 @@ export class Images {
     }
     if (cancelled()) return;
     job.state = 'drawing';
+    // Drawn again (the card ran out of memory while decoding): the next decode is timed from its own start.
+    job.decodeAt = undefined;
     job.image = 1;
     // Cancel (and the progress lines) change the state while this loop waits: read as it is at each look.
     const stateNow = (): string => job.state;
@@ -906,13 +917,20 @@ export class Images {
     const { width = 512, height = 512 } = await sharp(o.png).metadata();
     const size = { width, height };
     const made = o.made ?? null;
-    const output = await this.gallery.save(`${slug(o.prompt)}-${width}x${height}.png`, o.png);
+    // Saved as this PC saves the same mode (F9: a Photo sheet came back PNG from a linked PC, WebP from this one): the
+    // PNG kept as the original, the shown picture in the mode's own format.
+    const mode = (MODES as string[]).includes(o.mode) ? (o.mode as Mode) : null;
+    const format: 'png' | 'webp' = mode && PRESETS[mode]?.format === 'webp' ? 'webp' : 'png';
+    const name = `${slug(o.prompt)}-${width}x${height}`;
+    const original = format === 'webp' ? await this.gallery.save(`${name}-original.png`, o.png) : '';
+    const data = format === 'webp' ? (await webp(o.png)).data : o.png;
+    const output = await this.gallery.save(`${name}.${format}`, data);
     const picture: Picture = {
       id: randomBytes(6).toString('hex'), at: new Date().toISOString(), prompt: o.prompt, modelPrompt: o.modelPrompt, negative: made?.negative ?? '',
       mode: (MODES as string[]).includes(o.mode) ? (o.mode as Mode) : 'custom', model: 'remote', modelName: `${o.modelName || 'a picture model'} on ${o.pc}`,
       seed: made?.seed ?? 0, steps: made?.steps ?? 0, cfg: made?.cfg ?? 0, sampler: made?.sampler ?? '', ...(made ? { scheduler: made.scheduler } : { settingsUnknown: true }),
       generated: made?.generated ?? size, target: size, fit: made?.fit ?? 'crop', device: `on ${o.pc}`, seconds: Math.round(o.seconds * 10) / 10,
-      draft: false, original: output, output, format: 'png', bytes: o.png.length, kept: false,
+      draft: false, original: original || output, output, format, bytes: data.length, kept: false,
       ...(o.chat ? { chat: o.chat } : {}),
       ...(o.queued ? { queued: o.queued } : {}),
     };
@@ -1217,6 +1235,15 @@ export interface NegativePart { source: 'typed' | NegativeSource; words: string[
 const negativeWords = (text?: string): string[] => (text ?? '').split(',').map(w => w.trim()).filter(Boolean);
 
 /** The "leave out" words by source, in the order they are joined: typed first (kept whole, as typed), then the hidden ones. */
+/**
+ * The time left to show: while "Turning it into pixels", the estimate less the time since it began, and 0 once past it
+ * (the page then says it is taking longer than usual). The runner prints nothing while it decodes, so the figure it was
+ * given stood still for as long as the decode took.
+ */
+export function etaLeft(state: string, eta: number | null, decodeAt: number | undefined, now = Date.now()): number | null {
+  return state === 'decoding' && eta !== null && decodeAt ? Math.max(0, Math.round(eta - (now - decodeAt) / 1000)) : eta;
+}
+
 export function negativeParts(p: { typed?: string; recipe?: string; mode?: string; portrait?: boolean; model?: string }): NegativePart[] {
   const parts: NegativePart[] = [
     { source: 'typed', words: p.typed?.trim() ? [p.typed.trim()] : [] },

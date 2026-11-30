@@ -48,7 +48,7 @@ test('F4: Character sets in a chat with no project offer "Make a project for the
 });
 
 test('L5: the Add row offers this chat\'s pictures and the older ones from no chat (or other chats), both', () => {
-  const addRows = take<(mine: { id: string }[], all: { id: string }[]) => { title: string; pictures: { id: string }[] }[]>(charsets, 'addRows');
+  const addRows = take<(mine: { id: string }[], all: { id: string }[], every?: boolean) => { title: string; pictures: { id: string }[] }[]>(charsets, 'addRows');
   const mine = [{ id: 'a' }, { id: 'b' }];
   const all = [{ id: 'a' }, { id: 'old1' }, { id: 'b' }, { id: 'old2' }];
   const rows = addRows(mine, all);
@@ -59,7 +59,9 @@ test('L5: the Add row offers this chat\'s pictures and the older ones from no ch
   assert.deepEqual(addRows([], all).map(r => r.pictures.length), [4]);
   assert.deepEqual(addRows([], []), []);
   // Both are asked every time the editor opens.
-  assert.match(charsets, /const \[mine, all\] = await Promise\.all\(\[app\.chatId \? newest\(app\.chatId\) : \[\], newest\(''\)\]\);/);
+  // F7 (28 Nov): every chat's are read deeper and kept to this project's unless every project is ticked.
+  assert.match(charsets, /const \[mine, every\] = await Promise\.all\(\[app\.chatId \? newest\(app\.chatId\) : \[\], newest\('', ui\.allProjects \? 12 : 200\)\]\);/);
+  assert.match(addRows([], all, false)[0].title, /this project's newest pictures/);
 });
 
 test('L9: a picture in progress shows in its own chat, or (queued, no chat) in its own artist\'s chats only', () => {

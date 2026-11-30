@@ -11,7 +11,7 @@
   const dlg = $('#hire-dlg');
   // fromMenu: opened from the Staff menu's Create, so Cancel and Close go back to that menu.
   // turn: each opening counts one, so a slow answer for an earlier one is not drawn over a later one.
-  const hs = { role: '', pc: '', model: '', look: null, lookPicked: false, q: '', net: null, moving: new Map(), fromMenu: false, turn: 0, fresh: false, move: null };
+  const hs = { role: '', pc: '', model: '', look: null, lookPicked: false, q: '', net: null, moving: new Map(), fromMenu: false, tools: 'any', turn: 0, fresh: false, move: null };
 
   /** Names of four or five letters for Random and the name filled in on opening: a woman's, then a man's. */
   const WOMEN = ['Susan', 'June', 'Jane', 'Linda', 'Alice', 'Grace', 'Helen', 'Laura', 'Megan', 'Nancy', 'Ruth', 'Sarah', 'Emma', 'Clara', 'Ella', 'Julia', 'Maria', 'Nora', 'Olive', 'Paula', 'Rose', 'Tessa', 'Vera', 'Wendy', 'Anna', 'Beth', 'Carol', 'Diana', 'Edith', 'Fiona', 'Gwen', 'Holly', 'Irene', 'Joan', 'Kate', 'Lucy', 'Mabel', 'Molly', 'Nell', 'Polly', 'Rita', 'Sally', 'Tina'];
@@ -223,7 +223,7 @@
     return el('label', { class: `pick-card hs-model${c.fit === 'no' ? ' hs-tight' : ''}${c.hidden ? ' hidden-model' : ''}` },
       el('input', { type: 'radio', name: 'hs-model', value: c.id, checked: hs.model === c.id, onchange: () => pickModel(c.id) }),
       el('span', { class: 'hs-model-text' },
-        el('strong', { text: c.label }),
+        el('span', { class: 'hs-name-line' }, el('strong', { text: c.label }), ...(c.pc ? [] : toolMarks(c))),
         el('span', { class: 'hint', text: [size, lvl ? `${lvl.name} size` : '', c.hidden ? 'Hidden' : ''].filter(Boolean).join(' · ') || 'Size not known' }),
         // A linked PC's fit is against all its memory (src/calc.ts ramFit), not what is free on it now.
         FIT[c.fit] ? el('span', { class: 'hs-warn', text: `⚠ ${c.pc && c.fit === 'no' ? 'Needs more memory than that PC has' : FIT[c.fit]}` }) : null),
@@ -238,6 +238,9 @@
     const all = onPc(hs.pc);
     const tick = hiddenTick('show-hidden-hs', all.some(c => c.hidden));
     if (!tick.isConnected) $('#hs-tools').append(tick);
+    const tf = $('#hs-tool-filter');
+    if (!tf && kind() === 'chat') $('#hs-tools').append(el('span', { id: 'hs-tool-filter' }, toolFilter('hs-tools-level', hs.tools, v => { hs.tools = v; drawModels(); })));
+    else if (tf) tf.hidden = kind() !== 'chat';
     const q = hs.q.trim().toLowerCase();
     // Loaded first, then those that fit, then by name.
     // A video model: downloaded first, then by how it fits; the list keeps its order (smallest first) within each.
@@ -246,7 +249,9 @@
     const rank = c => (kind() === 'video' ? (c.here === false ? 3 : 0) + (c.fit === 'no' ? 2 : c.fit === 'tight' ? 1 : 0)
       : kind() === 'image' ? (c.loaded || c.busy ? 0 : 1) + (c.here === false ? 4 : 0) + (cardRank[c.cardFit?.level] ?? 1) * 0.5
       : c.loaded || c.busy ? 0 : c.fit === 'no' ? 2 : 1);
-    const list = offered(hs.pc).filter(c => !q || c.label.toLowerCase().includes(q)).sort((a, b) => rank(a) - rank(b) || (kind() === 'video' ? 0 : a.label.localeCompare(b.label)));
+    // Tools filter (chat models on this PC only: a linked PC does not say how well its models use tools).
+    const byTools = c => kind() !== 'chat' || toolLevelPass(c.pc ? { toolGroup: { group: 'untested' } } : c, hs.tools);
+    const list = offered(hs.pc).filter(c => byTools(c) && (!q || c.label.toLowerCase().includes(q))).sort((a, b) => rank(a) - rank(b) || (kind() === 'video' ? 0 : a.label.localeCompare(b.label)));
     const thing = things();
     const p = hs.pc ? d().pcs.find(x => x.id === hs.pc) : null;
     const empty = q && offered(hs.pc).length ? [el('p', { class: 'hint', text: `No ${thing} on ${pcName(hs.pc)} match "${hs.q.trim()}".` })]
@@ -683,7 +688,9 @@
     }
   };
   /** Edit staff's "Move to another PC, see more models": this window for that hire, on the PC they work on now. */
-  app.openMove = (m, pc = '') => app.openHire({ role: m.role, pc: pc || 'here', move: { id: m.id, name: m.name, first: m.name.split(/\s+/)[0], look: m.look ?? null, model: m.model ?? null } });
+  // A hire with no saved look is drawn everywhere from their id (look.js fromId, as in Edit staff and the office): the same
+  // look here, kept as it is while a PC or model is picked, never a new made-up one.
+  app.openMove = (m, pc = '') => app.openHire({ role: m.role, pc: pc || 'here', move: { id: m.id, name: m.name, first: m.name.split(/\s+/)[0], look: m.look ?? (app.look?.ready() ? app.look.fromId(m.id, m.role) : null), model: m.model ?? null } });
   /** A model hidden, shown, deleted or got: the cards are read again while the window is open. */
   app.hireRedraw = async () => {
     if (!dlg.open) return;

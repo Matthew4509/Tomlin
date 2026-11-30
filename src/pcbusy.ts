@@ -1,6 +1,6 @@
 // Whether this PC is in use by a person, not only by TOMLIN's own work (N1 of the 27 Nov agents plan): an agent's
 // timed run waits while a game or another full-screen program is in front, while another program keeps the graphics
-// card busy, or while someone pressed a key or moved the mouse in the last few minutes. Chats and pictures he starts
+// card busy, or while someone pressed a key or moved the mouse in the last few minutes (not once Windows is locked). Chats and pictures he starts
 // himself are never held by it: only the queue's agent items ask (src/server/queue.ts).
 //
 // Three looks, each cheap and read-only, taken at most once every 30 seconds and only while an agent run is waiting:
@@ -42,6 +42,8 @@ export const LOOK_EVERY_MS = 30_000;
 
 // SHQueryUserNotificationState: 2 QUNS_BUSY (a full-screen app), 3 QUNS_RUNNING_D3D_FULL_SCREEN, 4 QUNS_PRESENTATION_MODE.
 const FULL_SCREEN = new Set([2, 3, 4]);
+/** 1 QUNS_NOT_PRESENT: Windows is locked, or its screen saver is on. Nobody is there, whenever the last key was pressed. */
+const NOT_PRESENT = 1;
 
 /** The words a held run says (fixed: no program's name ever goes in). */
 export const WHY = {
@@ -59,6 +61,8 @@ export function busyWhy(l: Looks, s: InUseSettings, o: { node: boolean; ownGpu?:
   if (allowed) return { busy: false, why: '' };
   if (l.screen !== null && FULL_SCREEN.has(l.screen)) return { busy: true, why: WHY.screen };
   if (!o.ownGpu && l.gpu !== null && l.gpu >= GPU_BUSY) return { busy: true, why: WHY.gpu };
+  // Locked (or the screen saver on): nobody is there at once, without waiting out the minutes after the last key press.
+  if (l.screen === NOT_PRESENT) return { busy: false, why: '' };
   const minutes = cleanMinutes(s.keyMinutes);
   if (l.idleMs !== null && l.idleMs < minutes * 60_000) return { busy: true, why: `${WHY.keys} (a key or mouse press in the last ${minutes} minutes)` };
   return { busy: false, why: '' };

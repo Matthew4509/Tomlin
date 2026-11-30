@@ -44,7 +44,7 @@ test('a picture needs room on the card beside the chat models loaded there', () 
 test('chat models loaded for linked PCs make room for every picture asked of the node, not only queued ones', () => {
   const node = readFileSync(new URL('../src/jobrun/node.ts', import.meta.url), 'utf8');
   const shared = /async function drawShared[\s\S]*?\n\}/.exec(node)?.[0] ?? '';
-  assert.match(shared, /const made = await chatsMakeWay\(model\.id\)/);
+  assert.match(shared, /const made = await chatsMakeWay\(model\.id, signal\)/);
   assert.match(/async function chatsMakeWay[\s\S]*?\n\}/.exec(node)?.[0] ?? '', /d\.pictureRoom\(model\)/);
 });
 

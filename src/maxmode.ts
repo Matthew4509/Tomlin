@@ -19,7 +19,7 @@ import type { RunnerLook } from './runners.ts';
 export { fitsOnePc } from './cluster/engine.ts';
 
 /** The switch's tooltip: the definition in one sentence, and that nothing about its speed is measured yet. */
-export const MAX_TIP = 'Max mode is for a model that fits on this PC alone: it borrows from your linked PCs to try to raise the tokens a second (built, not yet measured on two PCs). Cluster is for a model too big for one PC: it lets it run at all.';
+export const MAX_TIP = "Max mode: needs another PC linked on your network that is switched on and not being used. That PC lends its memory and graphics card to this chat's model. It needs 'Allow to be used as part of a cluster' ticked on that PC, and the same llama.cpp build on both PCs. It helps most with reading long messages. Writing speed is often the same or slower. For a model too big for one PC, use Cluster instead.";
 
 /** Said when the model picked does not fit this PC alone (the switch is greyed with it). */
 export const CLUSTER_RUNS_IT = 'This model does not fit one PC: Cluster runs it';

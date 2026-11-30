@@ -119,6 +119,14 @@ function drawRecent() {
     const person = () => app.openPerson(c.who, c.name, { resume: c.id });
     b.title += `\nPress the picture: new chat, edit staff, resume chat`;
     b.addEventListener('click', e => (e.target.closest('.rail-avatar') ? person() : openChat(c.id)));
+    // A chat with a hire can be dragged onto a PC card, as their row under Staff can: it moves the person, not the
+    // chat, so Staff can stay folded when its list is long.
+    const hire = String(c.who ?? '').startsWith('staff:') ? homeUi.data?.staff?.find(x => x.id === String(c.who).slice(6)) : null;
+    if (hire && typeof deskDrag === 'function') {
+      deskDrag(b, hire);
+      b.title += `
+Drag onto a PC to move ${hire.name} there`;
+    }
     // The … beside a chat: Pin or Unpin, Delete (the same window as the chat's own menu), and the person's window.
     const more = el('button', { class: 'rail-edit rail-more', type: 'button', title: `"${c.title}": pin, unpin or delete`, 'aria-label': `More for the chat ${c.title}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
     more.innerHTML = MORE_RAIL_ICON;
@@ -349,13 +357,16 @@ $('#allchats-role').addEventListener('change', e => { allUi.role = e.target.valu
 // ---- Which project a chat's work belongs to: Default (the chats by date) or one of the projects ----
 
 function drawChatProject(chat) {
-  const row = $('#chat-project-row');
-  row.hidden = !chat || chat.here === false;
-  if (row.hidden) return;
-  const sel = $('#chat-project');
-  const known = chatUi.projects.some(p => p.id === chat.project);
-  sel.replaceChildren(el('option', { value: '', text: 'Default' }), ...chatUi.projects.map(p => el('option', { value: p.id, text: p.name.length > 50 ? `${p.name.slice(0, 50)}…` : p.name })), el('option', { value: NEW_PROJECT, text: '+ New project…' }));
-  sel.value = known ? chat.project : '';
+  // The chat pane's list and the pictures pane's (an artist's chat is shown there, and had no way to pick its project).
+  for (const [rowId, selId] of [['#chat-project-row', '#chat-project'], ['#image-project-row', '#image-project']]) {
+    const row = $(rowId);
+    row.hidden = !chat || chat.here === false;
+    if (row.hidden) continue;
+    const sel = $(selId);
+    const known = chatUi.projects.some(p => p.id === chat.project);
+    sel.replaceChildren(el('option', { value: '', text: 'Default' }), ...chatUi.projects.map(p => el('option', { value: p.id, text: p.name.length > 50 ? `${p.name.slice(0, 50)}…` : p.name })), el('option', { value: NEW_PROJECT, text: '+ New project…' }));
+    sel.value = known ? chat.project : '';
+  }
 }
 /** The last choice in a chat's project list: a window asks the name, the project is made and the chat put in it. */
 const NEW_PROJECT = '+new';
@@ -381,10 +392,10 @@ $('#project-new-cancel').addEventListener('click', () => newProjectDlg.close());
 newProjectDlg.addEventListener('close', () => {
   if (chatUi.open) drawChatProject(chatUi.open);
 });
-$('#chat-project').addEventListener('change', async () => {
+for (const projectList of [$('#chat-project'), $('#image-project')]) projectList.addEventListener('change', async () => {
   const chat = chatUi.open;
   if (!chat) return;
-  if ($('#chat-project').value === NEW_PROJECT) {
+  if (projectList.value === NEW_PROJECT) {
     $('#project-new-name').value = '';
     $('#project-new-about').value = '';
     $('#project-new-fault').hidden = true;
@@ -392,23 +403,29 @@ $('#chat-project').addEventListener('change', async () => {
     $('#project-new-name').focus();
     return;
   }
-  await putInProject(chat, $('#chat-project').value);
+  await putInProject(chat, projectList.value);
 });
 /** The chat into a project ('' = Default): its files move with it (the server says so), and the lists are drawn again. */
 async function putInProject(chat, project) {
   try {
     const r = await api('/api/chats/project', { id: chat.id, project });
-    chatUi.open = { ...chat, project: r.chat.project, saveTo: r.chat.saveTo };
+    // Another chat was opened while this one moved (its files move with it): that one stays the open chat. The lists
+    // still show where the moved chat went.
+    const still = chatUi.open?.id === chat.id;
+    if (still) chatUi.open = { ...chatUi.open, project: r.chat.project, saveTo: r.chat.saveTo };
     chatUi.list = r.chats;
     chatUi.recent = r.recent ?? [];
     // Its project opens in Recent chats, so the chat is seen where it went.
     if (project) chatUi.openProjects.add(project);
     drawChats();
+    if (!still) return;
     drawChatProject(chatUi.open);
     // An artist's Character sets and @Name chips follow the chat into its new project at once.
     void app.charSets?.load();
     if (r.said) app.chatNote?.(r.said);
   } catch (e) {
+    // Said, and the list put back, only in the chat it is about.
+    if (chatUi.open?.id !== chat.id) return;
     app.chatNote?.(e.message);
     drawChatProject(chat);
   }
@@ -472,6 +489,7 @@ function drawHead() {
   $('#chat-fix')?.remove();
   if (deleted) $('#chat-software').after(el('button', { class: 'btn pick-model', type: 'button', id: 'chat-fix', text: 'Fix', title: `Give ${person.name} a model: it loads when you send the first message`, onclick: () => app.editStaff?.(person.who.slice('staff:'.length), { pick: true }) }));
   $('#chat-pc').textContent = deleted ? '' : software.length > 10 ? `${software.slice(0, 10)}…` : software;
+  app.drawStaffModel?.(!gone && person && String(person.who).startsWith('staff:') ? person : null, deleted ? '' : software, pc);
   // Whole, for the top of a saved chat (app.js chatText).
   $('#chat-who-box').dataset.full = software && !deleted ? `${person.name} · ${software} on ${pc}` : $('#chat-with').textContent;
   $('#chat-who-box').title = software ? `${person.name} · ${software}\n${pc}${app.lastRan ? `\nThe last answer ran on ${app.lastRan}.` : ''}` : $('#chat-name').textContent;
@@ -488,8 +506,10 @@ function drawHead() {
   // the chat. The pictures pane's head says whose chat it is, like the chat's.
   const artist = person?.kind === 'image';
   $('#panes').dataset.show = artist ? 'image' : 'chat';
-  $('#image-title').textContent = chat?.title ?? (artist ? 'Untitled chat' : 'Pictures');
-  $('#image-with').textContent = artist ? `With ${person.name} · ${person.role.replace(/ · draws what you ask$/, '')} · ${person.model} on ${person.pc} · draws your words just as you type them` : '';
+  // The heading is who the chat is with, as in a chat with anyone else (it was the prompt's first words, with the name
+  // only in the small line under it); the chat's own title follows in that line.
+  $('#image-title').textContent = artist ? person.name : chat?.title ?? 'Pictures';
+  $('#image-with').textContent = artist ? `${chat?.title ? `${chat.title} · ` : ''}${person.role.replace(/ · draws what you ask$/, '')} · ${person.model} on ${person.pc} · draws your words just as you type them` : '';
   $('#image-with').title = $('#image-with').textContent;
   $('#image-menu-open').hidden = !chat;
   $('#img-prompt-label').textContent = artist ? `What should ${person.name.split(/\s+/)[0]} draw?` : 'What to draw';
@@ -785,11 +805,20 @@ function modelWords(p) {
   return p.use ? (p.use.state === 'none' ? 'No model is loaded here' : p.use.text) : p.model === 'no model given' ? 'the model loaded here' : p.model;
 }
 
+/** Which New chat filter a person falls under: Agents, Video, Images, or Writing (coding) for everyone else. */
+function staffKind(p) {
+  if (p.roleId === 'agent') return 'agents';
+  if (p.video || p.roleId === 'videographer') return 'video';
+  if (p.kind === 'image') return 'images';
+  return 'writing';
+}
+
 function drawPeople() {
   // The search box only when there are more than 6 to pick from.
   $('.new-chat-find').hidden = chatUi.people.length <= 6;
   const words = ($('.new-chat-find').hidden ? '' : $('#new-chat-search').value).toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = p => words.every(w => `${p.name} ${p.role} ${modelWords(p)} ${p.pc}`.toLowerCase().includes(w));
+  const kind = $('.new-chat-find').hidden ? 'all' : $('.new-chat-kinds [aria-pressed="true"]')?.dataset.kind ?? 'all';
+  const matches = p => (kind === 'all' || staffKind(p) === kind) && words.every(w => `${p.name} ${p.role} ${modelWords(p)} ${p.pc}`.toLowerCase().includes(w));
   const list = chatUi.people.filter(matches).map(p => {
     // A profile card: photo, name, role, model, node.
     const b = el('button', { class: 'person-card', type: 'button', 'data-key': `who:${p.who}`, title: p.hint },
@@ -833,7 +862,7 @@ function drawPeople() {
     // They cannot answer as they are (no model loaded and none of their own, or theirs is gone): say so, and offer the fix.
     return li;
   });
-  if (!list.length && words.length && chatUi.people.length) list.push(el('li', { class: 'hint', text: 'Nobody matches. Try fewer words.' }));
+  if (!list.length && (words.length || kind !== 'all') && chatUi.people.length) list.push(el('li', { class: 'hint', text: words.length ? 'Nobody matches. Try fewer words, or All.' : 'Nobody on your staff does that yet. Hire someone below.' }));
   else if (!list.length && chatUi.nobody) {
     list.push(el('li', { class: 'person-none', id: 'new-chat-none' },
       el('p', { class: 'hint', text: chatUi.nobody }),
@@ -1035,11 +1064,12 @@ function drawPersonPage() {
   $('#person-page-face').replaceChildren(app.avatar ? app.avatar(who, name.slice(0, 2).toUpperCase()) : '');
   $('#person-page-role').textContent = info.role ?? '';
   $('#person-page-role').hidden = !info.role;
+  // Name / role on one line, then the model, then the PC and its state.
+  // The server says "no model given" in words when there is none: not "Model: no model given".
+  $('#person-page-model').textContent = info.model && !/^no model/i.test(info.model) ? `Model: ${info.model}` : 'No model given';
   $('#person-page-where').replaceChildren(
-    el('span', { text: `On ${info.pc ?? 'this PC'}` }),
-    info.word ? el('span', { class: 'person-page-word', 'data-activity': info.activity ?? '', text: info.word }) : null,
-    // The server says "no model given" in words when there is none: not "Model: no model given".
-    el('span', { text: info.model && !/^no model/i.test(info.model) ? `Model: ${info.model}` : 'No model given' }));
+    el('span', { text: info.pc ?? 'This PC' }),
+    info.word ? el('span', { class: 'person-page-word', 'data-activity': info.activity ?? '', text: info.word }) : null);
   $('#person-page-start').textContent = artist ? 'New chat (draw)' : 'New chat';
   $('#person-page-edit').hidden = !(who.startsWith('staff:') && app.editStaff);
   // Memory: theirs for a hire, the team's for the host (a person on a linked PC keeps none here).
@@ -1157,6 +1187,7 @@ app.newChatIn = project => {
 $('#rail-new').addEventListener('click', async () => {
   $('#new-chat-fault').hidden = true;
   $('#new-chat-search').value = '';
+  pickKind('all');
   if (!chatUi.people.length) await loadChats();
   pickUi.q = '';
   pickUi.all = false;
@@ -1176,6 +1207,16 @@ $('#rail-new').addEventListener('click', async () => {
 });
 // Search: by name, role or model; the cards that do not match are hidden.
 $('#new-chat-search').addEventListener('input', () => drawPeople());
+// Filters beside the search: one at a time; pressing the one that is on goes back to All.
+function pickKind(kind) {
+  for (const b of document.querySelectorAll('.new-chat-kinds button')) b.setAttribute('aria-pressed', String(b.dataset.kind === kind));
+}
+for (const b of document.querySelectorAll('.new-chat-kinds button')) {
+  b.addEventListener('click', () => {
+    pickKind(b.getAttribute('aria-pressed') === 'true' && b.dataset.kind !== 'all' ? 'all' : b.dataset.kind);
+    drawPeople();
+  });
+}
 $('#new-chat-team').addEventListener('click', () => {
   $('#new-chat').close();
   $('#team-open').click();
@@ -1223,6 +1264,47 @@ $('#chat-title-form').addEventListener('submit', async e => {
     app.chatNote?.(`The chat's name was not changed: ${err.message}`);
   }
 });
+
+/**
+ * A chat with one of the staff: their model at the top of the gear's box and of the ⋯ menu, with Change model (Edit
+ * staff opened at Select model) and Edit staff, so it is found where people look for it.
+ */
+function drawStaffModel(person, software, pc) {
+  const id = person ? String(person.who).slice('staff:'.length) : '';
+  const words = person ? `${person.name}'s model: ${software || 'none picked yet'}${software && pc ? ` on ${pc}` : ''}` : '';
+  for (const [row, said] of [['#chat-staff-model', '#chat-staff-model-words'], ['#chat-menu-staff', '#chat-menu-staff-words']]) {
+    $(row).hidden = !id || !app.editStaff;
+    $(row).dataset.id = id;
+    $(said).textContent = words;
+  }
+}
+app.drawStaffModel = drawStaffModel;
+const openStaff = (pick, close) => {
+  const id = $('#chat-staff-model').dataset.id;
+  if (!id) return;
+  close();
+  app.editStaff?.(id, { pick });
+};
+const closeGear = () => { const g = $('#pane-chat .pane-settings'); if (g) g.open = false; };
+$('#chat-staff-change').addEventListener('click', () => openStaff(true, closeGear));
+// The gear's "Run auto test to find best settings?": the speed finder for the model this chat answers on (a hire's
+// model, on the PC they work on; else the model picked in this box). A hire with no model picked goes to Select model.
+$('#ctx-find').addEventListener('click', async () => {
+  const id = $('#chat-staff-model').hidden ? '' : $('#chat-staff-model').dataset.id;
+  if (!id) {
+    const ref = $('#pane-chat select.model')?.value ?? '';
+    closeGear();
+    return void app.openFinder?.(ref);
+  }
+  const list = (typeof team !== 'undefined' && team.data?.staff) || (await api('/api/staff').catch(() => null))?.staff || [];
+  const m = list.find(s => s.id === id);
+  if (!m?.model || m.use?.pick) return openStaff(true, closeGear);
+  closeGear();
+  app.openFinder?.(m.model, { name: m.name, who: `staff:${id}` });
+});
+$('#chat-staff-edit').addEventListener('click', () => openStaff(false, closeGear));
+$('#chat-menu-change').addEventListener('click', () => openStaff(true, () => $('#chat-menu').close()));
+$('#chat-menu-edit').addEventListener('click', () => openStaff(false, () => $('#chat-menu').close()));
 
 // ---- This chat: rename or delete ----
 

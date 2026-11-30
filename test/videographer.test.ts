@@ -120,7 +120,9 @@ test('Home\'s move window treats a Videographer\'s models as video ones, and nev
   const home = read('public/home.js');
   assert.match(home, /const workOf = s => \(s\.kind === 'image' \|\| s\.kind === 'video' \? s\.kind : 'chat'\);/);
   assert.match(home, /hireChoices\?\.\[workOf\(s\)\] \?\? \[\]\)\.filter\(c => c\.here !== false\)/);
-  assert.match(home, /!same && workOf\(s\) !== 'video' \?/);
+  assert.match(home, /const kind = workOf\(s\);/);
+  assert.match(home, /!same && kind !== 'video' \?/);
+  assert.match(home, /if \(kind !== 'video'\) \{/, 'no tiles for a Videographer: nothing is copied for them');
 });
 
 test('the Models page has a Video models filter, and downloads a video model through its own door', () => {

@@ -571,6 +571,12 @@ export function politeFetcher(kind: 'page' | 'search', name: string, words: stri
 /** Rounds of tool calls in one answer before it is asked for with the tools off (a search, two pages, one more). */
 export const WEB_ROUNDS = 8;
 
+/**
+ * Added to the system turn when the web tools are on: without it a model told only about its file tools said it could
+ * not go online, with Web switched on (GLM-4.7-Flash on a linked PC).
+ */
+export const WEB_LINE = 'Web is on in this chat: you can search the web with web_search and read a page with open_page. When the person asks for something from the web, a site or anything recent, call these tools: do not say you cannot go online, and do not answer about a site or the news from memory as if you had looked.';
+
 /** What a tool call is doing, for the answer's place while it runs: "Searching the web: “cuda 13”…", "Reading example.com…". */
 export function callWords(name: string, args: string): string {
   let a: Record<string, unknown> = {};

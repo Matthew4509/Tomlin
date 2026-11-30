@@ -167,5 +167,5 @@ test('a PC that is only a guest on the other offers it none of its file tools', 
   assert.equal(onlyTools({ defs: [def('read_file')], rounds: 1, run: all.run }, GUEST_SIDE_TOOLS), null, 'nothing left: no tools offered');
   // The link uses it when its hello says this PC is a guest there.
   const { readFileSync } = await import('node:fs');
-  assert.match(readFileSync(new URL('../src/jobrun/links.ts', import.meta.url), 'utf8'), /allTools && h\.guest \? onlyTools\(allTools, GUEST_SIDE_TOOLS\)/);
+  assert.match(readFileSync(new URL('../src/jobrun/links.ts', import.meta.url), 'utf8'), /allTools && \(h\.guest \|\| r\.role === 'guest'\) \? onlyTools\(allTools, GUEST_SIDE_TOOLS\)/);
 });

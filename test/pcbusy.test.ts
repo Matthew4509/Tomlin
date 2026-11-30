@@ -20,6 +20,10 @@ test('busy reasons come from the looks, in fixed words', () => {
   assert.equal(keys.busy, true);
   assert.match(keys.why, /key or mouse press in the last 10 minutes/);
   assert.equal(busyWhy({ ...quiet, idleMs: 11 * 60_000 }, off, { node: false }).busy, false);
+  // Windows locked (or the screen saver on): nobody is there at once, a key pressed a second ago or not.
+  assert.deepEqual(busyWhy({ ...quiet, screen: 1, idleMs: 1000 }, off, { node: false }), { busy: false, why: '' });
+  // Locked, another program still on the graphics card: that still holds a run.
+  assert.equal(busyWhy({ ...quiet, screen: 1, idleMs: 1000, gpu: 85 }, off, { node: false }).why, WHY.gpu);
   assert.equal(busyWhy({ ...quiet, idleMs: 11 * 60_000 }, { keyMinutes: 30 }, { node: false }).busy, true);
   // Looks that could not be taken hold nothing.
   assert.equal(busyWhy({ screen: null, gpu: null, idleMs: null }, off, { node: false }).busy, false);

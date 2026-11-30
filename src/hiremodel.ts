@@ -69,6 +69,18 @@ export function hireModel(ref: unknown, f: HireModelFacts): HireModel {
   return { state: 'here', name: m.name, pc: 'this PC', text: m.name, pick: false };
 }
 
+/**
+ * This PC's model with the same file as the one a hire uses on a linked PC, or '' (no such file here, or the hire's
+ * model is not one of a linked PC's). It is the copy the move window can send to another PC, so a hire whose PC is gone
+ * (a Bootable USB stick started again, a PC unlinked) is put back on any PC with their own model.
+ */
+export function sameFileHere(ref: unknown, here: { id: string }[]): string {
+  const b = parseRef(ref);
+  if (b.kind !== 'remote' || !b.model) return '';
+  const want = fileStem(b.model).toLowerCase();
+  return here.find(x => !x.id.startsWith('ollama:') && !x.id.startsWith('remote:') && fileStem(x.id).toLowerCase() === want)?.id ?? '';
+}
+
 /** A few words for a narrow row (the left panel): the name, or what is wrong. */
 export function hireModelShort(h: HireModel): string {
   if (h.state === 'none') return 'no model given';

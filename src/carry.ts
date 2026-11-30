@@ -145,6 +145,8 @@ export interface NetPc {
   /** Its drives and the one its models folder is on, as its hello said them (none from an older TOMLIN): for modelRoom. */
   drives?: { drive: string; label: string; total: number; free: number }[];
   modelsDrive?: string;
+  /** The room in the memory folder it keeps streamed models in (src/memmodels.ts); null or absent: it has none. */
+  memModels?: { total: number; free: number } | null;
   /** Its memory as its hello said it (RAM, graphics card), to tell PCs apart in a list. */
   memory?: unknown;
   /** Its NVIDIA card, driver and CUDA runner as its hello said them (null: an older TOMLIN, or off). */
@@ -514,6 +516,8 @@ export interface NodeDeps {
   pictureFiles: (id: string) => FileRef[] | null;
   /** Where a chat model sent here goes (this PC's own chat models folder). */
   chatDir: string;
+  /** The folder in RAM a chat model streamed here goes to (src/memmodels.ts); null or unset: this PC has none. */
+  memDir?: () => string | null;
   /** A chat model file of this name is here already (in any of its folders). */
   chatHas: (name: string) => boolean;
   /** Where each file of picture model `id` goes here, and whether it is here whole; null when this PC does not know it. */
@@ -566,8 +570,13 @@ export function nodeSide(d: NodeDeps) {
   // Every file of a model whole on this PC (a split model cut off after its first part is not there yet).
   const allWhole = async (files: { path: string; bytes: number }[]) => (await Promise.all(files.map(f => sizeOf(f.path)))).every((n, k) => n === files[k].bytes);
   // `asked`: false for a stopped send's tidy-up, which goes on even once the tick is off.
-  async function incoming(b: Record<string, unknown>, asked = true): Promise<{ files: { name: string; path: string; bytes: number; sha256?: string }[]; have: boolean } | string> {
+  // `memory`: a chat model asked for with where: 'memory' ("Stream on demand") goes to the folder in RAM, not the drive.
+  async function incoming(b: Record<string, unknown>, asked = true): Promise<{ files: { name: string; path: string; bytes: number; sha256?: string }[]; have: boolean; memory?: boolean } | string> {
     if (asked && !d.allow().receive) return `${receiveRefused(d.pcName())}.`;
+    const memory = b.where === 'memory';
+    const memDir = memory ? d.memDir?.() ?? null : null;
+    if (memory && (b.kind === 'image' || b.kind === 'video')) return `only a chat model can be held in the memory of "${d.pcName()}".`;
+    if (memory && !memDir) return `"${d.pcName()}" has no memory folder to hold a model in, so nothing was sent. Use Copy file.`;
     const raw = Array.isArray(b.files) ? b.files.slice(0, 64) : [];
     if (b.kind === 'image' || b.kind === 'video') {
       // A picture or video model's files are named and placed by this PC's own registry (models/image or models/video), never by the sender.
@@ -584,10 +593,12 @@ export function nodeSide(d: NodeDeps) {
       const name = safeModelFile(x.name);
       const bytes = int(x.bytes);
       if (!name || bytes <= 0 || bytes > MAX_FILE) return 'a file of that model was not named as a model file, so it was refused.';
-      files.push({ name, path: join(d.chatDir, name), bytes });
+      files.push({ name, path: join(memDir ?? d.chatDir, name), bytes });
     }
     if (!files.length) return 'no files were named.';
-    return { files, have: await allWhole(files) };
+    // Asked for in memory and whole on its drive already: there, nothing is sent (the drive's copy is the one used).
+    const onDrive = memDir ? await allWhole(files.map(f => ({ path: join(d.chatDir, f.name), bytes: f.bytes }))) : false;
+    return { files, have: onDrive || (await allWhole(files)), memory: !!memDir };
   }
 
   return async function handle(p: string, b: Record<string, unknown>, who: { key: string; name: string }, piece?: Buffer): Promise<NodeAnswer> {
@@ -617,9 +628,9 @@ export function nodeSide(d: NodeDeps) {
         const at = await Promise.all(got.files.map(async f => ((await sizeOf(f.path)) === f.bytes ? f.bytes : sizeOf(partOf(f.path)))));
         const need = got.files.reduce((n, f, k) => n + f.bytes - Math.min(at[k], f.bytes), 0);
         const dir = dirname(got.files[0].path);
-        const why = roomWhy(need, await room(dir), `"${d.pcName()}"`);
+        const why = roomWhy(need, await room(dir), got.memory ? `"${d.pcName()}" (the memory it holds models in)` : `"${d.pcName()}"`);
         // A drive of this PC with room is named, for its owner to pick under Storage (never picked from the other PC).
-        if (why) return no(507, `${why}${theirDriveHint(need, dir, await drives().catch(() => []))}`);
+        if (why) return no(507, got.memory ? why : `${why}${theirDriveHint(need, dir, await drives().catch(() => []))}`);
         return { status: 200, json: { have: false, at } };
       }
       case '/worker/carry-put': {
@@ -652,6 +663,9 @@ export function nodeSide(d: NodeDeps) {
         if (done) {
           writing.delete(f.path);
           copyDone(f.path);
+          // Copied to the drive, and held in memory before: the drive's copy is the one kept (the memory is given back).
+          const mem = got.memory ? null : d.memDir?.() ?? null;
+          if (mem && b.kind !== 'image' && b.kind !== 'video') await rm(join(mem, f.name), { force: true }).catch(() => undefined);
           if (await allWhole(got.files)) d.onInstalled?.(String(b.name ?? f.name), b.kind === 'image' || b.kind === 'video' ? { kind: b.kind, id: String(b.model) } : { kind: 'chat', id: got.files[0].name });
         }
         return { status: 200, json: { at: r.at, done } };
@@ -981,8 +995,9 @@ export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; 
 }
 
 /** Sends one of this PC's models to a linked PC, carrying on from what it has of it. False when it was there already. */
-export async function push(w: Wire, o: { kind: CarryKind; model: string; name: string; files: FileRef[]; progress: (p: Progress) => void; signal: AbortSignal }): Promise<boolean> {
-  const ask = { kind: o.kind, model: o.model, name: o.name, files: o.files.map(f => ({ name: f.name, bytes: f.bytes })) };
+export async function push(w: Wire, o: { kind: CarryKind; model: string; name: string; files: FileRef[]; progress: (p: Progress) => void; signal: AbortSignal; where?: 'memory' }): Promise<boolean> {
+  // where: 'memory' ("Stream on demand"): into that PC's memory folder. Only sent to a PC that says it can (src/memmodels.ts).
+  const ask = { kind: o.kind, model: o.model, name: o.name, files: o.files.map(f => ({ name: f.name, bytes: f.bytes })), ...(o.where === 'memory' ? { where: 'memory' } : {}) };
   const offer = await w.ask('/worker/carry-offer', ask);
   if (offer.have === true) return false;
   const at0 = Array.isArray(offer.at) ? offer.at.map(int) : [];

@@ -79,6 +79,14 @@ function drawChatFaces() {
     avatar.title = `${name} has no profile photo yet. Open a picture and press "Set as profile photo".`;
     avatar.setAttribute('aria-label', `${name}: no profile photo yet`);
   }
+  // An artist's chat is the pictures pane: the same face beside its heading, so it is plain who the chat is with.
+  const imgAvatar = $('#image-avatar');
+  if (imgAvatar) {
+    const shown = person?.kind === 'image' ? face?.url ?? drawn : null;
+    imgAvatar.hidden = !shown;
+    if (shown) $('.avatar-img', imgAvatar).src = shown;
+    imgAvatar.title = shown ? `${name}${face ? "'s profile photo" : "'s look"}` : '';
+  }
   $('#avatar-line').hidden = !face;
   $('#avatar-line-name').textContent = `${name}'s profile photo is set.`;
   const log = $('#chat-log');

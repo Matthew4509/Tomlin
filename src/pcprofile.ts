@@ -3,7 +3,7 @@
 // 'here' for this one, a linked PC by its link id. Shown in the left panel ("Study laptop", "16 GB / 0 VRAM") and the PC
 // window. A linked PC's own name (the one it calls itself) is never changed: these are this PC's words for it.
 // Plain functions and a small store, tested in test/pcprofile.test.ts.
-import { mkdir, rm } from 'node:fs/promises';
+import { copyFile, mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -112,6 +112,28 @@ export class PcProfileStore {
     all[key] = p;
     await this.write(all);
     return p;
+  }
+
+  /**
+   * A PC that came back under a new id (a Bootable USB stick minted again on the same box): its name, make and model and
+   * photo move to the new id. Nothing when the old id has none, or the new one has its own already.
+   */
+  async moveTo(from: string, to: string): Promise<void> {
+    if (!isPcKey(from) || !isPcKey(to) || from === to) return;
+    const all = await this.all();
+    const p = all[from];
+    if (!p || all[to]) return;
+    if (p.photo) {
+      try {
+        await copyFile(join(this.dir, `${from}.png`), join(this.dir, `${to}.png`));
+      } catch {
+        p.photo = '';
+      }
+    }
+    all[to] = p;
+    delete all[from];
+    await this.write(all);
+    await rm(join(this.dir, `${from}.png`), { force: true });
   }
 
   /** A linked PC removed: its details and photo go with it. */

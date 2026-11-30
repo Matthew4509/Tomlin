@@ -307,6 +307,34 @@ test('a take cut by a restart here is asked for by its kept link id: the linked 
   }
 });
 
+test('a clip makes room on the card first (idle models loaded for linked PCs let go), and waits as busy while a chat is answering', { timeout: 30_000 }, async () => {
+  const there = tmp();
+  try {
+    const runner = fakeRunner(there, { size: 1000 });
+    let answering = false;
+    const order: string[] = [];
+    const v: VideoHere = { name: () => 'Z820', away: () => null, busy: () => (answering ? 'it is answering a chat for a linked PC' : null), makeRoom: async () => { order.push('room'); return ['GLM-4.7-Flash']; } };
+    const node = new VideoNode(v);
+    node.setRunner({ installed: runner.installed, make: (job, p, s) => (order.push('make'), runner.make(job, p, s)) });
+    const answers: { status: number; value: any }[] = [];
+    const out = (): VideoOut => ({ json: (status, value) => void answers.push({ status, value }), stream: () => ({ send: () => undefined, end: () => undefined }), piece: () => undefined });
+    // A chat answering for a linked PC: told busy (the asking PC holds its list and asks again), nothing made.
+    answering = true;
+    await node.handle(VIDEO_MAKE, { cid: randomBytes(16).toString('hex'), job: JOB }, { key: 'host-a', name: 'This PC' }, out());
+    assert.equal(answers[0].status, 409);
+    assert.equal(answers[0].value.kind, 'busy');
+    assert.match(answers[0].value.error, /answering a chat/);
+    assert.equal(runner.calls, 0);
+    // Free: room is made first, then the clip.
+    answering = false;
+    await node.handle(VIDEO_MAKE, { cid: randomBytes(16).toString('hex'), job: JOB }, { key: 'host-a', name: 'This PC' }, out());
+    assert.deepEqual(order, ['room', 'make']);
+    assert.equal(runner.calls, 1);
+  } finally {
+    rmSync(there, { recursive: true, force: true });
+  }
+});
+
 test('a clip changed on the way is not kept, and leaves no part file', { timeout: 60_000 }, async () => {
   const there = tmp();
   const here = tmp();

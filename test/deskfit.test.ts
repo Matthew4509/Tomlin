@@ -74,7 +74,11 @@ test('the drag marks every card and takes every mark and hint off on dragend and
   assert.match(drag, /deskFit\(s, pc\)/);
   assert.match(drag, /class: 'drop-hint', text: f\.hint/);
   assert.match(drag, /addEventListener\('dragend', \(\) => \{\n\s+homeUi\.dragging = null;\n\s+deskClear\(\);/);
-  assert.match(grab(/function deskDrop\(li, x\) \{[\s\S]*?\n\}\n/), /deskClear\(\);\n\s+deskMove\(/);
+  // The left panel's redraw held back during the drag is done before the move window opens.
+  assert.match(grab(/function deskDrop\(li, x\) \{[\s\S]*?\n\}\n/), /deskClear\(\);\n\s+railAfterDrag\(\);\n\s+deskMove\(/);
+  // While a hire is dragged the left panel is not drawn again (it would drop them); it is drawn when the drag ends.
+  assert.match(home, /if \(homeUi\.dragging\) return void \(homeUi\.railLater = true\);/);
+  assert.match(drag, /homeUi\.dragEnd = Date\.now\(\);\n\s+railAfterDrag\(\);/);
   for (const c of ['drop-fit', 'drop-tight', 'drop-maybe', 'drop-nofit']) {
     assert.match(home, new RegExp(`'${c}'`));
     assert.match(css, new RegExp(`\\.${c}`));

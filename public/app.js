@@ -142,6 +142,43 @@ function visibleModels(list, ...keep) {
 /** What draws a pick list again when "Show hidden" changes (each part of the page adds its own). */
 const hiddenRedraws = [() => loadModels().catch(() => undefined)];
 /**
+ * How well a chat model uses tools (src/toolgroups.ts): No tools / Basic tools / Full tools / Tools not tested, and Sees pictures
+ * apart. The server gives a model on this PC its group (x.toolGroup: a test result or its file); a model only known from Hugging
+ * Face (its capabilities x.caps) is from its chat format, else Not tested. Never a guess: unknown says Not tested.
+ */
+const TOOLGROUP_WORDS = {
+  none: ['No tools', 'Its chat format has no place for tools, so it cannot call them (read from the model file).'],
+  basic: ['Basic tools', 'Uses one tool when asked plainly. It may still lose its way over several steps.'],
+  full: ['Full tools', 'Chains several tool steps, edits files, runs commands and says when a tool failed.'],
+  untested: ['Tools not tested', 'Its chat format allows tools, but nobody has checked how well it uses them.'],
+};
+function toolGroupOf(x) {
+  if (x?.toolGroup) return x.toolGroup;
+  const caps = x?.caps ?? null;
+  const group = caps && !caps.tools ? 'none' : 'untested';
+  return { group, source: 'file', sees: !!caps?.images, label: TOOLGROUP_WORDS[group][0], tip: `${TOOLGROUP_WORDS[group][1]} (from its file).` };
+}
+/** The small marks beside a model's name: its tool group, and Sees pictures. Nothing for a model that is not a chat model. */
+function toolMarks(x) {
+  const g = toolGroupOf(x);
+  return [el('span', { class: `tool-mark tool-${g.group}`, title: g.tip, text: g.label }), g.sees ? el('span', { class: 'tool-mark tool-sees', title: 'It can see pictures: its vision file is beside it.', text: 'Sees pictures' }) : null].filter(Boolean);
+}
+const TOOL_LEVELS = [['any', 'Any'], ['basic', 'Basic or better'], ['full', 'Full']];
+/** Whether a model passes the Tools filter: Any, Basic or better, or Full. Not tested and No tools pass only Any. */
+function toolLevelPass(x, level) {
+  if (!level || level === 'any') return true;
+  const g = toolGroupOf(x).group;
+  return level === 'full' ? g === 'full' : g === 'basic' || g === 'full';
+}
+/** The Tools filter: a label and a drop-down (Any / Basic or better / Full); `set` is called with the word picked. */
+function toolFilter(id, level, set) {
+  const sel = el('select', { id, 'aria-label': 'Tools', title: 'How well the model uses tools (file, web and command work). Only a test or a published score puts a model in Basic or Full; the rest are Not tested.' },
+    ...TOOL_LEVELS.map(([v, name]) => el('option', { value: v, text: name })));
+  sel.value = level;
+  sel.addEventListener('change', () => set(sel.value));
+  return el('label', { class: 'field tool-filter' }, el('span', { text: 'Tools' }), sel);
+}
+/**
  * The "Show hidden" tick of one pick list (`id` names it: the same element is given back each time, to be put beside
  * the list once). Every tick says the same; it shows only while its list has a hidden model.
  */

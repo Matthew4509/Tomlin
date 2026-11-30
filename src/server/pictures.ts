@@ -8,7 +8,7 @@ import type { Picture } from '../gallery.ts';
 import { type Routes, chats, json, shortName, staff, store, workspaceDir } from './core.ts';
 import { expandForProject, withAvoid } from './cards.ts';
 import { images, runners, runnerUsed } from './panes.ts';
-import { optionsFrom, promptWhy, refPictures, typedWhy } from '../images.ts';
+import { etaLeft, optionsFrom, promptWhy, refPictures, typedWhy } from '../images.ts';
 import { REFS_SENT_MOST, seedWhy } from '../drawrefs.ts';
 import { drawChoices } from '../nodestaff.ts';
 import { newRid } from '../outbox.ts';
@@ -63,7 +63,20 @@ async function artistAway(as: string): Promise<{ r: Remote; model?: string; name
 export const KEEP_DRAWING_MS = 6 * 3600_000;
 
 const AWAY_RUNNING = ['queued', 'starting', 'drawing', 'decoding', 'finishing'];
-type AwayJob = { id: string; pc: string; pcName: string; who: string; state: string; step: number; steps: number; startedAt: number; etaSeconds: number | null; perStep: number | null; prompt: string; note: string | null; error: string | null; results: unknown[]; chat: string | null; ac: AbortController };
+type AwayJob = { id: string; pc: string; pcName: string; who: string; state: string; step: number; steps: number; startedAt: number; etaSeconds: number | null; perStep: number | null; prompt: string; note: string | null; error: string | null; results: unknown[]; chat: string | null; ac: AbortController; decodeAt?: number; decodeEta?: number; as?: string };
+/**
+ * The hires with a picture in progress now, by staff id: one drawn here as that artist, or on a linked PC for them. The
+ * office reads it (src/server/team.ts): a picture asked from the artist's chat or the Images window was never counted
+ * as drawing, so an artist an hour into a picture was shown resting in the kitchen.
+ */
+export function drawingStaff(): Set<string> {
+  const out = new Set<string>();
+  for (const j of awayJobs.values()) if (j.as && AWAY_RUNNING.includes(j.state)) out.add(j.as);
+  const here = images.jobView();
+  if (here?.as && AWAY_RUNNING.includes(here.state)) out.add(here.as);
+  return out;
+}
+
 /** The pictures being drawn on linked PCs for the Images window: one at a time on each PC, any number of PCs at once (T1). */
 const awayJobs = new Map<string, AwayJob>();
 const running = (j: AwayJob | undefined): j is AwayJob => !!j && AWAY_RUNNING.includes(j.state);
@@ -87,7 +100,7 @@ export function paneJob() {
   const hereStarted = here ? Date.now() - here.elapsed * 1000 : 0;
   if (here && hereStarted > awayJob.startedAt) return here;
   const j = awayJob;
-  return { id: j.id, state: j.state, mode: 'custom', modeWhy: '', target: null, generated: null, count: 1, steps: j.steps, step: j.step, image: 1, perStep: j.perStep, etaSeconds: j.etaSeconds,
+  return { id: j.id, state: j.state, mode: 'custom', modeWhy: '', target: null, generated: null, count: 1, steps: j.steps, step: j.step, image: 1, perStep: j.perStep, etaSeconds: j.decodeAt === undefined ? j.etaSeconds : etaLeft(j.state, j.decodeEta ?? null, j.decodeAt),
     elapsed: Math.round((Date.now() - j.startedAt) / 1000), results: j.results, error: j.error, note: j.note, finalOf: null, queued: 0, prompt: j.prompt, chat: j.chat };
 }
 
@@ -112,7 +125,7 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
   const asked = { ...b, ...(extra.negative ? { negative: bothNegative(typeof b.negative === 'string' ? b.negative : '', extra.negative) } : {}) };
   const size = (v: unknown) => (typeof v === 'number' && v >= 256 && v <= 2048 ? Math.round(v) : undefined);
   const job: AwayJob = { id: randomBytes(6).toString('hex'), pc: away.r.id, pcName: away.r.name, who: away.name, state: 'starting', step: 0, steps: 0, startedAt: Date.now(), etaSeconds: null as number | null, perStep: null as number | null, prompt,
-    note: `Asking ${away.name} on "${away.r.name}" to draw it…` as string | null, error: null as string | null, results: [] as unknown[], chat: chat || null, ac: new AbortController() };
+    note: `Asking ${away.name} on "${away.r.name}" to draw it…` as string | null, error: null as string | null, results: [] as unknown[], chat: chat || null, ac: new AbortController(), ...(typeof b.as === 'string' && b.as ? { as: b.as } : {}) };
   awayJobs.set(away.r.id, job);
   // A PC drawn on long ago (unlinked since, or not used again) is not kept: its last picture is in the gallery.
   for (const [pc, j] of awayJobs) if (!AWAY_RUNNING.includes(j.state) && Date.now() - j.startedAt > KEEP_DRAWING_MS + 3600_000) awayJobs.delete(pc);
@@ -123,23 +136,32 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
       const got = await jobRoutes.drawOn(away.r, { prompt: withWords(prompt, extra.boost), style, width: size(b.width), height: size(b.height), ...drawChoices(asked), ...(away.model ? { model: away.model } : {}), ...(refImages.length ? { refImages } : {}), rid: newRid(), keepMs: KEEP_DRAWING_MS }, p => {
         if (typeof p.text === 'string') {
           job.state = 'starting';
+          Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
           job.note = `${away.name} on "${away.r.name}": ${p.text}…`;
           return;
         }
         if (typeof p.state === 'string' && AWAY_RUNNING.includes(p.state)) job.state = p.state;
+        // No longer decoding (drawn again there, or finishing): the count-down kept from that decode goes, so a second
+        // decode counts down from its own first figure.
+        if (typeof p.state === 'string' && p.state !== 'decoding') Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
         // What that PC says about this picture (moved to its CPU, drawn smaller), in place of "Loading … there".
         if (typeof p.note === 'string' && p.note.trim()) job.note = `${away.name} on "${away.r.name}": ${p.note.trim().slice(0, 400)}`;
         if (typeof p.step === 'number') job.step = p.step;
         if (typeof p.steps === 'number') job.steps = p.steps;
         job.etaSeconds = typeof p.etaSeconds === 'number' ? p.etaSeconds : null;
+        // Counted down here from the first figure that PC gives while it decodes: an older TOMLIN there repeats one figure.
+        // A first figure of 0 (a TOMLIN there that rounds a decode of under half a second down) counts as 1 s.
+        if (p.state === 'decoding' && job.decodeAt === undefined && job.etaSeconds !== null) Object.assign(job, { decodeAt: Date.now(), decodeEta: Math.max(1, job.etaSeconds) });
         if (job.step > 0) job.perStep = (Date.now() - job.startedAt) / 1000 / job.step;
       }, job.ac.signal);
       const pic = await images.receive({ png: got.png, prompt, modelPrompt: got.modelPrompt, mode: got.mode, modelName: got.modelName, pc: away.r.name, seconds: got.seconds, made: got.made, chat: job.chat ?? undefined });
       job.results = [pic];
       job.note = got.note ? `${away.r.name} ${got.note}` : null;
       job.state = 'done';
+      Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
     } catch (error) {
       job.state = job.ac.signal.aborted ? 'cancelled' : 'failed';
+      Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
       const why = (error as Error).message;
       job.error = job.ac.signal.aborted ? null : /no picture model is connected|not loaded|asleep/i.test(why)
         ? `${away.name} is asleep on "${away.r.name}": press Wake up above to load their model there, then Generate again.`
@@ -167,6 +189,21 @@ async function roomForPicture(id: string): Promise<string[]> {
     // The memory goes back to Windows a moment after the runner ends.
     await new Promise(res => setTimeout(res, 1500));
   }
+  return out;
+}
+
+/**
+ * Before a clip on this PC: chat models loaded here and not answering are unloaded, so the video model has the card (a
+ * chat model left loaded beside a 720p clip made it stop with "exit code 1", 28 Nov). A chat answering now is left alone.
+ * Their names.
+ */
+export async function roomForClip(): Promise<string[]> {
+  const out: string[] = [];
+  for (const r of runners.filter(p => p.view.state === 'connected' && !answeringBusy(p))) {
+    out.push(shortName(r.view.modelName ?? '') || 'a chat model');
+    await r.disconnect();
+  }
+  if (out.length) await new Promise(res => setTimeout(res, 1500));
   return out;
 }
 
@@ -283,6 +320,9 @@ export async function drawForPc(o: { prompt: string; mode: string; width?: numbe
     if (job.state !== 'done' && job.state !== 'failed') void images.cancel(job.id).catch(() => undefined);
   };
   signal.addEventListener('abort', stop, { once: true });
+  // Stopped before the picture was asked for (while chat models made way, or the model loaded): the listener above
+  // never hears that one.
+  if (signal.aborted) stop();
   await job.done.finally(() => {
     clearInterval(timer);
     signal.removeEventListener('abort', stop);

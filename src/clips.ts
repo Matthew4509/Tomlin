@@ -490,9 +490,11 @@ export class Clips {
           startNote = ` The start picture could not be put in the project's Start frames folder (${(e as Error).message}).`;
         }
       }
+      // The size on disk, read from the file kept (audit F3: the runner's own figure was taken as it said).
+      const bytes = await stat(join(this.deps.shelf.dir, file)).then(s => s.size, () => made.bytes);
       const record: ClipRecord = {
         id: job.id, at: new Date(this.now()).toISOString(), prompt: ask.prompt, seconds: made.seconds, width: made.width, height: made.height, quality: ask.quality,
-        model: made.model, file, mime: made.mime, bytes: made.bytes, tookMs: made.tookMs, who: ask.who, chat: ask.chat,
+        model: made.model, file, mime: made.mime, bytes, tookMs: made.tookMs, who: ask.who, chat: ask.chat,
         seed: ask.seed, ...(ask.negative ? { negative: ask.negative } : {}), ...(ask.steps ? { steps: ask.steps } : {}), pc: ask.pcName ?? (ask.pc === 'here' ? 'this PC' : ask.pc), ...(start ? { start } : {}),
       };
       try {

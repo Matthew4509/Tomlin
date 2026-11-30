@@ -178,8 +178,13 @@ export interface VideoHere {
   name(): string;
   /** Its owner pressed "I need to use the pc": since when, or null. */
   away(): { since: string } | null;
-  /** Why the card is taken by other work now (a picture being drawn), or null. */
+  /** Why the card is taken by other work now (a picture being drawn, a chat being answered), or null. */
   busy(): string | null;
+  /**
+   * Makes room on the card for a clip: models loaded for linked PCs and doing nothing are let go. A chat model left on the
+   * card from a chat a few minutes before made a 720p clip stop with "exit code 1" (28 Nov). The names let go.
+   */
+  makeRoom?(): Promise<string[]>;
 }
 
 /** How the door answers: a sealed JSON answer, a sealed stream of events, or one sealed piece of a file. */
@@ -362,6 +367,11 @@ export class VideoNode {
     if ('error' in job) return out.json(400, { error: job.error });
     const start = cleanStart(body.job);
     if (start && 'error' in start) return out.json(400, { error: start.error });
+    // Room on the card first (idle models loaded for linked PCs let go); asked again after, in case work came meanwhile.
+    await this.here.makeRoom?.().catch(() => []);
+    const after = this.here.busy();
+    if (after) return out.json(409, { error: busyWords(pc, after), kind: 'busy', busy: true });
+    if ([...this.made.values()].some(x => x.state === 'working')) return out.json(409, { error: makingWords(pc), kind: 'busy', busy: true });
     let over = () => undefined as void;
     const ended = new Promise<void>(r => (over = r));
     const m: Made = { cid, owner: owner.key, pcName: owner.name, state: 'working', progress: null, ac: new AbortController(), endedAt: 0, followers: new Set(), ended, over };

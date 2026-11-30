@@ -1,0 +1,175 @@
+// The Production board (index.html #board-dlg, src/server/board.ts): one project's cast (each card, its pictures and
+// the model they came from, marked when it differs from the rest of the cast), the PCs drawing for it (each by its own
+// name, its card, Busy or Free as it really is, the time a picture takes there, measured) and its line of waiting
+// pictures by character, with a Move to… on each and when each PC should be done. Share out shows its moves first,
+// then makes them. Read again every 10 s while open. Opened from the project page and the Project tab.
+// Uses app.js's helpers ($, el, api, app, store).
+'use strict';
+{
+  const dlg = $('#board-dlg');
+  const ui = { id: '', data: null, timer: 0, plan: null };
+
+  const gb = n => (n ? `${Math.round((n / 2 ** 30) * 10) / 10} GB` : '');
+  const span = s => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round((s / 3600) * 10) / 10} h`);
+  const clock = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const ends = s => (s > 0 ? `${clock(s)} (in ${span(s)})` : 'now');
+  const pic = path => `/api/files/picture?path=${encodeURIComponent(path)}`;
+
+  function say(text) {
+    const s = $('#board-said');
+    s.textContent = text ?? '';
+    s.hidden = !text;
+  }
+
+  function castPart(d) {
+    const show = $('#board-places').checked ? d.cast : d.cast.filter(c => c.kind === 'character');
+    if (!show.length) return [el('p', { class: 'hint', text: 'No characters yet: add them in Character sets (Images window, in a chat of this project).' })];
+    return [el('ul', { class: 'board-list' }, ...show.map(c => el('li', { class: `board-row${c.odd ? ' board-odd' : ''}`, title: c.words },
+      c.thumb ? el('img', { class: 'board-thumb', src: pic(c.thumb), alt: '', loading: 'lazy' }) : el('span', { class: 'board-thumb cs-noimg', 'aria-hidden': 'true', text: c.name.slice(0, 1) }),
+      el('span', { class: 'board-main' },
+        el('strong', { text: c.name }),
+        el('span', { class: 'hint', text: `${c.pictures} picture${c.pictures === 1 ? '' : 's'}${c.waiting ? `, ${c.waiting} to draw` : ''}` }),
+        el('span', { class: 'hint', text: c.models.length ? c.models.join(' and ') : 'Not drawn yet' }),
+        c.odd ? el('span', { class: 'board-warn', text: c.models.length > 1 ? 'Drawn with two models: the views may not match' : `Not the cast's model (${d.castModel}): may look like another film` }) : null))))];
+  }
+
+  function pcsPart(d) {
+    const word = { busy: 'Busy', free: 'Free', off: 'Off', away: 'Its owner is using it' };
+    return [el('ul', { class: 'board-list' }, ...d.pcs.map(p => el('li', { class: `board-row board-pc board-${p.state}` },
+      el('span', { class: 'board-main' },
+        el('span', { class: 'board-pc-head' }, el('strong', { text: p.name }), el('span', { class: 'board-state', text: word[p.state] ?? p.state })),
+        el('span', { class: 'hint', text: [p.vram ? `${gb(p.vram)} graphics card` : 'No graphics card', p.ram ? `${gb(p.ram)} RAM` : ''].filter(Boolean).join(', ') }),
+        el('span', { class: 'hint', text: p.artists.length ? p.artists.map(a => `${a.name} (${a.model})`).join(', ') : 'No artist draws here' }),
+        p.running ? el('span', { class: 'hint', text: `Drawing ${p.running.card || p.running.title.slice(0, 40)}${p.running.project && p.running.project !== d.name ? ` for ${p.running.project}` : ''}${p.running.steps ? `, step ${p.running.step ?? 0} of ${p.running.steps}` : p.running.stage ? `, ${p.running.stage.toLowerCase()}` : ''}` }) : null,
+        el('span', { class: 'hint', text: `${p.done} done, ${p.left} left here${p.seconds ? `, about ${span(p.seconds)} a picture` : ', no time measured yet'}` }),
+        p.ends > 0 ? el('span', { class: 'hint', text: `Free at ${ends(p.ends)}` }) : null))))];
+  }
+
+  function linePart(d) {
+    if (!d.line.length) return [el('p', { class: 'hint', text: 'Nothing waiting for this project. Make a sheet in Character sets, and its views line up here.' })];
+    return [el('ul', { class: 'board-list' }, ...d.line.map(g => {
+      const pick = el('select', { 'aria-label': `Move ${g.card.name} to`, title: g.running ? 'One view is drawing now: the rest follow it on the same artist, so they stay' : 'Give the pictures still waiting to another artist', disabled: g.running || !g.waiting },
+        el('option', { value: '', text: 'Move to…' }),
+        ...d.artists.filter(a => a.id !== g.as).map(a => el('option', { value: a.id, text: `${a.name}, ${a.model}, ${a.pc}` })));
+      pick.addEventListener('change', () => pick.value && move(g, pick.value));
+      return el('li', { class: 'board-row' },
+        el('span', { class: 'board-main' },
+          el('strong', { text: `${g.card.name} ${g.waiting + (g.running ? 1 : 0)}` }),
+          el('span', { class: 'hint', text: `${g.artist}, ${g.model}, ${g.pc}${g.running ? ', drawing now' : ''}` }),
+          el('span', { class: 'hint', text: `Done about ${ends(g.ends)}` })),
+        pick);
+    }))];
+  }
+
+  function draw() {
+    const d = ui.data;
+    if (!d) return;
+    $('#board-title').textContent = `Production board: ${d.name}`;
+    const drawn = d.cast.filter(c => c.kind === 'character' && c.pictures).length;
+    $('#board-sub').textContent = `${d.cast.filter(c => c.kind === 'character').length} characters, ${drawn} with pictures${d.castModel ? `. Cast's model: ${d.castModel}` : ''}`;
+    $('#board-cast').replaceChildren(...castPart(d));
+    $('#board-pcs').replaceChildren(...pcsPart(d));
+    $('#board-line').replaceChildren(...linePart(d));
+    const last = d.pcs.filter(p => p.left).reduce((m, p) => Math.max(m, p.ends), 0);
+    $('#board-ends').textContent = d.pcs.filter(p => p.left).map(p => `${p.name}: ${clock(p.ends)}`).join(' · ') + (last ? `. All done about ${clock(last)}.` : '');
+    $('#board-pause-word').textContent = ui.paused ? 'Resume' : 'Pause';
+  }
+
+  async function load() {
+    try {
+      ui.data = await api(`/api/board?project=${encodeURIComponent(ui.id)}`);
+      ui.paused = (await api('/api/queue').catch(() => ({ paused: false }))).paused;
+      say('');
+      draw();
+    } catch (e) {
+      say(e.message);
+    }
+  }
+
+  async function move(g, to) {
+    try {
+      const r = await api('/api/board/move', { project: ui.id, card: g.card, from: g.as, to });
+      ui.data = r;
+      say(r.moved ? `${r.moved} picture${r.moved === 1 ? '' : 's'} of ${g.card.name} moved.` : `Nothing moved: ${g.card.name}'s pictures had started or were done.`);
+      draw();
+    } catch (e) {
+      say(e.message);
+    }
+  }
+
+  /** Share out: the moves first (nothing changed), then Move them makes them. */
+  async function share(apply = false) {
+    const box = $('#board-share');
+    const oneModel = $('#board-one')?.checked ?? true;
+    try {
+      const r = await api('/api/board/share', { project: ui.id, oneModel, apply });
+      ui.data = r;
+      draw();
+      if (apply) {
+        box.hidden = true;
+        say(r.moved ? `Shared out: ${r.moved} picture${r.moved === 1 ? '' : 's'} moved.` : 'Nothing moved: the pictures had started meanwhile.');
+        return;
+      }
+      const name = id => r.artists.find(a => a.id === id);
+      const one = el('label', { class: 'board-check', title: "Keeps every character on the model most of the cast is drawn with, so the film looks like one film. Untick to use any artist's model for characters not drawn yet." },
+        el('input', { type: 'checkbox', id: 'board-one', ...(oneModel ? { checked: true } : {}), onchange: () => share(false) }), ' Keep one model for the cast');
+      box.replaceChildren(
+        el('strong', { text: 'Share out' }),
+        r.moves.length
+          ? el('ul', { class: 'board-moves' }, ...r.moves.map(m => el('li', { text: `${m.card.name}: ${m.count} picture${m.count === 1 ? '' : 's'} from ${name(m.from)?.name ?? 'the first artist'} (${name(m.from)?.pc ?? ''}) to ${name(m.to)?.name} (${name(m.to)?.pc}, ${name(m.to)?.model})` })))
+          : el('p', { class: 'hint', text: 'Nothing to move: every waiting character is already where it ends soonest' + (oneModel ? ' on the cast\'s model.' : '.') }),
+        one,
+        el('div', { class: 'team-actions' },
+          r.moves.length ? el('button', { class: 'btn primary', type: 'button', text: 'Move them', onclick: () => share(true) }) : null,
+          el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => { box.hidden = true; } })));
+      box.hidden = false;
+    } catch (e) {
+      say(e.message);
+    }
+  }
+
+  async function pause() {
+    try {
+      const r = await api('/api/queue/pause', { paused: !ui.paused });
+      ui.paused = r.paused;
+      say(r.paused ? 'The queue is paused: what was drawing went back in line.' : 'The queue runs again.');
+      await load();
+    } catch (e) {
+      say(e.message);
+    }
+  }
+
+  const acts = {
+    refresh: load,
+    share: () => share(false),
+    pause,
+    close: () => dlg.close(),
+    project: () => { dlg.close(); app.openProjectPage?.(ui.id); },
+  };
+  dlg.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    b.closest('details')?.removeAttribute('open');
+    acts[b.dataset.act]?.();
+  });
+  // One menu open at a time; a click outside closes it.
+  for (const d of dlg.querySelectorAll('.board-mi')) d.addEventListener('toggle', () => { if (d.open) for (const o of dlg.querySelectorAll('.board-mi')) if (o !== d) o.removeAttribute('open'); });
+  dlg.addEventListener('pointerdown', e => { if (!e.target.closest('.board-mi')) for (const o of dlg.querySelectorAll('.board-mi[open]')) o.removeAttribute('open'); });
+  $('#board-places').checked = store('board-places') === '1';
+  $('#board-places').addEventListener('change', e => { store('board-places', e.target.checked ? '1' : '0'); draw(); });
+  dlg.addEventListener('close', () => { clearInterval(ui.timer); ui.timer = 0; });
+
+  /** Opens project `id`'s Production board. */
+  app.openBoard = async id => {
+    ui.id = id;
+    ui.data = null;
+    $('#board-share').hidden = true;
+    say('');
+    for (const s of ['#board-cast', '#board-pcs', '#board-line']) $(s).replaceChildren(el('p', { class: 'hint', text: 'Reading the board…' }));
+    $('#board-ends').textContent = '';
+    if (!dlg.open) dlg.showModal();
+    clearInterval(ui.timer);
+    ui.timer = setInterval(() => { if (dlg.open && $('#board-share').hidden) void load(); }, 10_000);
+    await load();
+  };
+}

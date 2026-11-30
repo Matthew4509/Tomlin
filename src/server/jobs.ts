@@ -158,6 +158,7 @@ export function startJobs(): void {
       },
       // Read each time: the folder models are kept in can be changed while TOMLIN runs (src/server/modelhome.ts).
       get chatDir() { return chatModels.own; },
+      memDir: () => chatModels.memory,
       chatHas: name => chatModels.has(name),
       pictureFiles: id => {
         const m = images.registry.get(id);

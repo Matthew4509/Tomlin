@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
-import { ACCEPTED, DROP, keyShaped, publicContext } from '../tools/publish-public.ts';
+import { ACCEPTED, DROP, PLAIN_WORDS, keyShaped, publicContext } from '../tools/publish-public.ts';
 
 // Every folder made here is removed when the file ends.
 const made: string[] = [];
@@ -30,6 +30,14 @@ test('the public copy is checked against the other projects beside it, not tool 
   // A short user name is looked for only as part of the home folder (audit D21); a longer one on its own as well.
   assert.equal(ctx.details.some(d => d.label === 'your user name on this PC'), userInfo().username.length >= 6);
   assert.equal(publicContext(join(projects, 'Mine'), join(projects, 'none.json')).privateCount, 0);
+});
+
+test('a folder named with an ordinary word of the app is not looked for as a project name; one that only holds the word is', () => {
+  const projects = tmp();
+  for (const d of ['Mine', 'skills', 'Skills', 'harbour skill notes', 'skills for sale']) mkdirSync(join(projects, d), { recursive: true });
+  const ctx = publicContext(join(projects, 'Mine'), join(projects, 'none.json'));
+  assert.deepEqual([...ctx.others].sort(), ['harbour skill notes', 'skills for sale']);
+  assert.deepEqual(PLAIN_WORDS, ['skills']);
 });
 
 test('key-shaped strings are found in text files, not in pictures', () => {

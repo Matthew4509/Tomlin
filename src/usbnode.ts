@@ -22,7 +22,7 @@ export interface StickConfig {
   name: string;
   /** The ticks a minted node starts with (Sharing permissions). */
   allow: Allow;
-  /** "Allow unencrypted cluster links" on the node (Mint's tick). */
+  /** "Allow unencrypted cluster links" on the node: on from Mint (2.2.5); its admin turns it off over the link. */
   plainLinks: boolean;
   /** The link port (8741 unless changed). */
   port: number;
@@ -32,7 +32,7 @@ export interface StickConfig {
 }
 
 /**
- * What a minted node may do at first, unless the admin unticks it at Mint: take models, be tested, lend, be turned off,
+ * What a minted node may do at first (its admin changes it later over the link): take models, be tested, lend, be turned off,
  * and let the PCs its admin introduces connect to it directly (stick nodes copy models straight to each other).
  */
 export const STICK_ALLOW: Allow = { pull: false, backup: false, update: false, tune: true, lend: true, receive: true, give: false, off: true, peer: true };

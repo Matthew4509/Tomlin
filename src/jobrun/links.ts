@@ -183,12 +183,18 @@ export async function answersAt(r: Remote, url: string, ms = 4000): Promise<bool
 /** Called after each hello a linked PC answered (src/jobrun/passsync.ts: its guest passes go when it is behind). */
 export const helloHooks: ((r: Remote, h: Hello) => void)[] = [];
 
-export async function hello(r: Remote, ms = 4000): Promise<Hello> {
+/** `stop` (a chat's Stop): ends the wait at once; what the PC said before stays as it was. */
+export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<Hello> {
   let res: Response;
+  // `signal`: out of time. `either`: that, or Stop.
   const signal = AbortSignal.timeout(ms);
+  const either = stop ? AbortSignal.any([signal, stop]) : signal;
   try {
-    res = await linkFetch(r, '/worker/hello', {}, signal);
+    if (stop?.aborted) throw new Error('Stopped.');
+    res = await linkFetch(r, '/worker/hello', {}, either);
   } catch (e) {
+    // Stop was pressed while it was asked: that says nothing about the PC.
+    if (stop?.aborted) throw new Error('Stopped.');
     // Out of time: the PC may be on and busy (a long chat, a disk waking), so what it said is kept until a check with
     // more time says otherwise (checkSlow). Not answering at all, or refused: it no longer counts as "on".
     if (!signal.aborted) seen.delete(r.id);
@@ -242,6 +248,7 @@ export async function hello(r: Remote, ms = 4000): Promise<Hello> {
     disk: carry.cleanDisk(data.disk),
     drives: carry.cleanDrives(data.drives),
     modelsDrive: carry.cleanDriveLetter(data.modelsDrive),
+    memModels: carry.cleanDisk(data.memModels),
     // Its processor: null from an older TOMLIN, which the Cluster page shows as "not known".
     cpu: cleanCpu(data.cpu),
     runner: runnerpush.cleanRunner(data.runner),
@@ -279,7 +286,7 @@ function guestOf(v: unknown): Hello['guest'] {
   if (!v || typeof v !== 'object') return null;
   const g = v as Record<string, unknown>;
   const caps = g.caps && typeof g.caps === 'object' ? (g.caps as Record<string, unknown>) : null;
-  return { label: String(g.label ?? '').replace(/[^\w .'-]/g, '').slice(0, 40), expires: typeof g.expires === 'string' && !Number.isNaN(Date.parse(g.expires)) ? g.expires : null, ...(caps ? { caps: { answer: Math.max(0, Math.floor(Number(caps.answer) || 0)), prompt: Math.max(0, Math.floor(Number(caps.prompt) || 0)) } } : {}) };
+  return { label: String(g.label ?? '').replace(/[^\w .'-]/g, '').slice(0, 40), expires: typeof g.expires === 'string' && !Number.isNaN(Date.parse(g.expires)) ? g.expires : null, ...(caps ? { caps: { answer: Math.max(0, Math.floor(Number(caps.answer) || 0)), prompt: Math.max(0, Math.floor(Number(caps.prompt) || 0)), web: caps.web !== false, tools: caps.tools !== false } } : {}) };
 }
 
 /** Requests from guests on passes this PC made, as that node's hello lists them (each cleaned again here). */
@@ -346,7 +353,9 @@ async function remember(r: Remote, h: Hello): Promise<void> {
   // The computer's own name (in its memory part from 2.0.89): kept, so two PCs with one name stay told apart while off.
   const computer = brains.cleanComputer((h.memory as { computer?: unknown } | null)?.computer) || r.computer || '';
   // A guest there (its hello says so), with its pass's end; an answer means a pass that had ended works again.
-  const role = h.guest ? 'guest' as const : undefined;
+  // Once a guest, always a guest on this link: a hello without "guest" never makes it an admin link (guest audit P0).
+  // Linking again with that PC's setup code makes a new link, and only that can.
+  const role = h.guest || r.role === 'guest' ? 'guest' as const : undefined;
   const expires = h.guest ? h.guest.expires : undefined;
   const sameRole = role === r.role && (expires ?? null) === (r.expires ?? null) && !r.passEnd && !r.askOut;
   if (name === r.name && computer === (r.computer ?? '') && JSON.stringify(models) === JSON.stringify(r.models ?? []) && sameRole) return;
@@ -409,7 +418,9 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
   };
   const run = async (payload: Record<string, unknown>, onText: (t: string) => void, signal: AbortSignal, onThought?: AskOpts['onThought'], askedRid?: string, onReading?: AskOpts['onReading'], allTools?: ToolBox) => {
     // This PC is only a guest there: that PC's owner is not this one's, so its model gets none of this PC's file tools.
-    const tools = allTools && h.guest ? onlyTools(allTools, GUEST_SIDE_TOOLS) ?? undefined : allTools;
+    // A link kept as a guest stays one, whatever a later hello says (guest audit P0: a node that stopped saying "guest"
+    // got this PC's file, screen and command tools).
+    const tools = allTools && (h.guest || r.role === 'guest') ? onlyTools(allTools, GUEST_SIDE_TOOLS) ?? undefined : allTools;
     // `line`: this PC waits its turn in that node's line on the open answer, told its place (src/nodeline.ts); an older node ignores it.
     const body: Record<string, unknown> = shared ? { ...payload, model: shared.id, line: true } : { ...payload, line: true };
     // This PC's tools for the model there to call (2.0.82 on): the calls come back on the answer and are run here.
@@ -792,10 +803,10 @@ export async function remoteStatus(o: { known?: boolean } = {}) {
         h = last;
       }
       const slow = isSlow(r.id);
-      const behind = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true }, d.version, d.build());
+      const behind = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
       // build: the 7 characters shown beside its version ('' from an older TOMLIN); update.other: the same version with
       // different files, and update.build this PC's, for "Runs 2.0.48 but different files from this PC (build x there, y here)".
-      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, cpu: h.cpu ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name) };
+      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, cpu: h.cpu ?? null, memModels: h.memModels ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name) };
     } catch (e) {
       return { id: r.id, name: r.name, url: r.url, ok: false, role: r.role, expires: r.expires ?? null, passEnd: r.passEnd ?? null, canAsk: r.passEnd?.canAsk === true && !r.askOut, ask: r.askOut ? { state: 'waiting', at: r.askOut.at, reason: '', held: true } : r.passEnd?.ask ?? null, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), seenAt: seen.get(r.id)?.at ?? null, error: (e as Error).message, relink: relink(e), answered: (e as { answered?: boolean }).answered === true, asking: (e as { asking?: boolean }).asking === true };
     }

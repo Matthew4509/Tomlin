@@ -106,7 +106,7 @@ async function pcView(id: string, quick = false): Promise<{ status: number; body
   const h = here ? null : asked ? asked[1] : jobRoutes.lastHello(r!.id);
   // Its state: the same word as the left panel (src/home.ts pcLook).
   const look = here ? { state: 'on', text: 'This PC', activity: 'available', word: 'Available' } : pcLook({ ok: !!h, model: h?.model, image: h?.image, away: h?.away, answered, error: fault, backupsOnly: r!.backupsOnly === true });
-  const why = h ? update.updateWhy({ name: r!.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true }, VERSION, BUILD) : null;
+  const why = h ? update.updateWhy({ name: r!.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, VERSION, BUILD) : null;
   // Ahead of this PC (a newer version, or the same with other files): whether "Update this PC from it" can take it here.
   const pullWhy = h ? update.pullWhy({ name: r!.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can ?? [], allowGive: h.allow?.give === true }, VERSION, BUILD, process.env.TOMLIN_LOOP === '1') : null;
   // This PC's drives and whether each is a hard disk or an SSD, for the HDD mark on its models (src/server/modelhome.ts).
@@ -154,6 +154,11 @@ async function pcView(id: string, quick = false): Promise<{ status: number; body
       pull: pullWhy === null || !h ? null : { why: pullWhy, mine: VERSION, build: update.shortBuild(BUILD), other: !update.newer(h.version, VERSION) },
       // Whether this PC may turn that PC off from its window: it knows how (can), its owner's tick is on (allowed), and it is not asleep or away.
       off: here || !h ? null : { can: Array.isArray(h.can) && h.can.includes('power-off'), allowed: h.allow?.off === true, away: !!h.away },
+      // What it has loaded now by name (it may be a model it does not lend to this PC), what it knows how to do, and
+      // whether it is kept for backups only: the window offers "Free its memory" by the same rule as its Network card.
+      loadedNames: here || !h ? [] : [h.model, h.image?.name ?? h.image?.model].filter((n): n is string => typeof n === 'string' && n !== ''),
+      can: here || !h ? null : Array.isArray(h.can) ? h.can : null,
+      backupsOnly: !here && r!.backupsOnly === true,
       ours: VERSION,
       ourBuild: update.shortBuild(BUILD),
       // Why a linked PC did not answer just now, in its own words ('' when it did).

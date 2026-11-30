@@ -197,7 +197,7 @@ export const BRIDGE_LOGS = 'bridge/logs';
 /** Never in a restore point sent from here (since 2.0.5x): a brought-back one that carries them was made elsewhere. */
 // usb.json holds the Bootable USB admin key, which links to every stick minted with it with no code or PIN.
 // agent-secrets.json holds the phone topic and the calendar addresses the agents use (src/agentnotify.ts).
-const NEVER_SENT = ['share.json', 'app-lock.json', 'usb.json', 'agent-secrets.json'];
+const NEVER_SENT = ['share.json', 'app-lock.json', 'usb.json', 'agent-secrets.json', 'remote-link.json'];
 /**
  * Left out of a restore point kept on another PC (Back up to a linked PC), with the keys to the linked PCs in
  * settings.json: this PC's sharing code and paired links, its PIN and recovery codes, and the backup claims waiting on
@@ -206,6 +206,23 @@ const NEVER_SENT = ['share.json', 'app-lock.json', 'usb.json', 'agent-secrets.js
 const NOT_ELSEWHERE = [...NEVER_SENT, CODES_FILE, 'claims.json'];
 /** The app lock's PIN and its recovery codes: never put back from a backup, so the lock stays as it is now. */
 const LOCK_FILES = ['app-lock.json', CODES_FILE];
+/**
+ * The link to TOMLIN OS (its keys, whether it is switched on, what it requires and a pause from wrong tries): never put
+ * back from a backup either, so an older one cannot switch remote connections on again or take the PIN off the link.
+ */
+const AS_NOW = [...LOCK_FILES, 'remote-link.json'];
+/**
+ * `rel` is `name` or a copy of it left beside it: one set aside as damaged ("<name>.damaged-<time>", src/atomic.ts) or
+ * a save's half-written copy ("<name>.<process>-<8 hex>.tmp"). A copy holds what the file held, keys and all.
+ */
+const copyOf = (rel: string, name: string): boolean =>
+  rel === name || rel.startsWith(`${name}.damaged-`) || (rel.startsWith(`${name}.`) && rel.endsWith('.tmp'));
+/** Deletes, from the top of `dir`, each of `names` and every copy of it (see copyOf). */
+async function rmWithCopies(dir: string, names: string[]): Promise<void> {
+  for (const f of await readdir(dir).catch(() => [] as string[])) {
+    if (names.some(n => copyOf(f, n))) await rm(join(dir, f), { recursive: true, force: true });
+  }
+}
 /** In a restore point kept on another PC: says what was left out, so putting it back keeps this PC's own. */
 export const ELSEWHERE_MARK = 'kept-elsewhere.json';
 const tar = () => (process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar');
@@ -361,9 +378,11 @@ export async function backupSaying(home: Home, label: string, o: { forOtherPc?: 
     // for page snapshots (src/bridge/snaps.js) is not data either, and Windows can refuse to let it be read (a locked
     // browser file): with it in, every backup failed ("Permission denied" on its Affiliation Database). A link or
     // junction is not followed (data/ holds none of its own).
-    const top = new Set(o.forOtherPc ? ['settings.json', 'runners.json', ELSEWHERE_MARK, ...NOT_ELSEWHERE] : []);
+    // For another PC: the files that never leave go by name, and so does every copy of one (set aside as damaged, or
+    // a half-written save), which holds the same keys.
+    const top = o.forOtherPc ? ['settings.json', 'runners.json', ELSEWHERE_MARK, ...NOT_ELSEWHERE] : [];
     const { items, links } = await listFolder(home.data, (rel, dir) => {
-      return (!dir && rel === 'runners.json') || (!dir && rel.endsWith('.tmp') && !rel.startsWith('workspace/')) || rel === SNAP_PROFILE || rel === HOSTING || rel === BRIDGE_LOGS || rel === MAX_CACHE || (!rel.includes('/') && top.has(rel));
+      return (!dir && rel === 'runners.json') || (!dir && rel.endsWith('.tmp') && !rel.startsWith('workspace/')) || rel === SNAP_PROFILE || rel === HOSTING || rel === BRIDGE_LOGS || rel === MAX_CACHE || (!rel.includes('/') && top.some(n => copyOf(rel, n)));
     });
     leftOut = links;
     const noRoom = noRoomWhy(items.reduce((n, it) => n + (it.size ?? 0), 0), await statfs(home.backups).then(s => s.bavail * s.bsize, () => null));
@@ -683,14 +702,19 @@ export async function restore(home: Home, name: string, appVersion: string): Pro
   }
   const elsewhere = brought || existsSync(join(fresh, ELSEWHERE_MARK));
   if (elsewhere) {
-    for (const f of NOT_ELSEWHERE) await rm(join(fresh, f), { force: true });
+    // And no copy of one set aside there, nor of a settings file (which would hold keys this PC never sent).
+    await rmWithCopies(fresh, NOT_ELSEWHERE);
+    for (const f of await readdir(fresh).catch(() => [] as string[])) {
+      if (f !== 'settings.json' && copyOf(f, 'settings.json')) await rm(join(fresh, f), { recursive: true, force: true });
+    }
     await keysFromHere(fresh, home.data);
     await rm(join(fresh, ELSEWHERE_MARK), { force: true });
   }
   await rm(join(fresh, LINKS_NOTE), { force: true });
   // The app lock is this PC's as it is now, from any backup: an old PIN never comes back in place of the one set since,
-  // and a recovery code spent since never works again. The swap carries this PC's own lock files over (carryKept).
-  for (const f of LOCK_FILES) await rm(join(fresh, f), { force: true });
+  // and a recovery code spent since never works again. The same for the link to TOMLIN OS: an older backup never
+  // switches it on again, or brings back "neither" where a PIN is asked now. The swap carries this PC's own over (carryKept).
+  await rmWithCopies(fresh, AS_NOW);
   // The data as it is now is kept first; without that copy nothing is replaced.
   let kept: string;
   try {
@@ -701,7 +725,7 @@ export async function restore(home: Home, name: string, appVersion: string): Pro
   }
   await swapData(home, fresh);
   const v = readVersion(home);
-  const note = `Restored the backup "${name.replace(/\.zip$/, '')}". The data as it was just before is kept as the backup "${kept.replace(/\.zip$/, '')}".${elsewhere ? ' It was a restore point kept on another PC, so it held no keys to your linked PCs, no web search key, no sharing code and no PIN: this PC\'s own stayed as they were. A linked PC this PC holds no key for any more needs linking again (Network).' : ''} The app lock (PIN and recovery codes) stayed as it is now.`;
+  const note = `Restored the backup "${name.replace(/\.zip$/, '')}". The data as it was just before is kept as the backup "${kept.replace(/\.zip$/, '')}".${elsewhere ? ' It was a restore point kept on another PC, so it held no keys to your linked PCs, no web search key, no sharing code and no PIN: this PC\'s own stayed as they were. A linked PC this PC holds no key for any more needs linking again (Network).' : ''} The app lock (PIN and recovery codes) and the link to TOMLIN OS stayed as they are now.`;
   await saveNote(home, { data: v?.data ?? DATA_VERSION, app: appVersion, note });
   return note;
 }

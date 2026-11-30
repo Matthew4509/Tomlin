@@ -1,6 +1,6 @@
 // The chat runners and the image pane: what is loaded, where a model goes, whether it fits, how each was started.
 import { usedFromTimings } from '../meter.ts';
-import { cardFit, pictureFactsOf, pictureFit, picturePcOf } from '../calc.ts';
+import { cardFit, pictureFactsOf, pictureFit, picturePcOf, withMeasured } from '../calc.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
 import { freemem } from 'node:os';
@@ -25,13 +25,14 @@ import { Images } from '../images.ts';
 import { TONES } from '../persona.ts';
 import { cacheBytes, modelShape, type ModelShape } from '../gguf.ts';
 import { modelCaps, visionPathFor, type Caps } from '../capabilities.ts';
+import { toolGroup } from '../toolgroups.ts';
 import { autoCache, cleanRunWith, devicesForRun, guessersFor, pickRoomyCtx, withLendersRoomy } from '../runset.ts';
 import { cleanFoldWait } from '../layers.ts';
 import { plainModelName } from '../llama.ts';
 import { incompleteWords } from '../models.ts';
 import { DEFAULT_RUN, type RunOptions, type Settings } from '../store.ts';
 import { shortBuild } from '../update.ts';
-import { BUILD, GB, HOME, ROOT, type Routes, VERSION, apiError, body, cachedCopies, chatModels, decoded, gbText, hardware, hidden, hwKey, json, modelsHome, publicSettings, runnerChecks, runtimes, sampler, shortName, store } from './core.ts';
+import { BUILD, GB, HOME, ROOT, type Routes, VERSION, apiError, body, cachedCopies, chatModels, decoded, gbText, hardware, hidden, hwKey, json, modelsHome, publicSettings, runnerChecks, runtimes, sampler, shortName, store, toolGroups } from './core.ts';
 import { answeringBusy, endAnswer, stopOn, takeChat } from './answering.ts';
 import { whoList } from './people.ts';
 import { alsoDrawing, paneJob } from './pictures.ts';
@@ -440,6 +441,11 @@ export async function loadShapes(): Promise<void> {
 }
 void loadShapes().catch(() => undefined);
 /** This PC's chat models with the Tools mark (their chat format has a place for tools), for the wrong-model-for-tools notice. */
+/** A chat model's tool group (src/toolgroups.ts): from its file's chat format, or a test run here. Null for an id that is not a model file here. */
+export function toolGroupOf(id: string) {
+  const m = chatModels.list().find(x => x.id === id);
+  return m ? toolGroup(m.file, capsOf.get(id) ?? null, toolGroups.get(m.file, m.bytes)) : null;
+}
 export const toolsModels = () => chatModels.list().filter(m => capsOf.get(m.id)?.tools).map(m => ({ id: m.id, name: m.file.split('/').pop()!.replace(/\.gguf$/i, ''), loaded: !!runnerFor(m.id) }));
 
 /** This PC's chat models as src/runset.ts checks them (a guessing model counts only while it is still on this PC). */
@@ -512,7 +518,7 @@ export function chatList() {
     // What each context size costs in memory, for the settings hint (only sizes the model was trained for, and 8k).
     const cost = shape ? Object.fromEntries((['f16', 'q8_0', 'q4_0'] as const).map(c => [c, Object.fromEntries(CONTEXTS.filter(n => n <= Math.max(8192, shape.trainedContext || 8192)).map(n => [n, Math.round(cacheBytes(shape, n, c))]))])) : null;
     // A split model by its plain name (not "...-00001-of-00004"); `incomplete`: why one with a part missing cannot load.
-    return { id: m.id, name: plainModelName(m.file), incomplete: incompleteWords(plainModelName(m.file), m), bytes: m.bytes, where: m.where, fit: fit(m.bytes + contextBytes(m.id, run) + draftBytes(run), 'chat', run.cards), fitsAlone: (f => (f ? fitsOnePc(f) : null))(aloneOf(m.id, run, s?.chat.asked ?? 'auto')), run, trained: shape?.trainedContext ?? null, moe: (shape?.experts ?? 0) > 0, caps: capsOf.get(m.id) ?? null, mtp: (shape?.mtp ?? 0) > 0, guessers: guessersFor(listed().find(x => x.id === m.id) ?? { id: m.id, name: '', bytes: m.bytes }, listed()), places: placesHere(m.id), cost, reading: readSpeedsNow()[m.id] ?? null, foldWait: cleanFoldWait(s?.foldWait?.[m.id]) };
+    return { id: m.id, name: plainModelName(m.file), incomplete: incompleteWords(plainModelName(m.file), m), bytes: m.bytes, where: m.where, ...(m.memory ? { memory: true as const } : {}), fit: fit(m.bytes + contextBytes(m.id, run) + draftBytes(run), 'chat', run.cards), fitsAlone: (f => (f ? fitsOnePc(f) : null))(aloneOf(m.id, run, s?.chat.asked ?? 'auto')), run, trained: shape?.trainedContext ?? null, moe: (shape?.experts ?? 0) > 0, caps: capsOf.get(m.id) ?? null, toolGroup: toolGroupOf(m.id), mtp: (shape?.mtp ?? 0) > 0, guessers: guessersFor(listed().find(x => x.id === m.id) ?? { id: m.id, name: '', bytes: m.bytes }, listed()), places: placesHere(m.id), cost, reading: readSpeedsNow()[m.id] ?? null, foldWait: cleanFoldWait(s?.foldWait?.[m.id]) };
   });
 }
 
@@ -1191,7 +1197,8 @@ export const panesGet: Routes = {
   '/api/models': async ({ res }) => {
     await loadShapes();
     const cards = cardMem();
-    return json(res, 200, { cards, cardList: cardsNow(), chat: chatList().map(m => ({ ...m, hidden: hidden.has(m.id), card: cardFit(m.bytes, cards) })), image: images.list().map(m => ({ ...m, hidden: hidden.has(m.id), cardFit: ((f) => (f ? pictureFit(f, picturePcOf(hardware)) : null))(pictureFactsOf(images.registry.get(m.id), m.bytes)) })), runtimes: runtimeList(), folder: chatModels.other(), folderMissing: chatModels.otherMissing(), ownFolder: chatModels.own, copies: cachedCopies(), hardware, settings: publicSettings(await store.settings()), who: whoList(), tones: TONES.map(({ id, name }) => ({ id, name })), contexts: CONTEXTS });
+    const tookHere = await images.gallery.secondsHere().catch(() => new Map<string, number>());
+    return json(res, 200, { cards, cardList: cardsNow(), chat: chatList().map(m => ({ ...m, hidden: hidden.has(m.id), card: cardFit(m.bytes, cards) })), image: images.list().map(m => ({ ...m, hidden: hidden.has(m.id), cardFit: withMeasured(((f) => (f ? pictureFit(f, picturePcOf(hardware)) : null))(pictureFactsOf(images.registry.get(m.id), m.bytes)), tookHere.get(m.id)) })), runtimes: runtimeList(), folder: chatModels.other(), folderMissing: chatModels.otherMissing(), ownFolder: chatModels.own, copies: cachedCopies(), hardware, settings: publicSettings(await store.settings()), who: whoList(), tones: TONES.map(({ id, name }) => ({ id, name })), contexts: CONTEXTS });
   },
   '/api/place/try': async ({ res }) => json(res, 200, { job: tryView() }),
   '/v1/models': async ({ res }) => json(res, 200, { object: 'list', data: [chat, images.pane].filter(x => x.view.state === 'connected').map(x => ({ id: x.view.model, object: 'model', owned_by: 'tomlin' })) }),

@@ -52,6 +52,13 @@ const disclosure = createRequire(import.meta.url)('../src/bridge/disclosure.js')
 export const publicClone = (source = ROOT) => process.env.TOMLIN_PUBLIC_CLONE ?? join(source, '..', 'Tomlin-public');
 
 /** What the disclosure pass looks for in the public copy of `source`. */
+/**
+ * Folders beside this one whose name is also an ordinary word of this app, so it is not looked for as "the name of
+ * another project": the Bridge has a Skills page (public/bridge/js/skills.js, src/bridge/routes/skills.js), and a
+ * folder called "skills" beside the source made every use of the word a finding. Whole names only, any case.
+ */
+export const PLAIN_WORDS = ['skills'];
+
 export function publicContext(source = ROOT, privateFile = process.env.TOMLIN_PUBLISH_PRIVATE ?? join(homedir(), 'claude-private', 'private-details.json')) {
   const projects = dirname(source);
   // A short Windows user name ("User", "Admin") is also an ordinary word: the pass reads it beside any backslash (a
@@ -61,7 +68,8 @@ export function publicContext(source = ROOT, privateFile = process.env.TOMLIN_PU
   // The other folders beside this one, as the Bridge lists projects: tool folders (.claude, .agents) and ones named
   // like options or scratch (--help, _unpack-log) are not projects.
   const others = readdirSync(projects, { withFileTypes: true })
-    .filter(e => e.isDirectory() && e.name !== basename(source) && join(projects, e.name) !== resolve(publicClone(source)) && !/^[.\-_]/.test(e.name)).map(e => e.name);
+    .filter(e => e.isDirectory() && e.name !== basename(source) && join(projects, e.name) !== resolve(publicClone(source)) && !/^[.\-_]/.test(e.name)).map(e => e.name)
+    .filter(name => !PLAIN_WORDS.includes(name.toLowerCase()));
   return { details: [...own, ...details], others, own: [basename(source), 'TOMLIN'], privateFile, privateCount: own.length };
 }
 

@@ -22,6 +22,8 @@ const mp = {
   moe: false,
   /** Capability ticks (images, tools, general): a model that is any one of them shows; none ticked = all. */
   caps: new Set(),
+  /** The Tools filter (app.js toolFilter): 'any', 'basic' (Basic or Full) or 'full'. */
+  tools: 'any',
   /** Fits my card ticked: only chat models with a size that sits wholly on the graphics cards; cards = {n, total} (/api/models). */
   card: false, cards: null,
   /** Fits (the drop-down): '' = all sizes, 'here' = fits this PC, or a linked PC's id = fits that PC (its memory). */
@@ -85,14 +87,6 @@ const CAP_TIP = {
   tools: 'Only models whose chat format has a place for tools (web search, reading pages, files). The format allows it; a small model may still not use tools well',
   general: 'Only plain chat models: no picture reading and no place for tools in the chat format',
 };
-/** The badges for a model's capabilities ({images, tools}); none when they are not known yet or it is a plain chat model. */
-function capBadges(caps) {
-  if (!caps) return [];
-  return [
-    caps.images ? el('span', { class: 'mp-cap', title: CAP_TIP.images, text: 'Pictures' }) : null,
-    caps.tools ? el('span', { class: 'mp-cap', title: CAP_TIP.tools, text: 'Tools' }) : null,
-  ].filter(Boolean);
-}
 /** A model's capabilities: its file's (on this PC), or its Hugging Face entry's once read; null while not known. */
 const capsOfItem = x => (x.repo ? mp.sizes[x.repo]?.caps : x.caps) ?? null;
 /** Whether a model passes the ticked capabilities (any one of them); one not known yet passes none. */
@@ -118,6 +112,7 @@ function mpNav() {
             mp.terms.clear();
             mp.moe = false;
             mp.caps.clear();
+            mp.tools = 'any';
             mp.card = false;
             mp.fitOn = '';
           } else if (e.target.checked) mp.cats.add(id);
@@ -146,6 +141,7 @@ function mpNav() {
           mpDraw();
           mpHfSearch(true);
         })),
+        el('li', {}, toolFilter('mp-tools', mp.tools, v => { mp.tools = v; mp.importing = false; mpDraw(); })),
         tick({ 'data-card': '' }, 'Fits my card', null, e => {
           mp.card = e.target.checked;
           mp.importing = false;
@@ -162,7 +158,7 @@ function mpNav() {
           } })))),
       el('ul', { class: 'mp-own' }, el('li', {}, el('button', { class: 'mp-cat mp-cat-own', type: 'button', id: 'mp-import', text: 'Import models', onclick: () => { mp.importing = !mp.importing; mpDraw(); } }))));
   }
-  for (const box of nav.querySelectorAll('[data-cat]')) box.checked = box.dataset.cat === 'all' ? !mp.cats.size && !mp.terms.size && !mp.moe && !mp.caps.size && !mp.card && !mp.fitOn : mp.cats.has(box.dataset.cat);
+  for (const box of nav.querySelectorAll('[data-cat]')) box.checked = box.dataset.cat === 'all' ? !mp.cats.size && !mp.terms.size && !mp.moe && !mp.caps.size && mp.tools === 'any' && !mp.card && !mp.fitOn : mp.cats.has(box.dataset.cat);
   drawFitOn();
   // Fits my card: only on a PC whose chat can use a graphics card with memory of its own.
   const cardBox = nav.querySelector('[data-card]');
@@ -175,6 +171,7 @@ function mpNav() {
   for (const box of nav.querySelectorAll('[data-term]')) box.checked = mp.terms.has(box.dataset.term);
   for (const box of nav.querySelectorAll('[data-moe]')) box.checked = mp.moe;
   for (const box of nav.querySelectorAll('[data-cap]')) box.checked = mp.caps.has(box.dataset.cap);
+  $('#mp-tools').value = mp.tools;
 }
 
 // ---- Sizes: parameters ("9B") and what fits ----
@@ -697,7 +694,7 @@ function mpItems() {
     items.push({ id: `video:${x.id}`, kind: 'video', name: x.short, tag: x.fit ?? '', about: x.about ?? '', more, warn: x.fit === 'Not enough memory', state: regState(x), button: x.installed ? videoSendPick(x) : downloadBtn(x, '/api/videomodels'), bytes: x.bytes });
   }
   for (const x of d.helpers) items.push({ id: `helper:${x.id}`, kind: 'helper', name: x.name, tag: '', about: x.about ?? '', more: [`Licence: ${x.licence}`], state: regState(x), button: downloadBtn(x), bytes: x.bytes });
-  for (const c of d.chat) items.push({ id: `chat:${c.id}`, kind: 'chat', name: c.name, tag: MP_GB(c.bytes), about: c.where === 'ollama' ? 'From Ollama\'s models (the file stays where Ollama keeps it).' : c.where === 'other' ? 'From your other models folder (models-folder.txt); the file stays there.' : 'In TOMLIN\'s models folder.', more: [`File: ${c.id}`, cardText(c)].filter(Boolean), state: '✓ On this PC', button: null, params: paramsFromName(c.name), bytes: c.bytes, card: c.card ?? null, moe: !!c.moe, caps: c.caps ?? null });
+  for (const c of d.chat) items.push({ id: `chat:${c.id}`, kind: 'chat', name: c.name, tag: MP_GB(c.bytes), about: c.where === 'ollama' ? 'From Ollama\'s models (the file stays where Ollama keeps it).' : c.where === 'other' ? 'From your other models folder (models-folder.txt); the file stays there.' : 'In TOMLIN\'s models folder.', more: [`File: ${c.id}`, cardText(c)].filter(Boolean), state: '✓ On this PC', button: null, params: paramsFromName(c.name), bytes: c.bytes, card: c.card ?? null, moe: !!c.moe, caps: c.caps ?? null, toolGroup: c.toolGroup ?? null });
   for (const r of mp.runners ?? d.runtimes) items.push({ id: `runner:${r.id}`, kind: 'runner', name: r.name, tag: '', about: `${r.installed ? 'Installed: it runs the models.' : `Not on this PC (${MP_GB(r.bytes)}).`}${r.video ? ' It makes pictures and video clips.' : ''}`, more: runnerMore(r), state: r.installed ? '✓ Installed' : 'Not installed', button: runnerButtons(r) });
   for (const p of POPULAR) items.push({ id: `popular:${p.repo}`, kind: 'popular', name: p.name, tag: 'Suggested', about: p.about, more: [`From huggingface.co/${p.repo}.`], repo: p.repo });
   return items;
@@ -735,7 +732,7 @@ function hfRow(x) {
   if (u) side.append(sizeAction(x.repo, s.rev, u, true));
   const row = el('article', { class: `model-row mp-row${u?.fits === 'no' ? ' wont-fit' : ''}` },
     el('div', { class: 'mp-text' },
-      el('div', { class: 'mp-name' }, el('b', { text: x.name }), x.tag ? el('span', { class: 'mp-tag', text: x.tag }) : null, ...capBadges(capsOfItem(x))),
+      el('div', { class: 'mp-name' }, el('b', { text: x.name }), x.tag ? el('span', { class: 'mp-tag', text: x.tag }) : null, ...toolMarks({ ...x, caps: capsOfItem(x) })),
       el('p', { class: 'mp-size', text: hfLine(x) }),
       el('p', { class: `mp-about${open ? ' open' : ''}`, text: x.about }),
       el('div', { class: 'mp-links' },
@@ -763,6 +760,44 @@ function mpSizes(repo, name) {
   return box;
 }
 
+/** The tool test (Test its tools, src/server/tooltest.ts): the one running or last run here, asked every 2 s while it runs. */
+const mpTest = { job: null, timer: 0, said: '' };
+async function mpTestPoll() {
+  clearTimeout(mpTest.timer);
+  try {
+    mpTest.job = (await api('/api/tool-test')).job;
+  } catch (e) {
+    mpTest.said = e.message;
+  }
+  if (mpTest.job?.state === 'running') mpTest.timer = setTimeout(mpTestPoll, 2000);
+  // Done: the model's new tool mark comes with the model list.
+  else if (mpTest.job) await mpLoad();
+  mpDraw();
+}
+async function mpTestStart(id) {
+  mpTest.said = '';
+  try {
+    mpTest.job = (await api('/api/tool-test/start', { id })).job;
+  } catch (e) {
+    mpTest.said = e.message;
+  }
+  void mpTestPoll();
+}
+/** Under a chat model on this PC: Test its tools, and how the test is going or what it found. */
+function mpTestLine(x) {
+  const id = x.id.slice('chat:'.length);
+  const j = mpTest.job;
+  const mine = j?.model === id;
+  const running = j?.state === 'running';
+  const parts = mine && j.results?.length ? el('ul', { class: 'mp-test-parts' }, ...j.results.map(r => el('li', { class: r.passed ? 'ok' : 'warn-line', text: `${r.passed ? '✓' : '✕'} ${r.name}${r.passed ? '' : `: ${r.why}`}` }))) : null;
+  return el('div', { class: 'mp-test' },
+    mine && running ? el('button', { class: 'link', type: 'button', text: 'Stop the test', onclick: async () => { await api('/api/tool-test/stop', {}).catch(() => {}); void mpTestPoll(); } })
+      : el('button', { class: 'link', type: 'button', disabled: running, title: 'Asks it eight short tasks with made-up files, a made-up web page, a command and a screen (nothing on this PC is changed), and marks it Basic tools, Full tools or No tools from what it does. A few minutes; it loads the model if it is not loaded, then puts this PC back as it was.', text: 'Test its tools', onclick: () => mpTestStart(id) }),
+    mine ? el('span', { class: 'hint', role: 'status', text: running ? j.now : j.said }) : null,
+    mine && !running && mpTest.said ? el('span', { class: 'warn-line', text: mpTest.said }) : null,
+    parts);
+}
+
 function mpRow(x) {
   if (x.repo) return hfRow(x);
   const open = mp.open.has(x.id);
@@ -773,10 +808,11 @@ function mpRow(x) {
     : null;
   const row = el('article', { class: `model-row mp-row${x.warn ? ' wont-fit' : ''}` },
     el('div', { class: 'mp-text' },
-      el('div', { class: 'mp-name' }, el('b', { text: x.name }), x.tag ? el('span', { class: 'mp-tag', text: x.tag }) : null, ...(x.kind === 'chat' ? capBadges(capsOfItem(x)) : [])),
+      el('div', { class: 'mp-name' }, el('b', { text: x.name }), x.tag ? el('span', { class: 'mp-tag', text: x.tag }) : null, ...(x.kind === 'chat' || x.kind === 'popular' ? toolMarks({ ...x, caps: capsOfItem(x) }) : [])),
       el('p', { class: `mp-about${open ? ' open' : ''}`, text: x.about, title: open ? '' : full }),
       open ? el('div', { class: 'mp-more', id: moreId }, ...x.more.map(t => el('p', { class: t.startsWith('▲') || t.startsWith('✕') ? 'warn-line' : 'hint', text: t }))) : null,
-      toggle),
+      toggle,
+      x.kind === 'chat' && x.id.startsWith('chat:') ? mpTestLine(x) : null),
     el('div', { class: 'model-side' }, x.state ? el('span', { class: 'hint', text: x.state }) : null, x.button));
   return [row];
 }
@@ -794,7 +830,7 @@ function mpMatches(x, q) {
 function mpTitle(q, filtering) {
   const cats = [...mp.cats].map(c => CAT_NAME[c]).join(' + ');
   return [
-    q ? `Search: "${mp.q.trim()}"` : cats || (filtering || mp.caps.size ? 'Chat models' : 'All models'),
+    q ? `Search: "${mp.q.trim()}"` : cats || (filtering || mp.caps.size || mp.tools !== 'any' ? 'Chat models' : 'All models'),
     q ? cats : '',
     filtering ? filterText() : '',
     [...mp.terms].map(t => TERM_NAME[t]).join(' or '),
@@ -841,7 +877,8 @@ function mpDraw() {
   const filtering = !noFilter();
   // A size filter is about chat models: picture models, helpers and runners have no "B".
   const items = mpOrdered(mpItems().filter(x => {
-    if ((filtering || mp.caps.size) && x.kind !== 'chat' && x.kind !== 'popular') return false;
+    if ((filtering || mp.caps.size || mp.tools !== 'any') && x.kind !== 'chat' && x.kind !== 'popular') return false;
+    if (!toolLevelPass({ ...x, caps: capsOfItem(x) }, mp.tools)) return false;
     if (mp.moe && !isMoeItem(x)) return false;
     if (!capsPass(capsOfItem(x))) return false;
     if (q && !every && !mpMatches(x, q)) return false;
@@ -869,7 +906,8 @@ function mpDraw() {
   const parts = [];
   if (!items.length && !importing) parts.push(el('p', { class: 'hint', text: q || filtering || mp.terms.size || mp.moe || mp.caps.size || mp.cats.size ? 'Nothing on this PC or in the suggestions matches.' : mp.show === 'only' ? 'None of these is on this PC.' : mp.show === 'hide' ? 'Every one of these is on this PC already.' : 'Nothing here yet.' }));
   for (const x of items) parts.push(...mpRow(x));
-  if ((q || filtering || mp.terms.size || mp.moe || mp.caps.size) && hfInCats()) parts.push(...mpHfRows(items));
+  // Hugging Face rows have no test or score behind them (Not tested at best), so a Basic or Full filter leaves them out.
+  if ((q || filtering || mp.terms.size || mp.moe || mp.caps.size) && mp.tools === 'any' && hfInCats()) parts.push(...mpHfRows(items));
   list.replaceChildren(...parts);
   for (const f of list.querySelectorAll('.dl-fill[data-w]')) f.style.width = `${f.dataset.w}%`;
   mpPaintJob();
@@ -1022,6 +1060,15 @@ async function mpLoad() {
   mpSetJob(j);
   mpDraw();
   mpPopularSizes();
+  // A tool test running (started here before, or still going): followed again.
+  api('/api/tool-test').then(r => {
+    mpTest.job = r.job;
+    if (r.job?.state === 'running') {
+      clearTimeout(mpTest.timer);
+      mpTest.timer = setTimeout(mpTestPoll, 2000);
+    }
+    mpDraw();
+  }).catch(() => undefined);
   // The To list asks each linked PC how it is (a PC that is off takes a few seconds): drawn again once it answers.
   api('/api/network').then(v => {
     mp.net = v.pcs ?? [];

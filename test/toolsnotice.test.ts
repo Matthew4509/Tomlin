@@ -60,3 +60,19 @@ test('the chat sends them and the page draws them', () => {
   assert.match(crash, /app\.toolsNotice = /);
   assert.match(crash, /app\.permitEnded = /);
 });
+
+test('Web on but nothing looked up: said only when the message asked for the web', async () => {
+  const { webUnusedWords } = await import('../src/toolsnotice.ts');
+  assert.equal(webUnusedWords('What is the capital of France?'), '');
+  assert.match(webUnusedWords('can you search online?'), /^Web is on, but the model did not use it: nothing was looked up on the web/);
+  assert.match(webUnusedWords('summarise some-site.com.au for me'), /some-site\.com\.au was not opened/);
+});
+
+test('the time left while a picture decodes counts down and stops at 0', async () => {
+  const { etaLeft } = await import('../src/images.ts');
+  assert.equal(etaLeft('drawing', 120, undefined, 50_000), 120);
+  assert.equal(etaLeft('decoding', 109, 10_000, 10_000), 109);
+  assert.equal(etaLeft('decoding', 109, 10_000, 70_000), 49);
+  assert.equal(etaLeft('decoding', 109, 10_000, 3_000_000), 0);
+  assert.equal(etaLeft('decoding', null, 10_000, 70_000), null);
+});

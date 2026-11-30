@@ -86,6 +86,19 @@ export class PinGuard {
   right(ip: string): void {
     this.tries.delete(ip);
   }
+  /**
+   * The try just counted for `ip` was right: only that one is taken back, from this address and from all of them
+   * (guest audit P2-5: a right guest pass cleared this address's wrong setup codes, so wrong ones mixed with right ones
+   * were never stopped, and 20 right guest links paused linking for everyone).
+   */
+  rightOnce(ip: string): void {
+    const t = this.tries.get(ip);
+    if (t?.length) {
+      t.pop();
+      if (!t.length) this.tries.delete(ip);
+    }
+    this.all.pop();
+  }
 }
 
 /**

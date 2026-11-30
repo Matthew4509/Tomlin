@@ -59,7 +59,7 @@ function begin(kind: Task['kind'], run: (t: Task) => Promise<void>): { status: n
   return { status: 200, body: { started: kind } };
 }
 const taskView = (t: Task | null) => (t ? { kind: t.kind, what: taskWords(t.kind), lines: t.lines.slice(-40), got: t.got, of: t.of, done: t.done, error: t.error } : null);
-const taskWords = (k: Task['kind']) => (k === 'parts' ? 'Get the parts' : k === 'iso' ? 'Get the ISO' : k === 'mint' ? 'Mint' : 'Remove from stick');
+const taskWords = (k: Task['kind']) => (k === 'parts' ? 'Get the parts' : k === 'iso' ? 'Get the ISO' : k === 'mint' ? 'Mint' : 'Take TOMLIN off the stick');
 
 // ---- The sticks plugged in ----
 
@@ -240,6 +240,18 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     }
     return { status: 200, body: await view() };
   }
+  if (b.action === 'stick-delete') {
+    // The bin on a stick's row: off the list for good (so it never links again), with the PC it was linked as.
+    const id = adminkey.cleanStickId(b.id);
+    const s = r.sticks.find(x => x.id === id);
+    if (!s) return { status: 404, body: { error: 'That stick is not on this PC\'s list.' } };
+    await saveRecords({ ...r, sticks: r.sticks.filter(x => x.id !== id) });
+    if (s.pc) {
+      const remotes = (await store.settings()).remotes;
+      if (remotes.some(x => x.id === s.pc)) await store.saveSettings({ remotes: remotes.filter(x => x.id !== s.pc) });
+    }
+    return { status: 200, body: await view() };
+  }
   if (b.action === 'parts') {
     const cuda = b.cuda === true;
     return begin('parts', async t => {
@@ -285,11 +297,13 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     if (look.minted && look.tag && look.tag !== adminkey.keyTag(key.pub) && b.takeOver !== true) return { status: 409, body: { error: `${root} was minted by another admin (tag ${look.tag}). Tick "Mint over another admin's stick" to make it yours.`, other: true } };
     if (r.sticks.length >= adminkey.KEY_PCS) return { status: 409, body: { error: `This PC has minted ${adminkey.KEY_PCS} sticks, the most one admin keeps on its list.` } };
     const name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'USB node';
-    const allow = cleanAllow({ ...STICK_ALLOW, ...(b.allow && typeof b.allow === 'object' ? b.allow : {}) });
+    // Every stick may be part of a cluster and use unencrypted cluster links from the start: its admin changes either
+    // later over the admin key's link (Sharing permissions), not at Mint.
+    const allow = cleanAllow({ ...STICK_ALLOW });
     // Every Mint gives the stick a new identity of its own, even minting the same stick again.
     const stick = adminkey.newStick();
     return begin('mint', async t => {
-      await mintStick(root, { adminPub: key.pub, stick, admin: adminName(), name, allow, plainLinks: b.plainLinks === true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l) });
+      await mintStick(root, { adminPub: key.pub, stick, admin: adminName(), name, allow, plainLinks: true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l) });
       const now = await records();
       await saveRecords({ ...now, sticks: [...now.sticks, { id: stick.id, pub: stick.pub, at: new Date().toISOString(), drive: root, name }] });
     });

@@ -80,3 +80,16 @@ test('Fast update and Update all say Updating… with a spinning ring from the p
   const manage = read('public/manage.js');
   assert.match(manage, /up\.replaceChildren\(el\('span', \{ class: 'net-spin', 'aria-hidden': 'true' \}\), 'Updating…'\);/);
 });
+
+test('Manage says Checking with a turning ring while the linked PCs are asked, on the buttons and in their lines', () => {
+  const manage = readFileSync(new URL('../public/manage.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(manage, /const checking = !mg\.read;/);
+  assert.match(manage, /const ring = \(\) => el\('span', \{ class: 'net-spin', 'aria-hidden': 'true' \}\);/);
+  assert.match(manage, /up\.replaceChildren\(\.\.\.\(checking \? \[ring\(\), 'Checking…'\] : /);
+  assert.match(manage, /off\.replaceChildren\(\.\.\.\(checking \? \[ring\(\), 'Checking…'\] : /);
+  assert.match(manage, /checkingLine\('Checking which linked PCs are behind this one…'\)/);
+  assert.match(manage, /checkingLine\('Checking which linked PCs can be shut down…'\)/);
+  // The line is read out as it changes, and the old words with no ring are gone.
+  assert.match(manage, /class: 'set-about', role: 'status' \}, ring\(\), words\)/);
+  assert.doesNotMatch(manage, /Asking the linked PCs…'/);
+});

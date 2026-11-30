@@ -16,10 +16,10 @@ import { hereKey, pcKey, quantOf, TEST_PROMPT, TEST_TOKENS, type ModelInfo, type
 import { onShow, sameFiles } from '../models.ts';
 import { HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, staff, staffId, store } from './core.ts';
 import { shownName } from '../pcprofile.ts';
-import { chat, chatList, chatPlace, connectChat, images, lastUsed, main, runnerFor, runners } from './panes.ts';
+import { toolGroupOf, chat, chatList, chatPlace, connectChat, images, lastUsed, main, runnerFor, runners } from './panes.ts';
 import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats, stopOn, takeChat } from './answering.ts';
 import { answeringNow, hireModelOf, offHost, setWho, whoList } from './people.ts';
-import { hireModelShort } from '../hiremodel.ts';
+import { fileStem, hireModelShort, sameFileHere } from '../hiremodel.ts';
 import { jobRoutes } from './jobs.ts';
 import { freeOn } from '../jobrun/copies.ts';
 import { officeFeed } from './notices.ts';
@@ -27,10 +27,11 @@ import { queueHome } from './queue.ts';
 import { agentHome } from './agents.ts';
 import { staffUsage } from './costs.ts';
 import { memoryNow } from './thispc.ts';
-import { chatNeed, memOfReport, moveWontFit, pictureFactsOf, pictureFit, picturePcOf, ramFit } from '../calc.ts';
+import { chatNeed, memOfReport, moveWontFit, pictureFactsOf, pictureFit, picturePcOf, ramFit, withMeasured } from '../calc.ts';
 import { cardHere, videoList } from './videomodels.ts';
 import { VIDEO_MODELS, shortVideoName, videoModel, videoState } from '../videomodels.ts';
 import { drawingFor } from './queue.ts';
+import { drawingStaff } from './pictures.ts';
 import { sampleStyles } from '../styles.ts';
 
 // ---- Staff ----
@@ -63,7 +64,7 @@ async function staffView(o: { known?: boolean } = {}) {
     // hires, picture models for artists (an older node shares chat models only).
     const shared = ((r.ok ? r.models : s.remotes.find(x => x.id === r.id)?.models) ?? []).filter(x => (x.kind === 'image') === image);
     const busyWord = image ? ' (drawing now)' : ' (answering now)';
-    const named = shared.map(x => ({ id: brains.remoteRef(r.id, x.id), name: `${shortName(x.name) || x.name} on "${labels[r.id] ?? r.name}"${!r.ok ? ' (off now)' : x.busy ? busyWord : x.loaded ? ' (loaded there)' : ' (loads there when asked)'}`, ok: r.ok, nick: nickname(x.name), audition: null as ReturnType<typeof summary>, hidden: x.hidden === true, label: shortName(x.name) || x.name, bytes: x.bytes || 0, loaded: r.ok && !!x.loaded, busy: r.ok && !!x.busy }));
+    const named = shared.map(x => ({ id: brains.remoteRef(r.id, x.id), name: `${shortName(x.name) || x.name} on "${labels[r.id] ?? r.name}"${!r.ok ? ' (off now)' : x.busy ? busyWord : x.loaded ? ' (loaded there)' : ' (loads there when asked)'}`, ok: r.ok, nick: nickname(x.name), audition: null as ReturnType<typeof summary>, hidden: x.hidden === true, label: shortName(x.name) || x.name, bytes: x.bytes || 0, loaded: r.ok && !!x.loaded, busy: r.ok && !!x.busy, memory: r.ok && x.memory === true }));
     return [...named, ...(!named.length || inUse(old.id) ? [old] : [])];
   });
   const usage = Object.fromEntries(await Promise.all(staff.list().map(async m => [m.id, await staffUsage(m.id)] as const)));
@@ -101,11 +102,14 @@ async function staffView(o: { known?: boolean } = {}) {
    * the processor with about how long a picture takes. '' = this PC (its biggest card); a linked PC by all the card
    * memory it reports. null when the model is not in the registry or the PC's memory is not known.
    */
+  const tookHere = await images.gallery.secondsHere().catch(() => new Map<string, number>());
   const pictureFitOn = (pc: string, id: string, bytes: number) => {
     const reg = images.registry.get(id);
     const facts = reg?.kind === 'image' ? pictureFactsOf(reg, bytes || images.registry.bytes(reg)) : null;
     const m = pc ? pcMem.get(pc) : picturePcOf(hardware);
-    return facts && m ? pictureFit(facts, m, pc ? `"${labels[pc] ?? pcs.find(r => r.id === pc)?.name ?? 'that PC'}"` : 'this PC') : null;
+    const fit = facts && m ? pictureFit(facts, m, pc ? `"${labels[pc] ?? pcs.find(r => r.id === pc)?.name ?? 'that PC'}"` : 'this PC') : null;
+    // This PC: the time its pictures really took, when it has drawn with that model.
+    return pc ? fit : withMeasured(fit, tookHere.get(id));
   };
   const remoteChoice = (image: boolean) => (b: ReturnType<typeof pcBrains>[number]) => {
     const r = brains.parseRef(b.id);
@@ -128,7 +132,7 @@ async function staffView(o: { known?: boolean } = {}) {
     connected: chat.view.state === 'connected' ? chat.view.model : null,
     // For Hire staff (public/hire.js): every model a new hire can start on, with the short name the name box offers (src/nicknames.ts).
     hireChoices: {
-      chat: [...models.filter(x => onShow(x.id, twins)).map(x => ({ id: x.id, name: marked(shortName(x.name) || x.name, x), nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: shortName(x.name) || x.name, bytes: x.bytes, need: Math.round(chatNeed(x.bytes)), fit: x.fit.level, ramFit: ramFit(Math.round(chatNeed(x.bytes)), here), loaded: runnerFor(x.id)?.view.state === 'connected', busy: false, level: chatLevel(x.name, x.bytes) })), ...pcBrains(false).map(remoteChoice(false))],
+      chat: [...models.filter(x => onShow(x.id, twins)).map(x => ({ id: x.id, name: marked(shortName(x.name) || x.name, x), nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: shortName(x.name) || x.name, bytes: x.bytes, need: Math.round(chatNeed(x.bytes)), fit: x.fit.level, ramFit: ramFit(Math.round(chatNeed(x.bytes)), here), loaded: runnerFor(x.id)?.view.state === 'connected', busy: false, level: chatLevel(x.name, x.bytes), toolGroup: toolGroupOf(x.id) })), ...pcBrains(false).map(remoteChoice(false))],
       video: [...videoChoices(''), ...pcs.filter(r => !r.backupsOnly && !r.heldByCluster).flatMap(r => videoChoices(r.id))],
       // Every picture model in the list, as the video list is: one not downloaded says so and cannot be picked (Get it).
       image: [...pictures.map(x => ({ id: x.id, name: x.name, nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: x.name, bytes: x.bytes, need: x.bytes, fit: x.fit.level, ramFit: ramFit(x.bytes, here), loaded: images.pane.view.model === x.id && images.pane.view.state === 'connected', busy: false, level: imageLevel(x.bytes), here: x.installed, licence: x.licence ?? '', nonCommercial: x.nonCommercial, cardFit: pictureFitOn('', x.id, x.bytes) })), ...pcBrains(true).map(remoteChoice(true))],
@@ -150,6 +154,11 @@ async function staffView(o: { known?: boolean } = {}) {
         ...m,
         kind: 'image',
         use: hireModelOf(m),
+        // The linked PC they draw on, by the name every screen gives it (F4: the artist list said "a linked PC" for all).
+        ...(() => {
+          const b = brains.parseRef(m.model);
+          return b.kind === 'remote' ? { pcName: labels[b.pc] ?? s.remotes.find(r => r.id === b.pc)?.name ?? 'a linked PC' } : {};
+        })(),
         pcBrains: pcBrains(true),
         // The same styles as the style tiles in the Images window (Auto is "Any: as the words ask").
         styles: sampleStyles().map(st => ({ id: st.id, name: st.name })),
@@ -163,7 +172,7 @@ async function staffView(o: { known?: boolean } = {}) {
         pcBrains: pcBrains(false).map(b => ({ ...b, audition: summary(done[`${roleOf(m.role).id}:${b.id}`]) })),
         speed: speedOfRef(nowModel(m) ?? m.model),
         usage: usage[m.id],
-        models: models.filter(x => onShow(x.id, twins, [m.model, m.fallback, nowModel(m)])).map(x => ({ id: x.id, name: marked(x.name, x), bytes: x.bytes, fit: x.fit.level, hidden: hidden.has(x.id), unit: 'B', ...matchModel(m, x), audition: summary(done[roleOf(m.role).id + ':' + x.id]) }))
+        models: models.filter(x => onShow(x.id, twins, [m.model, m.fallback, nowModel(m)])).map(x => ({ id: x.id, name: marked(x.name, x), bytes: x.bytes, fit: x.fit.level, hidden: hidden.has(x.id), toolGroup: toolGroupOf(x.id), unit: 'B', ...matchModel(m, x), audition: summary(done[roleOf(m.role).id + ':' + x.id]) }))
           .sort((a, b) => b.rank - a.rank || a.bytes - b.bytes),
       }),
   };
@@ -391,6 +400,7 @@ async function homeView() {
   const talking = new Set(answering.map(a => a.who));
   const drawing = new Set(answering.filter(a => a.what === 'picture').map(a => a.who));
   const phases = answerPhases();
+  const drawingNow = drawingStaff();
   // The PC each hire sits on, by the name you gave it (src/pcprofile.ts).
   const profiles = await pcProfiles.all();
   const rows = staff.list().map(m => {
@@ -405,7 +415,7 @@ async function homeView() {
     const st = away ?? (video ? videoState(now, clip) : homeState(now, image ? imagePane : chatPane(now), image ? !!(entry && 'installed' in entry && entry.installed) : !!entry, now ? (image ? imageSeconds(now) : chatSeconds(now)) : 0));
     const busy = jobs.working?.staffId === m.id;
     const where = brains.parseRef(m.model);
-    const doing = doingOf({ state: st.state, away: !!away?.owner, remoteBusy: !!away?.busy, phase: phases.get(`staff:${m.id}`) ?? null, picture: drawing.has(`staff:${m.id}`) || drawingFor(m.id), job: busy });
+    const doing = doingOf({ state: st.state, away: !!away?.owner, remoteBusy: !!away?.busy && !image && talking.has(`staff:${m.id}`), phase: phases.get(`staff:${m.id}`) ?? null, picture: drawing.has(`staff:${m.id}`) || drawingFor(m.id) || drawingNow.has(m.id), job: busy });
     if (WORKING.has(doing)) seenWorking.set(m.id, Date.now());
     const last = Math.max(lastWorked.get(`staff:${m.id}`) ?? 0, seenWorking.get(m.id) ?? 0);
     return {
@@ -421,6 +431,12 @@ async function homeView() {
       // Their model's file is gone from this PC: modelName then reads as a fault, so the move window needs the plain name.
       modelGone: !away && !entry && hireModelOf(m).state === 'missing',
       modelWas: !away && !entry && hireModelOf(m).state === 'missing' ? hireModelOf(m).name : '',
+      // A model of a linked PC: its plain name (said even when that PC is gone or no longer has it), this PC's copy of
+      // the same file ('' when there is none), and whether that PC is no longer linked. The move window offers to copy
+      // it to the PC they are put on (src/hiremodel.ts sameFileHere).
+      modelFile: where.kind === 'remote' && where.model && !video ? (image ? pictures.find(x => x.id === where.model)?.name.replace(/\s*\(.*\)$/, '') ?? where.model : shortName(fileStem(where.model))) : '',
+      sendId: video ? '' : sameFileHere(m.model, image ? pictures.filter(x => x.installed) : chats),
+      pcGone: where.kind === 'remote' && !s.remotes.some(x => x.id === where.pc),
       // Two linked PCs with one name ("Worker PC") are told apart (src/brains.ts pcLabels).
       pc: away?.pc ? (where.kind === 'remote' ? shownName(profiles[where.pc], brains.pcLabels(s.remotes)[where.pc] ?? away.pc) : away.pc) : null,
       // On a PC set to Backups only: it takes no work, so nobody offers this hire a task (Home's pickers).
@@ -428,7 +444,7 @@ async function homeView() {
       ...st,
       busy: busy ? jobs.working!.text : null,
       // The dot on their icon, and the PC they sit on in the left panel ('' = this PC).
-      activity: activityOf({ state: st.state, busy: busy || talking.has(`staff:${m.id}`) || drawingFor(m.id) || !!away?.busy, away: !!away?.owner }),
+      activity: activityOf({ state: st.state, busy: busy || talking.has(`staff:${m.id}`) || drawingFor(m.id) || drawingNow.has(m.id) || !!away?.busy, away: !!away?.owner }),
       // What they are doing now, for the office in Staff overview (public/office.js).
       doing,
       doingText: doing === 'working' ? `Working: ${jobs.working!.text}` : DOING_WORDS[doing],
@@ -894,6 +910,9 @@ export const teamPost: Routes = {
           console.log(`Unloading ${left}: ${was!.name} left the team and nobody else runs on it.`);
           await holder.disconnect();
         }
+      } else if (b.action === 'order') {
+        // The left panel's Staff list, dragged into a new order: kept in staff.json, so every list follows it.
+        await staff.order(b.ids);
       } else return json(res, 400, { error: 'Unknown staff action.' });
     } catch (error) {
       return json(res, 400, { error: faultWords(error) });

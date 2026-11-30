@@ -228,6 +228,59 @@ function speedBand(r, run) {
   return r.write >= top ? 'fastest' : r.write >= top * 0.7 ? 'near' : 'slow';
 }
 
+/**
+ * After Go with this config: DONE, what was set, and (opened for a hire) their card as their page shows it: name, role,
+ * model, the PC they are on and its state, New chat, Edit staff and Memory, then their recent chats, each with Resume
+ * chat. Any of those closes this window and the ones behind it (Edit staff, a PC's window), so what was picked is on
+ * screen. Opened for a model alone: DONE and Close.
+ */
+function finderDone(said) {
+  const who = finder.t.who ?? '';
+  const got = who.startsWith('staff:') ? app.personInfo?.(who.slice(6)) : null;
+  const done = el('p', { class: 'finder-done', role: 'status' }, el('strong', { text: 'DONE' }));
+  const what = said ? el('p', { class: 'hint finder-done-said', text: said }) : null;
+  const close = el('button', { class: got ? 'btn' : 'btn primary', type: 'button', text: 'Close', onclick: () => finderBox().close() });
+  if (!got) {
+    finderFrame(done, what, el('div', { class: 'team-actions' }, close));
+    return void close.focus();
+  }
+  const { s, info } = got;
+  const leave = () => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); };
+  const fault = el('div', { class: 'fault', role: 'alert', hidden: true });
+  const start = el('button', { class: 'btn primary', type: 'button', text: 'New chat', onclick: async () => {
+    fault.hidden = true;
+    start.disabled = true;
+    try {
+      const r = await api('/api/chats/new', { who, plain: plainWho() });
+      leave();
+      await showOpened(r);
+    } catch (err) {
+      fault.textContent = `No new chat was started: ${err.message}`;
+      fault.hidden = false;
+      start.disabled = false;
+    }
+  } });
+  const list = el('ul', { class: 'person-chats-list' });
+  const rows = () => personChatRows(list, who, s.name, { preview: () => false, open: async id => { leave(); await openChat(id); } }).draw(5);
+  finderFrame(done, what,
+    el('div', { class: 'person-page-head finder-person' },
+      el('span', { class: 'person-page-face' }, app.avatar ? app.avatar(who, s.name.slice(0, 2).toUpperCase()) : ''),
+      el('div', { class: 'person-page-who' },
+        el('div', { class: 'person-page-name' }, el('h3', { text: s.name }), info.role ? el('p', { class: 'person-page-role', text: info.role }) : null),
+        el('p', { class: 'person-page-model', text: info.model && !/^no model/i.test(info.model) ? `Model: ${info.model}` : 'No model given' }),
+        el('p', { class: 'person-page-where' }, el('span', { text: info.pc }), info.word ? el('span', { class: 'person-page-word', 'data-activity': info.activity, text: info.word }) : null)),
+      el('div', { class: 'person-page-acts' }, start,
+        app.editStaff ? el('button', { class: 'btn', type: 'button', text: 'Edit staff', onclick: () => { leave(); app.editStaff(s.id); } }) : null,
+        app.openMemory ? el('button', { class: 'btn', type: 'button', text: 'Memory', onclick: () => { leave(); app.openMemory(who, { back: 'chat' }); } }) : null)),
+    fault,
+    el('div', { class: 'finder-recent' }, el('div', { class: 'person-chats-head' }, el('h3', { text: 'Recent chats' })), list),
+    el('div', { class: 'team-actions' }, close));
+  // Drawn at once from the chats already here, then again once they are read fresh (while this screen is still up).
+  rows();
+  start.focus();
+  loadChats().then(() => { if (list.isConnected) rows(); }).catch(() => undefined);
+}
+
 /** The results: the recommended row selected, more info on each, Go with this config, Undo. */
 function finderResults(run, undo) {
   clearTimeout(finder.poll);
@@ -237,13 +290,13 @@ function finderResults(run, undo) {
     // After a hire (ask), the chat with them opens once this window closes (team.js afterHire): Go ends here.
     if (picked === 'a') {
       if (finder.t.ask) return finderBox().close();
-      say.textContent = 'That is the setup it has now: nothing to change.';
-      return;
+      return finderDone('That is the setup it has now: nothing to change.');
     }
     go.disabled = true;
     try {
-      say.textContent = (await finderAsk('apply', { row: picked })).said;
+      const said = (await finderAsk('apply', { row: picked })).said;
       if (finder.t.ask) return finderBox().close();
+      return finderDone(said);
     } catch (e) {
       say.textContent = e.message;
     }

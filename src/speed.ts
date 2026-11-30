@@ -153,6 +153,7 @@ export class Speeds {
   private all: Record<string, Track> = {};
   private file: string;
   private saving: Promise<void> = Promise.resolve();
+  private saveFailed = false;
   /** Keys (or 'pc:<id>|' starts) being speed-tested now: their answers count as the test, not as real answers. */
   testing = new Set<string>();
 
@@ -185,7 +186,14 @@ export class Speeds {
     t.where = where || t.where;
     if (kind === 'test') t.tests = [...t.tests, s].slice(-KEEP_TESTS);
     else t.answers = [...t.answers, s].slice(-KEEP_ANSWERS);
-    this.saving = this.saving.then(() => writeAtomic(this.file, JSON.stringify(this.all))).catch(() => undefined);
+    // True means it counts (kept in memory). A save that fails is said in the log, once until a save works again
+    // (audit F1: it was dropped without a word).
+    this.saving = this.saving.then(() => writeAtomic(this.file, JSON.stringify(this.all))).then(() => {
+      this.saveFailed = false;
+    }, (e: Error) => {
+      if (!this.saveFailed) console.warn(`Speed figures could not be saved (${this.file}): ${e.message}. They are kept until TOMLIN closes.`);
+      this.saveFailed = true;
+    });
     return true;
   }
 

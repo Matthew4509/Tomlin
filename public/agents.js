@@ -472,7 +472,7 @@
       el('label', { class: 'ag-check' }, allow, ' Agents may run while I use this PC'),
       el('p', { class: 'hint', text: u.whileInUse
         ? 'A timed run starts even while a game or another full-screen program is in front, or you are at the keyboard.'
-        : 'A timed run waits while a game or another full-screen program is in front, while another program keeps the graphics card busy, or after a key press. It is skipped, with the reason, after its "Wait at most". Chats and pictures you start yourself never wait for this.' }),
+        : 'A timed run waits while a game or another full-screen program is in front, while another program keeps the graphics card busy, or after a key press. Lock Windows and it stops waiting for the key press at once. It is skipped, with the reason, after its "Wait at most". Chats and pictures you start yourself never wait for this.' }),
       el('label', { class: 'field ag-field' }, el('span', { text: 'Count me as using it for this many minutes after a key press' }), mins),
       el('p', { class: 'hint', text: `${u.chosen ? '' : `Not set yet: ${st.node ? 'on, as this PC is a node' : 'off, as this PC is not a node'}. `}TOMLIN reads only whether a full-screen program is in front, how busy the graphics card is and when a key was last pressed, never a window's or program's name.${u.now ? ` Now: ${u.now.replace(/ was /, ' is ')}.` : ''}` }));
     main.replaceChildren(el('div', { class: 'ag-actions' }, el('button', { class: 'btn', type: 'button', text: '‹ All jobs', onclick: () => { ag.settings = null; draw(); } })), inUse, phonePart(st.phone), calendarPart(st.calendars ?? []));

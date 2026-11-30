@@ -100,15 +100,14 @@ test('the Models page: three ticks beside Mixture-of-experts, badges on rows, th
   assert.match(page, /'data-cap': id/);
   assert.match(page, /caps: \[\.\.\.mp\.caps\]/);
   assert.match(page, /\[\.\.\.mp\.caps\]\.sort\(\)/);
-  assert.match(page, /\.\.\.capBadges\(capsOfItem\(x\)\)/);
-  assert.match(page, /text: 'Pictures'/);
-  assert.match(page, /text: 'Tools'/);
+  // The Pictures and Tools badges became the tool group mark and Sees pictures (app.js toolMarks, test/toolgroups.test.ts).
+  assert.match(page, /\.\.\.toolMarks\(\{ \.\.\.x, caps: capsOfItem\(x\) \}\)/);
   assert.match(page, /A picture added to a chat goes to a model on this PC that has its vision file \(an mmproj file\) beside it/);
   assert.match(page, /a small model may still not use tools well/);
   assert.match(page, /caps: c\.caps \?\? null/);
   // All models clears them, and the list leaves out what is not a chat model while one is ticked.
   assert.match(page, /mp\.caps\.clear\(\)/);
-  assert.match(page, /\(filtering \|\| mp\.caps\.size\) && x\.kind !== 'chat'/);
+  assert.match(page, /\(filtering \|\| mp\.caps\.size \|\| mp\.tools !== 'any'\) && x\.kind !== 'chat'/);
   const css = await readFile(new URL('../public/style.css', import.meta.url), 'utf8');
   assert.match(css, /\.mp-cap \{[^}]*font-size: var\(--fs-xs\)/);
 });

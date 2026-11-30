@@ -5,14 +5,15 @@
 // different key stops the pack before anything is made, and a private key anywhere in what would ship stops it too.
 //   npm run pack                 (npm run pack -- --new-key: the release key is lost, make a new one)
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, rm } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stagedMissing } from '../src/installer.ts';
 import { repoOf } from '../src/release.ts';
 import { PARTS, SKIP } from '../src/update.ts';
-import { ensureKey, keyHits, nativeGaps, nextSteps, signZip } from './sign.ts';
+import { checkStickList, signStickList, STICK_FILES, stickFiles } from '../src/stickupdate.ts';
+import { carried, ensureKey, keyHits, nativeGaps, nextSteps, signZip } from './sign.ts';
 import { buildSetupExe } from './setupexe.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -37,7 +38,8 @@ if (key.said) console.log(key.said);
 await rm(stage, { recursive: true, force: true });
 await rm(zip, { force: true });
 await rm(`${zip}.sig`, { force: true });
-for (const p of PARTS) await cp(join(ROOT, p), join(stage, name, p), { recursive: true, filter: src => !SKIP.test(src.slice(ROOT.length)) });
+// stick-files.json is made below, for the stage only.
+for (const p of PARTS.filter(x => x !== STICK_FILES)) await cp(join(ROOT, p), join(stage, name, p), { recursive: true, filter: src => !SKIP.test(src.slice(ROOT.length)) });
 for (const d of ['models/chat', 'models/image/loras']) await mkdir(join(stage, name, ...d.split('/')), { recursive: true });
 // The Windows builds of sharp and onnxruntime landed (npm install --include=optional puts them there).
 const gaps = nativeGaps(join(stage, name));
@@ -46,6 +48,17 @@ if (gaps.length) {
   console.error(`Pack stopped: the zip would miss ${gaps.length} Windows part(s) of the picture tools. Run  npm install --include=optional  then pack again:\n  ${gaps.join('\n  ')}`);
   process.exit(1);
 }
+// The file list a Bootable USB stick is updated by (src/stickupdate.ts): what Mint would copy from this release, signed
+// with the release key, so a stick takes from its admin PC only files TOMLIN's maker signed.
+const stickList = signStickList(key.pem, version, await stickFiles(join(stage, name)));
+// Checked against the key src/release.ts holds on disk now (a --new-key pack has just written it there).
+if (typeof checkStickList(stickList, version, carried()) === 'string') {
+  await rm(stage, { recursive: true, force: true });
+  console.error(`Pack stopped: the stick file list did not check out against the key src/release.ts carries.`);
+  process.exit(1);
+}
+await writeFile(join(stage, name, STICK_FILES), `${JSON.stringify(stickList)}\n`);
+console.log(`Signed the stick file list: ${stickList.files.length} files.`);
 // A private key (the release key above all) never ships: a .pem / .key / .p12 / .pfx file, or a key block in any file.
 const keys = keyHits(join(stage, name));
 if (keys.length) {

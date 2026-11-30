@@ -6,6 +6,10 @@ service in the cloud.
 
 [Download](https://github.com/Matthew4509/Tomlin/releases) · [Source](https://github.com/Matthew4509/Tomlin) · [Report an issue](https://github.com/Matthew4509/Tomlin/issues)
 
+> **Already using TOMLIN with Bootable USB sticks?** A stick made with a version older than 2.2.5 cannot take an update
+> over the network: make each existing stick again by hand, once, from your main PC (Settings, Bootable USB, Mint). Sticks
+> made with 2.2.5 or later, and so every new user's, get their updates pushed over the network (Settings, Manage, Update all).
+
 > **BETA: not ready for production.** Screens, features and the way data is stored can change from one version to the next,
 > and things will break. Try it on your own PCs and home network, keep your own backups, and do not use it for work or data
 > you cannot afford to lose. A stable version is **planned** for around February 2027; that is a plan, not a promise.

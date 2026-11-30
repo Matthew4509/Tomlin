@@ -13,7 +13,7 @@
 // same checks as for a push (updateSide's `here`, reached only from itself), without the tick or the PIN a push needs.
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { moveSure } from './keep.ts';
 import { addPiece, afterStop, freeBytes, partOf, readPiece, roomWhy, sizeOf, type Progress, type Wire } from './carry.ts';
@@ -25,7 +25,8 @@ export const NEXT_COPY_FILE = 'next-copy.txt';
 // ---- What an app copy is: the same list the release zip is made from (tools/pack.ts) ----
 
 export const PARTS = ['src', 'public', 'tools', 'test', 'registry', 'runtime/node', 'runtime/llama-cpu', 'runtime/sd-cpu', 'runtime/llama-vulkan', 'runtime/sd-vulkan', 'node_modules', 'package.json', 'package-lock.json',
-  'runtimes.json', 'README.md', 'LICENSE', 'THIRD-PARTY.md', 'Start TOMLIN.cmd', 'Install TOMLIN.cmd', 'Welcome to TOMLIN.html', 'models/helpers/u2netp.onnx'];
+  'runtimes.json', 'README.md', 'LICENSE', 'THIRD-PARTY.md', 'Start TOMLIN.cmd', 'Install TOMLIN.cmd', 'Welcome to TOMLIN.html', 'models/helpers/u2netp.onnx', 'stick-files.json'];
+// stick-files.json: the release-signed file list a Bootable USB stick is updated by (src/stickupdate.ts, 2.2.5).
 // Other platforms' copies of the ONNX runtime and image library are left out (Windows x64 only).
 // Paths are matched with either slash ("\" on Windows, "/" elsewhere).
 // PDF.js (documents in a chat) ships only its Node text reader and its font tables: its drawing add-on
@@ -49,9 +50,9 @@ export interface AppFile {
 /**
  * Files at the top of the folder that newer copies list in PARTS and older ones do not (each older copy refuses a copy
  * that names one, before anything is kept): left out for such a PC. Its next update from a newer copy brings them.
- * "Welcome to TOMLIN.html": 2.0.50.
+ * "Welcome to TOMLIN.html": 2.0.50. "stick-files.json": 2.2.5.
  */
-export const NEWER_FILES = ['Welcome to TOMLIN.html'];
+export const NEWER_FILES = ['Welcome to TOMLIN.html', 'stick-files.json'];
 export const withoutNewer = (files: AppFile[]) => files.filter(f => !NEWER_FILES.includes(f.path));
 /** The file name an older PC refused the copy for ("…not named as an app file (<name>)…"), or null. */
 const refusedName = (e: unknown) => /not named as an app file \(([^)]+)\)/.exec(String((e as Error)?.message ?? e))?.[1] ?? null;
@@ -85,8 +86,11 @@ export function safeAppPath(p: unknown): string | null {
   return p;
 }
 
-/** The list a host sent, made safe: every path checked, sizes and hashes in form, no repeats, within the limits. */
-export function cleanManifest(raw: unknown): AppFile[] | string {
+/**
+ * The list a host sent, made safe: every path checked, sizes and hashes in form, no repeats, within the limits.
+ * `must`: the files a whole copy has (a Bootable USB stick's copy has no Start TOMLIN.cmd).
+ */
+export function cleanManifest(raw: unknown, must = ['package.json', 'src/server.ts', 'Start TOMLIN.cmd']): AppFile[] | string {
   if (!Array.isArray(raw) || !raw.length) return 'no files were named.';
   if (raw.length > MAX_FILES) return 'more files were named than an update holds.';
   const out: AppFile[] = [];
@@ -104,7 +108,7 @@ export function cleanManifest(raw: unknown): AppFile[] | string {
     out.push({ path, bytes, sha });
   }
   if (total > MAX_TOTAL) return 'the update is larger than an update can be.';
-  for (const must of ['package.json', 'src/server.ts', 'Start TOMLIN.cmd']) if (!seen.has(must.toLowerCase())) return `the update has no ${must}, so it is not a whole copy.`;
+  for (const m of must) if (!seen.has(m.toLowerCase())) return `the update has no ${m}, so it is not a whole copy.`;
   return out;
 }
 
@@ -284,8 +288,14 @@ export interface UpdateNodeDeps {
    * link gave this PC (src/hostpin.ts), sent in place of the PC's own.
    */
   pinCheck?: (pin: unknown, who: string, host?: { pin: unknown; link: string | undefined }) => Promise<{ ok: true } | { status: number; error: string }>;
-  /** Why this PC takes no update from a linked PC at all (a Bootable USB node: its TOMLIN comes from the stick), or null. */
+  /** Why this PC takes no update from a linked PC at all, or null. */
   blocked?: () => string | null;
+  /**
+   * A Bootable USB stick (src/stickupdate.ts): the offer's files are taken only from the release-signed list it carries
+   * (`list`: the files, or why it is refused), the new copy goes in `parent` (the stick's persistent part) and not beside
+   * this copy, and the parts named in `keepOwn` come from this copy when the list has none of them.
+   */
+  stick?: { parent: string; list: (b: Record<string, unknown>) => AppFile[] | string; keepOwn: string[] };
 }
 
 const no = (status: number, error: string) => ({ status, json: { error } as Record<string, unknown> });
@@ -322,12 +332,14 @@ export async function sweepIncoming(parent: string, keep: string, olderMs: numbe
 export function updateSide(d: UpdateNodeDeps) {
   const room = d.freeBytes ?? freeBytes;
   const cache = new Map<string, { key: string; sha: string }>();
+  /** Where new copies and their incoming folders go: beside this copy, or a stick's persistent part. */
+  const parent = d.stick?.parent ?? dirname(d.root);
   /** The update coming in now: one at a time, from one PC. */
   let current: { version: string; build: string; files: AppFile[]; staging: string; from: string; fromName: string; at: number } | null = null;
   /** The new copy is whole and this one is ending so it starts: said on this PC's own screen until it ends. */
   let starting: { version: string; fromName: string } | null = null;
   // Updates left half way days ago (the sending PC never came back) are cleared once, at start.
-  const swept = sweepIncoming(dirname(d.root), '', INCOMING_DAYS * 24 * 3600_000).catch(() => [] as string[]);
+  const swept = sweepIncoming(parent, '', INCOMING_DAYS * 24 * 3600_000).catch(() => [] as string[]);
 
   // The same version is taken too when it is other files (both build ids known and different): the build id says what
   // code each copy is, so one number held by two apps no longer stops the update.
@@ -369,16 +381,17 @@ export function updateSide(d: UpdateNodeDeps) {
           if ('error' in ok) return { status: ok.status, json: { error: `"${d.pcName()}" ${ok.error}.`, needPin: true } };
         }
         if (current && current.from !== who.key && Date.now() - current.at < 10 * 60_000) return no(409, current.from === HERE ? `"${d.pcName()}" is taking an update from "${current.fromName}" now.` : `another PC is updating "${d.pcName()}" now.`);
-        const files = cleanManifest(b.files);
+        const files = d.stick ? d.stick.list(b) : cleanManifest(b.files);
         if (typeof files === 'string') return no(400, files);
         // The build named must be the files listed: else the new copy would be another build than the one sent.
         const build = isBuild(b.build) ? b.build : '';
         if (build && buildIdOf(files) !== build) return no(400, `the list of files is not build ${shortBuild(build)} as sent, so the update was refused. Close TOMLIN on the sending PC, start it again, then update again.`);
         const version = b.version as string;
-        const staging = join(dirname(d.root), `.tomlin-${version}-incoming`);
+        const staging = join(parent, `.tomlin-${version}-incoming`);
         // Only this version's half-come files are carried on: any other version's (this run's or an earlier one's) go.
         await swept;
-        await sweepIncoming(dirname(d.root), staging, 0);
+        await mkdir(parent, { recursive: true });
+        await sweepIncoming(parent, staging, 0);
         // What this copy has already (the same file, byte for byte) is copied here at the end; only the rest crosses.
         const own = new Map((await appFiles(d.root, cache)).map(f => [f.path, f.sha]));
         const need: number[] = [];
@@ -404,7 +417,7 @@ export function updateSide(d: UpdateNodeDeps) {
           at.push(got);
         }
         const total = files.reduce((n, f) => n + f.bytes, 0);
-        const full = roomWhy(total, await room(dirname(d.root)), `"${d.pcName()}"`);
+        const full = roomWhy(total, await room(parent), `"${d.pcName()}"`);
         if (full) return no(507, full);
         current = { version, build, files, staging, from: who.key, fromName: who.name, at: Date.now() };
         return { status: 200, json: { need, at, bytes: need.reduce((n, k) => n + files[k].bytes, 0) } };
@@ -471,11 +484,17 @@ export function updateSide(d: UpdateNodeDeps) {
             await copyFile(join(d.root, ...f.path.split('/')), to);
           }
         }
+        // A stick's Linux parts that a Windows release does not carry (src/stickupdate.ts STICK_KEEP_OWN), from this copy.
+        for (const k of d.stick?.keepOwn ?? []) {
+          if (c.files.some(f => f.path === k || f.path.startsWith(`${k}/`))) continue;
+          const from = join(d.root, ...k.split('/'));
+          if (await exists(from)) await cp(from, join(c.staging, ...k.split('/')), { recursive: true });
+        }
         for (const dir of ['models/chat', 'models/image/loras']) await mkdir(join(c.staging, ...dir.split('/')), { recursive: true });
         // Checked again after the long check of every file: something started meanwhile finishes before the restart.
         const busyNow = d.busy();
         if (busyNow) return { status: 200, json: { busy: busyNow } };
-        const final = await newFolder(dirname(d.root), c.version);
+        const final = await newFolder(parent, c.version);
         // A virus scanner reading the new programs (or a cloud folder syncing) can hold the folder a moment: tried again.
         await moveSure(c.staging, final);
         const version = c.version;
@@ -574,9 +593,14 @@ export function giveSide(d: GiveDeps) {
  * Why a linked PC cannot be updated from here now ('' when it can; null when it is not behind this PC). Behind: a lower
  * version, or the same version with other files (see standing; a PC that sends no build id goes by its version).
  */
-export function updateWhy(pc: { name: string; ok: boolean; version: string; build?: string; away: string | null; can: string[]; restarts: boolean; allowUpdate: boolean }, mine: string, mineBuild = ''): string | null {
+export function updateWhy(pc: { name: string; ok: boolean; version: string; build?: string; away: string | null; can: string[]; restarts: boolean; allowUpdate: boolean; usb?: boolean }, mine: string, mineBuild = ''): string | null {
   if (!pc.ok) return standing(pc, mine, mineBuild) ? `"${pc.name}" is off or not answering now` : null;
   if (!standing(pc, mine, mineBuild)) return null;
+  // A Bootable USB stick: its admin key stands for the tick and the PIN, and its start script starts the new copy.
+  if (pc.usb) {
+    if (!pc.can.includes('stick-update')) return `"${pc.name}" was minted with TOMLIN ${pc.version || 'an older version'}, which takes no update over the network: mint the stick again once with this version (Settings, Bootable USB, Mint). From then on, Update works for it`;
+    return pc.away ? `"${pc.name}" is being used by its owner for now` : '';
+  }
   if (!pc.can.includes('update')) return `"${pc.name}" runs ${pc.version}, which cannot be updated from another PC: install ${mine} there by hand this once (Install TOMLIN.cmd; from then on it can be updated from here)`;
   if (pc.away) return `"${pc.name}" is being used by its owner for now`;
   if (!pc.restarts) return `TOMLIN on "${pc.name}" was not started by its installed program or Start TOMLIN.cmd, so it cannot start the new version by itself`;
@@ -588,13 +612,13 @@ export function updateWhy(pc: { name: string; ok: boolean; version: string; buil
  * Sends this copy to a linked PC: the list, then only the files it does not have, then "finish". While that PC works
  * for someone it is asked again every 10 seconds (up to 15 minutes). Gives the new folder's name there.
  */
-export async function pushUpdate(w: Wire, o: { version: string; root: string; files: AppFile[]; /** That PC's app lock PIN (one that asks it: audit X2). */ pin?: string; /** Or the host PIN it holds from this PC (src/hostpin.ts). */ hostPin?: string; progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void>; /** Where a piece comes from (a pull: the PC it is pulled from); else read from `root`. */ read?: (f: AppFile, at: number) => Promise<Buffer> }): Promise<string> {
+export async function pushUpdate(w: Wire, o: { version: string; root: string; files: AppFile[]; /** That PC's app lock PIN (one that asks it: audit X2). */ pin?: string; /** Or the host PIN it holds from this PC (src/hostpin.ts). */ hostPin?: string; progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void>; /** Where a piece comes from (a pull: the PC it is pulled from); else read from `root`. */ read?: (f: AppFile, at: number) => Promise<Buffer>; /** A stick's release-signed list (src/stickupdate.ts), sent with the offer. */ signed?: unknown }): Promise<string> {
   const wait = o.wait ?? (ms => new Promise(r => setTimeout(r, ms)));
   o.progress({ stage: 'compare' });
   // The build id of exactly these files: a node at the same version takes them when its own build differs (an older
   // node ignores it and goes by the version, as before).
   const build = buildIdOf(o.files);
-  const offer = await w.ask('/worker/update-offer', { version: o.version, build, files: o.files.map(({ path, bytes, sha }) => ({ path, bytes, sha })), ...(o.pin !== undefined ? { appPin: o.pin } : {}), ...(o.hostPin !== undefined ? { hostPin: o.hostPin } : {}) });
+  const offer = await w.ask('/worker/update-offer', { version: o.version, build, files: o.files.map(({ path, bytes, sha }) => ({ path, bytes, sha })), ...(o.pin !== undefined ? { appPin: o.pin } : {}), ...(o.hostPin !== undefined ? { hostPin: o.hostPin } : {}), ...(o.signed !== undefined ? { signed: o.signed } : {}) });
   const need = (Array.isArray(offer.need) ? offer.need : []).map(Number);
   const at0 = (Array.isArray(offer.at) ? offer.at : []).map(Number);
   const bytes = need.reduce((n, k) => n + (o.files[k]?.bytes ?? 0), 0);

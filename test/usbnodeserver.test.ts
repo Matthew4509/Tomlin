@@ -2,11 +2,12 @@
 // (TOMLIN_USB_NODE) and a home of its own. It must listen as a node with no app lock, say its admin key's tag (never the
 // key), link the admin PC that proves the key with no setup code or PIN (and again: the key is not used up), refuse
 // another admin's key, say it runs from a stick in its hello, let the admin key change its permissions with no PIN,
-// refuse an update sent over the link, and keep its settings across a restart.
+// refuse an update sent over the link when minted before 2.2.5 (and from 2.2.5 take only a release-signed list), and
+// keep its settings across a restart.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -54,11 +55,11 @@ function ask(method: string, path: string, o: { body?: unknown; headers?: Record
   });
 }
 
-async function start(): Promise<void> {
+async function start(extra: Record<string, string> = {}): Promise<void> {
   said = '';
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of Object.keys(env)) if (/^TOMLIN_/.test(k)) delete env[k];
-  Object.assign(env, { TOMLIN_HOME: home, TOMLIN_PORT: String(port), TOMLIN_MODELS_FILE: join(home, 'models-folder.txt'), TOMLIN_NO_TOAST: '1', TOMLIN_STARTUP_DIR: join(home, 'startup'), TOMLIN_DESKTOP_DIR: join(home, 'desktop'), TOMLIN_START_MENU_DIR: join(home, 'start-menu'), TOMLIN_INSTALL_ROOT: join(home, 'install'), TOMLIN_UNINSTALL_KEY: 'none', TOMLIN_OPEN: '', TOMLIN_USB_NODE: stickFile });
+  Object.assign(env, { TOMLIN_HOME: home, TOMLIN_PORT: String(port), TOMLIN_MODELS_FILE: join(home, 'models-folder.txt'), TOMLIN_NO_TOAST: '1', TOMLIN_STARTUP_DIR: join(home, 'startup'), TOMLIN_DESKTOP_DIR: join(home, 'desktop'), TOMLIN_START_MENU_DIR: join(home, 'start-menu'), TOMLIN_INSTALL_ROOT: join(home, 'install'), TOMLIN_UNINSTALL_KEY: 'none', TOMLIN_OPEN: '', TOMLIN_USB_NODE: stickFile, ...extra });
   server = spawn(process.execPath, ['--import', HOLD_TO_THIS_PC, fileURLToPath(new URL('../src/server.ts', import.meta.url))], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   server.stdout!.on('data', d => (said += d));
   server.stderr!.on('data', d => (said += d));
@@ -171,6 +172,33 @@ test('after a restart the stick node keeps its links and its name, with node mod
   assert.equal(who.json.name, 'Renamed by its admin');
   assert.equal(share().on, true);
   assert.ok(share().paired.some((x: { from?: string }) => x.from === 'b0b0b0b0'));
+});
+
+test('a stick minted with 2.2.5 on: it says it takes updates, takes only a release-signed list, and keeps a copy that started', async () => {
+  const stickupdate = await import('../src/stickupdate.ts');
+  const { generateKeyPairSync } = await import('node:crypto');
+  const apps = join(home, 'state', 'apps');
+  // As start.sh run would leave it: the copy on trial, named in "trying" and in TOMLIN_STICK_COPY.
+  mkdirSync(join(apps, 'tomlin-9.9.9'), { recursive: true });
+  writeFileSync(join(apps, 'trying'), 'tomlin-9.9.9\n');
+  await stop();
+  await start({ TOMLIN_STICK_APPS: apps, TOMLIN_STICK_COPY: 'tomlin-9.9.9' });
+  // Its link port opened: it is the copy started from now on.
+  for (let i = 0; i < 25 && !existsSync(join(apps, 'good')); i++) await new Promise(r => setTimeout(r, 200));
+  assert.equal(readFileSync(join(apps, 'good'), 'utf8').trim(), 'tomlin-9.9.9');
+  assert.equal(existsSync(join(apps, 'trying')), false);
+  const hello = await knock('/worker/hello');
+  assert.ok(hello.answer.can.includes(stickupdate.CAN), JSON.stringify(hello.answer.can));
+  // From its admin, with no PIN: refused only for the list (none; then one signed with a key that is not the release's).
+  const files = [{ path: 'package.json', bytes: 2, sha: 'a'.repeat(64) }, { path: 'src/server.ts', bytes: 1, sha: 'b'.repeat(64) }];
+  const none = await knock('/worker/update-offer', { version: '99.0.0', files });
+  assert.equal(none.status, 400, JSON.stringify(none.answer));
+  assert.match(none.answer.error, /without the signed list/);
+  const pem = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const forged = await knock('/worker/update-offer', { version: '99.0.0', files, signed: stickupdate.signStickList(pem, '99.0.0', files) });
+  assert.equal(forged.status, 400, JSON.stringify(forged.answer));
+  assert.match(forged.answer.error, /not signed with the TOMLIN release key/);
+  assert.deepEqual(readdirSync(apps).filter(n => n.startsWith('.tomlin-')), [], 'nothing was kept for a refused list');
 });
 
 test('a guest pass the admin sends over the admin key\'s link lets a guest link to the stick node, as a guest', async () => {

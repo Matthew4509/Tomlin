@@ -35,6 +35,7 @@ import { noticesGet, noticesPost, tellChat } from './server/notices.ts';
 import { thispcGet, thispcPost } from './server/thispc.ts';
 import { sitecheckGet, sitecheckPost } from './server/sitecheck.ts';
 import { usbGet, usbPost } from './server/usb.ts';
+import { remoteGet, remotePost, startRemote } from './server/remote.ts';
 import { jobRoutes, startJobs } from './server/jobs.ts';
 import { owedPost, startOwed } from './server/owed.ts';
 import { handInClip, handInPicture, handInVoice, placesGet, placesPost } from './server/places.ts';
@@ -44,6 +45,7 @@ import { toolsGet, toolsPost } from './server/tools.ts';
 import { todoGet, todoPost } from './server/todo.ts';
 import { costsGet, costsPost, pcPhotoFile } from './server/costs.ts';
 import { queueGet, queuePost, startQueue } from './server/queue.ts';
+import { boardGet, boardPost } from './server/board.ts';
 import { styleSamplesGet } from './server/stylesamples.ts';
 import { pairingGet, pairingPost } from './server/pairing.ts';
 import { agentsGet, agentsPost, startAgents } from './server/agents.ts';
@@ -51,6 +53,7 @@ import { installGet, installPost } from './server/install.ts';
 import { runtimesGet, runtimesPost } from './server/runtimes.ts';
 import { finderGet, finderPost } from './server/finder.ts';
 import { runnerCheckGet, runnerCheckPost } from './server/runnercheck.ts';
+import { toolTestGet, toolTestPost } from './server/tooltest.ts';
 import { faultsGet, faultsPost, watchRunners } from './server/faults.ts';
 import { videoGet, videoPost } from './server/video.ts';
 import { selfUpdateGet, selfUpdatePost, takeZip } from './server/selfupdate.ts';
@@ -130,8 +133,8 @@ function routesOf(...tables: Routes[]): Map<string, Route> {
   }
   return all;
 }
-const GET = routesOf(usbGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet);
-const POST = routesOf(usbPost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost);
+const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet);
+const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost);
 
 // The holding page's socket (src/waitdoor.ts) when it is listening, so the port never goes quiet; else a new one.
 // Runner faults and whole answers go to the run history (the crash notice reads it).
@@ -258,6 +261,8 @@ const started = () => {
   // The downloads list carries on where it was (src/dlqueue.ts): the one that was running starts again from its .part.
   resumeDownloads();
   startDiskCare({ data: HOME.data, models: () => [modelsHome.dir(), HOME.models], get keptRoot() { return backupsHome.dir(); }, runtimes, notifier, mutes });
+  // The link to TOMLIN OS (Settings, Allow remote connections) carries on if it was switched on and linked; off otherwise.
+  void startRemote().catch(error => console.error(`The link to TOMLIN OS could not start: ${(error as Error).message}`));
   // Sharing this PC as a worker is off unless its owner turned it on in Jobs.
   void jobRoutes.startShare().catch(error => console.error(`Sharing as a worker could not start: ${(error as Error).message}`));
   // Linked PCs are asked once at start, so their staff show as on (or off) straight away.

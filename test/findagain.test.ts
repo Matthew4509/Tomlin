@@ -98,3 +98,32 @@ test('only the PC that holds the link answers over it: another TOMLIN, or one an
     for (const n of [same, other, plain]) n.server.close();
   }
 });
+
+// ---- Repair: a stick of this admin's minted again is linked again with the admin key, from its own card ----
+
+test('Repair says what was done, or that only linking again helps, in plain words', async () => {
+  const { cannotRepairWords, repairedWords } = await import('../src/findagain.ts');
+  assert.equal(repairedWords('USB node'), 'Repaired. "USB node" was started from a stick minted again, so its old link no longer worked; it is linked again with this PC\'s admin key, with its staff as they were.');
+  assert.match(cannotRepairWords('Desk PC'), /^"Desk PC" answers, but it no longer knows this PC, and it was not started from a stick minted by this PC/);
+  assert.match(cannotRepairWords('Desk PC'), /Find PCs on my network, then its setup code\.$/);
+});
+
+test('find-again links a stick of this admin\'s again with the admin key, only when the scan says it takes over this very PC', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/jobrun/linking.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const part = /\} else if \(b\.action === 'find-again'\) \{[\s\S]*?\n  \} else if/.exec(src)![0];
+  assert.match(part, /found\.find\(f => f\.mine && !f\.linked && f\.heals\?\.id === r\.id\)/, 'its own stick (the admin key and the list of sticks), on this PC\'s box');
+  assert.match(part, /remotes\(\{ action: 'add', url: stick\.url, adminKey: true \}\)/, 'the same door as Add: every check of a stick is made there');
+  assert.match(part, /note: findagain\.repairedWords\(stick\.heals!\.name\), repaired: true/);
+  assert.match(part, /if \(refused\) return \{ status: 409, body: \{ error: findagain\.cannotRepairWords\(r\.name\) \} \};/, 'another PC that refuses is not linked from here');
+});
+
+test('the button reads Repair on a PC that answered and refused, on its card and in its window', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (f: string) => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
+  const home = read('home.js');
+  assert.match(home, /const label = p\.answered \? 'Repair' : 'Find it on my network';/);
+  assert.match(home, /p\.answered \? `Not linked any more: \$\{p\.error\} Press Repair\.`/);
+  assert.match(home, /const findAgain = !p\.ok && !p\.relink && !guestEnd \? findAgainButton\(p,/);
+  assert.match(read('pcs.js'), /answered: \/\^It answered but said\/\.test\(String\(v\.fault \?\? ''\)\)/);
+});

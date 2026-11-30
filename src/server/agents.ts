@@ -183,6 +183,7 @@ function unloadLater(pane: Pane | undefined, model: string, endedAt: number): vo
  * words too, so the run never stays "Waiting for its PC." while its queue item has failed.
  */
 async function runOne(runId: string, signal: AbortSignal, st: { stage: string }): Promise<{ state: 'done' | 'failed'; result?: string; error?: string }> {
+  working.add(runId);
   try {
     return await runOneNow(runId, signal, st);
   } catch (e) {
@@ -192,12 +193,31 @@ async function runOne(runId: string, signal: AbortSignal, st: { stage: string })
       if (r && (r.state === 'waiting' || r.state === 'running')) Object.assign(r, { state: 'failed', line: `Failed: ${noPaths(why).slice(0, 200)}.`, ended: new Date().toISOString() });
     }).catch(() => undefined);
     return { state: 'failed', error: why };
+  } finally {
+    working.delete(runId);
   }
+}
+
+/** The runs being worked on now, here (runOne). */
+const working = new Set<string>();
+/**
+ * A run that says "Running" with nobody working on it: TOMLIN was ended part-way through it. Its line in the queue (if
+ * it still has one) would carry it on from its notes; Stop, Pause and Delete end it instead, as they end a waiting run.
+ */
+const cutShort = (r: Run) => r.state === 'running' && !working.has(r.id);
+/** Ends a run that is waiting, or was cut short, with `line`; one being worked on now is left to end itself. */
+async function endIdle(runId: string, waitingLine: string, cutLine: string): Promise<void> {
+  await change(f => {
+    const x = f.runs.find(y => y.id === runId);
+    if (x && (x.state === 'waiting' || cutShort(x))) Object.assign(x, { state: 'stopped', ended: new Date().toISOString(), line: x.state === 'waiting' ? waitingLine : cutLine });
+  });
 }
 
 async function runOneNow(runId: string, signal: AbortSignal, st: { stage: string }): Promise<{ state: 'done' | 'failed'; result?: string; error?: string }> {
   const run = now.runs.find(r => r.id === runId);
   if (!run) return { state: 'failed', error: 'That agent run is not listed any more.' };
+  // Stopped already (at start, one TOMLIN was closed on before it reached the queue): its queue item does not run it after all.
+  if (run.state === 'stopped') return { state: 'failed', error: run.line || 'That agent run was stopped.' };
   const j = jobOf(run.job);
   const finish = async (patch: Partial<Run>): Promise<Run> => {
     let out = run;
@@ -574,29 +594,34 @@ async function act(b: Record<string, unknown>, local: boolean, also: { id: strin
   if (action === 'delete') {
     const r = A.inLine(now, id);
     if (r?.queue) await cancelAgentItem(r.queue);
-    // A run of it still waiting is ended too, so it is not left listed as waiting for a job that is gone.
+    // A run of it still waiting is ended too, so it is not left listed as waiting for a job that is gone; so is one
+    // left "Running" by a kill part-way.
     await change(f => {
       f.jobs = f.jobs.filter(x => x.id !== id);
-      for (const x of f.runs) if (x.job === id && x.state === 'waiting') Object.assign(x, { state: 'stopped', ended: new Date().toISOString(), line: 'Stopped before it ran: the job was deleted.' });
+      for (const x of f.runs) if (x.job === id && (x.state === 'waiting' || cutShort(x))) Object.assign(x, { state: 'stopped', ended: new Date().toISOString(), line: x.state === 'waiting' ? 'Stopped before it ran: the job was deleted.' : 'Stopped: the job was deleted.' });
     });
     await dropLines(HOME.data, id).catch(() => undefined);
   } else if (action === 'pause') {
     const paused = b.paused !== false;
     await change(f => { const x = f.jobs.find(y => y.id === id); if (x) x.paused = paused; });
     // A run of it still waiting for the PC does not go ahead once it is paused (one already running goes on: Stop ends it).
+    // One left "Running" by a kill part-way is not being worked on: it is ended as a waiting one is.
     const r = paused ? A.inLine(now, id) : null;
-    if (r?.queue && r.state === 'waiting') {
-      await cancelAgentItem(r.queue);
-      await change(f => { const x = f.runs.find(y => y.id === r.id); if (x && x.state === 'waiting') Object.assign(x, { state: 'stopped', ended: new Date().toISOString(), line: 'Stopped before it ran: the job was paused.' }); });
+    if (r && (r.state === 'waiting' || cutShort(r)) && !starting.has(id)) {
+      if (r.queue) await cancelAgentItem(r.queue);
+      await endIdle(r.id, 'Stopped before it ran: the job was paused.', 'Stopped: the job was paused.');
     }
   } else if (action === 'run') {
     const r = await startRun(id, 'Run now');
     if (r.error) return { status: 409, body: { error: r.error } };
   } else if (action === 'stop') {
     const r = A.inLine(now, id);
-    if (!r?.queue) return { status: 409, body: { error: 'It is not running or waiting.' } };
-    await cancelAgentItem(r.queue);
-    if (r.state === 'waiting') await change(f => { const x = f.runs.find(y => y.id === r.id); if (x) Object.assign(x, { state: 'stopped', ended: new Date().toISOString(), line: 'Stopped before it ran.' }); });
+    // Being put in line this moment (no queue line yet): nothing to stop until it is there.
+    if (!r || (!r.queue && starting.has(id))) return { status: 409, body: { error: 'It is not running or waiting.' } };
+    if (r.queue) await cancelAgentItem(r.queue);
+    // A waiting run ends here. So does one left "Running" by a kill part-way (nobody is working on it, so nothing else
+    // would ever end it, and the job could not be run again); one being worked on now ends itself as it hears the stop.
+    await endIdle(r.id, 'Stopped before it ran.', 'Stopped. It was cut short when TOMLIN was closed part-way through it.');
   } else if (action === 'allow') {
     const tool = String(b.tool ?? '') as AgentTool;
     if (!AGENT_TOOLS.some(t => t.id === tool)) return { status: 400, body: { error: 'That is not a tool an agent can be given.' } };
@@ -778,6 +803,10 @@ export function agentHome() {
 /** At start: runs left running go back to waiting (they carry on from their notes), then the timer every 30 s. */
 export async function startAgents(): Promise<void> {
   now = A.cleanFile(await readData(FILE, A.EMPTY_FILE));
+  // A run listed but never given its line in the queue (TOMLIN was ended between the two): nothing would ever run or
+  // end it, and its job could not be run again.
+  const lost = (x: Run) => (x.state === 'waiting' || x.state === 'running') && !x.queue;
+  if (now.runs.some(lost)) await change(f => { for (const x of f.runs) if (lost(x)) Object.assign(x, { state: 'stopped', ended: new Date().toISOString(), line: 'Stopped: TOMLIN was closed before it reached the queue.' }); }).catch(() => undefined);
   inUseFile(HOME.data);
   notifyDir(HOME.data);
   queueHooks.agent = runOne;

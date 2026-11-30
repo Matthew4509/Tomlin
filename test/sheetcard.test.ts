@@ -21,5 +21,6 @@ test('Make a sheet sends its card, its chat, a style and a quality', () => {
 });
 
 test('the Add row offers this chat\'s newest pictures and every chat\'s (test/pictures1128-page.test.ts L5)', () => {
-  assert.match(page, /ui\.recent = addRows\(mine, all\);/);
+  // F7 (28 Nov): this project's only, unless every project is ticked.
+  assert.match(page, /ui\.recent = addRows\(mine, all, !!ui\.allProjects\);/);
 });

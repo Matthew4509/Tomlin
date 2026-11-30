@@ -99,7 +99,7 @@ function setView(view) {
 app.showPanes = () => setView('chat');
 
 /** The page each view shows (the chat: its message box); Staff, Jobs and Files are windows shown as pages (asPage). */
-const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', addpc: '#settings-addpc', manage: '#settings-manage', storage: '#storage-page', help: '#help' };
+const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', storage: '#storage-page', help: '#help' };
 /** Off for the first view at start: the page opens where it was, focus left alone. */
 let pageFocus = false;
 /**
@@ -140,7 +140,7 @@ const crumbName = view => (view === 'chat' ? 'Chat' : view === 'staff' ? 'Staff'
 // ---- Settings' pages: Staff, Jobs and Files open as pages beside the Settings menu, not as windows over it ----
 
 /** The pages the Settings menu stays beside, and the ones a window is shown in. */
-const SETUP_VIEWS = ['settings', 'models', 'storage', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'addpc', 'manage', 'cluster', 'agents', 'memory'];
+const SETUP_VIEWS = ['settings', 'models', 'storage', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'agents', 'memory'];
 const PAGE_VIEWS = ['staff', 'jobs', 'files'];
 /** The window shown as a page now, its view, and the page Close goes back to. */
 const asPage = { dlg: null, view: '', back: 'settings', fromMenu: false };
@@ -389,6 +389,8 @@ function staffRow({ key, name, avatar, sub, level, inline = false, artist = fals
 }
 
 function drawRail() {
+  // A hire being dragged: the left panel is not drawn again under the pointer (that drops them); drawn when the drag ends.
+  if (homeUi.dragging) return void (homeUi.railLater = true);
   app.drawNetMap?.();
   const d = homeUi.data;
   const onHome = homeUi.view === 'home';
@@ -443,7 +445,20 @@ function drawRail() {
       onClick: () => (app.openPerson ? app.openPerson(s.who ?? `staff:${s.id}`, s.name) : talkTo(s)), onEdit: () => app.editStaff?.(s.id),
     });
     deskDrag(li, s);
+    staffReorder(li, s);
     rows.push(li);
+  }
+  // The top five, then "Show all": the list opens to everyone, and "Show top 5" folds it back (kept for next time).
+  const all = store('rail-staff-all') === '1';
+  if (rows.length > STAFF_TOP) {
+    const more = rows.length - STAFF_TOP;
+    if (!all) rows.length = STAFF_TOP;
+    rows.push(el('li', { class: 'rail-staff-more' }, el('button', { class: 'link rail-see-all', type: 'button', 'data-key': 'rail-staff-all', 'aria-expanded': String(all),
+      text: all ? `Show top ${STAFF_TOP}` : `Show all (${more} more)`, onclick: () => {
+        store('rail-staff-all', all ? '0' : '1');
+        drawRail();
+        $('#rail-staff [data-key="rail-staff-all"]')?.focus();
+      } })));
   }
   if (!rows.length) rows.push(el('li', { class: 'rail-empty' }, themeWords.put(el('span', { class: 'hint' }), 'nobody-hired', 'Nobody hired yet.'), el('button', { class: 'btn primary rail-hire', type: 'button', text: 'Hire staff', onclick: () => app.openHire() })));
   $('#rail-staff-title').textContent = d.staff.length ? `Staff (${d.staff.length})` : 'Staff';
@@ -1021,8 +1036,10 @@ function deskFit(s, pc) {
   if (fits.includes('tight')) return { fit: 'tight', drop: true, hint: 'Tight fit: may load slowly' };
   if (fits.includes(null)) return null;
   // The move window's other ways: copying their own model there (when it would fit), or downloading one deleted here.
-  const own = pc && s.model && !String(s.model).startsWith('remote:') && !s.modelGone ? (d.hireChoices?.[kind] ?? []).find(c => c.id === s.model) : null;
-  const other = (own && moveFit(own.need, mem) !== 'no') || (pc && s.modelGone && kind === 'chat');
+  // Their own model on this PC, or (a hire on a linked PC's model) this PC's copy of the same file.
+  const ownId = s.model && !String(s.model).startsWith('remote:') ? (s.modelGone ? '' : s.model) : s.sendId || '';
+  const own = pc && ownId ? (d.hireChoices?.[kind] ?? []).find(c => c.id === ownId) : null;
+  const other = (own && moveFit(own.need, mem) !== 'no') || (pc && (s.modelGone || (s.modelFile && !s.sendId)) && kind === 'chat');
   const why = models.length ? 'Not enough memory' : 'No model for them here';
   return other ? { fit: 'maybe', drop: true, hint: `${why}: drop to see other ways` } : { fit: 'no', drop: false, hint: why };
 }
@@ -1036,6 +1053,13 @@ function deskClear() {
     c.querySelector(':scope > .drop-hint')?.remove();
     c.removeAttribute('aria-description');
   }
+}
+
+/** A redraw held back while a hire was dragged, done now. */
+function railAfterDrag() {
+  if (!homeUi.railLater) return;
+  homeUi.railLater = false;
+  drawRail();
 }
 
 function deskDrag(node, s) {
@@ -1066,8 +1090,61 @@ function deskDrag(node, s) {
     homeUi.dragging = null;
     deskClear();
     homeUi.dragEnd = Date.now();
+    railAfterDrag();
   });
 }
+
+/** How many of the staff the left panel shows before "Show all". */
+const STAFF_TOP = 5;
+
+/**
+ * A hire's row in the left panel's Staff list takes another hire dragged onto it: dropped on its top half they go
+ * before it, on its bottom half after it. The new order is kept on the server (staff.json), so it is the same in every
+ * list and on every screen. Dropped on a PC card instead, they are moved there as before (deskDrop).
+ */
+function staffReorder(li, s) {
+  const clear = () => li.classList.remove('rail-drop-before', 'rail-drop-after');
+  const after = e => {
+    const r = li.getBoundingClientRect();
+    return e.clientY > r.top + r.height / 2;
+  };
+  li.addEventListener('dragover', e => {
+    const from = homeUi.dragging;
+    if (!from || from.id === s.id || !homeUi.data?.staff?.some(x => x.id === from.id)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    li.classList.toggle('rail-drop-after', after(e));
+    li.classList.toggle('rail-drop-before', !after(e));
+  });
+  li.addEventListener('dragleave', clear);
+  li.addEventListener('drop', async e => {
+    const from = homeUi.dragging;
+    clear();
+    if (!from || from.id === s.id || !homeUi.data?.staff?.some(x => x.id === from.id)) return;
+    e.preventDefault();
+    const ids = staffOrder(homeUi.data.staff.map(x => x.id), from.id, s.id, after(e));
+    homeUi.dragging = null;
+    deskClear();
+    // Shown at once in the new order, then kept; a save that fails puts the list back as the server has it.
+    homeUi.data.staff = ids.map(id => homeUi.data.staff.find(x => x.id === id));
+    homeUi.railLater = false;
+    drawRail();
+    try {
+      await api('/api/staff', { action: 'order', ids });
+    } catch (err) {
+      sayHere($('#home-ask-say'), `The new order was not kept: ${err.message}`);
+    }
+    refresh();
+  });
+}
+/** The list of ids with `id` taken out and put before (or after) `at`. */
+const staffOrder = (ids, id, at, after) => {
+  const rest = ids.filter(x => x !== id);
+  const k = rest.indexOf(at);
+  if (k < 0) return ids;
+  rest.splice(k + (after ? 1 : 0), 0, id);
+  return rest;
+};
 
 function deskDrop(li, x) {
   li.addEventListener('dragover', e => {
@@ -1083,6 +1160,7 @@ function deskDrop(li, x) {
     e.preventDefault();
     homeUi.dragging = null;
     deskClear();
+    railAfterDrag();
     deskMove(s, x.id, x.name ?? 'My PC');
   });
 }
@@ -1091,6 +1169,23 @@ function deskDrop(li, x) {
 app.chatPersonId = () => {
   const who = String(chatUi.open?.who ?? app.models?.settings?.who ?? '');
   return who.startsWith('staff:') ? who.slice(6) : null;
+};
+
+/**
+ * What a hire's page says in its head (chats.js openPersonPage), for another window that shows the same card: their
+ * role, the PC they are on with its state word, and their model. Null for someone not in the staff list.
+ */
+app.personInfo = id => {
+  const s = homeUi.data?.staff?.find(x => x.id === id);
+  if (!s) return null;
+  const p = s.pcId ? homeUi.pcs.find(x => x.id === s.pcId) : null;
+  const asleep = !!p && p.activity === 'available' && p.state === 'asleep' && !p.backupsOnly;
+  return { s, info: {
+    role: s.role, model: s.modelName || '', pcId: s.pcId ?? '',
+    pc: p ? pcName(p.id, p.name) : s.pc || pcName('here', 'My PC'),
+    word: p ? p.word ?? (asleep ? 'Asleep' : ACTIVITY_WORD[p.activity] ?? '') : s.pcId ? '' : ACTIVITY_WORD.available,
+    activity: p ? (asleep ? 'asleep' : p.activity) : 'available',
+  } };
 };
 
 // The office (office.js) moves people with the same window, and takes a person dragged from the left panel.
@@ -1123,15 +1218,21 @@ async function moveCatalog(stem) {
 async function deskMove(s, pc, pcName) {
   let net = null;
   let cat = null;
+  // Kept free besides a model sent there (src/carry.ts SPARE; the server says it with the network list).
+  let spare = 2 * GB;
+  // "Copy file" or "Stream on demand": chosen anew for each machine (the default is worked out when it is drawn).
+  moveDlg.where = '';
   try {
     // The window opens at once (the answer from the PC can take a moment), and is filled when it comes.
     const waiting = () => {
       $('#desk-move-title').textContent = `Move ${s.name} to ${pcName}`;
       $('#desk-move-line').textContent = `Asking ${pcName} what models it has…`;
-      $('#desk-move-row').hidden = true;
+      $('#desk-move-head').hidden = true;
       $('#desk-move-go').hidden = true;
       $('#desk-move-go').disabled = false;
-      $('#desk-move-how').hidden = true;
+      $('#desk-move-sum').hidden = true;
+      $('#desk-move-other').hidden = true;
+      $('#desk-move-where').hidden = true;
       $('#desk-move-more').hidden = true;
       $('#desk-move-progress').hidden = true;
       $('#desk-move-fault').hidden = true;
@@ -1142,8 +1243,11 @@ async function deskMove(s, pc, pcName) {
     if (pc) waiting();
     team.data = await api('/api/staff');
     // A PC just linked, or slow to answer, has no list here yet: it is asked again before anything is said about it.
+    // One that answers and still lists nothing (a PC started from a Bootable USB stick has no models yet) is asked once
+    // more, not four times: the window says so after a moment, not after six seconds of "Asking".
     if (pc && !deskModels(s, pc).length) {
-      for (let i = 0; i < 4 && !deskModels(s, pc).length; i++) {
+      const answers = () => !!team.data?.pcs?.find(p => p.id === pc)?.ok;
+      for (let i = 0; i < (answers() ? 1 : 4) && !deskModels(s, pc).length; i++) {
         await new Promise(r => setTimeout(r, 1500));
         if (!moveDlg.open) return;
         team.data = await api('/api/staff');
@@ -1152,14 +1256,20 @@ async function deskMove(s, pc, pcName) {
     }
     // What that PC lets this one do (Network's own words), and, for a model deleted here, its place in the suggested list.
     if (pc) {
-      net = (await api('/api/network?known=1').catch(() => null))?.pcs?.find(p => p.id === pc) ?? null;
-      if (s.modelGone && workOf(s) === 'chat' && !net?.fetch) cat = await moveCatalog(s.modelWas).catch(() => null);
+      const all = await api('/api/network?known=1').catch(() => null);
+      net = all?.pcs?.find(p => p.id === pc) ?? null;
+      if (all?.spare) spare = all.spare;
+      // The same for a model of a linked PC with no copy of its file on this PC (that PC gone, or no longer holding it).
+      const lost = s.modelGone ? s.modelWas : !s.sendId ? s.modelFile : '';
+      if (lost && workOf(s) === 'chat' && !net?.fetch) cat = await moveCatalog(lost).catch(() => null);
       if (!moveDlg.open) return;
     }
   } catch (err) {
     if (moveDlg.open) moveDlg.close();
     return sayHere($('#home-ask-say'), err.message);
   }
+  // Drawn again, with nothing asked again, when the other of "Copy file" and "Stream on demand" is pressed.
+  const draw = () => {
   const models = deskModels(s, pc);
   const short = n => String(n ?? '').replace(/ on ".*$/, '').toLowerCase();
   // Each model against that PC's memory as a whole (the server sends ramFit; src/calc.ts): one that will not fit is
@@ -1167,96 +1277,180 @@ async function deskMove(s, pc, pcName) {
   const mem = pc ? team.data?.pcs?.find(p => p.id === pc) : team.data?.here;
   const wontFit = c => c.ramFit === 'no';
   const fits = models.filter(c => !wontFit(c));
-  const same = models.find(c => short(c.name) === short(s.modelName));
-  $('#desk-move-title').textContent = `Move ${s.name} to ${pcName}`;
-  const sel = $('#desk-move-model');
-  sel.replaceChildren(...models.map(c => el('option', { value: c.id, disabled: wontFit(c),
-    text: `${c.name.replace(/ on ".*?"/, '').replace(/ \((loads there when asked|loaded there)\)/, '')}${wontFit(c) ? ` (needs about ${gb(c.need)}: more than ${pcName} has)` : c.ramFit === 'tight' ? ' (tight fit)' : ''}` })));
-  if (same && !wontFit(same)) sel.value = same.id;
-  else if (fits.length) sel.value = fits[0].id;
+  // A hire on a linked PC's model (that PC may be gone: no name is said for it then) is matched by the model's own name.
+  const same = models.find(c => short(c.name) === short(s.modelName || s.modelFile));
   $('#desk-move-fault').hidden = true;
   $('#desk-move-progress').hidden = true;
   $('#desk-move-go').disabled = false;
+  delete moveDlg.dataset.busy;
   const line = $('#desk-move-line');
   const box = $('#desk-move-send');
   box.replaceChildren();
-  const own = s.model && !String(s.model).startsWith('remote:') ? s.model : '';
+  // The model this PC can send: their own, or (a hire on a linked PC's model) this PC's copy of the same file, so a
+  // hire whose PC is gone is put back on any PC with the model they had.
+  const own = s.model && !String(s.model).startsWith('remote:') ? s.model : s.sendId || '';
   // Their model's file may be gone from this PC (the name then reads as a fault): the plain name is used.
-  const uses = s.modelGone ? (s.modelWas || '') : (s.modelName || '');
+  const uses = s.modelGone ? (s.modelWas || '') : (s.modelName || s.modelFile || '');
+  const specs = m => (m?.ram ? `${gb(m.ram)} of RAM${m.vram ? ` · ${gb(m.vram)} of graphics-card memory` : ''}` : 'memory not known');
   const ram = mem?.ram ? `${pcName} has ${gb(mem.ram)} of RAM${mem.vram ? ` and ${gb(mem.vram)} of graphics-card memory` : ''}, 3 GB of it kept for Windows` : '';
+  const kind = workOf(s);
   // A video model is not copied between PCs from here: each PC downloads its own (its Models page, Video).
-  const ownC = pc && own && !s.modelGone && !same && workOf(s) !== 'video' ? (team.data?.hireChoices?.[workOf(s)] ?? []).find(c => c.id === own) ?? null : null;
-  // The choices that can work, the likeliest first; the others are told in More, with why.
-  const opts = [];
+  const ownC = pc && own && !s.modelGone && !same && kind !== 'video' ? (team.data?.hireChoices?.[kind] ?? []).find(c => c.id === own) ?? null : null;
+  // Their model as it would be on that PC: there already, copied from this PC, or downloaded there.
+  const mine = same ?? ownC ?? (pc && cat && !same ? { bytes: cat.bytes, need: moveNeed(cat.bytes) } : null);
+  const mineFit = !mine ? null : same ? (same.ramFit ?? moveFit(same.need, mem)) : moveFit(mine.need, mem);
+  // How a model of this PC gets there. "Copy file": onto its drive, kept across power-off, no transfer next time.
+  // "Stream on demand": into its memory (a Bootable USB or Linux node), nothing written to its drive, gone at power-off
+  // and copied again when next needed. `way(bytes)` gives why each cannot be done for a file of that size ('' when it can).
+  const way = bytes => ({
+    drive: net?.free != null && bytes + spare > net.free ? `Not enough room: its drive has ${gb(net.free)} free, and ${gb(bytes)} is needed with ${gb(spare)} kept free.` : '',
+    memory: net?.stream ? moveCap(net.stream) : !net ? `${pcName} did not say whether it can.` : net.memFree != null && bytes + spare > net.memFree ? `Not enough memory: ${gb(net.memFree)} is free for models there, and ${gb(bytes)} is needed with ${gb(spare)} kept free.` : '',
+  });
+  const ways = way(ownC?.bytes ?? 0);
+  const canChoose = !!pc && kind === 'chat' && !net?.send;
+  // Stream on demand where that PC can hold it, else Copy file (the one that cannot says why on its button).
+  if (!canChoose) moveDlg.where = 'drive';
+  else if (!moveDlg.where || ways[moveDlg.where]) moveDlg.where = !ways.memory ? 'memory' : 'drive';
+  const where = moveDlg.where;
+  // The one thing Continue does: keep their model (it is there and fits), copy it there from this PC, or download it there.
   const notes = [];
-  if (ownC && net?.send) notes.push(`Copying ${uses} to ${pcName} is not offered: ${moveCap(net.send)}`);
-  else if (ownC && moveFit(ownC.need, mem) === 'no') notes.push(`Copying ${uses} to ${pcName} is not offered: it needs about ${gb(ownC.need)} and ${ram || 'that PC has less'}.`);
-  else if (ownC) opts.push({ v: 'send', text: `Copy ${uses} to ${pcName}, then move ${s.name}`, note: `${uses} is ${gb(ownC.bytes)}. It is sent over your network, stays on this PC too, and ${s.name} moves when it has arrived.` });
-  if (pc && cat && !same) {
-    if (net?.fetch) notes.push(`Downloading ${uses} on ${pcName} is not offered: ${moveCap(net.fetch)}`);
-    else if (moveFit(moveNeed(cat.bytes), mem) === 'no') notes.push(`Downloading ${uses} on ${pcName} is not offered: it needs about ${gb(moveNeed(cat.bytes))} and ${ram || 'that PC has less'}.`);
-    else opts.push({ v: 'fetch', text: `Download ${uses} on ${pcName}, then move ${s.name}`, note: `${pcName} downloads ${uses} (${gb(cat.bytes)}) from Hugging Face itself; nothing passes through this PC. ${s.name} moves when it has arrived.` });
-  }
-  if (fits.length) opts.push({ v: 'pick', text: pc ? `Use another model already on ${pcName}` : 'Pick other software' });
+  let main = null;
+  if (same && !wontFit(same)) main = { how: 'pick', model: same.id, uses };
+  else if (ownC && net?.send) notes.push(`Copying ${uses} to ${pcName} is not offered: ${moveCap(net.send)}`);
+  else if (ownC && mineFit !== 'no' && ways[where]) notes.push(`${where === 'memory' ? 'Streaming' : 'Copying'} ${uses} to ${pcName} is not offered: ${ways[where]}`);
+  else if (ownC && mineFit !== 'no') main = { how: 'send', send: own, uses };
+  else if (pc && cat && !same && net?.fetch) notes.push(`Downloading ${uses} on ${pcName} is not offered: ${moveCap(net.fetch)}`);
+  else if (pc && cat && !same && mineFit !== 'no') main = { how: 'fetch', uses };
+  $('#desk-move-title').textContent = main && uses ? `Loading ${uses} on ${pcName}` : `Move ${s.name} to ${pcName}`;
+  // The model on the left, the machine on the right, and under them the sum: what the model needs against what it has.
+  $('#desk-move-head').hidden = !uses;
+  $('#desk-move-m-name').textContent = uses;
+  $('#desk-move-m-size').textContent = mine?.bytes ? `${gb(mine.bytes)} file${same ? `, ${same.memory ? 'in the memory of' : 'on'} ${pcName}` : ownC ? ', on this PC' : ', to download'}` : `${s.name}'s model`;
+  $('#desk-move-pc-name').textContent = pcName;
+  $('#desk-move-pc-specs').textContent = specs(mem);
+  const sum = $('#desk-move-sum');
+  const parts = mine?.need ? (mine.need > mine.bytes ? `model ${gb(mine.bytes)} + context ${gb(mine.need - mine.bytes)} = ${gb(mine.need)}` : `it needs ${gb(mine.need)}`) : '';
+  sum.hidden = !parts || !mem?.ram;
+  sum.classList.toggle('fault', mineFit === 'no');
+  sum.textContent = mineFit === 'no'
+    ? `This machine has ${specs(mem)}: ${parts}. Unable to load this model: select a different model, or move to another machine.`
+    : `${moveCap(parts).replace(/\.$/, '')}, and ${pcName} has ${specs(mem)}${mineFit === 'tight' ? ': a tight fit' : mineFit === 'ok' ? ': it fits' : ''}.`;
   const big = fits.length ? models.filter(wontFit) : [];
   if (big.length) notes.push(`Not offered, too big for ${pcName}${mem?.ram ? ` (${gb(mem.ram)} of RAM, 3 GB of it kept for Windows${mem.vram ? `, and ${gb(mem.vram)} of graphics-card memory` : ''})` : ''}: ${big.map(c => `${c.name.replace(/ on ".*?"/, '').replace(/ \(.*\)$/, '')} needs about ${gb(c.need)}`).join('; ')}.`);
-  const extra = opts.some(o => o.v !== 'pick');
-  if (models.length && !fits.length && !extra) line.textContent = `None of the models on ${pcName} fits its memory${ram ? ` (${ram})` : ''}. Send a smaller model there first, or move ${s.name} to a PC with more memory.`;
-  else if (same && wontFit(same)) line.textContent = `${pcName} has ${s.modelName}, but it needs about ${gb(same.need)} and ${ram || 'that PC has less'}. Pick a smaller model ${s.name} runs on there.`;
-  else if (same) line.textContent = `${pcName} has ${s.modelName}${same.ramFit === 'ok' ? ', and it fits' : same.ramFit === 'tight' ? ', but it is a tight fit' : ''}: ${s.name} keeps the same software there.`;
-  else if (opts.length) {
-    // Two lines: what is wrong, then what to do.
-    const what = s.modelGone && uses ? `${uses}, ${s.name}'s model, was deleted from this PC, and ${pcName} does not have it.` : uses ? `${s.name} uses ${uses}, which ${pcName} does not have.` : `${pcName} does not have ${s.name}'s software.`;
-    line.replaceChildren(what, el('br'), extra ? 'Would you like to:' : `Pick the software ${s.name} runs on there.`);
-  }
+  // What is wrong, when something is, in words.
+  const what = s.modelGone && uses ? `${uses}, ${s.name}'s model, was deleted from this PC, and ${pcName} does not have it.` : s.pcGone && uses ? `${uses}, ${s.name}'s model, was on a PC that is no longer linked, and ${pcName} does not have it.` : uses ? `${s.name} uses ${uses}, which ${pcName} does not have.` : !s.model ? `${s.name} has no model picked.` : `${pcName} does not have ${s.name}'s software.`;
+  if (main?.how === 'pick') line.textContent = `${pcName} has ${uses}: ${s.name} keeps the same software there.`;
+  else if (main?.how === 'send' && where === 'memory') line.replaceChildren(what, el('br'), `Continue streams it from this PC into the memory of ${pcName} (${gb(ownC.bytes)}). Nothing is written to its drive: it is gone when ${pcName} is turned off, and is copied again when next needed. ${s.name} moves when it has arrived.`);
+  else if (main?.how === 'send') line.replaceChildren(what, el('br'), `Continue copies it from this PC over your network (${gb(ownC.bytes)}). It stays on this PC too, and ${s.name} moves when it has arrived.`);
+  else if (main?.how === 'fetch') line.replaceChildren(what, el('br'), `Continue has ${pcName} download it (${gb(cat.bytes)}) from Hugging Face itself; nothing passes through this PC. ${s.name} moves when it has arrived.`);
+  else if (same) line.textContent = `${pcName} has ${uses}, but it needs about ${gb(same.need)} and ${ram || 'that PC has less'}.`;
+  else if (models.length && !fits.length) line.textContent = `None of the models on ${pcName} fits its memory${ram ? ` (${ram})` : ''}. Send a smaller model there first, or move ${s.name} to a PC with more memory.`;
+  else if (fits.length || mine) line.textContent = what;
   else if (!pc) line.textContent = `This PC has no ${KIND_WORD[workOf(s)]} models yet.`;
   else line.textContent = team.data?.pcs?.find(p => p.id === pc)?.ok ? `${pcName} has no ${KIND_WORD[workOf(s)]} models yet. Send one there from Models.` : `${pcName} is not answering just now. Check it is on, then try again.`;
-  if (pc && !models.length && !extra) box.append(el('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => deskMove(s, pc, pcName) }));
-  // The choices as radios (only the ones that apply; the first is ticked). A lone "pick" is the select itself.
-  const how = $('#desk-move-how');
-  const radios = extra;
-  const more = $('#desk-move-more');
-  const sync = () => {
-    const v = radios ? how.querySelector('input:checked')?.value : opts[0]?.v;
-    $('#desk-move-row').hidden = v !== 'pick';
-    const note = opts.find(o => o.v === v)?.note;
-    const lines = [...(radios && note ? [note] : []), ...notes];
-    $('#desk-move-more-body').replaceChildren(...lines.map(t => el('p', { class: 'hint', text: t })));
-    more.hidden = !lines.length;
-  };
-  how.hidden = !radios;
-  how.replaceChildren(...(radios ? opts.map((o, i) => el('label', { class: 'check' }, el('input', { type: 'radio', name: 'desk-move-how', value: o.v, checked: i === 0, onchange: sync }), ' ', el('span', { text: o.text }))) : []));
-  more.open = false;
-  sync();
-  moveDlg.dataset.send = ownC ? own : '';
-  moveDlg.dataset.kind = workOf(s);
+
+  // Under "Load a different model?": the machines that fit this model on the left, the models that fit this machine on
+  // the right, as tiles. One click changes the machine or the model; each tile says what it costs (there already, or a
+  // copy of so many GB over the network).
+  const tile = (name, sub, cost, o = {}) => el('button', { class: `move-tile${o.off ? ' off' : ''}`, type: 'button', disabled: !!o.off, title: o.title ?? '', onclick: o.onclick },
+    el('strong', { text: name }), el('span', { class: 'hint', text: sub }), el('span', { class: 'move-cost', text: cost }));
+  const plain = c => (c.label ?? c.name).replace(/ on ".*?"/, '').replace(/ \((loads there when asked|loaded there)\)/, '');
+  const family = x => moveNorm(x).match(/^[a-z]+/)?.[0] ?? '';
+  const pcTiles = [];
+  const modelTiles = [];
+  let sendTiles = 0;
+  if (kind !== 'video') {
+    const need = mine?.need ?? 0;
+    const places = [{ id: '', name: 'This PC', mem: team.data?.here, ok: true }, ...(team.data?.pcs ?? []).map(p => ({ id: p.id, name: p.label ?? p.name, mem: p, ok: p.ok, away: p.away }))];
+    for (const x of places) {
+      // Not the machine this window is for, nor the one they work on now.
+      if (x.id === (pc || '') || (!s.pcGone && !s.modelGone && x.id === (s.pcId || ''))) continue;
+      const has = uses ? deskModels(s, x.id).find(c => short(c.name) === short(uses)) : null;
+      const fit = has ? (has.ramFit ?? moveFit(has.need, x.mem)) : need ? moveFit(need, x.mem) : null;
+      if (!fit || fit === 'no' || (!has && !(x.id && own))) continue;
+      const off = !x.ok || !!x.away;
+      pcTiles.push(tile(x.name, specs(x.mem), off ? (x.away ? 'In use by its owner' : 'Off now') : `${has ? 'Has it' : `Copy ${gb(mine?.bytes ?? 0)}`}${fit === 'tight' ? ', tight fit' : ''}`,
+        { off, title: `Move ${s.name} to ${x.name}`, onclick: () => { if (!moveDlg.dataset.busy) deskMove(s, x.id, x.name); } }));
+    }
+    const there = fits.filter(c => c !== same).map(c => ({ c, cost: `${c.loaded ? 'On it, loaded' : 'On it'}${c.memory ? ', in memory' : ''}`, act: { how: 'pick', model: c.id, uses: plain(c) } }));
+    const names = new Set(models.map(c => short(c.name)));
+    const local = pc && !net?.send ? deskModels(s, '').filter(c => c.id !== own && !names.has(short(c.name)) && c.bytes && moveFit(c.need, mem) !== 'no' && !String(c.id).startsWith('ollama:')) : [];
+    // One that cannot get there the chosen way (no room on its drive, or in its memory) is shown, and cannot be pressed.
+    const all = [...there, ...local.map(c => ({ c, off: way(c.bytes)[where] ? (where === 'memory' ? 'No room in its memory' : 'No room on its drive') : '', cost: `${where === 'memory' ? 'Stream' : 'Copy'} ${gb(c.bytes)}`, act: { how: 'send', send: c.id, uses: plain(c) } }))];
+    sendTiles = local.length;
+    // The likeliest first: the same family as their model, then the biggest that fits.
+    const fam = family(uses);
+    all.sort((a, b) => (family(plain(b.c)) === fam) - (family(plain(a.c)) === fam) || (b.c.bytes ?? 0) - (a.c.bytes ?? 0));
+    for (const t of all.slice(0, 8)) {
+      const fit = t.c.ramFit ?? moveFit(t.c.need, mem);
+      modelTiles.push(tile(plain(t.c), t.c.bytes ? `${gb(t.c.bytes)} file, needs ${gb(t.c.need)}` : '', t.off || `${t.cost}${fit === 'tight' ? ', tight fit' : ''}`,
+        { off: !!t.off, title: t.off ? way(t.c.bytes)[where] : `${t.act.how === 'send' ? (where === 'memory' ? 'Stream it there, then put' : 'Copy it there, then put') : 'Put'} ${s.name} on ${plain(t.c)} on ${pcName}`, onclick: () => moveGo(t.act) }));
+    }
+  }
+  const other = $('#desk-move-other');
+  other.hidden = !pcTiles.length && !modelTiles.length;
+  other.open = !main;
+  $('#desk-move-pcs-title').textContent = uses ? `Machines that fit ${uses}` : 'Other machines';
+  $('#desk-move-pcs').replaceChildren(...(pcTiles.length ? pcTiles : [el('p', { class: 'hint', text: uses ? 'No other linked machine fits it.' : 'None.' })]));
+  $('#desk-move-models-title').textContent = `Models that fit ${pcName}`;
+  $('#desk-move-models').replaceChildren(...(modelTiles.length ? modelTiles : [el('p', { class: 'hint', text: 'No other model fits it.' })]));
+
+  // The two ways, shown when a model of this PC would be sent there: the chosen one marked, one that cannot be done
+  // greyed with its reason.
+  $('#desk-move-where').hidden = !(canChoose && (!!ownC || sendTiles > 0));
+  for (const [k, say] of [['drive', 'Kept on its drive across power-off: no transfer next time.'], ['memory', 'Held in its memory, nothing written to its drive. Gone at power-off, and copied again when next needed.']]) {
+    const b = $(`#desk-move-${k}`);
+    b.setAttribute('aria-checked', String(where === k));
+    b.disabled = !!ways[k];
+    b.classList.toggle('off', !!ways[k]);
+    $(`#desk-move-${k}-say`).textContent = ways[k] || say;
+  }
+  const dead = !main && !modelTiles.length;
+  if (pc && dead && !models.length) box.append(el('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => deskMove(s, pc, pcName) }));
+  // It answers and has none: Models is where one is sent there.
+  if (pc && dead && !models.length && mem?.ok) box.append(el('button', { class: 'btn primary', type: 'button', text: 'Open Models', onclick: () => { moveDlg.close(); app.openModels(); } }));
+  if (!pc && !models.length) box.append(el('button', { class: 'btn', type: 'button', text: 'Get models', onclick: () => { moveDlg.close(); app.openModels(); } }));
+  $('#desk-move-more-body').replaceChildren(...notes.map(t => el('p', { class: 'hint', text: t })));
+  $('#desk-move-more').hidden = !notes.length;
+  $('#desk-move-more').open = false;
+  moveDlg.main = main;
+  moveDlg.dataset.kind = kind;
   moveDlg.dataset.pc = pc || '';
   moveDlg.dataset.pcName = pcName;
-  moveDlg.dataset.uses = uses;
   moveDlg.dataset.cat = cat ? JSON.stringify(cat) : '';
-  $('#desk-move-go').hidden = !opts.length;
-  if (!pc && !models.length) box.append(el('button', { class: 'btn', type: 'button', text: 'Get models', onclick: () => { moveDlg.close(); app.openModels(); } }));
+  $('#desk-move-go').hidden = !main;
   moveDlg.dataset.id = s.id;
   if (!moveDlg.open) moveDlg.showModal();
+  };
+  moveDlg.redraw = draw;
+  draw();
 }
 $('#desk-move-cancel').addEventListener('click', () => moveDlg.close());
+// "Copy file" or "Stream on demand": the window is drawn again for the one pressed (not while a copy runs).
+for (const k of ['drive', 'memory']) {
+  $(`#desk-move-${k}`).addEventListener('click', () => {
+    if (moveDlg.dataset.busy || moveDlg.where === k) return;
+    moveDlg.where = k;
+    moveDlg.redraw?.();
+  });
+}
 
-/** Starts the copy or download, shows how far it is, and moves them when the model is listed on that PC. Closing the window ends it with them where they were. */
+/** Starts the copy or download, shows how far it is, and moves them when the model is listed on that PC (its id there is given back). Closing the window ends it with them where they were. */
 async function moveAfter(run, start, who, pcName, uses, matches) {
   const say = text => { const p = $('#desk-move-progress'); p.textContent = text; p.hidden = false; };
   const stage = t => {
     const pct = t.bytes ? ` ${Math.min(99, Math.floor((t.done / t.bytes) * 100))}%` : '';
     if (t.queued) return `${uses}: waiting for its turn…`;
-    return `${t.kind === 'fetch' ? `${pcName} is downloading` : `Copying to ${pcName}:`} ${uses}${pct}…`;
+    return `${t.kind === 'fetch' ? `${pcName} is downloading` : start.body.where === 'memory' ? `Streaming into the memory of ${pcName}:` : `Copying to ${pcName}:`} ${uses}${pct}…`;
   };
   say('Starting…');
   const started = (await api(start.path, start.body)).transfer;
-  if (run !== moveRun.n) return;
+  if (run !== moveRun.n) return null;
   say(stage(started));
   let t = started;
   while (t.state === 'working') {
     await new Promise(r => setTimeout(r, 2000));
-    if (run !== moveRun.n) return;
+    if (run !== moveRun.n) return null;
     try {
       t = (await api('/api/network/transfers')).transfers.find(x => x.id === started.id) ?? { ...started, state: 'failed', said: 'TOMLIN was restarted while it worked.' };
     } catch {
@@ -1269,41 +1463,88 @@ async function moveAfter(run, start, who, pcName, uses, matches) {
   say(`${uses} has arrived. Waiting for ${pcName} to list it…`);
   for (let i = 0; i < 30; i++) {
     team.data = await api('/api/staff');
-    if (run !== moveRun.n) return;
+    if (run !== moveRun.n) return null;
     const hit = deskModels({ kind: moveDlg.dataset.kind }, moveDlg.dataset.pc).find(matches);
     if (hit) {
       say(`Moving ${who}…`);
       team.data = await api('/api/staff', { action: 'change', id: moveDlg.dataset.id, model: hit.id, move: true });
-      return;
+      return hit.id;
     }
     await new Promise(r => setTimeout(r, 2000));
-    if (run !== moveRun.n) return;
+    if (run !== moveRun.n) return null;
   }
   throw new Error(`${uses} has arrived on ${pcName}, but it is not listed there yet. ${who} stays where they are: try Move again in a moment.`);
 }
 
-$('#desk-move-go').addEventListener('click', async () => {
+/**
+ * They are on a linked PC now: that PC is asked to load their chat model at once, and the load is followed here, so the
+ * first message does not wait for it. Gives back what to say when it did not load ('' when it did, or when that PC runs
+ * a TOMLIN from before this: there it loads at the first message). Closing the window stops the watching, not the load.
+ */
+async function moveLoad(run, pc, ref, uses, pcName) {
+  const model = /^remote:[0-9a-f]{8}:(.+)$/.exec(String(ref ?? ''))?.[1];
+  if (!model) return '';
+  const p = $('#desk-move-progress');
+  p.textContent = `Loading ${uses} on ${pcName}…`;
+  p.hidden = false;
+  let a;
+  try {
+    a = await api('/api/network/load', { pc, model });
+    // Up to 20 minutes: a big model read from a slow disk.
+    for (let i = 0; a.state === 'loading' && i < 600; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      if (run !== moveRun.n) return '';
+      a = await api('/api/network/load', { pc, model, only: 'state' }).catch(() => a);
+    }
+  } catch (err) {
+    a = { state: 'failed', error: err.message };
+  }
+  if (a.state === 'failed') return `${uses} did not load on ${pcName}: ${a.error || 'it gave no reason.'}`;
+  return a.state === 'loading' ? `${uses} is still loading on ${pcName}.` : '';
+}
+
+/** One press: Continue (their own model: kept, copied there or downloaded there) or a model tile (that model, copied there first when it is not on that PC). */
+async function moveGo(act) {
+  if (!act || moveDlg.dataset.busy) return;
   const go = $('#desk-move-go');
   go.disabled = true;
+  moveDlg.dataset.busy = '1';
+  $('#desk-move-fault').hidden = true;
   const run = moveRun.n;
+  const { pcName, pc, kind } = moveDlg.dataset;
+  const moved = moveDlg.dataset.id;
+  let there = null;
   try {
-    const how = $('#desk-move-how').hidden ? 'pick' : $('#desk-move-how').querySelector('input:checked')?.value;
-    if (how === 'pick') {
-      team.data = await api('/api/staff', { action: 'change', id: moveDlg.dataset.id, model: $('#desk-move-model').value, move: true });
+    const who = team.data?.staff?.find(x => x.id === moved)?.name ?? 'They';
+    if (act.how === 'pick') {
+      team.data = await api('/api/staff', { action: 'change', id: moved, model: act.model, move: true });
+      there = act.model;
+    } else if (act.how === 'send') {
+      const file = moveNorm(act.send);
+      there = await moveAfter(run, { path: '/api/network/send', body: { pc, kind, model: act.send, ...(moveDlg.where === 'memory' && kind === 'chat' ? { where: 'memory' } : {}) } }, who, pcName, act.uses, c => c.id === `remote:${pc}:${act.send}` || moveNorm(c.id).endsWith(file));
     } else {
-      const { pcName, uses, pc } = moveDlg.dataset;
-      const who = team.data?.staff?.find(x => x.id === moveDlg.dataset.id)?.name ?? 'They';
-      if (how === 'send') {
-        const file = moveNorm(moveDlg.dataset.send);
-        await moveAfter(run, { path: '/api/network/send', body: { pc, kind: moveDlg.dataset.kind, model: moveDlg.dataset.send } }, who, pcName, uses, c => c.id === `remote:${pc}:${moveDlg.dataset.send}` || moveNorm(c.id).endsWith(file));
-      } else {
-        const c = JSON.parse(moveDlg.dataset.cat);
-        await moveAfter(run, { path: '/api/network/fetch', body: { pc, kind: 'chat', repo: c.repo, rev: c.rev, name: c.name, what: c.what } }, who, pcName, uses, m => moveNorm(m.id).endsWith(moveNorm(c.name)) || moveNorm(m.name).includes(moveNorm(c.name)));
-      }
+      const c = JSON.parse(moveDlg.dataset.cat);
+      there = await moveAfter(run, { path: '/api/network/fetch', body: { pc, kind: 'chat', repo: c.repo, rev: c.rev, name: c.name, what: c.what } }, who, pcName, act.uses, m => moveNorm(m.id).endsWith(moveNorm(c.name)) || moveNorm(m.name).includes(moveNorm(c.name)));
     }
     if (run !== moveRun.n) return;
+    // On a linked PC: their chat model is loaded there now, not at the first message.
+    const notLoaded = pc && kind === 'chat' && there ? await moveLoad(run, pc, there, act.uses, pcName) : '';
+    if (run !== moveRun.n) return void refresh();
+    if (notLoaded) {
+      // They are moved all the same: said, with the window left open to read it.
+      await refresh();
+      $('#desk-move-progress').hidden = true;
+      $('#desk-move-fault').textContent = `${who} is on ${pcName} now. ${notLoaded} It loads when ${who} is first asked something.`;
+      $('#desk-move-fault').hidden = false;
+      go.hidden = true;
+      $('#desk-move-other').hidden = true;
+      return;
+    }
     moveDlg.close();
-    await refresh();
+    // The lists are read again (Edit staff too, when it is open behind), and a model never speed tested on the PC they
+    // are on now gets the test offered (team.js afterMove, offerTest).
+    if (app.afterMove) await app.afterMove(moved);
+    else await refresh();
   } catch (err) {
     if (run !== moveRun.n) return;
     $('#desk-move-progress').hidden = true;
@@ -1311,8 +1552,10 @@ $('#desk-move-go').addEventListener('click', async () => {
     $('#desk-move-fault').hidden = false;
   } finally {
     go.disabled = false;
+    delete moveDlg.dataset.busy;
   }
-});
+}
+$('#desk-move-go').addEventListener('click', () => moveGo(moveDlg.main));
 
 // Two formatters made once: toLocaleString makes a new one on every call, which cost 0.8 s over 2,000 chats.
 const TIME_ONLY = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
@@ -2352,9 +2595,14 @@ $('#node-fw-copy').addEventListener('click', async () => {
  * Just linked: what do you call it? Its own name is offered, or (another linked PC has that name) the computer's own
  * name. Saved as the name this PC shows for it everywhere (its window's Name and photo), so two never share one.
  */
+/** The names a PC has before anyone names it: a stick's, a node's, TOMLIN's own (each may have a number after it). */
+const STOCK_NAME = /^(USB node|Worker PC|TOMLIN)( \d+)?$/i;
+
 function askPcName(after, pc) {
   after.parentNode?.querySelector('.node-name-ask')?.remove();
-  const box = el('input', { type: 'text', maxlength: '40', autocomplete: 'off', value: pc.twin ? pc.computer || '' : pc.name, placeholder: 'for example Study PC, Z820', 'aria-label': 'Name for the PC just linked' });
+  // A stock name ("USB node", "Worker PC") or one another PC has: its hardware's name is offered (src/pcmake.ts).
+  const stock = !!pc.twin || STOCK_NAME.test(pc.name);
+  const box = el('input', { type: 'text', maxlength: '40', autocomplete: 'off', value: stock ? pc.suggest || (pc.twin ? pc.computer || '' : pc.name) : pc.name, placeholder: 'for example Study PC, Z820', 'aria-label': 'Name for the PC just linked' });
   const said = el('span', { class: 'hint', 'aria-live': 'polite' });
   const form = el('form', { class: 'node-name-ask' },
     el('label', { class: 'field' }, el('span', { text: pc.twin ? `Another linked PC is called "${pc.twin}". What do you call this one?` : 'What do you call this PC?' }), box),
@@ -2377,16 +2625,76 @@ function askPcName(after, pc) {
   if (pc.twin) box.focus();
 }
 
+/**
+ * Add my new sticks (Settings, Manage): the home network is scanned as Find PCs on my network does, and every PC started
+ * from a stick minted here that is not linked yet (a stick minted again at an old address too) is added with the admin
+ * key, one after another. A stick still called "USB node" is named after its hardware ("HP EliteDesk 800 G1 SFF
+ * 24 GB"); a name another linked PC has already gets a number ("... 2"). A stick minted again on a PC this one knows (its
+ * address or network card) takes that PC back, name and staff. `say` gets each step; the end line is returned.
+ */
+async function addMySticks(say = () => {}) {
+  say('Looking for your sticks on the home network (a few seconds)…');
+  const { found } = await api('/api/remotes', { action: 'scan', port: Number($('#node-scan-port')?.value) || 8741 });
+  const fresh = found.filter(f => f.mine && !(f.linked && !f.broken));
+  if (!fresh.length) return found.some(f => f.mine) ? 'Every stick minted here that answered is linked already.' : 'No PC started from a stick minted here answered on your home network. Check that each is switched on and plugged into the network.';
+  const names = new Set(((await api('/api/nodes/others').catch(() => ({ pcs: [] }))).pcs ?? []).map(p => p.name.toLowerCase()));
+  const added = [];
+  const failed = [];
+  for (const [k, f] of fresh.entries()) {
+    say(`Adding ${k + 1} of ${fresh.length}: "${f.name}" at ${f.url.replace('http://', '')}…`);
+    try {
+      const { linked } = await api('/api/remotes', { action: 'add', url: f.url, adminKey: true });
+      // Minted again on a PC this one knows: it is that PC again, under its own name, with its staff.
+      if (linked.healed) {
+        const back = f.heals?.name ?? linked.name;
+        names.add(back.toLowerCase());
+        added.push(`"${back}" (minted again)`);
+        continue;
+      }
+      // Named after its hardware when it has a stock name (src/pcmake.ts), numbered when that name is taken.
+      const base = STOCK_NAME.test(linked.name) && linked.suggest ? linked.suggest : linked.name;
+      let name = base;
+      for (let n = 2; names.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+      if (name !== linked.name) await api('/api/pc/profile', { id: linked.id, name }).catch(() => (name = linked.name));
+      names.add(name.toLowerCase());
+      added.push(`"${name}"`);
+    } catch (e) {
+      failed.push(`"${f.name}" at ${f.url.replace('http://', '')}: ${e.message}`);
+    }
+  }
+  await app.loadFaces?.();
+  refreshPcs();
+  refreshOthers();
+  return [added.length ? `Added ${added.length} stick${added.length === 1 ? '' : 's'}: ${added.join(', ')}. One that is behind this PC can now be updated with Update all.` : '', failed.length ? `Not added: ${failed.join(' ')}` : ''].filter(Boolean).join(' ');
+}
+
 /** Links a PC: true when linked; otherwise the fault is shown, and `needPin` says the PC asks for a link PIN. */
-async function linkPc(url, code, pin, fault, needPin, adminKey = false) {
+/**
+ * Which code is typed, chosen by the person (never taken from the other PC): a setup code links this PC as that PC's
+ * admin; a guest pass links it as a guest, kept so whatever that PC says (a PC that claimed "admin" would otherwise get
+ * this PC's file, screen and command tools). Admin is picked first.
+ */
+function codeKindPick(name) {
+  const radio = (value, text, checked) => el('label', { class: 'code-kind-opt' }, el('input', { type: 'radio', name, value, checked: checked ? true : null }), ` ${text}`);
+  return el('fieldset', { class: 'code-kind' }, el('legend', { text: 'Whose PC is it?' }),
+    radio('admin', 'My own PC (its setup code)', true),
+    radio('guest', 'Someone else\'s PC (a guest pass they gave me)', false));
+}
+const pickedGuest = box => box.querySelector('input[type=radio]:checked')?.value === 'guest';
+
+async function linkPc(url, code, pin, fault, needPin, adminKey = false, asGuest = false) {
   fault.textContent = 'Linking…';
   try {
     // A PC started from a stick minted here (Bootable USB): this PC's admin key stands for its setup code.
-    const r = await api('/api/remotes', adminKey ? { action: 'add', url, adminKey: true } : { action: 'add', url, code, pin });
+    const r = await api('/api/remotes', adminKey ? { action: 'add', url, adminKey: true } : { action: 'add', url, code, pin, ...(asGuest ? { asGuest: true } : {}) });
     // The other PC told which code it was: its setup code links as its admin, a guest pass as a guest.
-    const as = r?.linked?.role === 'guest' ? `Linked as a guest${r.linked.expires ? `, until ${new Date(r.linked.expires).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}. You can use the models its host picked for you; its owner can see what runs there.` : 'Linked as its admin.';
+    const as = r?.linked?.role === 'guest' ? `${r.linked.claimed ? 'That PC said this one is its admin, but you said it is a guest pass: linked here as a guest all the same. ' : ''}Linked as a guest${r.linked.expires ? `, until ${new Date(r.linked.expires).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}. You can use the models its host picked for you; its owner can see what runs there.` : 'Linked as its admin.';
     fault.textContent = r?.sameName ? `${as} ${r.sameName}` : as;
-    if (r?.linked) askPcName(fault, r.linked);
+    // The next step, under the link line: Hire staff opens with this PC picked.
+    fault.parentNode?.querySelector('.node-start')?.remove();
+    if (r?.linked?.id) fault.after(el('button', { class: 'link node-start', type: 'button', text: 'Get started - add staff', title: 'Opens Hire staff with this PC picked: then choose one of its models', onclick: () => app.openHire?.({ pc: r.linked.id }) }));
+    // A stick minted again that took over its PC keeps that PC's name: nothing to ask.
+    if (r?.linked && !r.linked.healed) askPcName(fault, r.linked);
     if (r?.linked?.pull) void pullFromGuest(r.linked, fault);
     refreshOthers();
     refreshPcs();
@@ -2401,18 +2709,67 @@ async function linkPc(url, code, pin, fault, needPin, adminKey = false) {
 }
 
 /**
- * Just linked as a guest to a PC with a newer TOMLIN: offered at once, said plainly (never an older one). When this PC
- * is also linked to its own PCs as their admin, the question says this is the guest network's version, not theirs.
+ * Just linked as a guest to a PC with a newer TOMLIN: two tiles under the link line, never a question box. From this
+ * network: the same TOMLIN as that PC (its files, not checked against the release signature). From GitHub, recommended:
+ * TOMLIN's maker's newest release, signed and checked; greyed when GitHub cannot be reached (no internet). Each says
+ * which version it gives. Nothing starts until one is pressed.
  */
+const PULL_NET_ICON = 'M12 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm-4.2-2.8 1.4 1.4a4 4 0 0 1 5.6 0l1.4-1.4a6 6 0 0 0-8.4 0zM5 12.4l1.4 1.4a8 8 0 0 1 11.2 0l1.4-1.4a10 10 0 0 0-14 0zM2.2 9.6l1.4 1.4a12 12 0 0 1 16.8 0l1.4-1.4a14 14 0 0 0-19.6 0z';
+const PULL_GIT_ICON = 'M19.4 10A7 7 0 0 0 6.2 8.2 5 5 0 0 0 6.5 18H18a4 4 0 0 0 1.4-8zM12 17l-4-4h3V9h2v4h3l-4 4z';
 async function pullFromGuest(pc, fault) {
-  const words = `"${pc.name}" runs TOMLIN ${pc.pull.version}, newer than this PC. Update this PC from it now?\n\nYou are a guest there: the files come from that PC, not from TOMLIN's maker or your own PCs.${pc.pull.choose ? ' This PC is also linked to your own PCs as their admin: say yes only if you want this guest network\'s version.' : ''} TOMLIN restarts here (about 30 seconds); the old version stays beside the new one.`;
-  if (!confirm(words)) return;
-  try {
-    await api('/api/network/pull', { pc: pc.id, guestOk: true });
-    fault.textContent = `Updating this PC from "${pc.name}"…`;
-  } catch (e) {
-    fault.textContent = e.message;
-  }
+  for (const old of fault.parentElement?.querySelectorAll('.pull-choice') ?? []) old.remove();
+  const box = el('div', { class: 'pull-choice', role: 'group', 'aria-label': 'Update this PC' });
+  fault.after(box);
+  const said = el('p', { class: 'hint', role: 'status' });
+  const tile = (o) => el('button', { class: `settings-tile pull-tile${o.best ? ' pull-best' : ''}`, type: 'button', disabled: o.off ? true : null, title: o.title, onclick: o.go },
+    el('span', { class: 'settings-tile-icon' }, svgIcon(o.icon)),
+    el('strong', { text: o.name }),
+    el('span', { class: 'pull-version', text: o.version }),
+    el('span', { class: 'hint', text: o.about }));
+  const draw = git => {
+    const gitOff = !git || git.error || !git.newer;
+    const gitVersion = !git ? 'Asking GitHub…' : git.error ? 'GitHub cannot be reached' : git.newer ? `TOMLIN ${git.version}` : `TOMLIN ${git.version}: this PC has it`;
+    box.replaceChildren(
+      el('p', { class: 'pull-head', text: `This PC runs TOMLIN ${pc.mine ?? ''}`.trim() + `. A newer one can be installed:` }),
+      el('div', { class: 'pull-tiles' },
+        tile({ name: 'Update from GitHub (recommended)', icon: PULL_GIT_ICON, best: true, off: gitOff, version: gitVersion,
+          about: git?.error ? 'No internet here, it seems: connect, then link again or use Check for updates (Manage updates).' : 'The newest release from TOMLIN\'s maker, signed and checked before it is installed.',
+          title: git?.error ? git.error : 'Downloads the signed release, checks it, then asks before it installs',
+          go: () => fromGit(git.version) }),
+        tile({ name: 'Update from this network', icon: PULL_NET_ICON, version: `TOMLIN ${pc.pull.version}, the same as "${pc.name}"`,
+          about: `The files come from that PC, not from TOMLIN's maker: they are not checked against the release signature.${pc.pull.choose ? ' This PC is also the admin of your own PCs: they stay on their version.' : ''} Being on the same version as the network can avoid mismatches there.`,
+          title: 'Copies TOMLIN from that PC, then restarts here (about 30 seconds); the old version stays beside the new one',
+          go: fromNetwork })),
+      el('div', { class: 'team-actions' }, el('button', { class: 'btn quiet', type: 'button', text: 'Not now', onclick: () => box.remove() })),
+      said);
+  };
+  const fromNetwork = async () => {
+    for (const b of box.querySelectorAll('button')) b.disabled = true;
+    try {
+      await api('/api/network/pull', { pc: pc.id, guestOk: true });
+      said.textContent = `Updating this PC from "${pc.name}"…`;
+    } catch (e) {
+      said.textContent = e.message;
+      for (const b of box.querySelectorAll('button')) b.disabled = false;
+    }
+  };
+  const fromGit = async version => {
+    for (const b of box.querySelectorAll('button')) b.disabled = true;
+    try {
+      await api('/api/install/git-get', { version });
+      box.remove();
+      // Manage updates follows the download, checks its signature, and asks before it installs.
+      await app.openUpdates?.();
+      followGit();
+    } catch (e) {
+      said.textContent = e.message;
+      draw(lastGit);
+    }
+  };
+  let lastGit = null;
+  draw(null);
+  lastGit = await api('/api/install/git-check', {}).catch(e => ({ error: e.message }));
+  if (box.isConnected) draw(lastGit);
 }
 
 /**
@@ -2474,12 +2831,30 @@ $('#link-help-check').addEventListener('click', async () => {
   btn.disabled = false;
 });
 
+/**
+ * Shown while the scan runs: a computer sending three waves out, one after another, every 2 seconds (style.css; still
+ * when the person asked for less motion). The words beside it are the scan line's own.
+ */
+function scanBusy() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 42 24', width: '84', height: '48', focusable: 'false', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) svg.setAttribute(k, v);
+  for (const [d, cls] of [[ICON_PC, ''], ['M27 9a4 4 0 0 1 0 6', 'wave wave-1'], ['M31 6a8 8 0 0 1 0 12', 'wave wave-2'], ['M35 3a12 12 0 0 1 0 18', 'wave wave-3']]) {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    if (cls) p.setAttribute('class', cls);
+    svg.append(p);
+  }
+  return el('div', { class: 'scan-busy', 'aria-hidden': 'true' }, svg);
+}
+
 $('#node-scan').addEventListener('click', async () => {
   const line = $('#node-scan-line');
   const box = $('#node-found');
   $('#node-scan').disabled = true;
   line.textContent = 'Looking for TOMLIN on your home network (a few seconds)…';
-  box.replaceChildren();
+  line.parentNode.querySelector('.node-start')?.remove();
+  box.replaceChildren(scanBusy());
   try {
     const { found, own = [] } = await api('/api/remotes', { action: 'scan', port: Number($('#node-scan-port').value) || 8741 });
     const ranges = [...new Set(own.map(n => n.address.replace(/\.\d+$/, '.1 to .254')))];
@@ -2493,7 +2868,7 @@ $('#node-scan').addEventListener('click', async () => {
       e.currentTarget.disabled = true;
       for (const b of [...box.querySelectorAll('[data-key-add]')]) if (!b.disabled) await b.onclickAdd();
     } }) : null;
-    box.replaceChildren(...(addAll ? [addAll] : []), ...found.map(f => {
+    const cardOf = f => {
       const code = el('input', { type: 'text', maxlength: '9', autocomplete: 'off', placeholder: 'ABCD-EFGH', required: '', 'data-setup-code': '', 'aria-label': `Setup code of ${f.name}, or a guest pass code` });
       // The link PIN box shows when that PC asks for one: at the scan, or when linking says so (turned on since).
       const pin = el('input', { type: 'text', inputmode: 'numeric', maxlength: '6', autocomplete: 'off', placeholder: '6 digits', 'aria-label': `Link PIN of ${f.name}` });
@@ -2502,13 +2877,15 @@ $('#node-scan').addEventListener('click', async () => {
       pin.required = false;
       pin.required = !!f.pin;
       const fault = el('span', { class: 'hint', 'aria-live': 'polite' });
+      const kind = codeKindPick(`code-kind-${f.url}`);
       const form = el('form', { class: 'node-link-form' },
+        kind,
         el('label', { class: 'field' }, el('span', { text: 'Its setup code (to link as its admin) or a guest pass code' }), code),
         pinBox,
         el('button', { class: 'btn primary', type: 'submit', text: f.linked ? 'Link again' : 'Link' }));
       form.addEventListener('submit', async e => {
         e.preventDefault();
-        const ok = await linkPc(f.url, code.value, pinBox.hidden ? '' : pin.value, fault, () => { pinBox.hidden = false; pin.required = true; pin.focus(); });
+        const ok = await linkPc(f.url, code.value, pinBox.hidden ? '' : pin.value, fault, () => { pinBox.hidden = false; pin.required = true; pin.focus(); }, false, pickedGuest(kind));
         if (ok) form.replaceWith(el('span', { class: 'hint ok', text: '✓ Linked' }));
       });
       // Linked before: the link may have broken since (the other PC removed it, or was set up again), so it can be linked
@@ -2530,23 +2907,32 @@ $('#node-scan').addEventListener('click', async () => {
       const again = f.linked && !f.broken ? el('button', { class: 'link', type: 'button', text: 'Not working? Link it again', onclick: e => { form.hidden = false; e.target.remove(); code.focus(); } }) : null;
       // What this PC is there, in one line: its admin, a guest (until when), a guest whose pass expired, or nothing yet.
       return el('article', { class: 'node-card' },
-        el('div', { class: 'node-head' }, el('strong', { text: f.name }), el('span', { class: 'hint', text: f.url.replace('http://', '') })),
+        el('div', { class: 'node-head' }, el('span', { class: 'set-tile node-pic', 'aria-hidden': 'true' }, clusterIcon(ICON_PC, 22)), el('strong', { text: f.name }), el('span', { class: 'hint', text: f.url.replace('http://', '') })),
         f.broken ? el('span', { class: 'hint', text: 'Linked before, but that link no longer works. Type its setup code (shown on that PC under Network) and press Link again.' })
-          : el('span', { class: `hint${f.state === 'admin' || f.state === 'guest' ? ' ok' : ''}`, text: f.mine && !f.linked ? `Made with your admin key${f.usb ? ' (a Bootable USB stick)' : ''}: press Add` : f.stateText ?? (f.linked ? 'You are already connected (admin)' : 'Network found: enter the code') }),
+          : el('span', { class: `hint${f.state === 'admin' || f.state === 'guest' ? ' ok' : ''}`, text: f.mine && !f.linked ? (f.heals?.text ?? `Made with your admin key${f.usb ? ' (a Bootable USB stick)' : ''}: press Add`) : f.stateText ?? (f.linked ? 'You are already connected (admin)' : 'Network found: enter the code') }),
         keyAdd,
         f.state === 'expired' ? passAskBox(f) : null,
         f.state === 'new' ? null : again,
         form,
         fault);
-    }));
+    };
+    // Already connected and working: folded away under one line, so the PCs still to add are not lost among them, and
+    // someone who cannot add a PC can see it is there already.
+    const isDone = f => f.linked && !f.broken && f.state !== 'new' && f.state !== 'expired';
+    const done = found.filter(isDone);
+    const fold = done.length ? el('details', { class: 'node-done' },
+      el('summary', {}, `${done.length} PC${done.length > 1 ? 's' : ''} found but ${done.length > 1 ? 'are' : 'is'} already connected, `, el('span', { class: 'link', text: 'view' })),
+      el('div', { class: 'node-done-list' }, ...done.map(cardOf))) : null;
+    box.replaceChildren(...(addAll ? [addAll] : []), ...found.filter(f => !isDone(f)).map(cardOf), ...(fold ? [fold] : []));
   } catch (e) {
+    box.replaceChildren();
     line.textContent = e.message;
   }
   $('#node-scan').disabled = false;
 });
 $('#node-addr-form').addEventListener('submit', async e => {
   e.preventDefault();
-  await linkPc($('#node-addr').value, $('#node-addr-code').value, $('#node-addr-pin').value, $('#node-scan-line'), () => $('#node-addr-pin').focus());
+  await linkPc($('#node-addr').value, $('#node-addr-code').value, $('#node-addr-pin').value, $('#node-scan-line'), () => $('#node-addr-pin').focus(), false, pickedGuest($('#node-addr-form')));
 });
 
 /** Other PCs (the rail, Home's set-up card, the Jobs window) open here. */
@@ -2598,7 +2984,12 @@ app.updateInstallBack = () => {
  * shows the outcome; `done` redraws. Also on the PC window (pcs.js).
  */
 function findAgainButton(p, say, done) {
-  const b = el('button', { class: 'btn primary', type: 'button', text: 'Find it on my network', 'data-key': `find-again:${p.id}`, title: `Looks for "${p.name}" on your home network, in case the router gave it another address, and connects to it again there. No setup code is needed: only that PC can answer on its link.` });
+  // It answered but no longer knows this PC (a Bootable USB stick minted again has a new identity): the same search,
+  // called Repair. A stick this PC minted is linked again with the admin key; any other PC says to link it again.
+  const label = p.answered ? 'Repair' : 'Find it on my network';
+  const b = el('button', { class: 'btn primary', type: 'button', text: label, 'data-key': `find-again:${p.id}`, title: p.answered
+    ? `"${p.name}" answers but no longer knows this PC. If it was started from a stick you minted here again, Repair links it again with this PC's admin key: no setup code, and its staff stay on it.`
+    : `Looks for "${p.name}" on your home network, in case the router gave it another address, and connects to it again there. No setup code is needed: only that PC can answer on its link.` });
   b.addEventListener('click', async () => {
     b.disabled = true;
     b.textContent = 'Looking…';
@@ -2610,7 +3001,7 @@ function findAgainButton(p, say, done) {
       say(err.message, true);
     }
     b.disabled = false;
-    b.textContent = 'Find it on my network';
+    b.textContent = label;
     done?.();
   });
   return b;
@@ -2643,10 +3034,10 @@ function drawOthers(pcs) {
     const guestEnd = p.role === 'guest' && p.passEnd ? (p.passEnd.state === 'expired' ? 'Guest: the pass ended. Ask the host for more time: press Find PCs on my network above.' : 'Guest: that PC no longer lets this one in.') : null;
     const asGuest = p.role === 'guest' ? ` (guest${p.expires ? `, until ${new Date(p.expires).toLocaleDateString()}` : ''}${p.caps ? `; answers up to ${p.caps.answer} tokens, prompts up to ${p.caps.prompt} characters` : ''})` : '';
     const inLine = p.ok && p.line && (p.line.running || p.line.waiting) ? ` Line there: ${p.line.running} running, ${p.line.waiting} waiting.` : '';
-    const state = guestEnd ?? (away ? `Logged off since ${away}: "I need to log off for now"` : p.ok ? `${p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : 'Asleep: no model loaded'}${asGuest}${inLine}` : p.relink || p.answered ? `Not linked any more: ${p.error} Find it again above, then Link again.` : 'Off: not answering');
+    const state = guestEnd ?? (away ? `Logged off since ${away}: "I need to log off for now"` : p.ok ? `${p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : 'Asleep: no model loaded'}${asGuest}${inLine}` : p.answered ? `Not linked any more: ${p.error} Press Repair.` : p.relink ? `Not linked any more: ${p.error} Find it again above, then Link again.` : 'Off: not answering');
     const back = away ? el('button', { class: 'btn primary', type: 'button', text: 'Start it again', 'data-key': `back:${p.id}` }) : null;
     // Off: perhaps the router gave it another address. Found on the home network over its own link (src/findagain.ts).
-    const findAgain = !p.ok && !p.relink && !p.answered && !guestEnd ? findAgainButton(p, msg => sayHere($('#node-others-ask'), msg), () => {
+    const findAgain = !p.ok && !p.relink && !guestEnd ? findAgainButton(p, msg => sayHere($('#node-others-ask'), msg), () => {
       refreshOthers();
       refreshPcs();
     }) : null;
@@ -2813,7 +3204,8 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
       p.ok && p.model && !away && !p.backupsOnly ? el('span', { class: 'hint' }, p.speed?.expect ? `Speed: ${app.speedWords(p.speed.expect)} (${p.speed.basis === 'answers' ? `the average of ${p.speed.average.n} answers` : 'tested'}) · ` : 'Speed: not measured yet · ', app.speedLink(`remote:${p.id}`, msg => sayHere($('#node-others-ask'), msg), refreshOthers)) : null,
       // Lets go of the models it loaded for linked PCs now (not after its idle minutes), so another can load there. It never
       // cuts one answering or drawing, nor one its own owner loaded; it needs the owner's tick, and says why not in its words.
-      el('div', { class: 'team-actions' }, back, findAgain, p.ok && !away && !p.backupsOnly && p.can?.includes('tune') && (p.model || p.image?.model || p.models?.some(m => m.loaded)) ? el('button', { class: 'btn', type: 'button', text: 'Free its memory', 'data-key': `free:${p.id}`, title: `Lets "${p.name}" unload the models it loaded for linked PCs, now, so another model can load there. One answering or drawing is left to finish.`, onclick: async e => {
+      // Offered by the same rule as in that PC's window (pcs.js freeOffered).
+      el('div', { class: 'team-actions' }, back, findAgain, app.freeOffered?.({ answers: p.ok, away, backupsOnly: p.backupsOnly, can: p.can ?? [], loaded: p.model || p.image?.model || p.models?.some(m => m.loaded || m.busy) }) ? el('button', { class: 'btn', type: 'button', text: 'Free its memory', 'data-key': `free:${p.id}`, title: `Lets "${p.name}" unload the models it loaded for linked PCs, now, so another model can load there. One answering or drawing is left to finish.`, onclick: async e => {
         const box = $('#node-others-ask');
         e.target.disabled = true;
         try {

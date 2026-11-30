@@ -7,7 +7,7 @@ import { callWords, cleanWebAsk, WEB_ROUNDS, WEB_TOOLS, WebTurn } from '../webto
 import { webGuard } from '../promptscan.ts';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { cpus, networkInterfaces, totalmem, uptime } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import * as jobs from '../jobs.ts';
 import * as share from '../share.ts';
@@ -35,6 +35,7 @@ import * as runset from '../runset.ts';
 import { CONTEXT_SIZES, planWebContext } from '../webctx.ts';
 import * as owner from '../owner.ts';
 import * as update from '../update.ts';
+import * as stickupdate from '../stickupdate.ts';
 import { POWER_DOOR, USED_MINUTES, powerOffSide, shutdownArgs } from '../poweroff.ts';
 import { PERM_CAN, PERM_DOOR, PERM_KEYS, permSetSide, type PermKey } from '../permset.ts';
 import * as hostpin from '../hostpin.ts';
@@ -68,6 +69,7 @@ import { PROMPT_MOST } from '../cards.ts';
 import { adapterKind } from '../linkhelp.ts';
 import { startDiskLog } from '../disklog.ts';
 import { startReadings } from '../worklog.ts';
+import { MEMORY_CAN } from '../memmodels.ts';
 
 /** A change a linked PC made here, or one made for it, that the owner may want to read later: in the window and the log. */
 const noted = (line: string) => {
@@ -383,6 +385,16 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
       if (line.mayStart(entry.id)) {
         const v = await lineReady(what, b, guest, who.name, keepOf(who));
         if (gone || res.destroyed) return false;
+        // A guest's pass is checked again as its turn comes (guest audit P2-2): one removed or ended while it waited (up
+        // to 20 minutes) starts nothing.
+        const ended = v === 'go' && guest ? guestpass.doorRefusal(shareState, who, what === 'chat' ? '/worker/run' : '/worker/draw') : null;
+        if (ended) {
+          line.leave(entry.id);
+          lineKick();
+          send('error', { text: ended.error });
+          res.end();
+          return false;
+        }
         if (v === 'go') {
           line.start(entry.id);
           const began = Date.now();
@@ -439,7 +451,7 @@ const keepOf = (who: share.ShareState['paired'][number]) => who.keep ?? who.from
 /**
  * A PC started from a Bootable USB stick has no app lock (nobody sits at it; its screen is not TOMLIN's). There, a link
  * made with the admin key stands for the app lock PIN: the admin PC that holds the key may update its permissions, take
- * a host PIN and turn it off. Any other link, and every PC with an app lock, is asked as before.
+ * a host PIN, delete a model and turn it off. Any other link, and every PC with an app lock, is asked as before.
  */
 function usbAdminCheck(check: (pin: unknown, who: string, host?: { pin: unknown; link: string | undefined }) => Promise<{ ok: true } | { status: number; error: string }>) {
   return (pin: unknown, who: string, host?: { pin: unknown; link: string | undefined }) => {
@@ -447,6 +459,16 @@ function usbAdminCheck(check: (pin: unknown, who: string, host?: { pin: unknown;
     return check(pin, who, host);
   };
 }
+
+/**
+ * Where a Bootable USB stick keeps copies of TOMLIN sent to it (its persistent part), named by its start script
+ * (tools/usbnode/start.sh); unset on a stick minted before 2.2.5, whose start script cannot start them.
+ */
+const stickApps = process.env.TOMLIN_USB_NODE ? process.env.TOMLIN_STICK_APPS || '' : '';
+/** A stick takes an update only over the link made with its admin key, PIN or no PIN (plan step 7). */
+const stickAdminOnly = (who: string) => Promise.resolve(usbStick && shareState.paired.some(x => x.byKey === true && keepOf(x) === who)
+  ? { ok: true as const }
+  : { status: 403, error: 'takes updates only from the admin PC it was minted for (the link made with its admin key)' });
 
 // ---- A3 + A4 (src/owner.ts): whose backups a folder here holds, and a new PC asking for them ----
 
@@ -847,6 +869,23 @@ function keptDiskNow(): { total: number; free: number } | null {
   return keptDisk;
 }
 
+/** The room in the memory folder streamed models are kept in (src/memmodels.ts), as last read: read again in the background, at most every 10 s. */
+let memRoom: { total: number; free: number } | null = null;
+let memRoomAt = 0;
+let memRoomReading = false;
+function memRoomNow(dir: string): { total: number; free: number } | null {
+  if (!memRoomReading && Date.now() - memRoomAt > 10_000) {
+    memRoomReading = true;
+    void carry.diskOf(dir).then(x => {
+      memRoom = x;
+      memRoomAt = Date.now();
+    }, () => undefined).finally(() => {
+      memRoomReading = false;
+    });
+  }
+  return memRoom;
+}
+
 /**
  * The video models downloaded here (each whole), told in the hello as their own list: `models` holds chat and picture
  * models only, and an older main PC reads any other kind there as a chat model. Not told to a guest.
@@ -861,7 +900,7 @@ async function sharedNow(): Promise<nodestaff.SharedModel[]> {
   const v = d.imagePane.view;
   const chats = d.chatList();
   return nodestaff.sharedList({
-    models: [...chats.map(m => ({ ...m, kind: 'chat' as const })), ...pictures.map(m => ({ id: m.id, name: pictureName(m)!, bytes: m.bytes ?? 0, kind: 'image' as const }))],
+    models: [...chats.map(m => ({ ...m, kind: 'chat' as const, memory: m.memory === true })), ...pictures.map(m => ({ id: m.id, name: pictureName(m)!, bytes: m.bytes ?? 0, kind: 'image' as const }))],
     ctxOf: id => {
       const p = d.runnerFor(id);
       return (p?.view.state === 'connected' ? d.runOn(p) : d.runOf(s, id)).ctx;
@@ -1098,9 +1137,9 @@ function askOpts(b: Record<string, unknown>, send: Send): AskOpts {
  * runs them and gives the results back (src/jobrun/tooltalk.ts). Null when none were offered, or the answer has no
  * request id (the results are matched by it).
  */
-function hostToolsFor(b: Record<string, unknown>, send: Send, link: string, rid: string | undefined): ToolBox | null {
+function hostToolsFor(b: Record<string, unknown>, send: Send, link: string, rid: string | undefined, guest = false): ToolBox | null {
   const wire = tooltalk.cleanWire(b.tools);
-  return wire && rid ? tooltalk.nodeBox(wire, send, toolWaits, `${link}|${rid}|`) : null;
+  return wire && rid ? tooltalk.nodeBox(wire, send, toolWaits, `${link}|${rid}|`, guest ? tooltalk.GUEST_TOOL_WAIT_MS : tooltalk.TOOL_WAIT_MS) : null;
 }
 
 /** Whether the model loaded at `base` can call tools (its chat format says so): the same question the asking PC puts to its own. */
@@ -1163,9 +1202,11 @@ async function chatsMakeRoomFor(id: string, pc: string, link: string, refused: P
 }
 
 /** The other way round: chat models this PC loaded for linked PCs, not answering, make way for a picture model that does not fit. */
-async function chatsMakeWay(model: string): Promise<string[]> {
+async function chatsMakeWay(model: string, signal?: AbortSignal): Promise<string[]> {
   const out: string[] = [];
   for (const [id] of [...loadedForPc].sort((a, b) => a[1].at - b[1].at)) {
+    // Stop pressed while they make way: no more are unloaded (the picture is not drawn either).
+    if (signal?.aborted) break;
     // Room in RAM, and room on the card: chat models left on the card sent pictures to the CPU with no word (2 Nov).
     if (d.pictureFit(model) !== 'no' && d.pictureRoom(model)) break;
     const r = d.runnerFor(id);
@@ -1184,7 +1225,7 @@ function boxFor(box: ToolBox | undefined, guestRoom: number | null): ToolBox | u
   return box && guestRoom !== null ? nodeline.guestBox(box, guestRoom) : box;
 }
 
-async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, ask: { system: string; user: string }, maxTokens: number, res: ServerResponse, forPc: string, keep: KeepAt | null, link: string, guestRoom: number | null = null) {
+async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, ask: { system: string; user: string }, maxTokens: number, res: ServerResponse, forPc: string, keep: KeepAt | null, link: string, guestRoom: number | null = null, isGuest = false) {
   const id = String(b.model ?? '');
   const runner = d.runnerFor(id);
   let at = runner ? null : d.place(id);
@@ -1218,7 +1259,7 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
       }
       const web = got.here ? await webFor(b, send) : null;
       // The asking PC's own tools (files, web, research ...): this model calls them, that PC runs them.
-      const offered = got.here ? hostToolsFor(b, send, link, keep?.rid) : null;
+      const offered = got.here ? hostToolsFor(b, send, link, keep?.rid, isGuest) : null;
       const hostTools = offered && (await callsTools(got.pane?.worker.base ?? d.runnerFor(id)?.worker.base ?? d.chat.worker.base)) ? offered : null;
       const box = boxFor(hostTools ?? web?.box, guestRoom);
       if (turns) await got.brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send), ...(box ? { tools: box } : {}) });
@@ -1241,6 +1282,52 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
   });
 }
 
+/** Chat models a linked PC asked to have loaded before any question, while each loads or after it failed (and why). */
+const loadsAsked = new Map<string, { state: 'loading' | 'failed'; error?: string }>();
+
+/**
+ * A linked PC asks for one of this PC's chat models to be loaded now, before any question (a hire just put on this PC):
+ * the load is started and this answers at once; asked again with `only`, it says how the load stands (loaded, loading,
+ * failed with why, or none). The model makes room as it does for an answer, counts as loaded for that PC (so it drops
+ * when unused, like one loaded by a question), and one its owner already loaded is left as it is.
+ */
+async function loadHere(id: string, only: boolean, forPc: string, link: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const now = (): Record<string, unknown> => {
+    const a = loadsAsked.get(id);
+    if (a) return { state: a.state, ...(a.error ? { error: a.error } : {}) };
+    const st = d.runnerFor(id)?.view.state;
+    return { state: st === 'connected' ? 'loaded' : st === 'loading' ? 'loading' : 'none' };
+  };
+  if (only) return { status: 200, json: now() };
+  const why = nodestaff.modelRefusal(id, { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy: false, pcName: shareState.name });
+  if (why) return { status: 403, json: why };
+  const runner = d.runnerFor(id);
+  if (runner?.view.state === 'connected') {
+    loadsAsked.delete(id);
+    loadedFor(id, forPc, link, false);
+    return { status: 200, json: { state: 'loaded' } };
+  }
+  // Loading already (asked twice, or a question is loading it): followed, not started again.
+  if (loadsAsked.get(id)?.state === 'loading' || lending.has(id)) return { status: 200, json: { state: 'loading' } };
+  let at = runner ? null : d.place(id);
+  if (at && 'error' in at) at = await chatsMakeRoomFor(id, forPc, link, at);
+  if (at && 'error' in at) return { status: 409, json: { error: at.error } };
+  loadsAsked.set(id, { state: 'loading' });
+  lending.add(id);
+  void (async () => {
+    try {
+      await brainForRef(id, forPc, 'on that PC', () => undefined, new AbortController().signal);
+      loadedFor(id, forPc, link, true);
+      loadsAsked.delete(id);
+    } catch (e) {
+      loadsAsked.set(id, { state: 'failed', error: (e as Error).message });
+    } finally {
+      lending.delete(id);
+    }
+  })();
+  return { status: 200, json: { state: 'loading' } };
+}
+
 export let drawing = false;
 
 /**
@@ -1250,8 +1337,51 @@ export let drawing = false;
 export const videoNode = new VideoNode({
   name: () => shareState.name,
   away: () => shareState.away ?? null,
-  busy: () => (drawing || d.imageBusy() ? 'it is drawing a picture' : null),
+  // A chat model answering a linked PC holds the card too: the clip waits for it (the shot list holds and asks again).
+  busy: () => (drawing || d.imageBusy() ? 'it is drawing a picture' : chatAnswering() ? 'it is answering a chat for a linked PC' : null),
+  makeRoom: () => modelsMakeWayForClip(),
 });
+
+/** A chat model loaded for a linked PC is answering now. */
+function chatAnswering(): boolean {
+  for (const [id] of loadedForPc) {
+    const r = d.runnerFor(id);
+    if (lending.has(id) || (r && r.view.state === 'connected' && d.busy(r))) return true;
+  }
+  return false;
+}
+
+/**
+ * Before a clip for a linked PC: the chat models and the picture model this PC loaded for linked PCs, doing nothing now,
+ * are let go, so the video model has the card (they stay loaded 10 minutes after their last use, and a 720p clip stopped
+ * with "exit code 1" beside one, 28 Nov). Its own owner's models are left as they are. The names let go.
+ */
+async function modelsMakeWayForClip(): Promise<string[]> {
+  const out: string[] = [];
+  for (const [id] of [...loadedForPc]) {
+    const r = d.runnerFor(id);
+    if (!r || r.view.state !== 'connected') {
+      loadedForPc.delete(id);
+      continue;
+    }
+    if (lending.has(id) || d.busy(r)) continue;
+    out.push(d.chatList().find(m => m.id === id)?.name ?? id);
+    loadedForPc.delete(id);
+    await r.disconnect();
+  }
+  const v = d.imagePane.view;
+  if (pictureFor && v.model === pictureFor.id && v.state === 'connected' && !drawing && !d.imageBusy()) {
+    out.push(pictureName(d.pictureModels().find(m => m.id === pictureFor!.id)) ?? pictureFor.id);
+    pictureFor = null;
+    await d.imagePane.disconnect();
+  }
+  // The memory goes back to the card a moment after a runner ends.
+  if (out.length) {
+    await sleep(1500);
+    noted(`Let go of ${out.join(' and ')} (loaded for a linked PC, not in use) to make room on the card for a clip.`);
+  }
+  return out;
+}
 
 /**
  * A picture for a linked PC. With `model`: one of the picture models this PC lets linked PCs use, loaded first when it
@@ -1362,9 +1492,15 @@ async function drawShared(model: brains.PictureModel, ask: { prompt: string; sty
     try {
       const v = d.imagePane.view;
       const fresh = !(v.model === model.id && v.state === 'connected');
+      // Chat models loaded here for linked PCs make way when it does not fit, in RAM or on the card. Before every picture,
+      // not only a fresh load: a chat model loaded after the picture model shared the card with it, and a picture then
+      // sat in "Turning it into pixels" for most of an hour.
+      const made = await chatsMakeWay(model.id, signal);
+      // Stop pressed while they made way: nothing is loaded and no picture is asked for.
+      if (signal.aborted) throw new Error('Stopped.');
+      if (!d.pictureRoom(model.id)) log.warn('picture', `${what}: the graphics card is shared with a chat model that could not be unloaded (its owner loaded it, or it is answering), so this picture may be slow.`);
+      if (!fresh && made.length) send('progress', { state: 'starting', text: `Unloaded ${made.join(' and ')} there to make room on the graphics card` });
       if (fresh) {
-        // Chat models loaded here for linked PCs make way when it does not fit, in RAM or on the card.
-        const made = await chatsMakeWay(model.id);
         send('progress', { state: 'starting', text: `${made.length ? `Unloaded ${made.join(' and ')} there to make room. ` : ''}${v.state === 'connected' && v.model ? `Switching to ${name} there` : `Loading ${name} there`}` });
         if (!(await d.loadImage(model.id, signal))) throw new Error(signal.aborted ? 'Stopped.' : `${name} did not load on "${shareState.name}" (its owner may have started a picture there, or it is too big for that PC's memory now).`);
         pictureFor = { id: model.id, by: new Set([forPc]), links: new Set([link]), at: Date.now() };
@@ -1416,7 +1552,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       // code: said plainly, and not counted as a wrong try.
       if (!adminAsk && !shareState.pinOn && b.pinGiven === true) return workerJson(res, 400, { error: 'this PC does not ask for a link PIN: leave the PIN box empty and link again. (Its app lock PIN is never typed here.)', noPin: true });
       // Looked at again now the body is here, and the try counted before the check, so tries sent side by side (each
-      // holding its body back until all are in) cannot all slip under the wrong-try limit; a right one clears the count.
+      // holding its body back until all are in) cannot all slip under the wrong-try limit; a right one takes back only its own try.
       if (tooMany()) return;
       guard.wrong(ip);
       const token = share.newToken();
@@ -1452,7 +1588,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       // working link off the end of the list. A real retry from the main PC makes a new one. Checked before the wrong-try
       // count is cleared, so a recording cannot clear it either.
       if (!usePairNonce(String(b.nonce))) return workerJson(res, 409, { error: 'this link request was already used. Press Link again on the main PC.' });
-      guard.right(ip);
+      guard.rightOnce(ip);
       // Linking again from the same PC replaces its old link and keeps its restore points, only when it proves it holds
       // that link's keys. Without the proof (a PC that knows only the setup code and an id) it gets a link of its own.
       const from = typeof b.from === 'string' && /^[0-9a-f]{8}$/.test(b.from) ? b.from : undefined;
@@ -1561,10 +1697,16 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       // long it has been up, or when its owner is at it: only whether it is busy. Its own tally is at /worker/usage.
       const asGuest = <T extends Record<string, unknown>>(h: T) => {
         // A host's link may give this PC a host PIN (src/hostpin.ts): it is told so, and whether it holds one here now.
-        if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(usbStick ? { usb: true } : {}) };
+        if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, ...(usbStick && stickApps ? [stickupdate.CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(usbStick ? { usb: true } : {}) };
         const pass = guestpass.passOf(shareState, who);
         const busy = !!away || line.running().length > 0 || line.waiting().length > 0;
-        return { ...h, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', cpu: null, passAsks: [], guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(shareState.guestCaps) } };
+        // Each pass model without what it says of the owner (guest audit P2-1): when it was last used here, the hires on
+        // it, and the ids of models not on the pass that it guesses with.
+        const bare = (Array.isArray(h.models) ? h.models : []).map((m: Record<string, unknown>) => {
+          const { usedAt: _u, assigned: _a, guessers: _g, draft: _d, ...rest } = m;
+          return rest;
+        });
+        return { ...h, models: bare, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', cpu: null, memModels: null, passAsks: [], guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(shareState.guestCaps) } };
       };
       const up = { since: d.startedAt, pc: Math.round(uptime()) };
       const installed = installedAt();
@@ -1578,14 +1720,19 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       const drives = driveReportNow().map(x => ({ ...x, jobs: driveJobs[x.drive] ?? [] }));
       // The drive a model sent here is written to (its models folder): the Move window's free space is that drive's.
       const modelsDrive = driveOf(d.carry.chatDir);
+      // The folder in RAM a model streamed here is held in (src/memmodels.ts), and its room: a tmpfs answers at once.
+      // Its room as last read, never waited for (as the backup disk's): null until the first read is in.
+      const memDir = guest ? null : d.carry.memDir?.() ?? null;
+      const memModels = memDir ? memRoomNow(memDir) : null;
+      const memCan = memDir ? [MEMORY_CAN] : [];
       // Its processor: name, cores and threads, for the host's Cluster page (not told to a guest: asGuest).
       const cpu = d.cpu?.() ?? null;
       // build: what code this copy is (src/update.ts buildId), so the main PC tells one version with other files apart.
-      if (away) return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), model: null, ctx: d.runNow().ctx, state: 'away', away: away.since, ask: null, memory: d.memory(), can: ['models', 'draw-models', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN], image: null, models: models.map(x => ({ ...x, loaded: false, busy: false })), videos: guest ? [] : videosNow(), allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, line: { running: line.running().length, waiting: line.waiting().length } }));
+      if (away) return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), model: null, ctx: d.runNow().ctx, state: 'away', away: away.since, ask: null, memory: d.memory(), can: ['models', 'draw-models', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: null, models: models.map(x => ({ ...x, loaded: false, busy: false })), videos: guest ? [] : videosNow(), allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length } }));
       // The connected models are named (every model here is lent; to a guest, only its pass's).
       const lent = (id: string | null | undefined) => !!id && onThisPc().includes(id) && may(id);
       const img = imageHello();
-      return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), ask: share.askPending(shareState.ask), model: v.state === 'connected' && lent(v.model) ? v.modelName : null, ctx: d.runNow().ctx, state: v.state, memory: d.memory(), can: ['turns', 'draw', 'draw-outbox', 'stats', 'models', 'draw-models', 'think', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'web', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN], image: lent(img.model) ? img : { ...img, model: null, name: null, styles: [] }, models, videos: guest ? [] : videosNow(), away: null, allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, line: { running: line.running().length, waiting: line.waiting().length }, cluster: guest ? null : clusterHello(req.socket.localAddress), addrs: guest ? [] : lanList().map(n => n.address) }));
+      return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), ask: share.askPending(shareState.ask), model: v.state === 'connected' && lent(v.model) ? v.modelName : null, ctx: d.runNow().ctx, state: v.state, memory: d.memory(), can: ['turns', 'draw', 'draw-outbox', 'stats', 'models', 'draw-models', 'think', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'web', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: lent(img.model) ? img : { ...img, model: null, name: null, styles: [] }, models, videos: guest ? [] : videosNow(), away: null, allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length }, cluster: guest ? null : clusterHello(req.socket.localAddress), addrs: guest ? [] : lanList().map(n => n.address) }));
     }
     // An expired guest asks its host for more (src/guestpass.ts): only a guest link whose pass expired gets here (the
     // check above), one request waiting at a time, 10 minutes apart, 5 a day, plain text of 200 characters at most.
@@ -1799,8 +1946,9 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       const kind = body.kind === 'image' ? 'image' : 'chat';
       const id = typeof body.id === 'string' ? body.id.slice(0, 300) : '';
       if (!id || !d.removeModel) return workerJson(res, 400, { error: `${shareState.name} cannot delete a model for another PC.` });
-      // The app lock PIN (or password) of this PC, typed on the linked PC, like an update (audit X2): the tick alone is not enough to delete.
-      const pin = await d.updatePinCheck(body.appPin, keepOf(who), true, body.hostPin !== undefined ? { pin: body.hostPin, link: who.hash } : undefined);
+      // The app lock PIN (or password) of this PC, typed on the linked PC, like an update (audit X2): the tick alone is not
+      // enough to delete. A Bootable USB stick has no app lock: there its admin's link (made with the admin key) stands for it.
+      const pin = await usbAdminCheck((v, w, h) => d.updatePinCheck(v, w, true, h))(body.appPin, keepOf(who), body.hostPin !== undefined ? { pin: body.hostPin, link: who.hash } : undefined);
       if ('error' in pin) return workerJson(res, pin.status, { error: `"${shareState.name}" ${pin.error}.`, needPin: pin.status === 403 });
       const a = await d.removeModel(kind, id);
       if (a.status === 200) noted(`"${who.name}" deleted ${id} from this PC.`);
@@ -1820,6 +1968,15 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       if (away) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
       if (!carry.cleanAllow(shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(shareState.name) });
       const a = await freeHere(who.name);
+      return workerJson(res, a.status, a.json);
+    }
+    // A linked PC asks for one of this PC's chat models to be loaded now, before any question (a hire just put here).
+    // A guest's model loads only when it asks something (its pass and the line are checked there).
+    if (p === '/worker/load') {
+      if (guest) return workerJson(res, 403, { error: `"${shareState.name}" loads a model for a guest when it asks a question, not before.` });
+      const only = body.only === 'state';
+      if (away && !only) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
+      const a = await loadHere(String(body.model ?? ''), only, who.name, keepOf(who));
       return workerJson(res, a.status, a.json);
     }
     // This PC's own app files, read-only, for a linked PC that pulls its TOMLIN (only with its owner's tick).
@@ -1908,7 +2065,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       const guestRoom = guest ? nodeline.guestRoomOf(nodeline.cleanCaps(shareState.guestCaps), nodeline.promptSize(b)) : null;
       if (b.staff !== undefined) return workerJson(res, 410, { error: nodestaff.RETIRED_NODE_HIRE });
       if (typeof b.model === 'string' && b.model && !may(b.model)) return workerJson(res, 403, notOnPass());
-      if (typeof b.model === 'string' && b.model) return await modelChat(b, turns, { system, user }, maxTokens, res, who.name, keep, keepOf(who), guestRoom);
+      if (typeof b.model === 'string' && b.model) return await modelChat(b, turns, { system, user }, maxTokens, res, who.name, keep, keepOf(who), guestRoom, guest);
       if (d.chat.view.state !== 'connected' || !d.chat.worker.base) return workerJson(res, 409, { error: 'no chat model is connected on the worker PC. Press Connect there.' });
       if (!may(d.chat.view.model)) return workerJson(res, 403, notOnPass());
       // The model connected here answers for linked PCs (every model on this PC is lent).
@@ -1923,7 +2080,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
         try {
           const brain = localBrain('');
           const web = await webFor(b, send);
-          const offered = hostToolsFor(b, send, keepOf(who), keep?.rid);
+          const offered = hostToolsFor(b, send, keepOf(who), keep?.rid, guest);
           const hostTools = offered && (await callsTools(d.chat.worker.base)) ? offered : null;
           const box = boxFor(hostTools ?? web?.box, guestRoom);
           if (turns) await brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send), ...(box ? { tools: box } : {}) });
@@ -2067,6 +2224,11 @@ export async function startShare() {
   }
   autostart = await d.autostart.on().catch(() => false);
   if (shareState.on) await applyShare();
+  // A copy sent to this stick that started and opened its link port: the one to start from now on (start.sh).
+  if (usbStick && stickApps && shareServer && process.env.TOMLIN_STICK_COPY) {
+    const said = stickupdate.confirmCopy(stickApps, process.env.TOMLIN_STICK_COPY);
+    if (said) noted(said);
+  }
   // A Bootable USB node: its own screen on tty1 (src/usbscreen.ts), since the PC has no desktop.
   if (usbStick && process.env.TOMLIN_SCREEN) {
     const stick = usbStick;
@@ -2352,6 +2514,7 @@ export function startNode(): void {
     pictureFiles: d.carry.pictureFiles,
     // Read each time: the folder models are kept in can be changed while TOMLIN runs.
     get chatDir() { return d.carry.chatDir; },
+    memDir: () => d.carry.memDir?.() ?? null,
     chatHas: d.carry.chatHas,
     pictureDest: d.carry.pictureDest,
     videoDest: d.carry.videoDest,
@@ -2383,18 +2546,38 @@ export function startNode(): void {
     root: d.update.root,
     version: d.version,
     build: d.build,
-    allowed: () => shareState.allow?.update === true,
+    // A Bootable USB stick: its admin key is the lock (stickAdminOnly), not the tick.
+    allowed: () => (usbStick ? !!stickApps : shareState.allow?.update === true),
     pcName: () => shareState.name,
-    restarts: d.update.restarts,
-    pinCheck: (pin, who, host) => d.updatePinCheck(pin, who, false, host),
-    // A Bootable USB node runs the TOMLIN on its stick (Linux): a Windows copy sent here could not start.
-    blocked: () => (usbStick ? `"${shareState.name}" runs TOMLIN from a Bootable USB stick, so it is updated by minting the stick again (Settings, Bootable USB, Mint) and starting it from the stick again.` : null),
+    restarts: d.update.restarts || !!stickApps,
+    pinCheck: (pin, who, host) => (usbStick ? stickAdminOnly(who) : d.updatePinCheck(pin, who, false, host)),
+    // A stick minted before 2.2.5: its start script runs only the TOMLIN on the stick.
+    blocked: () => (usbStick && !stickApps ? `"${shareState.name}" runs TOMLIN from a Bootable USB stick minted before 2.2.5, so it is updated by minting the stick again (Settings, Bootable USB, Mint). From then on, Update works for it.` : null),
+    // A stick takes only the release-signed list of a stick's files (src/stickupdate.ts), into its persistent part.
+    ...(stickApps ? {
+      stick: {
+        parent: stickApps,
+        keepOwn: stickupdate.STICK_KEEP_OWN,
+        list: (b: Record<string, unknown>) => {
+          if (!usbStick) return 'this PC was not started from a Bootable USB stick.';
+          const l = stickupdate.checkStickList(b.signed, String(b.version ?? ''));
+          return typeof l === 'string' ? l : l.files;
+        },
+      },
+    } : {}),
     // A restart cuts what is running: someone at this PC, or work for a linked PC, finishes first.
     busy: nodeBusyNow,
     done: async (dir, version, by, pulled) => {
       shareState.updated = { version, by: String(by).slice(0, 40), at: new Date().toISOString(), ...(pulled ? { pulled: true } : {}) };
       await saveShare();
       noted(pulled ? `TOMLIN ${version} was pulled here from "${by}": starting it from ${dir}.` : `"${by}" updated TOMLIN here to ${version}: starting it from ${dir}.`);
+      // A stick: its start script reads "next" and starts that copy (after the service's 30 seconds), and goes back to
+      // the copy before it if the new one never says it started (stickupdate.confirmCopy).
+      if (usbStick && stickApps) {
+        writeFileSync(join(stickApps, 'next'), basename(dir));
+        setTimeout(() => process.exit(update.RESTART_INTO), 1500).unref();
+        return;
+      }
       await d.update.switchTo(dir);
     },
   });

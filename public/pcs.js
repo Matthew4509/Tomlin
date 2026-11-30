@@ -16,6 +16,7 @@
   // The Updates page's section is lent to this window (Manage PC and updates): given back when the window closes.
   dlg.addEventListener('close', () => {
     app.updateInstallBack?.();
+    visit++;
     // A question left open (Move, Delete) is called off with the window: it must not be waiting when the window opens again.
     const ask = $('#pc-ask');
     if (ask && !ask.hidden && ask.cancelAsk) {
@@ -62,6 +63,21 @@
     if (text) p.scrollIntoView({ block: 'nearest' });
   }
 
+  /**
+   * Each opening of the window (and each closing): a button's answer that comes after the window was closed, or opened
+   * for another PC, is neither said nor drawn. Without it a late answer drew a linked PC into Settings > This PC.
+   */
+  let visit = 0;
+  const stillAt = id => {
+    const mine = visit;
+    return () => mine === visit && dlg.open && showing === id;
+  };
+  /**
+   * Whether Free its memory is offered for a linked PC, by one rule for its window and its Network card (home.js): it
+   * answers, its owner has not logged off, it does not only keep backups, it knows how (when it says what it can do),
+   * and something is loaded there: a model of its list, or one its hello names that it does not lend.
+   */
+  app.freeOffered = pc => !!pc.answers && !pc.away && !pc.backupsOnly && (!Array.isArray(pc.can) || pc.can.includes('tune')) && !!pc.loaded;
   /** Each load's turn: an answer for a PC no longer shown (another opened, or this one opened again) is not drawn. */
   let turn = 0;
   /** `fresh`: the window was just opened. A linked PC's is drawn at once from what it said last, then from its answer now. */
@@ -820,6 +836,7 @@
   }
 
   function draw(v) {
+    const current = stillAt(v.id);
     // Settings > This PC: only the models list, the same one as in this PC's window (drawn into the page, not the window).
     // On the page, what this PC is and where things are kept have a card of their own above the models (`pageTop`).
     if (!dlg.open && page) {
@@ -930,10 +947,14 @@
         scanBtn.lastChild.textContent = 'Scanning…';
         say('Reading its hardware…');
         try {
-          say((await api('/api/network/hardware-scan', { pc: v.id })).said);
-          await load(v.id);
+          const said = (await api('/api/network/hardware-scan', { pc: v.id })).said;
           if (typeof refreshPcs === 'function') refreshPcs();
+          // Closed, or another PC's window by now: its answer is not said or drawn there.
+          if (!current()) return;
+          say(said);
+          await load(v.id);
         } catch (e) {
+          if (!current()) return;
           say(e.message, true);
         }
         scanBtn.lastChild.textContent = 'Scan';
@@ -959,8 +980,23 @@
         });
       }
       // Not answering: perhaps the router gave it another address. Found again over its own link (home.js, src/findagain.ts).
-      const findBtn = !on && typeof app.findAgainButton === 'function' ? app.findAgainButton({ id: v.id, name: title }, say, () => load(v.id)) : null;
-      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, scanBtn, offBtn ?? '', offAsk);
+      // Its outcome is said beside "This PC is not answering" (nearSay), not at the foot of the window, and the window does not move.
+      const findBtn = !on && typeof app.findAgainButton === 'function' ? app.findAgainButton({ id: v.id, name: title, answered: /^It answered but said/.test(String(v.fault ?? '')) }, nearSay(v.id), () => { if (current()) load(v.id); }) : null;
+      // What is loaded there now can be let go from this window too (as Free its memory on its Network card does): that PC
+      // never cuts one answering or drawing, nor one its own owner loaded, and says why not in its own words.
+      const freeBtn = app.freeOffered({ answers: on, away: look.activity === 'owner', backupsOnly: v.backupsOnly, can: v.can, loaded: loadedThere(v).listed.length > 0 || loadedThere(v).other }) ? el('button', { class: 'btn', type: 'button', text: 'Free its memory', 'data-key': `pc-free:${v.id}`, title: `Lets "${title}" unload the models it loaded for linked PCs, now, so another model can load there. One answering or drawing is left to finish.` }) : null;
+      freeBtn?.addEventListener('click', async () => {
+        const tell = nearSay(v.id);
+        freeBtn.disabled = true;
+        tell(`Asking "${title}" to unload…`);
+        try {
+          tell((await api('/api/network/free', { pc: v.id })).said);
+        } catch (e) {
+          tell(e.message, true);
+        }
+        if (current()) load(v.id);
+      });
+      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, scanBtn, freeBtn ?? '', offBtn ?? '', offAsk);
     }
 
     // ---- The strip: TOMLIN, tokens, time worked, power cost ----
@@ -1079,16 +1115,72 @@
     const lowDisk = v.disk && v.disk.free < LOW_DISK ? el('p', { class: 'fault-line pc-warn', role: 'alert', text: `The disk is nearly full: ${GBs(v.disk.free)} free. A model or a backup may not fit.` }) : null;
     const away = !v.here && v.fault ? el('p', { class: 'fault-line pc-warn', role: 'status', text: v.fault })
       : v.checking ? el('p', { class: 'hint pc-warn', role: 'status', text: `Shown as ${title} said last. Asking it now…` }) : null;
-    body.replaceChildren(head, actions ?? '', away ?? '', lowDisk ?? '', v.here ? installBox : '', v.here ? thisPcPart() : '', modelsPart(v), peoplePart(v), detailsFold, nameFold, fold, logFold ?? ''
+    // What is loaded there now, named under the actions: the list below is 10 to a page by name, so a loaded model can be on a later page.
+    // One it does not lend this PC (or an older TOMLIN's, whose list is empty) is still said: by name when the PC names it.
+    const there = !v.here && on ? loadedThere(v) : { listed: [], names: [], other: false };
+    const loadedLine = there.listed.length ? el('p', { class: 'hint pc-warn', text: `Loaded there now: ${there.listed.map(x => `${x.name}${x.busy ? (x.kind === 'image' ? ' (drawing)' : ' (answering)') : ''}`).join(', ')}.` })
+      : there.names.length ? el('p', { class: 'hint pc-warn', text: `Loaded there now: ${there.names.join(', ')} (not one it lends to this PC).` })
+      : there.other ? el('p', { class: 'hint pc-warn', text: 'A model is loaded there now: not one it lends to this PC.' })
+      : !v.here && on && !v.checking ? el('p', { class: 'hint pc-warn', text: 'Nothing is loaded there now.' }) : null;
+    // The keyboard stays where it was over the redraw (a button under the head, by its key), else in the window: not on the page behind.
+    // Only a button held is put on another button: typing in a box (Search models, the name) never lands on Find or Update.
+    const was = body.contains(document.activeElement) ? document.activeElement : null;
+    const held = was ? was.getAttribute('data-key') ?? '' : null;
+    const onButton = was?.tagName === 'BUTTON';
+    const near = el('p', { id: 'pc-near-said', class: `pc-warn ${nearSaid?.fault ? 'fault-line' : 'hint'}`, role: 'status', text: nearSaid?.id === v.id ? nearSaid.text : '' });
+    near.hidden = !near.textContent;
+    body.replaceChildren(head, actions ?? '', away ?? '', near, loadedLine ?? '', lowDisk ?? '', v.here ? installBox : '', v.here ? thisPcPart() : '', modelsPart(v), peoplePart(v), detailsFold, nameFold, fold, logFold ?? ''
     );
+    if (held !== null && !body.contains(document.activeElement)) {
+      const same = held ? [...body.querySelectorAll('[data-key]')].find(b => b.getAttribute('data-key') === held && !b.disabled) : null;
+      const next = same ?? (onButton ? [...(actions?.querySelectorAll('button') ?? [])].find(b => !b.disabled) : null);
+      if (next) next.focus();
+      else {
+        dlg.setAttribute('tabindex', '-1');
+        dlg.focus();
+      }
+    }
+  }
+  /**
+   * What a linked PC has loaded now: the models of its list (loaded, answering or drawing), and whether it has one that
+   * is not in the list it lends (its state is "on" with none of the list loaded), with its name when the PC says it.
+   */
+  function loadedThere(v) {
+    const listed = v.models.filter(x => x.loaded || x.busy);
+    const names = listed.length ? [] : (Array.isArray(v.loadedNames) ? v.loadedNames : []).filter(n => typeof n === 'string' && n);
+    return { listed, names, other: !listed.length && (names.length > 0 || v.look?.state === 'on') };
   }
   const foldsOpen = {};
   let foldOpen = false;
   installBox.hidden = true;
 
+  /**
+   * What a button under the head said (Find it on my network, Free its memory), shown beside "This PC is not answering"
+   * and kept over a redraw. Unlike `say` it never scrolls the window: the words are where the button is.
+   */
+  let nearSaid = null;
+  const nearSay = id => {
+    const current = stillAt(id);
+    return (text, fault = false) => {
+      // Said for the PC whose button was pressed only: never in another PC's window, nor kept for it.
+      if (!current()) return;
+      nearPut(id, text, fault);
+    };
+  };
+  const nearPut = (id, text, fault) => {
+    nearSaid = text ? { id, text, fault } : null;
+    const p = body.querySelector('#pc-near-said');
+    if (!p) return;
+    p.textContent = text;
+    p.hidden = !text;
+    p.className = `pc-warn ${fault ? 'fault-line' : 'hint'}`;
+  };
+
   /** Opens a PC's window: 'here' for this PC, else a linked PC's id. */
   app.openPc = id => {
+    visit++;
     say('');
+    nearSaid = null;
     // The log is read again each time the window opens (an open Log fold reads it at once).
     logAsk.shown = null;
     // Its name at once (a linked PC's window said "My PC" until it answered).
@@ -1123,6 +1215,7 @@
   });
   /** Settings > This PC: draws this PC's models list (search, All | Chat | Pictures, sort, Test speed, Hide, Delete) into `host`. */
   app.pcModelsInto = (host, ask, top) => {
+    visit++;
     page = host;
     pageAsk = ask;
     pageTop = top ?? null;

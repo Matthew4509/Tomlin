@@ -31,7 +31,7 @@ import { d, useDeps } from './jobrun/shared.ts';
 import { canKeep, canThink, canTools, canWeb, drawOn, hello, lastHello, pcAsks, lastSaid, linkCount, lostOf, syncUsage, nodeStats, nodeLog, owedNow, owedTaken, pictureDrawer, remoteStatus, sharedName, startLinks } from './jobrun/links.ts';
 import { backupChoices, brainForRef, hireBrain } from './jobrun/who.ts';
 import { laneOfRef, nextLane, planLane, setup, strongestHire } from './jobrun/sizing.ts';
-import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, moveTo, fetchOn, freeOn, keptOn, removeModelOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, sendTo, tuneOn, startProjectBackups, transfers, updatePc, updatingTo, pullFrom } from './jobrun/copies.ts';
+import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, sendTo, tuneOn, startProjectBackups, transfers, updatePc, updatingTo, pullFrom } from './jobrun/copies.ts';
 import { jobView, listJobs, loadJob, loadWaiting, projectCards } from './jobrun/jobfiles.ts';
 import { hardwareScan } from './jobrun/hwscan.ts';
 import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, runQueued, runRest, step, tests, unplanned } from './jobrun/actions.ts';
@@ -88,7 +88,7 @@ export interface JobDeps {
   json: (res: ServerResponse, status: number, value: unknown) => void;
   body: (req: IncomingMessage, limit?: number) => Promise<Record<string, unknown>>;
   workspaceDir: () => Promise<string>;
-  chatList: () => { id: string; name: string; bytes: number; trained?: number | null }[];
+  chatList: () => { id: string; name: string; bytes: number; trained?: number | null; memory?: boolean }[];
   /** Starts loading a chat model in the runner `place` picks (returns at once; the runner's state shows progress). */
   connectChat: (id: string, asked: Settings['chat']['asked'], threads: number) => Promise<{ ok: true; runner: Pane } | { error: string }>;
   /** How the connected chat model was started. */
@@ -242,6 +242,8 @@ export interface RunnerDeps {
 export interface CarryDeps {
   chatFiles: (id: string) => carry.FileRef[] | null;
   chatDir: string;
+  /** The folder in RAM a model streamed here is kept in (src/memmodels.ts); null: this PC has none. */
+  memDir?: () => string | null;
   chatHas: (name: string) => boolean;
   pictureFiles: (id: string) => carry.FileRef[] | null;
   pictureDest: (id: string) => { name: string; path: string; bytes: number; have: boolean; sha256?: string }[] | null;
@@ -310,6 +312,8 @@ export interface Hello {
   drives: { drive: string; label: string; total: number; free: number }[];
   /** The drive its models folder is on ("D:"), where a model sent there is written; '' from an older TOMLIN. */
   modelsDrive: string;
+  /** The room in the memory folder it keeps streamed models in (src/memmodels.ts); null: it has none, or an older TOMLIN. */
+  memModels?: { total: number; free: number } | null;
   /** Its processor: name, physical cores and threads; null from an older TOMLIN (or to a guest). */
   cpu?: { name: string; cores: number; threads: number } | null;
   /** A Backups only PC lends no model (`models` is empty); what it said it holds is kept here, for "where else is this model" only. */
@@ -319,7 +323,7 @@ export interface Hello {
   /** How fast it reads model weights on its card and in its RAM (Max mode's speed test, src/speedtest.ts); null from an older TOMLIN or before its test. */
   speed?: import('./speedtest.ts').HelloSpeed | null;
   /** This PC is a guest there: its pass's name and end (null: no end). Absent: an admin link. */
-  guest?: { label: string; expires: string | null; caps?: { answer: number; prompt: number } } | null;
+  guest?: { label: string; expires: string | null; caps?: { answer: number; prompt: number; web?: boolean; tools?: boolean } } | null;
   /** Its line (src/nodeline.ts): how many run and wait there now (2.0.97 guest passes on). */
   line?: { running: number; waiting: number } | null;
   /** Requests from guests whose pass, made here, expired there: waiting for an answer from this PC. */
@@ -469,6 +473,8 @@ async function post(p: string, b: Record<string, unknown>, res: ServerResponse):
     // { pc?: 'here' | a linked PC's id, models: [{ kind, id }] }: where else each model is held.
     case '/api/network/copies': reply(await copiesOn(b)); return true;
     case '/api/network/fetch': reply(await fetchOn(b)); return true;
+    // { pc, model, only?: 'state' }: that PC loads one of its chat models now, or says how the load stands.
+    case '/api/network/load': reply(await loadOn(b)); return true;
     case '/api/network/backup': reply(await backupTo(b)); return true;
     case '/api/network/bring': reply(await bringBack(b)); return true;
     case '/api/network/owner': reply(await ownerSetOn(b)); return true;

@@ -338,6 +338,7 @@ for (const b of document.querySelectorAll('[data-setup]')) {
     else if (b.dataset.setup === 'colours') app.openColours?.();
     else if (b.dataset.setup === 'storage') app.openStorage?.();
     else if (b.dataset.setup === 'usb') app.openUsb?.();
+    else if (b.dataset.setup === 'remote') app.openRemote?.();
     else if (b.dataset.setup === 'addpc') app.openAddPc?.();
     else if (b.dataset.setup === 'manage') app.openManage?.();
     else if (b.dataset.setup === 'guestpass') {
@@ -372,7 +373,8 @@ const settingsTile = b => {
     return el('div', { class: 'settings-tile settings-tile-two' }, icon, name, about,
       el('div', { class: 'tile-acts' }, tileButton('New', TILE_PLUS, () => app.openModels()), tileButton('Manage', TILE_LIST, () => openThisPc())));
   }
-  return el('button', { class: 'settings-tile', type: 'button', onclick: () => b.click() }, icon, name, about);
+  // A line not ready yet (Allow remote connections) is greyed here too, and opens nothing.
+  return el('button', { class: 'settings-tile', type: 'button', disabled: b.disabled, title: b.title || null, onclick: () => b.click() }, icon, name, about);
 };
 const settingsGroups = [];
 for (const li of document.querySelectorAll('#rail-settings-sub > li')) {

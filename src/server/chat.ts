@@ -31,8 +31,8 @@ import { addOwed, dropOwed, notLive } from './owed.ts';
 import { keepFirstAnswer, saveToOf } from './places.ts';
 import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
-import { callWords, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
-import { FILE_ROUNDS, FILE_TOOLS, FileTurn, deniedFor, fileCallWords, filesFit, isFileTool, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { callWords, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
+import { FILE_ROUNDS, FILE_TOOLS, FileTurn, deniedFor, fileCallWords, filesFit, filesTooSmallWords, isFileTool, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
@@ -44,7 +44,7 @@ import { projectRulesForModel, withProjectRules } from '../rules.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import type { Pane } from '../pane.ts';
 import { faultFor, faultFrom, thisPc } from './faults.ts';
-import { permitTimedOut, PERMIT_WAIT_MS, toolsNotice, webOffWords } from '../toolsnotice.ts';
+import { permitTimedOut, PERMIT_WAIT_MS, toolsNotice, webOffWords, webUnusedWords } from '../toolsnotice.ts';
 import { noticeTitle } from '../faults.ts';
 import * as Q from '../queue.ts';
 import { beatTo } from '../heartbeat.ts';
@@ -587,7 +587,16 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // chat format has tools. Addresses the person gave (messages, the documents' parts read now) may be opened.
   const webAsked = mode === 'message' && (t.web ?? info?.web ?? false);
   const webAway = webAsked && !!target && !target.here;
-  const webWhy = !webAsked ? '' : webAway ? (jobRoutes.canWeb(target!.ref) || jobRoutes.canTools(target!.ref) ? '' : `Web is on, but "${target!.pc}" runs an older TOMLIN without the web tools, so it answered from what it knows. Update it there (Network, Update).`) : await toolsWhy(runner);
+  // This PC is only a guest on the linked PC: what its owner lets guests use, as its last hello said (an older TOMLIN
+  // says neither, which reads as allowed). That PC takes out of a guest's request what it does not allow.
+  const guestCaps = linkRef?.kind === 'remote' ? jobRoutes.lastHello(linkRef.pc)?.guest?.caps : undefined;
+  // A linked PC that can call this PC's tools (2.0.82 on) gets them all, the web among them, run here: it does not search itself.
+  const farTools = !!target && !target.here && mode === 'message' && jobRoutes.canTools(target.ref) && filesFit(target.model ?? '') && guestCaps?.tools !== false;
+  const webWhy = !webAsked ? '' : webAway
+    ? farTools ? ''
+      : guestCaps?.web === false ? `Web is on, but "${target!.pc}" does not let guests use the web, so it answered from what it knows.`
+      : jobRoutes.canWeb(target!.ref) || jobRoutes.canTools(target!.ref) ? '' : `Web is on, but "${target!.pc}" runs an older TOMLIN without the web tools, so it answered from what it knows. Update it there (Network, Update).`
+    : await toolsWhy(runner);
   const webSeed = [message, ...history.filter(l => l.role === 'user').map(l => l.content), ...found.map(f => f.part.text)];
   const thinkNote = t.think && mode === 'message' && !thinkNow
     ? olderPc ? `"${target!.pc}" runs an older TOMLIN that cannot think first, so this was answered straight away.` : `${target?.model || runner.view.modelName || 'This model'} cannot think first, so it answered straight away (Qwen 3 and 3.5, and GLM 4.5 and later, can).`
@@ -713,6 +722,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   let kit: Kit | null = null;
   let filesFolder = '';
   let webNo = '';
+  const WEB_NOT_ALLOWED = 'Web was not allowed for this answer, so it answered from what it knows.';
+  // The model called a web tool and the call was refused (a no on the card, or nobody answered it in time).
+  let webRefused = false;
   const permitLate: string[] = [];
   let stalledNote = '';
   // What a tool gave, read before the model sees it (src/promptscan.ts guardData): text that looks like orders for an AI
@@ -807,7 +819,17 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         if (!files && !turnWeb) return `There is no tool called "${n}".`;
         const toFiles = !!files && (isFileTool(n) || !turnWeb);
         const kind: Kind = toFiles ? 'files' : 'web';
-        if (!(await gate.permitted(kind, (toFiles ? fileCallWords(n, a) : callWords(n, a)).replace(/…$/, '')))) return toFiles ? deniedFor(n) : deniedWords(kind);
+        const late = permitLate.length;
+        if (!(await gate.permitted(kind, (toFiles ? fileCallWords(n, a) : callWords(n, a)).replace(/…$/, '')))) {
+          // The model did ask for the web and was told no (on the card, or the card ran out of time, which is said
+          // already): the note under the answer says that, and does not say the model made no use of it.
+          if (!toFiles) {
+            webRefused = true;
+            // Only when nothing was looked up: earlier calls in this answer that were allowed and used are not called "not allowed".
+            if (permitLate.length === late && !ac.signal.aborted && !turnWeb?.uses.length) webNo ||= WEB_NOT_ALLOWED;
+          }
+          return toFiles ? deniedFor(n) : deniedWords(kind);
+        }
         return toFiles ? guard('a file', await files!.run(n, a)) : guard('a web page', await turnWeb!.run(n, a, sig, round), true);
       },
       // Web calls in one go run side by side: each site keeps its own pace, so pages on two sites take turns.
@@ -817,7 +839,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       ...(turnKit?.fold ? { fold: turnKit.fold } : {}),
       onCall: (n: string, a: string) => i.say(turnKit?.has(n) ? turnKit.words(n, a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a)),
     } : undefined;
-    return { tools, lines: turnKit?.lines ?? [], withFiles: !!i.filesRoot };
+    return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(turnKit?.lines ?? [])], withFiles: !!i.filesRoot };
   };
   try {
     if (target && !target.here) {
@@ -835,10 +857,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         await addOwed(owe);
       }
       // Web on: that PC runs the web tools itself, with the addresses given here and the room in the context.
-      // A linked PC that can call this PC's tools (2.0.82 on) gets them all, the web among them, run here: it does not search itself.
-      const farTools = mode === 'message' && jobRoutes.canTools(target.ref) && filesFit(target.model ?? '');
+      // With this PC's tools (farTools, above) the web is among them and runs here.
       const webAllowed = !farTools && webAway && !webWhy && (await gate.permitted('web', `search the web and read pages, on ${target.pc}`));
-      if (!farTools && webAway && !webWhy && !webAllowed) webNo = 'Web was not allowed for this answer, so it answered from what it knows.';
+      if (!farTools && webAway && !webWhy && !webAllowed) webNo = WEB_NOT_ALLOWED;
       const webThere = webAllowed ? { seed: webSeed, perCall: Math.max(1500, Math.min(12_000, Math.floor(Math.max(2000, (built.room - built.used) * 0.7) / 3))), total: Math.max(2000, Math.min(60_000, Math.floor((built.room - built.used) * 0.7))) } : undefined;
       // The chat's folder and the newer tools: made here, called by the model there.
       const farBox = farTools ? await (async () => {
@@ -852,7 +873,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       // Continue: a linked PC takes only a conversation that ends with the person's message, so it is asked to carry on.
       const farTurns = mode === 'continue' ? withContinueAsk(farBase) : farBase;
       try {
-        shown = fresh(await target.brain.chat(farTurns, answerTokens, text => show((shown = fresh(text))), inner.signal, { ...askOpts, ...(owe ? { rid: owe.rid } : {}), ...(webThere ? { web: webThere } : {}), ...(farBox?.tools ? { tools: farBox.tools } : {}) }));
+        shown = fresh(await target.brain.chat(webThere ? withLine(farTurns, WEB_LINE) : farTurns, answerTokens, text => show((shown = fresh(text))), inner.signal, { ...askOpts, ...(owe ? { rid: owe.rid } : {}), ...(webThere ? { web: webThere } : {}), ...(farBox?.tools ? { tools: farBox.tools } : {}) }));
         if (target.brain.tools?.length) awayTools = target.brain.tools;
         thought = target.brain.thought ?? null;
         // Stopped at its length limit (a linked PC says so from 2.0.43): Continue is offered, as for a model here.
@@ -977,7 +998,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     if (owe && !stillOwed) await dropOwed(owe.rid);
   }
   const used = kit as Kit | null;
-  const note = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, ctxNotes.filter(n => !/^Web is on: starting /.test(n)).join(' '), webWhy, webNo, heldNote, ...permitLate,target?.brain.toolsOff ? `${target.brain.toolsOff}, so it answered from what it knows.` : '', thought?.stopped && shown.trim() ? STOPPED_WORKING[thought.stopped] : '', used?.note() ?? '', sumNote].filter(Boolean).join(' ');
+  // Asked about files, on a model under 4B: it is never given them (src/filetools.ts FILES_MIN_B), so it is said why,
+  // not left to the model (a 2B told of "the folder you were given" made up its name).
+  const filesModel = (target && !target.here ? target.model : runner.view.model) ?? '';
+  const filesSmall = mode === 'message' && !filesFit(filesModel) && wantsFilesFor(message, history, !!info?.project) ? filesTooSmallWords(filesModel) : '';
+  const note = [stalledNote, filesSmall, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, ctxNotes.filter(n => !/^Web is on: starting /.test(n)).join(' '), webWhy, webNo, heldNote, ...permitLate,target?.brain.toolsOff ? `${target.brain.toolsOff}, so it answered from what it knows.` : '', thought?.stopped && shown.trim() ? STOPPED_WORKING[thought.stopped] : '', used?.note() ?? '', sumNote].filter(Boolean).join(' ');
   const tools: ToolUse[] = [...((web as WebTurn | null)?.uses ?? awayTools), ...((used?.uses() ?? []) as ToolUse[])];
   // Findings the model suggested: shown with Save buttons, kept only when one is pressed (src/server/tools.ts).
   const findings = used?.findings() ?? [];
@@ -1070,7 +1095,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const lenders = maxOn && modelId ? maxGateNow() : { why: '', names: [], ids: [], build: '' };
   const maxEngine = maxOn && modelId && !lenders.why ? maxEngineFor(modelId, lenders) : null;
   const maxSaid = afterAnswer({ on: maxOn, away: here ? '' : target!.pc, fitsAlone: modelId ? fitsAloneNow(modelId) : null, loaded: loadedAs, gate: lenders, engine: maxEngine, perSecond, measured: modelId ? maxSpeeds.get(modelId, loadedAs?.engine === 'experts' ? loadedAs.ids : lenders.ids, speedAt) : {}, model: runner.view.modelName || modelId, seconds: maxEngine?.use === 'experts' ? maxLoadEta(modelId, lenders.names) : null });
-  const said = [note, subNote, keptSaid, maxSaid.note].filter(Boolean).join(' ');
+  // Web was on and the message asked for it, yet the model called no web tool: said, so a made-up answer is not taken for a lookup.
+  const webIdle = webAsked && !webWhy && !webNo && !webRefused && !target?.brain.toolsOff && !ac.signal.aborted && !((web as WebTurn | null)?.uses ?? awayTools).length ? webUnusedWords(message) : '';
+  const said = [note, webIdle, subNote, keptSaid, maxSaid.note].filter(Boolean).join(' ');
   // A model's suggested line waits in the notebook's Inbox (never sent to a model) until he keeps or drops it there or
   // under the answer. Already kept word for word: nothing new. The notebook full: offered under the answer only, as before.
   const suggestScope = books.own ?? 'team';

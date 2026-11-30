@@ -15,6 +15,7 @@ import { ModelSaved } from '../modelsaved.ts';
 import { crashedHere, cudaOrder, Runtimes } from '../runtimes.ts';
 import { hardwareKey, RunnerChecks } from '../runnercheck.ts';
 import { Models } from '../models.ts';
+import { memoryDir } from '../memmodels.ts';
 import { ModelsHome } from '../modelhome.ts';
 import * as driveJobs from '../drivejobs.ts';
 import { Store, type ChatLine, type Settings } from '../store.ts';
@@ -31,6 +32,7 @@ import * as memory from '../memory.ts';
 import { ChatLogs } from '../layers.ts';
 import { Speeds } from '../speed.ts';
 import { Hidden } from '../hidden.ts';
+import { ToolGroups } from '../toolgroups.ts';
 import { LastUsed } from '../lastused.ts';
 import { cachedOtherModelDirs } from '../oldcopies.ts';
 import { autostart } from '../autostart.ts';
@@ -169,6 +171,8 @@ export const backupsHome = new ModelsHome(join(HOME.home, 'backups-home.txt'), j
 driveJobs.useFiles(join(HOME.home, 'drive-jobs.json'), join(HOME.home, 'drive-pools.json'));
 export const chatModels = new Models(join(modelsHome.dir(), 'chat'), HOME.modelsFile, process.env.TOMLIN_MODELS);
 chatModels.cacheMs = 2000;
+// Models streamed here from a linked PC are held in RAM (a Linux node; src/memmodels.ts): listed with the rest.
+chatModels.memory = memoryDir();
 // Models still in this app folder (versions before the home kept them here) and in the copies beside it are lent in place.
 const besideCopies = cachedOtherModelDirs(ROOT);
 export const cachedCopies = () => [join(ROOT, 'models'), ...besideCopies()];
@@ -182,6 +186,8 @@ export const staff = await Staff.load(HOME.data);
 export const speeds = await Speeds.load(HOME.data);
 /** Models hidden from the lists a model is picked from (This PC: models and updates, Models on this PC, Hide). */
 export const hidden = await Hidden.load(HOME.data);
+/** Each chat model file's tool test result (phase 2), kept in data/tool-groups.json; nothing is there until a test has run. */
+export const toolGroups = await ToolGroups.load(HOME.data);
 /** When each model last answered or drew (src/lastused.ts), for Free up space. */
 export const lastUsed = await LastUsed.load(HOME.data);
 // One profile photo per person (src/faces.ts), kept in data/faces.

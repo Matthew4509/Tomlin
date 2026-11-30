@@ -613,7 +613,7 @@ dialog#code-save::backdrop { background: rgba(0,0,0,.55); }
 /* Shell: the rail on the left, then Home or the two panes */
 .shell { flex: 1; display: flex; min-height: 0; }
 .shell > .panes { flex: 1; min-width: 0; }
-.shell:not([data-view="chat"]) > .panes, .shell:not([data-view="home"]) > .home, .shell:not([data-view="nodes"]) > #nodes, .shell:not([data-view="thispc"]) > #thispc, .shell:not([data-view="updates"]) > #updates-page, .shell:not([data-view="cluster"]) > #cluster-page, .shell:not([data-view="models"]) > #models-page, .shell:not([data-view="settings"]) > #settings, .shell:not([data-view="data"]) > #settings-data, .shell:not([data-view="perms"]) > #settings-perms, .shell:not([data-view="colours"]) > #settings-colours, .shell:not([data-view="usb"]) > #settings-usb, .shell:not([data-view="addpc"]) > #settings-addpc, .shell:not([data-view="allchats"]) > #allchats-page, .shell:not([data-view="manage"]) > #settings-manage, .shell:not([data-view="storage"]) > #storage-page, .shell:not([data-view="help"]) > #help { display: none; }
+.shell:not([data-view="chat"]) > .panes, .shell:not([data-view="home"]) > .home, .shell:not([data-view="nodes"]) > #nodes, .shell:not([data-view="thispc"]) > #thispc, .shell:not([data-view="updates"]) > #updates-page, .shell:not([data-view="cluster"]) > #cluster-page, .shell:not([data-view="models"]) > #models-page, .shell:not([data-view="settings"]) > #settings, .shell:not([data-view="data"]) > #settings-data, .shell:not([data-view="perms"]) > #settings-perms, .shell:not([data-view="colours"]) > #settings-colours, .shell:not([data-view="usb"]) > #settings-usb, .shell:not([data-view="remote"]) > #settings-remote, .shell:not([data-view="addpc"]) > #settings-addpc, .shell:not([data-view="allchats"]) > #allchats-page, .shell:not([data-view="manage"]) > #settings-manage, .shell:not([data-view="storage"]) > #storage-page, .shell:not([data-view="help"]) > #help { display: none; }
 .back { display: none; }
 .rail { flex: 0 0 248px; min-width: 0; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 10px 8px 16px; display: flex; flex-direction: column; gap: 2px; }
 .rail-head { font-size: var(--fs-md); margin: 14px 8px 4px; }
@@ -686,6 +686,10 @@ dialog.preview-big { width: min(720px, calc(100vw - 32px)); }
 .person-page-face .avatar, .person-page-face .rail-avatar { width: 64px; height: 64px; }
 .person-page-who { flex: 1 1 220px; min-width: 0; display: grid; gap: 4px; }
 .person-page-who h2 { margin: 0; overflow-wrap: anywhere; }
+.person-page-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.person-page-role::before { content: "/ "; }
+.person-page-name .person-page-role { font-size: var(--fs-lg); }
+.person-page-model { margin: 0; color: var(--ink); font-size: var(--fs-sm); }
 .person-page-role, .person-page-where { margin: 0; color: var(--ink-soft); font-size: var(--fs-sm); }
 .person-page-where { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .person-page-word[data-activity="available"] { color: var(--good); }
@@ -1076,6 +1080,8 @@ dialog#profile::backdrop { background: rgba(0,0,0,.55); }
 .profile-speed-fold > summary { cursor: pointer; }
 .profile-speed-fold .profile-speed { margin-top: 8px; }
 .profile-foot { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.profile-save { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+.profile-save .btn { min-width: 120px; }
 .profile-foot .profile-tokens { flex: 1 1 260px; min-width: 0; }
 .profile-foot .profile-tokens > summary { cursor: pointer; color: var(--ink-soft); }
 .profile-foot .profile-fire { margin: 0; padding: 0; align-self: flex-start; }
@@ -1138,6 +1144,13 @@ dialog.small-dlg { border: 1px solid var(--line); border-radius: var(--radius); 
 dialog.small-dlg::backdrop { background: rgba(0,0,0,.55); }
 dialog.finder-dlg { width: min(720px, 96vw); max-height: 92vh; overflow: auto; }
 .finder h3 { margin: 12px 0 4px; font-size: var(--fs-md); }
+.finder-done { margin: 12px 0 4px; font-size: var(--fs-lg); text-align: center; }
+.finder-done-said { text-align: center; }
+/* The hire's card under DONE, as their page shows it (chats.js drawPersonPage), inside the window. */
+.finder-person { margin: 12px 0; padding: 12px 14px; box-shadow: none; }
+.finder-person h3 { margin: 0; overflow-wrap: anywhere; }
+.finder-recent { margin: 0 0 12px; }
+.finder-recent .person-chats-list { max-height: 30vh; }
 .finder-sizes { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0; }
 .rcheck-warn { margin: 10px 0; padding: 8px 10px; border-left: 4px solid var(--bad); background: var(--bad-bg); font-size: var(--fs-sm); }
 .finder-plan { margin: 0 0 6px; padding-left: 20px; display: grid; gap: 4px; font-size: var(--fs-sm); }
@@ -1571,6 +1584,10 @@ dialog#calc { background: var(--panel); color: var(--ink); width: min(980px, 96v
 /* The chat's gear: wide, two fields a row, and it scrolls inside itself when taller than the window. */
 #pane-chat .settings-box { width: 520px; max-width: calc(100vw - 32px); max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; grid-template-columns: 1fr 1fr; gap: 8px 14px; align-items: start; }
 #pane-chat .settings-box > :not(.field), #pane-chat .settings-box > .model-field { grid-column: 1 / -1; }
+/* A chat with one of the staff: their model and Change model first in the box, above this PC's own settings. */
+.staff-model-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.staff-model-row[hidden] { display: none; }
+.staff-model-words { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 #pane-chat .settings-box .hint { margin: 0; font-size: var(--fs-xs); }
 #pane-chat .settings-box > [hidden] { display: none; }
 :root:not([data-live-stats]) .msg .live-stats, :root:not([data-live-stats]) .msg .speed.stats-only { display: none; }
@@ -1691,7 +1708,9 @@ body.app-locked > :not(#applock) { display: none !important; }
 .allchats-pick { display: grid; gap: 2px; font-size: var(--fs-sm); color: var(--ink-soft); }
 .allchats-tiles { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 /* New chat's search box (more than 6 staff): above the cards, not full width. */
-.new-chat-find { max-width: 320px; margin: 0 0 12px; }
+.new-chat-find { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin: 0 0 12px; }
+.new-chat-find .field { flex: 0 1 320px; min-width: 0; margin: 0; }
+.new-chat-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
 /* Show more: the whole width under the tiles, centred. */
 .allchats-more { grid-column: 1 / -1; display: flex; justify-content: center; }
 .allchats-tile { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 14px; text-align: left; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; font: inherit; }
@@ -1810,6 +1829,10 @@ dialog#jobs.previewing { width: min(1500px, 98vw); max-width: 98vw; }
 .mp-job .dl-track { flex: 1 1 200px; }
 .mp-size { margin: 3px 0 0; font-size: var(--fs-md); color: var(--ink); }
 .mp-links { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
+/* Test its tools under a chat model, and each part's result (models.js mpTestLine) */
+.mp-test { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 4px; }
+.mp-test-parts { list-style: none; margin: 2px 0 0; padding: 0; flex-basis: 100%; display: grid; gap: 1px; font-size: var(--fs-xs); }
+.mp-test-parts .ok { color: var(--good); }
 .dl-now { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 220px; }
 .dl-track { flex: 1 1 120px; height: 10px; border-radius: 5px; background: var(--track); overflow: hidden; }
 .dl-fill { display: block; height: 100%; width: 0; background: var(--accent); transition: width .5s; }
@@ -1896,7 +1919,8 @@ dialog#jobs.previewing { width: min(1500px, 98vw); max-width: 98vw; }
 /* Project | Tools | Office (chats.js): a panel on the right of the chat, three tabs: the open chat's project
    (projecttab.js), the tools (Scratch pad, Snippets) and the staff in their office; on a narrow screen it folds to one
    line above the chat, naming the chat open now */
-.subjects { flex: 0 0 280px; min-width: 0; margin-left: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; }
+/* The scrollbar's room is kept: the office picture sizes to this width, and a scrollbar coming and going made it loop. */
+.subjects { flex: 0 0 280px; min-width: 0; margin-left: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; scrollbar-gutter: stable; }
 .subjects-sum { display: flex; align-items: baseline; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); list-style: none; }
 .subjects-sum::-webkit-details-marker { display: none; }
 .subjects-sum h2 { margin: 0; font-size: var(--fs-md); }
@@ -2021,7 +2045,7 @@ dialog#snippets-dlg::backdrop, dialog#prompt-save-dlg::backdrop { background: rg
 .home-main > * { width: 100%; }
 .home-main > .home-head { order: -2; }
 .home-main > .home-start, .home > .home-start { order: -3; }
-.home-side { flex: 0 0 300px; position: sticky; top: 0; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.home-side { flex: 0 0 300px; position: sticky; top: 0; max-height: 100%; overflow-y: auto; scrollbar-gutter: stable; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
 .home-side-sum { display: flex; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; list-style: none; }
 .home-side-sum::-webkit-details-marker { display: none; }
 .home-side-sum h3 { margin: 0; flex: 1 1 auto; font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
@@ -2149,12 +2173,18 @@ dialog#net-dlg { background: var(--panel); color: var(--ink); width: min(860px, 
 /* A project's page (projectpage.js): chats on the left, its work from its folder on the right. */
 /* The artist's Blog photos | Character sets (charsets.js). */
 .img-kinds { display: flex; align-items: center; gap: 4px; margin: 0 0 8px; }
-.img-cards { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -2px 0 6px; }
+.img-cards { margin: -2px 0 6px; }
+.img-cards-fold > summary { cursor: pointer; font-size: var(--fs-xs); color: var(--ink-soft); }
+.img-cards-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
 .img-cards .img-seg-name { font-size: 12px; color: var(--ink-soft); padding-right: 4px; }
 .cs-chip { font-size: 12px; padding: 2px 8px; }
 .cs-kind { margin-bottom: 12px; }
 .cs-kind-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .cs-kind-head h4 { margin: 0; }
+.cs-kind-head h4 { flex: 1; }
+.cs-castform { margin: 8px 0; }
+.cs-castform textarea { width: 100%; }
+.cs-every { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
 .cs-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 120px)); gap: 8px; margin-top: 6px; }
 .cs-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px; font: inherit; text-align: left; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; min-width: 0; }
 .cs-card.on, .cs-card:hover, .cs-card:focus-visible { border-color: var(--accent); }
@@ -2460,17 +2490,17 @@ dialog#upd-dlg { width: min(680px, 94vw); }
 /* Settings puts its menu at the top of the left panel, alone: no PCs, staff or chats. It stays there on every page it
    opens, with the page open marked, so the next one is one press away. Every other page has no menu at the foot of the
    panel: the TOMLIN - HOME and Settings lines were removed (Home is the logo and the Home row, Settings is the top bar). */
-.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail > :not(#rail-setup-fold) { display: none; }
-.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail > .rail-setup { position: static; margin: 0; padding: 0; border-top: 0; background: transparent; }
-.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail #rail-settings-sub { padding-left: 14px; }
-.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]) > .rail #rail-settings-sub { display: none; }
-.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]) > .rail > .rail-setup { display: none; }
+.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail > :not(#rail-setup-fold) { display: none; }
+.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail > .rail-setup { position: static; margin: 0; padding: 0; border-top: 0; background: transparent; }
+.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail #rail-settings-sub { padding-left: 14px; }
+.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="remote"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]) > .rail #rail-settings-sub { display: none; }
+.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="remote"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]) > .rail > .rail-setup { display: none; }
 /* The page on screen: the selection blue, bold, so the line under the mouse (the faint grey hover) never looks like a
    second page marked. */
 .rail-links .link[aria-current="page"] { background: var(--select); color: var(--select-ink); font-weight: 600; }
 .rail-links .link[aria-current="page"] svg { color: var(--select-ink); }
 /* On a phone the menu sits above the page */
-@media (max-width: 760px) { .shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail { display: flex; } }
+@media (max-width: 760px) { .shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"]) > .rail { display: flex; } }
 /* Staff, Jobs and Files as pages (home.js showAsPage): the window's own box, backdrop and height let go */
 .shell:not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]) > #setup-page { display: none; }
 #setup-page > dialog.as-page { position: static; display: block; inset: auto; width: 100%; max-width: 1240px; height: auto; max-height: none; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: inherit; overflow: visible; }
@@ -2888,6 +2918,10 @@ dialog#hire-dlg.hs-moving #hs-random, dialog#hire-dlg.hs-moving #hs-look-btn, di
 .rail-pin { display: inline-grid; place-items: center; color: var(--ink-soft); flex: none; margin-left: auto; }
 .rail-see-all { margin: 2px 0 6px 14px; font-size: var(--fs-sm); }
 .rail-see-all[hidden] { display: none; }
+/* The Staff list: "Show all" under the top five, and a line where a dragged hire would land. */
+.rail-staff-more { list-style: none; }
+.rail-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.rail-drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
 
 /* The arcade machine's games (public/arcade.js): a cabinet with a lit marquee, the screen in its bezel, a control panel. */
 dialog.arcade-box { width: min(560px, calc(100vw - 32px), calc((100vh - 250px) * 4 / 3 + 76px)); max-width: none; padding: 0; border: 0; background: transparent; box-shadow: none; overflow: visible; }
@@ -3020,6 +3054,9 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .settings-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 980px; }
 .settings-tile { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 2px 12px; align-content: start; padding: 14px; text-align: left; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: background .15s, border-color .15s; }
 .settings-tile:hover { background: var(--hover); border-color: var(--accent); }
+/* Coming soon (Allow remote connections): greyed, in the menu and as a tile, and opens nothing. */
+.settings-tile:disabled, #rail-settings-sub .link:disabled { opacity: .55; cursor: not-allowed; }
+.settings-tile:disabled:hover { background: var(--panel); border-color: var(--line); }
 .settings-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-tile-icon { grid-row: span 2; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); }
 .settings-tile strong { font-weight: 600; }
@@ -3680,6 +3717,31 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 .usb-step h3 { display: flex; align-items: center; }
 .usb-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .usb-row input[type="text"] { min-width: 220px; }
+/* Settings, Allow remote connections (public/remote.js). */
+.remote-way-off { opacity: .55; }
+.remote-way-off:hover { box-shadow: var(--shadow-sm); }
+.remote-way-on { border-color: var(--accent); }
+.remote-way-tag { flex: none; padding: 2px 8px; border: 1px solid var(--line); border-radius: 99px; font-size: var(--fs-sm); color: var(--ink-soft); white-space: nowrap; }
+.remote-way-on .remote-way-tag { border-color: var(--good); color: var(--good); }
+.remote-steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--ink-soft); }
+.remote-sub { margin: 4px 0 0; font-size: var(--fs-md); font-weight: 600; }
+.remote-install > summary { cursor: pointer; }
+.remote-install[open] { display: grid; gap: 8px; }
+.remote-field { display: grid; gap: 4px; min-width: 0; }
+.remote-field label { font-size: var(--fs-sm); color: var(--ink-soft); }
+.remote-field input { max-width: 420px; }
+.remote-field input.remote-code { max-width: 260px; font-family: ui-monospace, Consolas, monospace; letter-spacing: .06em; text-transform: uppercase; }
+.remote-label { font-size: var(--fs-sm); color: var(--ink-soft); }
+.remote-mine { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 14px; }
+.remote-mine-code { font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-lg); font-weight: 600; letter-spacing: .06em; user-select: all; }
+.remote-guard { margin: 0; padding: 12px 14px; display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.remote-guard legend { padding: 0 6px; font-weight: 600; }
+.remote-picks { display: grid; gap: 6px; }
+.remote-pick { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.remote-pick input { margin-top: 3px; flex: none; }
+.remote-change { display: grid; gap: 10px; }
+.remote-paused { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--bad); border-radius: 10px; }
+.remote-recent { margin: 0; padding-left: 20px; display: grid; gap: 2px; font-size: var(--fs-sm); color: var(--ink-soft); }
 .usb-key { font-family: var(--mono, ui-monospace, Consolas, monospace); letter-spacing: .04em; }
 .usb-howto { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; font-size: var(--fs-md); }
 .usb-task { display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -3696,6 +3758,21 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 @media (max-width: 760px) { .usb-best thead { display: none; } .usb-best td { display: block; border-top: 0; } .usb-best tr { display: block; border-top: 1px solid var(--line); padding: 6px 0; } }
 /* Scan the network: Add (a PC started from this PC's stick) and Add all keep their own width. */
 #node-found > .btn, .node-card [data-key-add] { justify-self: start; width: auto; }
+/* While it scans: a computer sending three waves out, one after another, every 2 seconds. A found PC has a computer picture. */
+.scan-busy { color: var(--accent); line-height: 0; }
+.scan-busy .wave { animation: scan-wave 2s ease-out infinite; }
+.scan-busy .wave-2 { animation-delay: .3s; }
+.scan-busy .wave-3 { animation-delay: .6s; }
+@keyframes scan-wave { 0% { opacity: .15; } 25% { opacity: 1; } 70%, 100% { opacity: .15; } }
+@media (prefers-reduced-motion: reduce) { .scan-busy .wave { animation: none; } }
+.node-head > .node-pic { flex: none; }
+.node-start { justify-self: start; }
+/* Found PCs sit two to a row (one on a narrow window); Add all, the scan picture and the already-connected fold take the whole row. */
+#node-found, .node-done-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
+#node-found > .btn, #node-found > .scan-busy, #node-found > .node-done { grid-column: 1 / -1; }
+.node-done > summary { cursor: pointer; color: var(--ink-soft); }
+.node-done[open] > summary { margin-bottom: 10px; }
+@media (max-width: 760px) { #node-found, .node-done-list { grid-template-columns: minmax(0, 1fr); } }
 
 /* Home and a chat line up (wide screen): going from one to the other, the box in the middle and the panel on the right
    stay put. The middle of the two old layouts: the box 38px after the left panel and 40px before the right one, the
@@ -4034,3 +4111,87 @@ dialog#clip-viewer::backdrop { background: rgba(0,0,0,.55); }
 .style-thumb:focus-visible { outline: 2px solid var(--accent); }
 .style-thumb img { width: 56px; height: 56px; border-radius: 5px; object-fit: cover; background: var(--track); }
 .style-thumb small { font-size: var(--fs-xs); white-space: nowrap; }
+
+/* Project tab: Project page and Production board side by side. */
+.pt-pages { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* The Production board (board.js): a classic menu bar, a small toolbar, then Cast | PCs | Line. */
+dialog#board-dlg { background: var(--panel); color: var(--ink); width: min(1200px, 97vw); max-height: 94vh; padding: 0 16px 16px; }
+.board-menu { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 2px; margin: 0 -16px; padding: 2px 8px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: var(--fs-xs); }
+.board-mi { position: relative; }
+.board-mi > summary { list-style: none; cursor: pointer; padding: 4px 10px; border-radius: 4px; }
+.board-mi > summary::-webkit-details-marker { display: none; }
+.board-mi > summary:hover, .board-mi[open] > summary { background: var(--line); }
+.board-drop { position: absolute; left: 0; top: 100%; min-width: 200px; display: grid; padding: 4px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15); }
+.board-drop button, .board-drop .board-check { text-align: left; padding: 6px 14px; background: none; border: 0; color: var(--ink); font: inherit; cursor: pointer; }
+.board-drop button:hover, .board-drop .board-check:hover { background: var(--line); }
+.board-x { margin-left: auto; }
+.board-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.board-tb { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; font: inherit; font-size: var(--fs-xs); color: var(--ink); background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
+.board-tb:hover { border-color: var(--line); background: var(--line); }
+.board-name { margin-left: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.board-name h2 { margin: 0; font-size: var(--fs-lg); }
+.board-share { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.board-moves { margin: 6px 0; padding-left: 18px; }
+.board-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
+.board-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-top: 10px; }
+@media (max-width: 860px) { .board-cols { grid-template-columns: minmax(0, 1fr); } }
+.board-cols h3 { margin: 0 0 6px; font-size: var(--fs-sm); }
+.board-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.board-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); }
+.board-row select { flex: 0 0 auto; max-width: 140px; font-size: var(--fs-xs); }
+.board-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 1px; }
+.board-main .hint { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.board-thumb { flex: 0 0 auto; width: 48px; height: 48px; border-radius: 6px; object-fit: cover; font-size: var(--fs-lg); }
+.board-odd { border-color: var(--bad); }
+.board-warn { font-size: var(--fs-xs); color: var(--bad); }
+.board-pc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.board-state { font-size: var(--fs-xs); padding: 0 6px; border-radius: 8px; background: var(--line); }
+.board-busy .board-state { color: var(--warn); background: var(--warn-bg); }
+.board-free .board-state { color: var(--good); }
+.board-off .board-state, .board-away .board-state { color: var(--bad); background: var(--bad-bg); }
+.board-ends { margin-top: 10px; font-size: var(--fs-xs); }
+
+/* Just linked as a guest to a newer TOMLIN: update from GitHub (recommended) or from that network, as two tiles */
+.pull-choice { margin-top: 10px; }
+.pull-head { margin: 0 0 8px; font-weight: 600; }
+.pull-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 640px) { .pull-tiles { grid-template-columns: minmax(0, 1fr); } }
+.pull-tile .pull-version { font-weight: 600; color: var(--accent); }
+.pull-tile .hint { grid-column: 2; font-size: var(--fs-xs); }
+.pull-best { border-color: var(--accent); }
+.pull-tile:disabled { cursor: not-allowed; opacity: .55; }
+.pull-tile:disabled:hover { background: var(--panel); border-color: var(--line); }
+/* Linking: whose PC it is, picked before the code (a setup code links as admin, a guest pass as a guest) */
+.code-kind { border: 0; padding: 0; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.code-kind legend { padding: 0; margin-bottom: 4px; font-size: var(--fs-xs); color: var(--muted); }
+.code-kind-opt { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
+
+/* The tool group mark beside a model's name (app.js toolMarks) */
+.tool-mark { font-size: var(--fs-xs); padding: 0 7px; border-radius: 9px; border: 1px solid var(--border, currentColor); cursor: help; white-space: nowrap; }
+.tool-basic, .tool-full, .tool-sees { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.tool-none, .tool-untested { color: var(--muted, inherit); }
+.tool-filter { flex-direction: row; align-items: center; gap: 6px; }
+.hs-name-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+
+/* The move window (home.js deskMove): the model beside the machine, the sum under them, then the machines that fit the
+   model and the models that fit the machine as tiles. */
+.move-dlg { width: min(720px, 94vw); }
+.move-head, .move-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.move-head[hidden] { display: none; }
+/* "Copy file" or "Stream on demand": two tiles side by side, the chosen one ringed. */
+.move-where { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
+.move-where[hidden] { display: none; }
+.move-where .move-tile[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--track); }
+.move-side { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+.move-side strong, .move-tile strong { overflow-wrap: anywhere; }
+.move-lists { margin-top: 8px; align-items: start; }
+.move-lists h3 { font-size: var(--fs-md); margin: 0 0 6px; }
+.move-tiles { display: flex; flex-direction: column; gap: 6px; }
+.move-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.move-tile:hover:not(:disabled) { background: var(--track); border-color: var(--accent); }
+.move-tile:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.move-tile.off { opacity: 0.55; cursor: default; }
+.move-cost { font-size: var(--fs-xs); font-weight: 600; }
+.lost-pc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; margin: 6px 0; }
+@media (max-width: 560px) { .move-head, .move-lists, .move-where { grid-template-columns: 1fr; } }

@@ -3,7 +3,7 @@
 // not):
 //   tomlin/tomlin-node.json  the admin's public key, this stick's own id and key pair, and the ticks a node starts with (src/usbnode.ts reads it on the node)
 //   tomlin/app/              this TOMLIN (src, public, registry, node_modules without other platforms' parts)
-//   tomlin/stick/            start.sh and the service (tools/usbnode/ in this folder)
+//   tomlin/stick/            start.sh, pick.sh and the service (tools/usbnode/ in this folder)
 //   tomlin/hook.sh           the boot hook named on the TOMLIN node entries
 //   tomlin/downloads/        Node.js and the llama.cpp builds for Linux (tools/usbnode/pins.json, checked by SHA-256)
 //   tomlin/models/           models to start with (optional; under 4 GB each on FAT32)
@@ -319,7 +319,7 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     renameSync(appPart, join(t, 'app'));
     mkdirSync(join(t, 'stick'), { recursive: true });
     // The scripts in Linux line ends (a Windows checkout may hold them with CRLF, which sh cannot run).
-    for (const f of ['start.sh', 'tomlin-node.service']) writeWhole(join(t, 'stick', f), readFileSync(join(usb, f), 'utf8').replace(/\r\n/g, '\n'));
+    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service']) writeWhole(join(t, 'stick', f), readFileSync(join(usb, f), 'utf8').replace(/\r\n/g, '\n'));
     writeWhole(join(t, 'hook.sh'), readFileSync(join(usb, 'hook.sh'), 'utf8').replace(/\r\n/g, '\n'));
     writeWhole(join(t, 'tomlin-node.json'), JSON.stringify(config, null, 2));
     say(`This stick is ${adminkey.showId(config.stick.id)}, for the admin with tag ${adminkey.keyTag(config.adminPub)} only. No admin secret is on it.`);

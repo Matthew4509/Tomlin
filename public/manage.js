@@ -1,6 +1,6 @@
 // Settings, Manage: one press each for the linked PCs as a whole. Update all (the same run as Network's Update all
 // linked PCs, home.js updateAllLinked), Scan for hardware changes (this PC and every linked PC read their hardware again,
-// src/jobrun/hwscan.ts), and Shut down all linked PCs (each asks its own PIN unless it holds this admin PC's key; this PC stays on).
+// src/jobrun/hwscan.ts), Add my new sticks (home.js addMySticks), and Shut down all linked PCs (each asks its own PIN unless it holds this admin PC's key; this PC stays on).
 // The work is done where it always was; this page only gathers it. Uses app.js's helpers (el, api, $, askHere, sayHere)
 // and home.js's (updateAllLinked, powerOffWithPin, askHostPin, canTurnOff, refreshPcs).
 'use strict';
@@ -13,7 +13,8 @@
     return el('div', { class: 'manage-tile', 'data-manage': key },
       el('span', { class: 'set-tile', 'aria-hidden': 'true' }, icon),
       el('b', { text: name }),
-      el('span', { class: 'set-about', text: about }),
+      // `about` in words, or already drawn (a turning ring before "Checking…" while the linked PCs are asked).
+      typeof about === 'string' ? el('span', { class: 'set-about', text: about }) : about,
       said,
       el('span', { class: 'manage-go' }, button));
   }
@@ -36,6 +37,8 @@
   // A radar dish on its stand, sending waves out from its feed (the scan reads every PC again).
   const ICON_SCAN = ['M3.5 10.5a9 9 0 0 0 10 10z', 'M8.5 15.5 13 11', 'M13 11h.01', 'M7 19.5 5.5 22h5', ['M14.5 7.5a3.5 3.5 0 0 1 2 2', 'wave wave-1'], ['M15 4.5a6.5 6.5 0 0 1 4.5 4.5', 'wave wave-2'], ['M15.5 1.5a9.5 9.5 0 0 1 7 7', 'wave wave-3']];
   const ICON_OFF = 'M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0';
+  // A USB stick: its body, its plug and the two holes in the plug.
+  const ICON_STICK = ['M8 9h8v12H8z', 'M10 3h4v6h-4z', 'M11 5.5h.01M13 5.5h.01'];
   // The same three marks, smaller, on a linked PC's own window (pcs.js), in the same order: Update, Scan, Shut down.
   app.manageIcon = (which, size = 16) => {
     const svg = mark({ update: ICON_UPDATE, scan: ICON_SCAN, off: ICON_OFF }[which]);
@@ -63,9 +66,13 @@
     const canOff = pcs.filter(p => typeof canTurnOff === 'function' && canTurnOff(p));
     const none = mg.read && !pcs.length;
 
+    // Until the linked PCs have answered (a few seconds): a turning ring and "Checking…" on the button and in the
+    // line above it, so a greyed button is never left unexplained.
+    const checking = !mg.read;
+    const ring = () => el('span', { class: 'net-spin', 'aria-hidden': 'true' });
+    const checkingLine = words => el('span', { class: 'set-about', role: 'status' }, ring(), words);
     const upSaid = el('span', { class: 'set-said', role: 'status' });
     const up = el('button', { class: canUpdate.length ? 'btn primary' : 'btn', type: 'button', 'data-key': 'manage-update', disabled: !canUpdate.length,
-      text: canUpdate.length ? `Update all (${canUpdate.length})` : 'Update all',
       onclick: async () => {
         up.disabled = true;
         // While it runs: Updating… after a spinning ring, as Scan now does.
@@ -75,6 +82,7 @@
         upSaid.textContent = '';
         await load();
       } });
+    up.replaceChildren(...(checking ? [ring(), 'Checking…'] : [canUpdate.length ? `Update all (${canUpdate.length})` : 'Update all']));
 
     const scanSaid = el('span', { class: 'set-said', role: 'status' });
     const scan = el('button', { class: 'btn', type: 'button', 'data-key': 'manage-scan', onclick: async () => {
@@ -94,9 +102,24 @@
       if (typeof refreshPcs === 'function') refreshPcs();
     } }, 'Scan now');
 
+    const sticksSaid = el('span', { class: 'set-said', role: 'status' });
+    const sticks = el('button', { class: 'btn', type: 'button', 'data-key': 'manage-sticks', onclick: async () => {
+      sticks.disabled = true;
+      sticks.textContent = 'Adding…';
+      const step = t => sticksSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), t);
+      try {
+        sticksSaid.textContent = await addMySticks(step);
+      } catch (e) {
+        sticksSaid.textContent = e.message;
+      }
+      sticks.textContent = 'Add my new sticks';
+      sticks.disabled = false;
+      await load();
+    } }, 'Add my new sticks');
+
     const offSaid = el('span', { class: 'set-said', role: 'status' });
     const ask = el('div', { hidden: true });
-    const off = el('button', { class: 'btn', type: 'button', 'data-key': 'manage-off', disabled: !canOff.length, text: canOff.length ? `Shut down all (${canOff.length})` : 'Shut down all',
+    const off = el('button', { class: 'btn', type: 'button', 'data-key': 'manage-off', disabled: !canOff.length,
       onclick: async () => {
         if (!(await askHere(ask, `Shut down ${canOff.map(p => `"${p.name}"`).join(', ')}? Each turns off about 15 seconds after it answers and stays off until someone switches it on again. This PC stays on.`, 'Shut them down', 'Keep them on'))) return;
         off.disabled = true;
@@ -114,6 +137,7 @@
         off.disabled = false;
         await load();
       } });
+    off.replaceChildren(...(checking ? [ring(), 'Checking…'] : [canOff.length ? `Shut down all (${canOff.length})` : 'Shut down all']));
     const cannotOff = pcs.filter(p => !canOff.includes(p));
 
     // Only what is there: a missing part left in would be written out as the word "null".
@@ -121,13 +145,16 @@
       none ? el('p', { class: 'hint', text: 'No PC is linked to this one yet. Link one under Network, then its tools are here.' }) : null,
       el('div', { class: 'manage-tiles' },
         row('update', mark(ICON_UPDATE), 'Update all',
-          !mg.read ? 'Asking the linked PCs…' : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one. One that does not hold this PC's admin key asks for its own PIN once.` : 'Every linked PC that answers is up to date with this one.',
+          checking ? checkingLine('Checking which linked PCs are behind this one…') : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one. One that does not hold this PC's admin key asks for its own PIN once.` : 'Every linked PC that answers is up to date with this one.',
           up, upSaid),
         row('scan', mark(ICON_SCAN), 'Scan for hardware changes',
           'Reads the processor, RAM and graphics cards of this PC and every linked PC again, and says what changed. TOMLIN otherwise reads them only when it starts.',
           scan, scanSaid),
+        row('sticks', mark(ICON_STICK), 'Add my new sticks',
+          'Finds every PC started from a stick minted here that is not linked yet, a stick minted again included, and adds it with this PC\'s admin key: no code. Then Update all takes the ones that are behind.',
+          sticks, sticksSaid),
         row('off', mark(ICON_OFF), 'Shut down all linked PCs',
-          !mg.read ? 'Asking the linked PCs…' : canOff.length ? `Turns off ${canOff.length} linked PC${canOff.length === 1 ? '' : 's'}, one after the other. This PC stays on.${cannotOff.length ? ` Not ${cannotOff.map(p => `"${p.name}"`).join(', ')}: off, in use by its owner, or not allowing it (its owner ticks "Allow host to turn this PC off").` : ''}` : 'No linked PC can be shut down from here now: each is off, in use by its owner, or does not allow it (its owner ticks "Allow host to turn this PC off").',
+          checking ? checkingLine('Checking which linked PCs can be shut down…') : canOff.length ? `Turns off ${canOff.length} linked PC${canOff.length === 1 ? '' : 's'}, one after the other. This PC stays on.${cannotOff.length ? ` Not ${cannotOff.map(p => `"${p.name}"`).join(', ')}: off, in use by its owner, or not allowing it (its owner ticks "Allow host to turn this PC off").` : ''}` : 'No linked PC can be shut down from here now: each is off, in use by its owner, or does not allow it (its owner ticks "Allow host to turn this PC off").',
           off, offSaid)),
       ask].filter(Boolean));
   }

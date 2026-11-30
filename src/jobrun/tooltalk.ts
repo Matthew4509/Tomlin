@@ -11,6 +11,8 @@ import type { ToolBox } from '../engine.ts';
 
 /** How long the model's PC waits for the asking PC to run one call (a permission card waits up to 10 minutes). */
 export const TOOL_WAIT_MS = 15 * 60_000;
+/** A guest's call is waited for 2 minutes only (guest audit P2-3: 12 calls of 15 minutes held this PC's model for hours). */
+export const GUEST_TOOL_WAIT_MS = 2 * 60_000;
 /** The most tools one answer may offer, and the biggest definition, argument and result taken over the link. */
 export const MAX_DEFS = 48;
 export const MAX_DEF_CHARS = 12_000;
@@ -92,7 +94,7 @@ export class ToolWaits {
  * The model's PC: a tool box whose calls go back to the asking PC. `prefix` is "link|rid|", so one asking PC's answers
  * never meet another's. Calls by a name that was not offered are answered here, in words, and not sent.
  */
-export function nodeBox(wire: WireTools, send: (event: string, data: Record<string, unknown>) => void, waits: ToolWaits, prefix: string): ToolBox {
+export function nodeBox(wire: WireTools, send: (event: string, data: Record<string, unknown>) => void, waits: ToolWaits, prefix: string, waitMs = TOOL_WAIT_MS): ToolBox {
   const offered = new Set(wire.defs.map(nameOf));
   const parallel = new Set(wire.parallel);
   let n = 0;
@@ -103,7 +105,7 @@ export function nodeBox(wire: WireTools, send: (event: string, data: Record<stri
     run: async (name, args, signal, round) => {
       if (!offered.has(name)) return `There is no tool called "${name}".`;
       const id = `${round}-${++n}`;
-      const wait = waits.wait(prefix + id, signal);
+      const wait = waits.wait(prefix + id, signal, waitMs);
       send('tool', { id, name, args: String(args).slice(0, MAX_ARGS_CHARS), round });
       return wait;
     },

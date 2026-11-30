@@ -20,7 +20,7 @@ export interface CardView extends C.Card { folder: string; pictures: string[] }
 const cardDir = (project: string, kind: C.CardKind, name: string) => [project, folders.SPECIALISTS, C.KIND_FOLDER[kind], name].filter(Boolean).join('/');
 
 /** The project's folder for cards, or an error: none for a project kept at the top of the workspace. */
-async function folderFor(projectId: unknown): Promise<{ folder: string } | { error: string; status: number }> {
+export async function folderFor(projectId: unknown): Promise<{ folder: string } | { error: string; status: number }> {
   const folder = typeof projectId === 'string' && projectId ? await projectFolder(projectId) : null;
   if (folder === null) return { error: 'That project is not in this workspace any more.', status: 404 };
   // Character sets offers a new project for them in the same place (public/charsets.js), so the words name that button.

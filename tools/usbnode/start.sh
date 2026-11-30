@@ -5,7 +5,8 @@
 # (once, with a network), installs NVIDIA's driver when the "install NVIDIA driver" entry was picked, sets the clock,
 # then starts TOMLIN as a node. Everything it does is logged to /var/log/tomlin-node-setup.log.
 #   start.sh setup   as root (the service's ExecStartPre=+): all of the above but TOMLIN itself
-#   start.sh run     as the plain user tomlin-node (the service's ExecStart): TOMLIN
+#   start.sh run     as the plain user tomlin-node (the service's ExecStart): TOMLIN, the minted copy or the newest
+#                    good copy the admin PC sent (pick.sh)
 # (The node here is TOMLIN itself, an ordinary linked PC.)
 set -u
 #   start.sh unpack  only the unpacking, into TOMLIN_OPT from TOMLIN_MEDIUM (a check of a minted stick, on any PC)
@@ -24,7 +25,20 @@ LINK_PORT=${LINK_PORT:-8741}
 if [ "$MODE" = run ]; then
   [ -x "$OPT/node/bin/node" ] || { echo "Node.js is not unpacked: see $LOG"; exit 1; }
   mkdir -p "$TOMLIN_HOME"
-  cd "$APP" || exit 1
+  # Copies of TOMLIN sent from the admin PC (src/stickupdate.ts) go here, on the persistent part, never over the minted
+  # copy. pick.sh says which one starts; the minted copy when none is good, or when the last one sent never started.
+  APPS=$STATE/apps
+  mkdir -p "$APPS"
+  export TOMLIN_STICK_APPS="$APPS"
+  dir=$APP
+  pick=$(sh "$(dirname "$0")/pick.sh" "$APPS")
+  if [ -n "$pick" ]; then
+    dir=$APPS/$pick
+    export TOMLIN_STICK_COPY="$pick"
+    # The model runners unpacked into the minted copy serve every copy (they are not sent with an update).
+    [ -L "$dir/runtime" ] || { rm -rf "$dir/runtime"; ln -s "$APP/runtime" "$dir/runtime"; }
+  fi
+  cd "$dir" || exit 1
   # The models the stick carries are offered as a models folder (read where they are, never copied).
   export TOMLIN_SCREEN=/dev/tty1
   exec "$OPT/node/bin/node" src/server.ts
@@ -68,6 +82,8 @@ runner() { # $1 archive, $2 runtime id
 if [ ! -f "$OPT/.app-stamp" ] || ! cmp -s "$MEDIUM/tomlin-node.json" "$OPT/.app-stamp"; then
   say "Copying TOMLIN from the stick"
   rm -rf "$APP"; cp -r "$MEDIUM/app" "$APP" && cp -f "$MEDIUM/tomlin-node.json" "$OPT/.app-stamp"
+  # A stick minted again starts on what was minted: copies sent from the admin PC before that are removed.
+  [ "$MODE" = unpack ] || rm -rf "$STATE/apps"
 fi
 cp -f "$MEDIUM/tomlin-node.json" "$OPT/tomlin-node.json"
 mkdir -p "$OPT/runners"
@@ -205,6 +221,10 @@ fi
 # The node's screen: tty1 (no login prompt there on the node entries), written by TOMLIN (src/usbscreen.ts).
 chown "$NODE_USER" /dev/tty1 2>/dev/null
 mkdir -p /run/tomlin-node && chown "$NODE_USER:$NODE_USER" /run/tomlin-node
+# Models streamed here from the admin PC ("Stream on demand") are held in RAM, never written to the stick: a tmpfs of up
+# to 80% of the RAM (it takes memory only as files come; /dev/shm, the fallback in src/memmodels.ts, stops at half).
+mkdir -p /run/tomlin-node/models
+grep -q ' /run/tomlin-node/models tmpfs ' /proc/mounts || mount -t tmpfs -o size=80%,mode=0700,uid="$(id -u "$NODE_USER")",gid="$(id -g "$NODE_USER")" tomlin-models /run/tomlin-node/models >> "$LOG" 2>&1 || say "No memory folder for streamed models: /dev/shm is used instead."
 # dmidecode (the RAM's speed, for the hardware kind) needs root: read once here for TOMLIN.
 command -v dmidecode >/dev/null 2>&1 && dmidecode -t memory > /run/tomlin-node/dmi-memory.txt 2>> "$LOG"
 

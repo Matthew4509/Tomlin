@@ -301,7 +301,15 @@
       return { key: `pizza:${i}`, x: x + Math.floor(i / PIZZA.length) * 12, y, face, area: 'kitchen', pizza: true };
     }
     if (desk && atDesk) {
-      const i = Math.min(desk.crew.indexOf(s.id), desk.seats.length - 1);
+      const n = desk.crew.indexOf(s.id);
+      // More hires on this PC than its desk has chairs: the rest stand at the end of the desk, on its own row, facing it
+      // (four side by side, then a row further up). Behind the chairs there is no floor: the next row's desk starts
+      // there, and under the bottom row the wall.
+      if (n >= desk.seats.length) {
+        const k = n - desk.seats.length;
+        return { key: `stand:${desk.key}:${k}`, x: desk.x + 60 + (k % 4) * 12 + Math.floor(k / 20) * 3, y: desk.y + 35 - (Math.floor(k / 4) % 5) * 14, face: 'west', area: 'desk', desk };
+      }
+      const i = n;
       return { key: `seat:${desk.key}:${i}`, x: desk.x + desk.seats[Math.max(0, i)], y: desk.y + 35, face: 'north', area: 'desk', desk };
     }
     if (desk && s.doing === 'resting' && idle < LEAVE_IDLE) {
@@ -328,12 +336,52 @@
     if (!p.rest || !spots.includes(p.rest) || (world.time > p.restUntil && !p.path.length)) {
       const taken = new Set([...world.people.values()].filter(o => o !== p && o.rest).map(o => o.rest.id));
       const free = spots.filter(r => !taken.has(r.id) && r.id !== p.rest?.id);
-      const pick = (free.length ? free : spots)[Math.floor(Math.random() * (free.length || spots.length))];
-      p.rest = pick;
+      // No place free (more resting than places): the least crowded one, not any one, so a big team spreads out.
+      const crowd = id => [...world.people.values()].filter(o => o !== p && o.rest?.id === id).length;
+      const least = Math.min(...spots.map(r => crowd(r.id)));
+      const open = free.length ? free : spots.filter(r => crowd(r.id) === least);
+      p.rest = open[Math.floor(Math.random() * open.length)];
       p.restUntil = world.time + 25 + Math.random() * 30;
+      p.restSlot = null;
     }
     const r = p.rest;
-    return { key: `rest:${r.id}`, x: r.x + ((p.seed % 5) - 2) * 10, y: r.y + ((p.seed >> 3) % 3) * 6, face: r.face, area: r.area, rest: r };
+    // Each one at a place stands in a spot of their own, side by side (then a row behind): they stood on top of each other.
+    // The spot is theirs from when they come until they go (the first one free), so nobody walks to another spot
+    // because someone else came or left.
+    if (p.restSlot == null || p.restSlotAt !== r.id) {
+      const held = new Set([...world.people.values()].filter(o => o !== p && o.rest?.id === r.id && o.restSlotAt === r.id && o.restSlot != null).map(o => o.restSlot));
+      let k = 0;
+      while (held.has(k)) k++;
+      p.restSlot = k;
+      p.restSlotAt = r.id;
+    }
+    const k = p.restSlot;
+    const own = restSpots(r);
+    const [x, y] = own.length ? own[k % own.length] : [r.x, r.y];
+    return { key: `rest:${r.id}:${k}`, x, y, face: r.face, area: r.area, rest: r };
+  }
+
+  /**
+   * The spots at a rest place, nearest first: the place itself, then side by side, then the rows behind and in front.
+   * Only floor inside the place's own room, clear of the walls and the furniture, and nearer to this place than to any
+   * other (so two places never share a spot). Worked out once for each set of furniture.
+   */
+  const spotsFor = new WeakMap();
+  function restSpots(r) {
+    let known = spotsFor.get(world.blocks);
+    if (!known) spotsFor.set(world.blocks, known = {});
+    if (known[r.id]) return known[r.id];
+    const room = ROOMS.find(q => r.x > q.x && r.x < q.x + q.w && r.y > q.y && r.y < q.y + q.h);
+    const places = [...REST, WINDOW];
+    const far = (x, y, q) => (q.x - x) ** 2 + (q.y - y) ** 2;
+    const out = [];
+    for (const dy of [0, 16, -16, 32, -32, 48, -48, 64, -64]) for (const dx of [0, 26, -26, 52, -52, 78, -78]) {
+      const [x, y] = [r.x + dx, r.y + dy];
+      if (!room || x < room.x + 12 || x > room.x + room.w - 12 || y < room.y + 12 || y > room.y + room.h - 12 || !walkable(x, y)) continue;
+      if (places.some(q => q !== r && far(x, y, q) <= far(x, y, r))) continue;
+      out.push([x, y]);
+    }
+    return (known[r.id] = out);
   }
 
   /** Who is in the boardroom thinking now (thinking for THINK_AWAY seconds or more), in team order; nobody without a table. */

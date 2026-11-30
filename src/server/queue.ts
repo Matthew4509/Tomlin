@@ -446,6 +446,36 @@ export function queueOn(refs: string[]): { lane: string; title: string; pc: stri
   return it ? { lane, title: it.title, pc: Q.laneWords(it) } : null;
 }
 
+// ---- For the Production board (src/server/board.ts) ----
+
+/** The list as saved last, and what each running item has left (seconds) and its step, as the queue knows them now. */
+export function boardQueue() {
+  return {
+    items: now.items,
+    left: (id: string) => live.get(id)?.eta ?? null,
+    step: (id: string) => {
+      const l = live.get(id);
+      return l ? { stage: l.stage, step: l.step ?? null, steps: l.steps ?? null } : null;
+    },
+    /** PCs busy with work from outside the queue (a picture or an answer he started there). */
+    busyOutside: () => [...busyOutside()],
+  };
+}
+
+/** The PC (lane) a hire's pictures go to: their first brain's, as the queue works it out when one starts. */
+export const laneOfHire = (m: { model?: string | null; fallback?: string | null }) => {
+  const refs = brains.refsOf(m);
+  return refs[0] ? jobRoutes.laneOfRef(refs[0]) : 'here';
+};
+
+/** Gives waiting pictures to another artist and lets the queue start what it can; how many changed. */
+export async function reassignWaiting(ids: string[], as: string): Promise<number> {
+  let n = 0;
+  await change(q => { n = Q.reassign(q, ids, as); });
+  if (n) void pump();
+  return n;
+}
+
 // ---- What the page reads ----
 
 async function view() {

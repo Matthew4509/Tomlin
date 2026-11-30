@@ -272,6 +272,18 @@ export interface PictureFit {
   minutes: number | null;
 }
 
+/**
+ * A fit whose time is a guess, told with the time pictures really took there (`seconds`, the middle of those drawn
+ * there): the guess from file size can be far off (F2: "roughly 59 min" for a model that drew in 222 s).
+ */
+export function withMeasured(f: PictureFit | null, seconds: number | undefined): PictureFit | null {
+  if (!f || f.minutes === null || !seconds) return f;
+  const guess = `roughly ${timeText(f.minutes * 60)} a picture`;
+  const now = `about ${timeText(seconds)} a picture, as measured`;
+  const swap = (t: string) => t.replace(`slow: ${guess}`, seconds >= 600 ? `slow: ${now}` : now).replace(guess, now);
+  return { ...f, short: swap(f.short), line: swap(f.line), minutes: Math.max(1, Math.round(seconds / 60)) };
+}
+
 /** A registry picture model's facts for pictureFit, with its files' size on disk; null for a model not in the registry. */
 export function pictureFactsOf(r: { minRamGB: number; minVramGB: number; native?: number; cpuBelowGB?: number; defaults?: { steps: number } } | undefined, bytes: number): PictureFacts | null {
   return r ? { bytes, minRamGB: r.minRamGB, minVramGB: r.minVramGB, native: r.native, cpuBelowGB: r.cpuBelowGB, steps: r.defaults?.steps } : null;

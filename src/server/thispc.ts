@@ -25,6 +25,10 @@ import { hostPinsHere } from './locks.ts';
 import { memoryLow } from '../jobrun/maxnode.ts';
 import { copiesWords, onShow, sameFiles } from '../models.ts';
 import { diskFacts } from './slowdisk.ts';
+import { makeNow, readMake } from '../pcmake.ts';
+
+// Read once in the background, so the first hello after start may not have it yet.
+void readMake().catch(() => undefined);
 
 // ---- Nodes: this PC and the linked ones, their memory, and which models stay loaded ----
 
@@ -55,6 +59,8 @@ export function memoryNow() {
     cards: { count: own.length, total: own.reduce((n, g) => n + (g.total ?? 0), 0), list: own.map(g => ({ name: g.name, total: g.total ?? 0 })) },
     // The computer's own name (Windows'), sent in the hello: two linked PCs both called "Worker PC" are told apart by it.
     computer: hostname().slice(0, 40),
+    // Its maker and model ("HP EliteDesk 800 G1 SFF"), read once at start (src/pcmake.ts): a linked PC's suggested name.
+    ...(makeNow() ? { make: makeNow() } : {}),
     ram: { total: snap.ram.total, used: snap.ram.used, bar: memoryBar(snap.ram.total, snap.ram.used, held.map(h => ({ name: h.name, bytes: h.ram }))) },
     gpu: gpu ? { ...gpu, bar: memoryBar(gpu.total, gpu.used, held.map(h => ({ name: h.name, bytes: h.gpu }))) } : null,
     held,

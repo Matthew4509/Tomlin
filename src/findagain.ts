@@ -84,6 +84,19 @@ export function notFoundWords(name: string, tomlins: number): string {
   return `${seen}. Check that "${name}" is switched on, awake and plugged into the network, and that TOMLIN is running there, then press Find it on my network again.`;
 }
 
+/**
+ * Said when the PC was a Bootable USB stick of this admin's that was minted again (a new identity, so the old link was
+ * refused) and it was linked again with the admin key: no setup code, and its staff stay on it.
+ */
+export function repairedWords(name: string): string {
+  return `Repaired. "${name}" was started from a stick minted again, so its old link no longer worked; it is linked again with this PC's admin key, with its staff as they were.`;
+}
+
+/** Said when the PC answers but refuses this PC's link, and it is not a stick this PC minted: only linking it again helps. */
+export function cannotRepairWords(name: string): string {
+  return `"${name}" answers, but it no longer knows this PC, and it was not started from a stick minted by this PC, so it cannot be repaired from here. Link it again: Find PCs on my network, then its setup code.`;
+}
+
 /** The ARP table as text (`arp -a`), or '' when it cannot be read. */
 export function readArp(): Promise<string> {
   return new Promise(resolve => execFile('arp', ['-a'], { windowsHide: true, timeout: 5000 }, (err, out) => resolve(err ? '' : String(out))));

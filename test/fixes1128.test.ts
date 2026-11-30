@@ -23,6 +23,16 @@ test('F2: Edit staff offers the same styles as the style tiles, and an artist\'s
   assert.match(pic, /const look = pickedStyle\(o\.look\) \?\? \(o\.plain \? null : preferredLook\(/);
 });
 
+test('a clip has the card: a linked PC lets go of idle models loaded for linked PCs and waits while a chat answers; this PC unloads idle chat models first', () => {
+  const node = read('src/jobrun/node.ts');
+  assert.match(node, /busy: \(\) => \(drawing \|\| d\.imageBusy\(\) \? 'it is drawing a picture' : chatAnswering\(\) \? 'it is answering a chat for a linked PC' : null\),/);
+  assert.match(node, /makeRoom: \(\) => modelsMakeWayForClip\(\),/);
+  assert.match(node, /async function modelsMakeWayForClip\(\): Promise<string\[\]> \{[\s\S]{0,400}if \(lending\.has\(id\) \|\| d\.busy\(r\)\) continue;[\s\S]{0,200}await r\.disconnect\(\);/);
+  const clips = read('src/server/clips.ts');
+  assert.match(clips, /runner: \(pc, hire\) => \(pc === 'here' \? hereWithRoom\(runnerNow\) : linkedRunner\(pc, hire\)\),/);
+  assert.match(read('src/server/pictures.ts'), /export async function roomForClip\(\): Promise<string\[\]> \{[\s\S]{0,300}!answeringBusy\(p\)/);
+});
+
 test('F6 and F10: a hire with no model "cannot draw" or "cannot make clips"; the Save to project tooltip keeps its backslash', () => {
   const team = read('public/team.js');
   assert.match(team, /const verb = m\.kind === 'video' \? 'make clips' : m\.kind === 'image' \? 'draw' : 'answer';/);

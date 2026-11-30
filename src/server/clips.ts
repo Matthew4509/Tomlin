@@ -96,8 +96,21 @@ export async function startChosen(b: Record<string, unknown>): Promise<{ png: Bu
   return png ? { png, file, name: words } : { error: NOT_HERE };
 }
 
+/**
+ * This PC's runner, with room made on the card before each clip: chat models loaded here and not answering are unloaded
+ * first (src/server/pictures.ts roomForClip; read when used, as pictures.ts loads after this file).
+ */
+const hereWithRoom = (r: VideoRunner | null): VideoRunner | null => r && {
+  installed: () => r.installed(),
+  make: async (job, onProgress, signal) => {
+    const freed = await import('./pictures.ts').then(m => m.roomForClip()).catch(() => [] as string[]);
+    if (freed.length) console.log(`Unloaded ${freed.join(' and ')} (not answering) to make room on the card for a clip.`);
+    return r.make(job, onProgress, signal);
+  },
+};
+
 export const clips = new Clips({
-  runner: (pc, hire) => (pc === 'here' ? runnerNow : linkedRunner(pc, hire)),
+  runner: (pc, hire) => (pc === 'here' ? hereWithRoom(runnerNow) : linkedRunner(pc, hire)),
   shelf: clipShelf,
   free: freeOn,
   saveLine: async (chat, line) => void (await store.changeChat(chats.file(chat), lines => [...lines, line])),

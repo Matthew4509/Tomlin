@@ -41,8 +41,11 @@ function ask(port: number, method: string, path: string, body?: unknown): Promis
   });
 }
 
-async function startPc(stick: Record<string, unknown> | null): Promise<Pc> {
-  const pc: Pc = { home: mkdtempSync(join(tmpdir(), 'tomlin-usbadmin-')), port: await freePort(), door: await freePort(), said: '' };
+/** A PC started with a fresh home on a given link port (a stick minted again, at the address it had). */
+const startPcAt = (door: number, stick: Record<string, unknown>) => startPc(stick, door);
+
+async function startPc(stick: Record<string, unknown> | null, door?: number): Promise<Pc> {
+  const pc: Pc = { home: mkdtempSync(join(tmpdir(), 'tomlin-usbadmin-')), port: await freePort(), door: door ?? (await freePort()), said: '' };
   made.push(pc);
   mkdirSync(join(pc.home, 'startup'));
   writeFileSync(join(pc.home, 'models-folder.txt'), '');
@@ -169,4 +172,66 @@ test('Add links only a stick on this PC\'s list, with no code; the list says whi
   assert.match(back.json.error, /marked lost/);
   assert.equal((await ask(admin.port, 'POST', '/api/usb', { action: 'stick-found', id: one.id })).status, 200);
   assert.equal((await ask(admin.port, 'POST', '/api/remotes', { action: 'add', url: `http://127.0.0.1:${node.door}`, adminKey: true })).status, 200);
+});
+
+test('a stick minted again at the same address is offered as new (Add, no code), and its hires go with it', async () => {
+  const first = adminkey.newStick();
+  listStick(first);
+  const node = await startPc({ adminPub: key.pub, stick: first });
+  const url = `http://127.0.0.1:${node.door}`;
+  assert.equal((await ask(admin.port, 'POST', '/api/remotes', { action: 'add', url, adminKey: true })).status, 200);
+  const oldId = (await ask(admin.port, 'GET', '/api/nodes/others')).json.pcs.find((p: { url: string }) => p.url === url).id;
+  const hire = await ask(admin.port, 'POST', '/api/staff', { action: 'hire', name: 'Rosa', role: 'default', level: 'default', model: `remote:${oldId}` });
+  assert.equal(hire.status, 200, hire.text);
+  // Named here, as a person names a PC in its window.
+  assert.equal((await ask(admin.port, 'POST', '/api/pc/profile', { id: oldId, name: 'HP 800 G1 24 GB' })).status, 200);
+  // Minted again (a new identity and a fresh home: what was on it is gone), started at the same address.
+  node.server!.kill();
+  await new Promise(r => setTimeout(r, 1500));
+  const again = adminkey.newStick();
+  listStick(again);
+  const fresh = await startPcAt(node.door, { adminPub: key.pub, stick: again });
+  const scan = await ask(admin.port, 'POST', '/api/remotes', { action: 'scan', port: node.door });
+  const row = scan.json.found.find((f: { url: string }) => f.url === url);
+  assert.ok(row, JSON.stringify(scan.json.found));
+  assert.equal(row.mine, true);
+  assert.equal(row.linked, false, 'not "already connected": the saved link is the old stick\'s');
+  assert.equal(row.state, 'new');
+  assert.deepEqual(row.heals, { id: oldId, name: 'HP 800 G1 24 GB', byCard: false, text: 'Minted again on "HP 800 G1 24 GB" (the same address): press Add to put it back as "HP 800 G1 24 GB", with its staff.' });
+  const add = await ask(admin.port, 'POST', '/api/remotes', { action: 'add', url, adminKey: true });
+  assert.equal(add.status, 200, add.text);
+  const newId = add.json.linked.id;
+  assert.notEqual(newId, oldId);
+  assert.deepEqual(add.json.linked.healed, { from: oldId });
+  // Its name here went with it.
+  const profiles = (await ask(admin.port, 'GET', '/api/pc/profiles')).json.profiles;
+  assert.equal(profiles[newId]?.name, 'HP 800 G1 24 GB');
+  assert.equal(profiles[oldId], undefined);
+  const pcs = (await ask(admin.port, 'GET', '/api/nodes/others')).json.pcs.filter((p: { url: string }) => p.url === url);
+  assert.deepEqual(pcs.map((p: { id: string }) => p.id), [newId], 'one card for that address, the new one');
+  const rosa = (await ask(admin.port, 'GET', '/api/staff')).json.staff.find((m: { name: string }) => m.name === 'Rosa');
+  assert.equal(rosa.model, `remote:${newId}`);
+  // Seen again, linked: no longer offered as new.
+  const later = (await ask(admin.port, 'POST', '/api/remotes', { action: 'scan', port: node.door })).json.found.find((f: { url: string }) => f.url === url);
+  assert.equal(later.linked, true);
+  fresh.server?.kill();
+});
+
+test('the bin on a stick\'s row takes it off the list with the PC it was linked as, and it never links again', async () => {
+  const s = adminkey.newStick();
+  listStick(s);
+  const node = await startPc({ adminPub: key.pub, stick: s });
+  const url = `http://127.0.0.1:${node.door}`;
+  assert.equal((await ask(admin.port, 'POST', '/api/remotes', { action: 'add', url, adminKey: true })).status, 200);
+  const gone = await ask(admin.port, 'POST', '/api/usb', { action: 'stick-delete', id: s.id });
+  assert.equal(gone.status, 200, gone.text);
+  assert.ok(!gone.json.sticks.some((x: { id: string }) => x.id === s.id));
+  assert.ok(!(await ask(admin.port, 'GET', '/api/nodes/others')).json.pcs.some((p: { url: string }) => p.url === url), 'its PC is removed');
+  const again = await ask(admin.port, 'POST', '/api/remotes', { action: 'add', url, adminKey: true });
+  assert.equal(again.status, 400, again.text);
+  assert.match(again.json.error, /not started from a stick minted by this PC/);
+  assert.equal((await ask(admin.port, 'POST', '/api/usb', { action: 'stick-delete', id: s.id })).status, 404);
+  const page = readFileSync(new URL('../public/usb.js', import.meta.url), 'utf8');
+  assert.ok(page.includes("confirm('Are you sure? This removes the PC that was connected.')"));
+  node.server?.kill();
 });

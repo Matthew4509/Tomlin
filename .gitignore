@@ -19,3 +19,4 @@ retest-*/
 speedrun-*.jsonl
 slotspeed-*.jsonl
 tools/dllama/
+usage.json

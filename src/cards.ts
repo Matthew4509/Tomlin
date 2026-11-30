@@ -101,6 +101,16 @@ export const SHEET_VIEWS: Record<CardKind, string[]> = {
   location: ['wide shot', 'middle shot', 'close detail shot'],
 };
 
+/**
+ * The shape of each view, whatever the style (F1: a Photo sheet came out 768×512, a standing person a third of the
+ * frame): portrait for a full-body view, square for a close-up, landscape for a location's plates.
+ */
+export function sheetSize(view: string): { width: number; height: number } {
+  if (view.startsWith('full body')) return { width: 512, height: 768 };
+  if (view.includes('close-up')) return { width: 640, height: 640 };
+  return { width: 768, height: 512 };
+}
+
 /** One prompt per view for Make a sheet: the card's words, the view, and a plain background for a character. */
 export function sheetPrompts(c: Card): string[] {
   const base = `${c.name}${c.words ? `, ${c.words.replace(/[.\s]+$/, '')}` : ''}`;

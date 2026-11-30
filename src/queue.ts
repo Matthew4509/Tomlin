@@ -186,6 +186,22 @@ export function move(q: Queue, itemId: string, dir: -1 | 1): boolean {
 }
 
 /**
+ * Gives waiting pictures to another artist (the Production board's move and Share out): only pictures still waiting
+ * change; one drawing now, or done, keeps the artist who drew it. Their PC is worked out again when each starts.
+ * Returns how many changed.
+ */
+export function reassign(q: Queue, ids: string[], as: string): number {
+  const want = new Set(ids);
+  let n = 0;
+  for (const it of q.items) {
+    if (!want.has(it.id) || it.kind !== 'picture' || it.state !== 'waiting' || it.as === as) continue;
+    it.as = as;
+    n++;
+  }
+  return n;
+}
+
+/**
  * Room for `n` more: the oldest finished lines go first, but not one a line still to do waits for (its picture is
  * wanted yet). False when the list is full of work still to do, with nothing dropped: a batch refused costs no history.
  */

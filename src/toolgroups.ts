@@ -1,0 +1,107 @@
+// How well a chat model uses tools, as one honest group per model FILE (the number type matters: a Q2 can fail where a Q4
+// passes). Four groups: No tools (its chat format has no place for them, certain from the file), Basic (uses one tool when
+// asked plainly), Full (chains steps, edits, runs commands and says when a tool failed), Not tested (it can call tools and
+// nobody has checked). Basic and Full come only from a test run here or a published function-calling score; a file's chat
+// format alone never gives more than Not tested. Pictures are a separate mark. Plan: docs/PLAN-2026-11-30-MODEL-TOOL-GROUPS.md.
+import { join } from 'node:path';
+import { readData, writeAtomic } from './atomic.ts';
+import type { Caps } from './capabilities.ts';
+
+export type ToolGroup = 'none' | 'basic' | 'full' | 'untested';
+export const TOOL_GROUPS: readonly ToolGroup[] = ['none', 'basic', 'full', 'untested'];
+/** Where the group comes from: a test run on this PC, a published score (for the full-size model), or the file's chat format. */
+export type GroupSource = 'tested' | 'published' | 'file';
+
+/** The words on the page. */
+export const GROUP_NAME: Record<ToolGroup, string> = { none: 'No tools', basic: 'Basic tools', full: 'Full tools', untested: 'Tools not tested' };
+export const SOURCE_WORDS: Record<GroupSource, string> = { tested: 'tested here', published: 'published, for the full-size model', file: 'from its file' };
+export const GROUP_TIP: Record<ToolGroup, string> = {
+  none: 'Its chat format has no place for tools, so it cannot call them (read from the model file)',
+  basic: 'Uses one tool when asked plainly. It may still lose its way over several steps',
+  full: 'Chains several tool steps, edits files, runs commands and says when a tool failed',
+  untested: 'Its chat format allows tools, but nobody has checked how well it uses them',
+};
+
+/** The tool test's eight parts (phase 2); a group is judged from them, not from any one. */
+export const TEST_PARTS = ['files', 'editing', 'web', 'commands', 'screen', 'choosing', 'steps', 'honesty'] as const;
+
+/** A recorded result for one model file (a test run here, or a published score). */
+export interface GroupRecord { group: 'basic' | 'full' | 'none'; source: 'tested' | 'published'; at?: string; note?: string; /** The file's size when tested: a file that changed is not judged by an old test. */ bytes?: number }
+/** What the page is given for one model. */
+export interface GroupInfo { group: ToolGroup; source: GroupSource; sees: boolean; label: string; tip: string }
+
+/** The least a model must be in the filter: any, Basic or better, Full. */
+export type ToolLevel = 'any' | 'basic' | 'full';
+export const cleanLevel = (v: unknown): ToolLevel => (v === 'basic' || v === 'full' ? v : 'any');
+const RANK: Record<ToolGroup, number> = { none: 0, untested: 0, basic: 1, full: 2 };
+/** Whether a model is in the group the filter asks for. A model whose group is not known passes only Any. */
+export const levelPass = (g: ToolGroup | null | undefined, level: ToolLevel): boolean => level === 'any' || (!!g && RANK[g] >= (level === 'full' ? 2 : 1));
+
+/** The file name a record is kept under: the model file without its folder, lower case (a Q2 and a Q4 are two files). */
+export const recordKey = (file: string): string => (file.split(/[\\/]/).pop() ?? file).toLowerCase();
+
+/**
+ * A published function-calling score, only where one was read from the publisher's own page. Each entry is for the FULL-SIZE
+ * model of a family; a small or squeezed file of it is said so by its source word, and a test run here always wins.
+ * Empty on purpose: no score was verified for phase 1, and a guess is never put here.
+ */
+export const PUBLISHED: readonly { match: RegExp; group: 'basic' | 'full'; source: string }[] = [];
+
+/** The published record for a model file's name, or null. */
+export function publishedFor(file: string): GroupRecord | null {
+  const hit = PUBLISHED.find(p => p.match.test(recordKey(file)));
+  return hit ? { group: hit.group, source: 'published', note: hit.source } : null;
+}
+
+/**
+ * One model's group. A test run here wins, then a published score, then the file: no place for tools = No tools, a place for
+ * them = Not tested. Without capabilities (the header could not be read) a model is Not tested, never No tools.
+ */
+export function toolGroup(file: string, caps: Caps | null | undefined, tested?: GroupRecord | null): GroupInfo {
+  const rec = tested ?? publishedFor(file);
+  let group: ToolGroup;
+  let source: GroupSource;
+  if (rec) {
+    group = rec.group;
+    source = rec.source;
+  } else if (caps && !caps.tools) {
+    group = 'none';
+    source = 'file';
+  } else {
+    group = 'untested';
+    source = 'file';
+  }
+  const sees = caps?.images === true;
+  // No tools from a test run: its format may have a place for them, but it did not use one to get a plain task right.
+  const tip = group === 'none' && source === 'tested' ? 'It did not use a tool to get a plain file, web or command task right' : GROUP_TIP[group];
+  return { group, source, sees, label: GROUP_NAME[group], tip: `${tip} (${SOURCE_WORDS[source]}${rec?.note ? `: ${rec.note}` : ''}).` };
+}
+
+/** Results kept in data/tool-groups.json by file name; phase 2's tool test writes them. Never guessed. */
+export class ToolGroups {
+  private recs = new Map<string, GroupRecord>();
+  private file: string;
+  private constructor(file: string) {
+    this.file = file;
+  }
+  static async load(dir: string): Promise<ToolGroups> {
+    const t = new ToolGroups(join(dir, 'tool-groups.json'));
+    const raw = await readData<unknown>(t.file, {});
+    if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        const r = v as Partial<GroupRecord> | null;
+        if (r && (r.group === 'basic' || r.group === 'full' || r.group === 'none') && r.source === 'tested') t.recs.set(k.toLowerCase(), { group: r.group, source: 'tested', ...(typeof r.at === 'string' ? { at: r.at } : {}), ...(typeof r.note === 'string' ? { note: r.note.slice(0, 80) } : {}), ...(Number.isSafeInteger(r.bytes) ? { bytes: r.bytes } : {}) });
+      }
+    }
+    return t;
+  }
+  /** The test kept for a file; none when the file has another size now (it changed since, so it is tested again). */
+  get(file: string, bytes?: number): GroupRecord | null {
+    const r = this.recs.get(recordKey(file)) ?? null;
+    return r && bytes !== undefined && r.bytes !== undefined && r.bytes !== bytes ? null : r;
+  }
+  async set(file: string, rec: GroupRecord): Promise<void> {
+    this.recs.set(recordKey(file), rec);
+    await writeAtomic(this.file, JSON.stringify(Object.fromEntries(this.recs), null, 2));
+  }
+}

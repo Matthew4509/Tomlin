@@ -8,6 +8,7 @@ import * as carry from '../carry.ts';
 import * as modelcopies from '../modelcopies.ts';
 import { assignedTo, staffLines, type Assigned } from '../assigned.ts';
 import * as update from '../update.ts';
+import * as stickupdate from '../stickupdate.ts';
 import * as hostpin from '../hostpin.ts';
 import { PERM_CAN, PERM_DOOR } from '../permset.ts';
 import * as guestpass from '../guestpass.ts';
@@ -26,6 +27,7 @@ import { hello, lastHello, onHomeNetwork, remoteStatus } from './links.ts';
 import { keyIdHeld, ownPinTaken, pinTyped } from './hostpins.ts';
 import { pullHere } from './node.ts';
 import type { Hello } from '../jobrun.ts';
+import { streamRoomWhy, streamWhy, whereOf } from '../memmodels.ts';
 
 // ---- Copies between linked PCs (src/carry.ts): this PC's side ----
 
@@ -111,7 +113,7 @@ async function netPcs(known = false): Promise<carry.NetPc[]> {
   // Each PC by the name that tells it apart, in every reason said about it ("Worker PC (192.168.1.21)" is off).
   const labels = brains.pcLabels(s.remotes);
   return (await remoteStatus({ known })).map(r => ('allow' in r && r.ok
-    ? { id: r.id, name: labels[r.id] ?? r.name, ok: true, away: r.away ?? null, can: r.can ?? [], allow: r.allow ?? null, models: r.models ?? [], held: r.held ?? null, backupsOnly: r.backupsOnly, disk: r.disk ?? null, drives: r.drives ?? [], modelsDrive: r.modelsDrive ?? '', memory: r.memory, runner: r.runner ?? null }
+    ? { id: r.id, name: labels[r.id] ?? r.name, ok: true, away: r.away ?? null, can: r.can ?? [], allow: r.allow ?? null, models: r.models ?? [], held: r.held ?? null, backupsOnly: r.backupsOnly, disk: r.disk ?? null, drives: r.drives ?? [], modelsDrive: r.modelsDrive ?? '', memModels: r.memModels ?? null, memory: r.memory, runner: r.runner ?? null }
     : { id: r.id, name: labels[r.id] ?? r.name, ok: false, away: null, can: [], allow: null, models: s.remotes.find(x => x.id === r.id)?.models ?? [], backupsOnly: r.backupsOnly, disk: null, memory: null, runner: null }));
 }
 
@@ -140,6 +142,8 @@ export async function network(known = false) {
     pcs: await Promise.all(pcs.map(async pc => ({ id: pc.id, name: pc.name, ok: pc.ok, send: carry.sendWhy(pc), sendVideo: carry.sendVideoWhy(pc), fetch: carry.fetchWhy(pc), fetchCode: carry.fetchCode(pc), backup: carry.backupWhy(pc), projects: carry.projectsWhy(pc), projectsDone: (await projectsDone())[pc.id] ?? null, shares: pc.models.length,
       // Free space on the drive its models go to, as its hello said it (null: not known), for "Insufficient space" on a copy.
       free: carry.modelRoom(pc)?.free ?? null,
+      // "Stream on demand": why a model cannot be held in its memory ('' when it can), and the room there (null: not known).
+      stream: streamWhy(pc), memFree: pc.memModels?.free ?? null,
       // Its video models, as its hello says (null: a TOMLIN before 2.1.34 does not say), each marked when this PC has it too.
       videos: videoList(pc.id),
       // What tells the PCs apart (shown on hover), and when an off one last answered: both from its last hello.
@@ -233,9 +237,19 @@ export async function sendTo(b: Record<string, unknown>) {
   if (!files?.length) return { status: 404, body: { error: kind === 'video' ? 'That video model is not all downloaded on this PC (Models), so nothing was sent.' : 'That model is not on this PC any more (or it is an Ollama model, which cannot be sent).' } };
   const video = kind === 'video' ? VIDEO_MODELS.find(m => m.id === model) : undefined;
   const name = video ? shortVideoName(video) : kind === 'image' ? (d.pictureModels().find(m => m.id === model)?.name.replace(/\s*\(.*\)$/, '') ?? model) : (d.chatList().find(m => m.id === model)?.name ?? model);
+  // "Stream on demand": into that PC's memory, nothing written to its drive (a chat model, on a PC that says it can).
+  const where = whereOf(b.where);
+  if (where === 'memory') {
+    if (kind !== 'chat') return { status: 409, body: { error: 'Only a chat model can be streamed into the memory of a PC. Use Copy file.' } };
+    const cannot = streamWhy(pc);
+    if (cannot) return { status: 409, body: { error: `${cannot.charAt(0).toUpperCase()}${cannot.slice(1)}. Use Copy file.` } };
+    const room = streamRoomWhy(pc, files.reduce((n, f) => n + f.bytes, 0), carry.SPARE);
+    if (room) return { status: 409, body: { error: `${room.charAt(0).toUpperCase()}${room.slice(1)}.` } };
+  }
   const w = wireFor(r);
   const t = transfers.start({ kind: 'send', what: name, pc: r.id, pcName: r.name }, async (progress, signal) => {
-    const sent = await carry.push(w, { kind, model, name, files, progress, signal });
+    const sent = await carry.push(w, { kind, model, name, files, progress, signal, ...(where === 'memory' ? { where } : {}) });
+    if (where === 'memory') return sent ? `${name} is in the memory of "${r.name}" now, with nothing written to its drive. It is gone when "${r.name}" is turned off, and is copied again when next needed.` : `${name} was on "${r.name}" already: nothing was sent.`;
     if (kind === 'video') return sent ? `${name} is on "${r.name}" now, checked: a Videographer there can make clips with it once it has the video runner (Models, Model runners).` : `${name} was on "${r.name}" already: nothing was sent.`;
     return sent ? `${name} is on "${r.name}" now. This PC can use it.` : `${name} was on "${r.name}" already: nothing was sent.`;
   });
@@ -348,6 +362,25 @@ export async function fetchOn(b: Record<string, unknown>) {
     }
   });
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+}
+
+/**
+ * Asks a linked PC to load one of its chat models now, before any question (a hire just moved there), or with
+ * `only: 'state'` how that load stands: { state: 'loaded' | 'loading' | 'failed' | 'none', error? }. A PC on a TOMLIN
+ * from before this door answers 'old': the model loads at the first message, as it always has.
+ */
+export async function loadOn(b: Record<string, unknown>) {
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
+  try {
+    const a = await wireFor(r).ask('/worker/load', { model: String(b.model ?? '').slice(0, 300), ...(b.only === 'state' ? { only: 'state' } : {}) });
+    const state = a.state === 'loaded' || a.state === 'loading' || a.state === 'failed' ? a.state : 'none';
+    return { status: 200, body: { state, ...(typeof a.error === 'string' && a.error ? { error: a.error.slice(0, 600) } : {}) } };
+  } catch (e) {
+    const { status, said } = e as { status?: number; said?: string };
+    if (status === 404) return { status: 200, body: { state: 'old' } };
+    return { status: status === 403 || status === 503 ? status : 409, body: { error: said || (e as Error).message } };
+  }
 }
 
 /**
@@ -504,7 +537,9 @@ export async function widenFar(ref: string): Promise<{ ctx: number; words: strin
   try {
     const a = await wireFor(r).ask('/worker/ctx-set', { model: sh.id, ctx: WEB_CTX });
     const ctx = Number(a.ctx) || sh.ctx;
-    if (a.changed !== true || ctx <= sh.ctx) return { note: `"${r.name}" keeps this model at ${sh.ctx.toLocaleString('en-GB')} tokens${a.said ? `: ${String(a.said)}` : ''} Pages will fill it after a page or two.` };
+    // That PC's own words may already say that pages fill it (src/webctx.ts planWebContext): said once, not twice.
+    const said = a.said ? String(a.said) : '';
+    if (a.changed !== true || ctx <= sh.ctx) return { note: `"${r.name}" keeps this model at ${sh.ctx.toLocaleString('en-GB')} tokens${said ? `: ${said}` : ''}${/fill it after a page or two/.test(said) ? '' : ' Pages will fill it after a page or two.'}` };
     return { ctx, words: webCtxFarWords(sh.ctx, ctx, r.name) };
   } catch (e) {
     return { note: `"${r.name}" could not be given a larger context for the web (${(e as { said?: string }).said || (e as Error).message}). Pages will fill ${sh.ctx.toLocaleString('en-GB')} tokens after a page or two.` };
@@ -632,7 +667,7 @@ export async function updatePc(b: Record<string, unknown>) {
   } catch (e) {
     return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
   }
-  const why = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true }, d.version, d.build());
+  const why = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
   if (why === null) return { status: 409, body: { error: `"${r.name}" already runs TOMLIN ${h.version || d.version}${h.build && h.build === d.build() ? `, the same files as this PC (build ${update.shortBuild(h.build)})` : ''}.` } };
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   // The version sent is the one this copy runs, but the files are read from its folder: a folder changed since this
@@ -641,11 +676,20 @@ export async function updatePc(b: Record<string, unknown>) {
   const onDisk = await update.versionIn(d.update.root);
   if (onDisk && onDisk !== d.version) return { status: 409, body: { error: `This PC runs TOMLIN ${d.version}, but its folder now holds ${onDisk}: it changed after TOMLIN started here, so the files would not match the version sent. Close TOMLIN on this PC and start it again, then press Update it.` } };
   const w = wireFor(r);
+  // A Bootable USB stick (src/stickupdate.ts) takes the stick's file list that this release carries, signed with the
+  // release key, and asks no PIN: the link made with the admin key is its lock.
+  const stick = h.usb === true;
+  let signed: stickupdate.StickList | null = null;
+  if (stick) {
+    const own = await stickupdate.ownStickList(d.update.root, d.version, () => update.appFiles(d.update.root, ownHashes));
+    if (typeof own === 'string') return { status: 409, body: { error: `${own.charAt(0).toUpperCase()}${own.slice(1)}.` } };
+    signed = own;
+  }
   // That PC asks its own app lock PIN for an update (audit X2): typed on this page, checked there at once, so a wrong
   // one is said before anything starts. An older PC asks none.
-  const asksPin = Array.isArray(h.can) && h.can.includes('update-pin');
+  const asksPin = !stick && Array.isArray(h.can) && h.can.includes('update-pin');
   // Or this PC's admin key (src/hostpin.ts HostKey) in its place, with nothing typed, to a PC that holds it from this one.
-  const typed = await pinTyped(b, h.can.includes(hostpin.CAN) && h.hostPin === true && !h.hostKey, h.hostKey ?? '');
+  const typed = stick ? { appPin: '' } : await pinTyped(b, h.can.includes(hostpin.CAN) && h.hostPin === true && !h.hostKey, h.hostKey ?? '');
   const pin = 'appPin' in typed ? typed.appPin : '';
   const hostPin = 'hostPin' in typed ? typed.hostPin : '';
   if (hostPin && !(h.can.includes(hostpin.CAN) && h.hostPin)) return { status: 409, body: { error: `"${r.name}" holds no host PIN from this PC: type its own app lock PIN to update it.`, needNodePin: true } };
@@ -660,14 +704,14 @@ export async function updatePc(b: Record<string, unknown>) {
     }
   }
   const t = transfers.start({ kind: 'update', what: `TOMLIN ${d.version}`, pc: r.id, pcName: r.name }, async (progress, signal) => {
-    const files = await update.appFiles(d.update.root, ownHashes);
+    const files = signed ? signed.files : await update.appFiles(d.update.root, ownHashes);
     // What is sent is what this copy runs: its build id, read at start, must still be its folder's (else the PC there
     // would run other files than this one, and still look different from it afterwards).
     const sent = update.buildIdOf(files);
     const mine = d.build();
     if (mine && sent !== mine) throw new Error(`this PC's folder changed after TOMLIN started here (its files are no longer build ${update.shortBuild(mine)}, the one that runs), so nothing was sent. Close TOMLIN on this PC and start it again, then press Update it.`);
     const before = h.up?.since ?? null;
-    const push = (list: update.AppFile[]) => update.pushUpdate(w, { version: d.version, root: d.update.root, files: list, ...(asksPin ? (hostPin ? { hostPin } : { pin }) : {}), progress, signal, waiting: busy => progress({ wait: busy }) });
+    const push = (list: update.AppFile[]) => update.pushUpdate(w, { version: d.version, root: d.update.root, files: list, ...(asksPin ? (hostPin ? { hostPin } : { pin }) : {}), ...(signed ? { signed } : {}), progress, signal, waiting: busy => progress({ wait: busy }) });
     // An older PC refuses a copy that names a file it does not know (nothing is kept there yet): a PC from before
     // 2.0.50 the welcome page. The same copy again without it (update.retryFor), until it is taken or refused for
     // another reason.
@@ -680,12 +724,14 @@ export async function updatePc(b: Record<string, unknown>) {
         return send(again, tries - 1);
       }
     };
-    const folder = await send(files, 1);
+    // A stick's list is the signed one as it is: never cut down (the stick checks it whole).
+    const folder = signed ? await push(files) : await send(files, 1);
     progress({ stage: 'check', wait: '' });
     // It ends and starts the new copy: asked again until it answers with the new version and the files sent (about 10 to
-    // 30 seconds). Before it ends it still answers with the same version when only the files differ, so its build id
-    // must be the one sent; an older TOMLIN that says none goes by the version.
-    for (let t0 = Date.now(); Date.now() - t0 < 180_000; await sleep(3000)) {
+    // 30 seconds; a stick's service waits 30 seconds, then runs its setup again). Before it ends it still answers with the
+    // same version when only the files differ, so its build id must be the one sent; an older TOMLIN that says none goes
+    // by the version.
+    for (let t0 = Date.now(); Date.now() - t0 < (stick ? 360_000 : 180_000); await sleep(3000)) {
       const now = await hello(r, 3000).catch(() => null);
       if (now?.version !== d.version) continue;
       // One short line (the window puts "Sent: <size>." before it); the folder and the backup are as every update does.
@@ -715,7 +761,7 @@ export async function pullFrom(b: Record<string, unknown>) {
   if (why === null) return { status: 409, body: { error: `"${r.name}" runs TOMLIN ${h.version || 'older than this PC'}${h.build && h.build === d.build() ? `, the same files as this PC (build ${update.shortBuild(h.build)})` : ''}: there is nothing newer to take from there.` } };
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   // A network this PC is a guest on: only a newer TOMLIN, and over its own (admin) PCs only when chosen here.
-  const guestWhy = guestpass.guestPullWhy({ id: r.id, role: h.guest ? 'guest' : r.role }, (await d.store.settings()).remotes, h.version, d.version, b.guestOk === true);
+  const guestWhy = guestpass.guestPullWhy({ id: r.id, role: h.guest || r.role === 'guest' ? 'guest' : r.role }, (await d.store.settings()).remotes, h.version, d.version, b.guestOk === true);
   if (guestWhy) return { status: 409, body: { error: `${guestWhy.charAt(0).toUpperCase()}${guestWhy.slice(1)}.`, needGuestOk: /^this PC is also linked/.test(guestWhy) } };
   const w = wireFor(r);
   const t = transfers.start({ kind: 'pull', what: `TOMLIN ${h.version}`, pc: r.id, pcName: r.name }, async (progress, signal) => {

@@ -13,11 +13,11 @@ const stick = { v: 2, adminPub: adminkey.newAdminKey().pub, stick: adminkey.newS
 
 test('a stick node starts with direct connections on, from Mint through to share.json', () => {
   assert.equal(usbnode.STICK_ALLOW.peer, true);
-  // What Mint writes (src/server/usb.ts: STICK_ALLOW under the ticks Mint sends, only the cluster one today).
-  const minted = cleanAllow({ ...usbnode.STICK_ALLOW, ...{ lend: false } });
+  // What Mint writes (src/server/usb.ts: STICK_ALLOW as it is; Mint has no ticks for it since 2.2.5).
+  const minted = cleanAllow({ ...usbnode.STICK_ALLOW });
   assert.equal(minted.peer, true);
-  assert.equal(minted.lend, false);
-  assert.match(readFileSync(new URL('../src/server/usb.ts', import.meta.url), 'utf8'), /const allow = cleanAllow\(\{ \.\.\.STICK_ALLOW, \.\.\.\(b\.allow && typeof b\.allow === 'object' \? b\.allow : \{\}\) \}\);/);
+  assert.equal(minted.lend, true);
+  assert.match(readFileSync(new URL('../src/server/usb.ts', import.meta.url), 'utf8'), /const allow = cleanAllow\(\{ \.\.\.STICK_ALLOW \}\);/);
   // Read back from the stick and laid over a fresh share.json: the node lets its admin's PCs connect directly.
   const read = usbnode.cleanStick(JSON.parse(JSON.stringify({ ...stick, allow: minted })))!;
   assert.equal(read.allow.peer, true);

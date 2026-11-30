@@ -403,7 +403,9 @@ let galleryDirty = true;
 
 function stateText(j) {
   const pic = j.count > 1 ? `picture ${Math.max(1, j.image)} of ${j.count}` : 'the picture';
-  const eta = j.etaSeconds != null ? ` · about ${secondsText(j.etaSeconds)} left` : '';
+  // Decoding past its usual time (0 left): said so, in place of a time that no longer moves.
+  const late = j.state === 'decoding' && j.etaSeconds === 0;
+  const eta = late ? ' · taking longer than usual (the graphics card may be shared with another model)' : j.etaSeconds != null ? ` · about ${secondsText(j.etaSeconds)} left` : '';
   switch (j.state) {
     case 'queued': return `Waiting for the picture before it${j.queued ? ` (${j.queued} waiting)` : ''}`;
     case 'starting': return j.note ?? 'Starting';
@@ -447,7 +449,7 @@ function drawJob(j) {
     // The frame takes the picture's shape (kept between tall and wide so it stays readable).
     const shape = j.target?.width && j.target?.height ? Math.min(2, Math.max(0.6, j.target.width / j.target.height)) : 1;
     $('.ip-frame', progress).style.setProperty('--ar', String(shape));
-    jobChip.textContent = `Picture ${pct}%${j.etaSeconds != null ? ` · ${j.etaSeconds >= 90 ? `${Math.round(j.etaSeconds / 60)} min` : `${Math.max(1, Math.round(j.etaSeconds))} s`} left` : ''}`;
+    jobChip.textContent = `Picture ${pct}%${j.state === 'decoding' && j.etaSeconds === 0 ? ' · slow' : j.etaSeconds != null ? ` · ${j.etaSeconds >= 90 ? `${Math.round(j.etaSeconds / 60)} min` : `${Math.max(1, Math.round(j.etaSeconds))} s`} left` : ''}`;
     jobChip.title = `${stateText(j)} · ${secondsText(j.elapsed)} so far. Click to see it.`;
     if (wasHidden && here) progress.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
@@ -1041,7 +1043,7 @@ app.drawAs = async () => {
   const people = d.staff.filter(s => s.kind === 'image');
   $('#draw-as-row').hidden = !people.length;
   drawAs.replaceChildren(el('option', { value: '', text: "No artist: this PC's picture model" }),
-    ...people.map(p => el('option', { value: p.id, 'data-role': (d.roles.find(r => r.id === p.role)?.name ?? 'Artist').toLowerCase(), text: `${p.name} · ${d.roles.find(r => r.id === p.role)?.name ?? 'Artist'} · ${String(p.model ?? '').startsWith('remote:') ? 'draws on a linked PC' : 'this PC'}` })));
+    ...people.map(p => el('option', { value: p.id, 'data-role': (d.roles.find(r => r.id === p.role)?.name ?? 'Artist').toLowerCase(), text: `${p.name} · ${d.roles.find(r => r.id === p.role)?.name ?? 'Artist'} · ${String(p.model ?? '').startsWith('remote:') ? `draws on ${p.pcName ?? 'a linked PC'}` : 'this PC'}` })));
   drawAs.value = people.some(p => p.id === m.settings.imageAs) ? m.settings.imageAs : '';
   await stylePick.load(true);
   drawStyleTiles();
@@ -1073,10 +1075,17 @@ async function drawNodeArtist(staffData) {
   if (!local) return;
   // One of a linked PC's shared picture models ("DreamShaper 8 on "Worker PC" (loads there when asked)"), or what it has loaded.
   const choice = d.hireChoices?.image?.find(c => c.id === local.model);
-  $('#node-artist-label').textContent = `${local.name} draws on a linked PC`;
-  $('#node-artist-model').replaceChildren(el('option', { text: choice?.name ?? 'the picture model loaded there' }));
-  $('#node-artist-model').disabled = true;
-  $('#node-artist-line').textContent = `Pictures are drawn on the PC chosen as ${local.name}'s first choice in Staff, and come back here.${/:[^:]+:/.test(local.model) ? ' The model loads there when asked; while it draws for someone else, yours waits.' : " If it has no picture model loaded, this PC's is used."}`;
+  // Named in words, as a chat names its model and PC: it was a list that could not be opened (one fixed choice).
+  const modelName = String(choice?.name ?? 'the picture model loaded there');
+  const where = `${local.name} draws on ${local.pcName ?? 'a linked PC'}`;
+  // The PC is named in the label, so it is cut from the model's name and the state in the last brackets is kept:
+  // 'DreamShaper 8 on "Worker PC" (loaded there)' reads "DreamShaper 8 (loaded there)". An older PC's name has the
+  // other shape, 'On "Worker PC": the model it has loaded (now DreamShaper 8)': its words after the PC are kept whole.
+  const older = /^On\s+".*":\s+(.+)$/.exec(modelName)?.[1];
+  const state = /\(([^)]*)\)\s*$/.exec(modelName)?.[1];
+  $('#node-artist-label').textContent = `${where}:`;
+  $('#node-artist-model').textContent = older ?? `${modelName.replace(/\s+on\s+".*$/, '')}${state ? ` (${state})` : ''}`;
+  $('#node-artist-line').textContent = `Pictures are drawn there and come back here.${/:[^:]+:/.test(local.model) ? ' The model loads there when asked; while it draws for someone else, yours waits.' : " If it has no picture model loaded, this PC's is used."}`;
 }
 app.onModels = () => { drawNodeArtist(); };
 

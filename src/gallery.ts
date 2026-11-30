@@ -191,6 +191,19 @@ export class Gallery {
   }
 
   /**
+   * How long a picture took on this PC, by model id: the middle of its last 20 drawn here (one drawn on a linked PC has
+   * no model id and is left out). For the model lists' time guess (F2: a guess 16 times too slow turned people away).
+   */
+  async secondsHere(): Promise<Map<string, number>> {
+    const by = new Map<string, number[]>();
+    for (const p of await this.all()) {
+      if (p.removed || p.device.startsWith('on ') || !p.model || p.model === 'remote' || !(p.seconds > 0)) continue;
+      by.set(p.model, [...(by.get(p.model) ?? []), p.seconds].slice(-20));
+    }
+    return new Map([...by].map(([id, xs]) => [id, [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]]));
+  }
+
+  /**
    * Newest first: the gallery, the drafts or both, optionally only those whose prompt has every word of `q`, and only
    * one chat's pictures when `chat` is given.
    */

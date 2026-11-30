@@ -18,13 +18,25 @@
 <!--nav-top--><nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Help</a></li><li><a href="index.html#group-network">Your network</a></li><li aria-current="page">Max mode and Cluster</li></ol></nav><!--/nav-top-->
 <article>
 <h1 id="help-max">Max mode and Cluster</h1>
-<p class="lead">Borrow linked PCs to run a model too big for one, or to try to raise speed.</p>
-<p>Beside Web, each chat has <b>Max: off</b>. Max mode is built, and not yet run on two PCs: nothing about its speed is measured. It is for a model that fits on this PC alone: it borrows from your linked PCs to try to raise the tokens a second.</p>
+<p class="lead">Borrow linked PCs to run a model too big for one (Cluster), or to help a model that fits one (Max mode).</p>
+<h2>Which one?</h2>
+<ul>
+<li><b>Max mode</b> is for a model that fits on this PC alone. Another PC lends its memory and graphics card to this chat's model. It helps most with reading long messages; writing speed is often the same or slower.</li>
+<li><b>Cluster</b> is for a model too big for one PC. The PCs together let it run at all.</li>
+</ul>
+<h2>Max mode</h2>
+<p>Beside Web, each chat has <b>Max: off</b>. It needs another PC linked on your network that is:</p>
+<ul>
+<li>switched on and not being used,</li>
+<li>set to allow it: "Allow to be used as part of a cluster" ticked on that PC, and not set to "Don't borrow from it" here,</li>
+<li>on the same llama.cpp build as this PC.</li>
+</ul>
+<p>What it did on our own PCs, in tokens a second while writing: Qwen3-Next-80B wrote 10.9 on one PC and 4.6 with Max mode; LFM2.5-8B wrote 39.3 on one PC and 41.1 with a graphics card lent. With Qwen3.5-35B, reading a long message went from 101 to 403 tokens a second, while writing stayed at 5 to 6.</p>
 <p>Cluster is for a model that will not fit on one PC: it borrows so the model can run at all, by itself, with or without the switch. Press it (<b>Max: on</b>) and it stays on for that chat.</p>
 <p>Nothing reloads by itself: when the model is loaded on this PC alone, a card under the next answer says what a Max load needs and about how long it takes (loads over the link took 3 to 16 minutes), with <b>Reload with linked PCs</b> and <b>Not now</b>; it is offered once for each load. The model stays loaded until the Max load can start: when it cannot, the card says why and nothing changes.</p>
 <p>The switch is faded, with the reason under the chat box once you press it, when the model does not fit one PC (Cluster runs it), when no linked PC allows it ("Allow to be used as part of a cluster" on that PC), when none is on, or when the PCs run different llama.cpp builds (the PC that blocks is named).</p>
 <p>What Max mode uses: only expert parallel, for a mixture-of-experts model (Qwen3-30B-A3B, gpt-oss, Qwen3-Next and the like) on a PC with an NVIDIA card, every PC on the same build. It never uses a layer split itself: a mixture-of-experts model, or one that fits this PC's graphics card, ran slower split than on one PC every time it was measured. Any other model loads as it would with Max off, so the switch never makes a load worse: a dense model too big for this PC's card still gets a card lent by a linked PC, as without the switch.</p>
-<p>Expert parallel has beaten the layer split on two PCs, but whether it beats one PC alone for a model that fits has not been measured, so the first Max load of a model on a set of PCs is the measurement: if it was not faster than this PC alone, Max mode is not used for that model again, and the line under the answer says so with both speeds.</p>
+<p>The first Max load of a model on a set of PCs is measured: if it was not faster than this PC alone, Max mode is not used for that model again, and the line under the answer says so with both speeds.</p>
 <p>Under each answer with linked PCs lending: which PCs lent, the tokens a second, and the last speed measured on this PC alone. The next engine to try, if expert parallel does not beat one PC, is a small guessing model on a linked PC (not built).</p>
 <h2>The Cluster page</h2>
 <p>Network, <b>Cluster</b> (Open the cluster page) puts linked PCs together for models too big for this PC and switches them on or off as one: drag nodes into the cluster, choose a model and press <b>Start chat</b>. It also shows what our own clusters measured, on three PCs over a wired 1 Gb network, in tokens a second while writing:</p>

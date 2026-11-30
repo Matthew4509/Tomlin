@@ -484,6 +484,19 @@ export function restored(m: Pick<StaffMember, 'model' | 'fallback' | 'parked'>, 
   return !m.model || m.model === place.left ? { model: place.model, fallback: place.fallback, parked } : { parked };
 }
 
+/**
+ * A hire's brains on linked PC `from` moved to `to` (a Bootable USB stick minted again: a new PC id at the same address,
+ * linked again with the admin key), or null when none of them is on `from`.
+ */
+export function refsMoved(m: Pick<StaffMember, 'model' | 'fallback' | 'group' | 'active'>, from: string, to: string): Partial<StaffMember> | null {
+  const was = `remote:${from}`;
+  const move = (r: string | null | undefined) => (typeof r === 'string' && (r === was || r.startsWith(`${was}:`)) ? `remote:${to}${r.slice(was.length)}` : r);
+  const out: Partial<StaffMember> = {};
+  for (const k of ['model', 'fallback', 'active'] as const) if (move(m[k]) !== m[k]) out[k] = move(m[k]) as string;
+  if (m.group?.some(r => move(r) !== r)) out.group = m.group.map(r => move(r) as string);
+  return Object.keys(out).length ? out : null;
+}
+
 /** A hire as read from the file: a retired role's new one, and what every page relies on (a name, a list) even if edited by hand. */
 function sound(m: StaffMember): StaffMember {
   const out = RETIRED[m.role] ? { ...m, role: RETIRED[m.role] } : { ...m };
@@ -685,6 +698,17 @@ export class Staff {
   leaver(id: string): Leaver | undefined {
     const l = this.file.left?.[id];
     return l && typeof l.name === 'string' ? l : undefined;
+  }
+
+  /**
+   * Puts the team in the order given (the left panel's list, dragged): the ids named come first, in that order; anyone
+   * not named keeps their place after them. An id that is not on the team, or named twice, is passed over.
+   */
+  async order(ids: unknown): Promise<void> {
+    const want = [...new Set((Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string').slice(0, 1000))];
+    const first = want.map(id => this.get(id)).filter((m): m is StaffMember => !!m);
+    this.file.staff = [...first, ...this.file.staff.filter(m => !first.includes(m))];
+    await this.save();
   }
 
   async fire(id: string): Promise<boolean> {

@@ -11,7 +11,7 @@ const menu = html.slice(html.indexOf('id="rail-setup-fold"'), html.indexOf('</na
 const sub = menu.slice(menu.indexOf('id="rail-settings-sub"'));
 
 /** The submenu's lines, in order: what each opens, its words and its tile's sentence. */
-const lines = [...sub.matchAll(/data-setup="(\w+)" data-about="([^"]+)"><svg.*?<\/svg>([^<]+)<\/button>/g)].map(m => ({ opens: m[1], about: m[2], name: m[3] }));
+const lines = [...sub.matchAll(/data-setup="(\w+)" data-about="([^"]+)"(?: disabled title="[^"]+")?><svg.*?<\/svg>([^<]+)<\/button>/g)].map(m => ({ opens: m[1], about: m[2], name: m[3] }));
 
 test('the left panel has no TOMLIN - HOME or Settings line; only the submenu is left', () => {
   assert.doesNotMatch(html, /TOMLIN - HOME/);
@@ -26,9 +26,9 @@ test('the left panel has no TOMLIN - HOME or Settings line; only the submenu is 
   assert.match(html, /id="settings-open"/);
 });
 
-test('eighteen lines in the order drawn: Hire staff, Agents, Memory, Models, This PC; then Add another PC, Bootable USB, Network, Manage, Cluster, Network Storage, Create a guest pass; Theme at the very end', () => {
-  assert.deepEqual(lines.map(l => l.name), ['Hire staff', 'Agents', 'Memory', 'Models', 'This PC', 'Add another PC', 'Bootable USB', 'Network', 'Manage', 'Cluster', 'Network Storage', 'Create a guest pass', 'Jobs', 'Files and blog writer', 'Manage updates', 'Data and lock', 'Chat permissions', 'Theme']);
-  assert.deepEqual(lines.map(l => l.opens), ['staff', 'agents', 'memory', 'models', 'thispc', 'addpc', 'usb', 'nodes', 'manage', 'cluster', 'storage', 'guestpass', 'jobs', 'files', 'updates', 'data', 'perms', 'colours']);
+test('nineteen lines in the order drawn: Hire staff, Agents, Memory, Models, This PC; then Add another PC, Bootable USB, Network, Manage, Cluster, Network Storage, Create a guest pass, Allow remote connections; Theme at the very end', () => {
+  assert.deepEqual(lines.map(l => l.name), ['Hire staff', 'Agents', 'Memory', 'Models', 'This PC', 'Add another PC', 'Bootable USB', 'Network', 'Manage', 'Cluster', 'Network Storage', 'Create a guest pass', 'Allow remote connections', 'Jobs', 'Files and blog writer', 'Manage updates', 'Data and lock', 'Chat permissions', 'Theme']);
+  assert.deepEqual(lines.map(l => l.opens), ['staff', 'agents', 'memory', 'models', 'thispc', 'addpc', 'usb', 'nodes', 'manage', 'cluster', 'storage', 'guestpass', 'remote', 'jobs', 'files', 'updates', 'data', 'perms', 'colours']);
 });
 
 test('each has one short sentence', () => {
@@ -94,7 +94,7 @@ test('Settings opens the tiles; what was on its long page has pages of its own',
 });
 
 test('the two new pages behave like the other Settings pages', () => {
-  assert.match(read('home.js'), /const SETUP_VIEWS = \['settings', 'models', 'storage', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'addpc', 'manage', 'cluster', 'agents', 'memory'];/);
+  assert.match(read('home.js'), /const SETUP_VIEWS = \['settings', 'models', 'storage', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'agents', 'memory'];/);
   assert.match(read('home.js'), /data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours'/);
   const css = read('style.css');
   assert.match(css, /\.shell:not\(\[data-view="data"\]\) > #settings-data/);
@@ -140,8 +140,8 @@ test('Manage updates is a page of its own: pressing it goes there and marks it, 
 
 test('everywhere else the foot of the left panel shows nothing, and the submenu opens on Settings pages', () => {
   const css = read('style.css');
-  assert.match(css, /:not\(\[data-view="colours"\]\):not\(\[data-view="usb"\]\):not\(\[data-view="addpc"\]\):not\(\[data-view="cluster"\]\):not\(\[data-view="manage"\]\):not\(\[data-view="agents"\]\):not\(\[data-view="memory"\]\) > \.rail #rail-settings-sub \{ display: none; \}/);
-  assert.match(css, /:not\(\[data-view="colours"\]\):not\(\[data-view="usb"\]\):not\(\[data-view="addpc"\]\):not\(\[data-view="cluster"\]\):not\(\[data-view="manage"\]\):not\(\[data-view="agents"\]\):not\(\[data-view="memory"\]\) > \.rail > \.rail-setup \{ display: none; \}/, 'no empty box with a line across it');
+  assert.match(css, /:not\(\[data-view="colours"\]\):not\(\[data-view="usb"\]\):not\(\[data-view="remote"\]\):not\(\[data-view="addpc"\]\):not\(\[data-view="cluster"\]\):not\(\[data-view="manage"\]\):not\(\[data-view="agents"\]\):not\(\[data-view="memory"\]\) > \.rail #rail-settings-sub \{ display: none; \}/);
+  assert.match(css, /:not\(\[data-view="colours"\]\):not\(\[data-view="usb"\]\):not\(\[data-view="remote"\]\):not\(\[data-view="addpc"\]\):not\(\[data-view="cluster"\]\):not\(\[data-view="manage"\]\):not\(\[data-view="agents"\]\):not\(\[data-view="memory"\]\) > \.rail > \.rail-setup \{ display: none; \}/, 'no empty box with a line across it');
 });
 
 test('links to what moved go to its new place, and no words send anyone to "Set up"', () => {

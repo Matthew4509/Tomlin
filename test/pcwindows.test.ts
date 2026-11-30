@@ -137,8 +137,8 @@ test('All staff groups by the PC\'s id, so two PCs with one name are two groups'
   assert.doesNotMatch(draw, /linked\.find\(p => p\.name === pc\)/);
 });
 
-test('a PC just linked is asked for a name, its own or the computer\'s offered', () => {
-  assert.match(home, /if \(r\?\.linked\) askPcName\(fault, r\.linked\);/);
+test('a PC just linked is asked for a name, its own or the computer\'s offered (not a stick that took its PC back)', () => {
+  assert.match(home, /if \(r\?\.linked && !r\.linked\.healed\) askPcName\(fault, r\.linked\);/);
   assert.match(home, /api\('\/api\/pc\/profile', \{ id: pc\.id, name \}\)/);
   const linking = readFileSync(new URL('../src/jobrun/linking.ts', import.meta.url), 'utf8');
   assert.match(linking, /return \{ status: 200, body: \{ \.\.\.\(await setup\(\)\), linked \} \};/);

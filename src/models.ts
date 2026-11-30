@@ -20,6 +20,8 @@ export interface ModelEntry {
   /** A split model: how many parts it has, and the parts not there (it cannot be loaded while any is missing). */
   parts?: number;
   missing?: number[];
+  /** Held in this PC's memory folder (src/memmodels.ts): gone at power-off. */
+  memory?: true;
 }
 
 /** A split model with a part missing, in plain words: what is missing and that it cannot be loaded. */
@@ -99,6 +101,8 @@ export class Models {
   private ollama: string | null;
   /** models/chat folders of other copies of TOMLIN beside this one: their files count as this copy's own. */
   copies: () => string[] = () => [];
+  /** A folder in RAM that models streamed here are kept in (src/memmodels.ts); null: none. Its files count as this copy's own. */
+  memory: string | null = null;
   /**
    * How long a listing is reused, in ms (0: every call walks the folders). The server keeps it a moment, so a big or
    * slow "other folder" (a network drive) is walked once a few seconds, not on every status and search call.
@@ -191,6 +195,8 @@ export class Models {
     for (const dir of this.copies()) {
       for (const m of listModels(dir)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) });
     }
+    // A model streamed into memory: listed with the others, marked. One also on a drive is the drive's.
+    if (this.memory) for (const m of listModels(this.memory)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m), memory: true as const });
     const dir = this.other();
     const other: ModelEntry[] = dir ? listModels(dir).map(m => ({ id: OTHER + m.file, file: m.file, bytes: m.bytes, where: 'other' as const, ...split(m) })) : [];
     const ollama = this.ollama ? listOllama(this.ollama).map(m => ({ id: OLLAMA + m.name, file: m.name, bytes: m.bytes, where: 'ollama' as const })) : [];
@@ -212,7 +218,7 @@ export class Models {
       const dir = this.other();
       return dir ? join(dir, ...m.file.split('/')) : null;
     }
-    return [this.own, ...this.copies()].map(dir => join(dir, ...m.file.split('/'))).find(p => existsSync(p)) ?? null;
+    return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : [])].map(dir => join(dir, ...m.file.split('/'))).find(p => existsSync(p)) ?? null;
   }
 
   /** True when a file of this name is already in either folder (so a pinned model is "installed"). */

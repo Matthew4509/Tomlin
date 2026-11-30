@@ -9,7 +9,7 @@ import { d, sleep } from './shared.ts';
 import { clusterHeld, hello, lastModel, remoteBrain, sharedGone, sharedName, sharedWhy } from './links.ts';
 import * as replacement from '../replacement.ts';
 import * as carry from '../carry.ts';
-import type { Brain, ChatSeat, HireBrain } from '../jobrun.ts';
+import type { Brain, ChatSeat, HireBrain, Hello } from '../jobrun.ts';
 import { askerWords, loads } from '../loadlog.ts';
 
 // ---- Who answers ----
@@ -86,21 +86,37 @@ function imageMayGo(): boolean {
   return !!sc?.queue && !sc.forPc && d.imagePane.view.state === 'connected' && !d.imageBusy();
 }
 
+/** How long a busy linked PC gets to answer the second time a chat asks whether it is there. */
+export const SLOW_HELLO_MS = 20_000;
+
 /** Whether a brain can answer now, or could be loaded here, without loading anything. */
-export async function candidate(ref: string): Promise<brains.Candidate> {
+/**
+ * `slow` (a chat's send): a linked PC that ran out of time is asked once more with longer to answer, and `slow` is told
+ * first, so a PC busy drawing or loading a model is not called off after one 3 s miss (as the picture path does,
+ * src/jobrun/links.ts). One that refused or is not there is off at once.
+ */
+/**
+ * `said`: what a linked PC answered just now, kept for the step after (brainForRef), so a PC that needed the longer wait
+ * is not asked again with a short one. `stop` (a chat's Stop) ends either wait at once.
+ */
+export async function candidate(ref: string, slow?: (pc: string) => void, stop?: AbortSignal): Promise<brains.Candidate & { said?: Hello }> {
   const s = await d.store.settings();
   const b = brains.parseRef(ref);
   if (b.kind === 'remote') {
     const r = s.remotes.find(x => x.id === b.pc);
     if (!r) return { ref, ready: false, loadable: false, why: 'its PC is no longer linked', gone: true };
     try {
-      const h = await hello(r, 3000);
+      const h = await hello(r, 3000, stop).catch(e => {
+        if (!slow || stop?.aborted || !(e as { timedOut?: boolean }).timedOut) throw e;
+        slow(r.name);
+        return hello(r, SLOW_HELLO_MS, stop);
+      });
       // One of the models it lets linked PCs use: it answers, loading it there first when it is not loaded.
       if (b.model) {
         const why = sharedWhy(r, h, b.model);
-        return why ? { ref, ready: false, loadable: false, why, ...(sharedGone(r, h, b.model) ? { gone: true } : {}) } : { ref, ready: true, loadable: false, why: '' };
+        return why ? { ref, ready: false, loadable: false, why, ...(sharedGone(r, h, b.model) ? { gone: true } : {}) } : { ref, ready: true, loadable: false, why: '', said: h };
       }
-      return h.model ? { ref, ready: true, loadable: false, why: '' } : { ref, ready: false, loadable: false, why: `"${r.name}" has no chat model loaded` };
+      return h.model ? { ref, ready: true, loadable: false, why: '', said: h } : { ref, ready: false, loadable: false, why: `"${r.name}" has no chat model loaded` };
     } catch {
       // Named with its address when another linked PC has the same name (two "Worker PC"s).
       return { ref, ready: false, loadable: false, why: `"${brains.pcLabels(s.remotes)[r.id] ?? r.name}" is off or not answering` };
@@ -121,7 +137,7 @@ export async function candidate(ref: string): Promise<brains.Candidate> {
  * The brain for a ref: a paired PC's loaded model, a model on this PC (loaded now if another one is in memory), or
  * with no ref the connected one. `forWhat` names who it is for in the messages ("the coder", "Rowan").
  */
-export async function brainForRef(want: string, forWhat: string, change: string, stage: (text: string) => void, signal: AbortSignal): Promise<{ brain: Brain; pc: string; model: string; here: boolean; pane?: Pane }> {
+export async function brainForRef(want: string, forWhat: string, change: string, stage: (text: string) => void, signal: AbortSignal, said?: Hello): Promise<{ brain: Brain; pc: string; model: string; here: boolean; pane?: Pane }> {
   const s = await d.store.settings();
   const b = brains.parseRef(want);
   if (b.kind === 'remote') {
@@ -129,8 +145,11 @@ export async function brainForRef(want: string, forWhat: string, change: string,
     if (!r) throw new Error(`The PC chosen for ${forWhat} is no longer paired. Choose again ${change}.`);
     let h;
     try {
-      h = await hello(r);
+      // What it answered a moment ago (`said`, from candidate) is used as it is: a busy PC that needed the longer wait
+      // would not answer a second, shorter one.
+      h = said ?? (await hello(r, undefined, signal));
     } catch (e) {
+      if (signal.aborted) throw new Error('Stopped.');
       throw new Error(`The linked PC "${r.name}" did not answer at ${r.url}: ${(e as Error).message}. Check that TOMLIN is running there with "Use this PC as a node" on (This PC), or choose another model for ${forWhat}.`);
     }
     if (b.model) {
@@ -208,7 +227,9 @@ export async function hireBrain(m: StaffMember, stage: (text: string) => void, s
   const refs = only !== undefined ? [only].filter(Boolean) : brains.withCover(own, m.cover);
   const first = m.name.split(/\s+/)[0];
   if (!refs.length) return { ...(await brainForRef('', first, 'in Team', stage, signal)), ref: '', note: '', intern: false };
-  const cands = await Promise.all(refs.map(candidate));
+  const cands = await Promise.all(refs.map(r => candidate(r, pc => stage(`"${pc}" is slow to answer (it may be busy): waiting a little longer…`), signal)));
+  // Stop pressed while a linked PC was asked: nothing is picked and no backup is offered.
+  if (signal.aborted) throw new Error('Stopped.');
   const pick = brains.pickBrain(cands);
   // The first choice's model is gone (deleted, or moved off that PC), and nothing else can answer: the hire says so, with
   // what TOMLIN knows that could take its place. Suggestions only; the owner presses every button they name.
@@ -221,7 +242,7 @@ export async function hireBrain(m: StaffMember, stage: (text: string) => void, s
   }
   // None can answer: the chat offers "Pick a backup" (the error carries who it is for).
   if ('error' in pick) throw Object.assign(new Error(`${refs.length > 1 ? `Neither of ${first}'s models can` : `${first}'s model cannot`} answer now: ${pick.error.join('; ')}. Pick a backup for ${first} in their chat, connect it, or switch ${first}'s brain.`), { backup: only === undefined ? m.id : undefined, reasons: pick.error });
-  const got = await brainForRef(pick.use.ref, first, 'in Team', stage, signal);
+  const got = await brainForRef(pick.use.ref, first, 'in Team', stage, signal, cands.find(c => c.ref === pick.use.ref)?.said);
   const covered = only === undefined && !!m.cover && pick.use.ref === m.cover.ref && pick.use.ref !== own[0];
   // The first choice answers again: a backup "until it is back" is done. A backup "just this time" is used once.
   if (only === undefined && m.cover && (pick.use.ref === own[0] || (covered && m.cover.once))) await d.staff.change(m.id, { cover: null }).catch(() => undefined);

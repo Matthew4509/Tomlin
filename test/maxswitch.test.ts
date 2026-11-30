@@ -325,16 +325,20 @@ test("the switch on the page: beside Web, its tip the server's definition, its r
   const max = html.indexOf('id="max-pick"');
   assert.ok(web > 0 && max > web && max - web < 1200, 'right after Web in the chat box');
   assert.equal(/id="max-pick" aria-pressed="false" title="([^"]+)">Max: off<\/button>/.exec(html)?.[1], MAX_TIP, 'the tooltip is the definition, as the server words it');
-  assert.doesNotMatch(MAX_TIP, /raises|boosts|faster/, 'nothing about its speed is measured yet');
+  assert.doesNotMatch(MAX_TIP, /raises|boosts|faster/, 'no speed promise: writing is often the same or slower');
+  assert.match(MAX_TIP, /switched on and not being used/);
+  assert.match(MAX_TIP, /often the same or slower/);
   assert.match(html, /<p class="hint max-why" id="max-why" role="status" hidden><\/p>/, 'the reason in words, not only in the tip');
   // Pressing the greyed switch says why once (the line under the box), not again as a note in the chat.
   const press = /if \(why && !maxOn\(\)\) \{[\s\S]*?\n  \}/.exec(src('public/app.js'))?.[0] ?? '';
   assert.match(press, /maxPressed = true;/);
   assert.doesNotMatch(press, /chatNote/, 'the reason is not said a second time in the chat');
   assert.ok(src('public/app.js').includes(`'${CLUSTER_RUNS_IT}'`), "the page greys a model that does not fit with the server's words");
-  // The Help says it is not yet run on two PCs and gives no made-up speeds.
+  // The Help says which one to use, and gives the speeds measured on our own PCs (public/cluster-measured.json).
   const help = src('public/help/cluster.html');
-  assert.match(help, /not yet run on two PCs/);
+  assert.match(help, /<h2>Which one\?<\/h2>/);
+  assert.match(help, /Qwen3-Next-80B wrote 10\.9 on one PC and 4\.6 with Max mode/);
+  assert.doesNotMatch(help, /not yet run on two PCs|has not been measured/);
   assert.doesNotMatch(help, /\d+(\.\d+)? against \d+(\.\d+)? tok\/s/);
 });
 
