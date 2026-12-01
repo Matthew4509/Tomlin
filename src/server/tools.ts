@@ -83,7 +83,7 @@ export const toolsPost: Routes = {
     if (!f) return json(res, 404, { error: 'That finding is not waiting any more. Ask for it again.' });
     const info = (await chats.list()).find(c => c.id === chatId);
     if (!info) return json(res, 404, { error: 'That chat is not there any more.' });
-    const kept = await keepFinding(await chatFilesRoot(info.project), f);
+    const kept = await keepFinding(await chatFilesRoot(info.project, info.id), f);
     if ('error' in kept) return json(res, 400, { error: kept.error });
     suggested.set(chatId, (suggested.get(chatId) ?? []).filter(x => x.id !== f.id));
     return json(res, 200, { path: kept.path });

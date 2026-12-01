@@ -4,6 +4,7 @@
 // Only Linux has such a folder for the plain user; a Windows PC does not say MEMORY_CAN and is not offered the choice.
 import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { chatNeed } from './calc.ts';
 
 const GB = (n: number) => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
 
@@ -56,12 +57,20 @@ export function memoryDir(o: { platform?: string; env?: Record<string, string | 
   return dirThere(SHM) && canWrite(SHM) ? use(join(SHM, 'tomlin-models')) : null;
 }
 
-/** A linked PC as the choice needs it: what it understands, and the room in its memory folder (null: not said). */
+/**
+ * A linked PC as the choice needs it: what it understands, the room in its memory folder (null: not said), and its
+ * memory as its hello says (RAM in use and in all, and the models loaded there now).
+ */
 export interface StreamPc {
   name: string;
   can: string[];
   memModels?: { total: number; free: number } | null;
+  /** As the hello sends it: { ram: { total, used }, held: [{ ram }] } (read with care, an older TOMLIN sends less). */
+  memory?: unknown;
 }
+
+/** The leeway a node's own load check allows over what is free when nothing else is loaded (src/runners.ts place). */
+const LOAD_LEEWAY = 2 * 2 ** 30;
 
 /** Why a model cannot be streamed into a linked PC's memory at all ('' when it can). */
 export function streamWhy(pc: StreamPc): string {
@@ -69,11 +78,24 @@ export function streamWhy(pc: StreamPc): string {
   return '';
 }
 
-/** Why `bytes` of model do not fit that PC's memory folder now, with `spare` kept free ('' when they fit, or it is not known). */
+/**
+ * Why `bytes` of model cannot be streamed into that PC's memory now ('' when they can, or it is not known): no room in
+ * its memory folder with `spare` kept free, or no room to run it once there. The second is the node's own load check
+ * ahead of time: the file is read where it lies in RAM (no second copy), so the RAM free before the stream must hold
+ * the model loaded with its context (calc.ts chatNeed), the models loaded there now counted as let go. Without it a
+ * stick took GLM-4.7-Flash (17.5 GB) into its memory and then refused to run it, needing 19.6 GB (1 Dec, 2.2.18).
+ */
 export function streamRoomWhy(pc: StreamPc, bytes: number, spare: number): string {
   const free = pc.memModels?.free;
-  if (free === undefined || bytes + spare <= free) return '';
-  return `"${pc.name}" has ${GB(free)} of memory free for models, and it needs ${GB(bytes)} with ${GB(spare)} kept free besides`;
+  if (free !== undefined && bytes + spare > free) return `"${pc.name}" has ${GB(free)} of memory free for models, and it needs ${GB(bytes)} with ${GB(spare)} kept free besides`;
+  const mem = (pc.memory && typeof pc.memory === 'object' ? pc.memory : {}) as { ram?: { total?: unknown; used?: unknown } | null; held?: unknown };
+  const ram = { total: Number(mem.ram?.total), used: Number(mem.ram?.used) };
+  if (!(ram.total > 0) || !Number.isFinite(ram.used)) return '';
+  const loaded = (Array.isArray(mem.held) ? mem.held : []).reduce((n: number, h: { ram?: unknown } | null) => n + (Number(h?.ram) > 0 ? Number(h!.ram) : 0), 0);
+  const room = Math.max(0, ram.total - ram.used) + loaded;
+  const need = chatNeed(bytes);
+  if (need <= room + LOAD_LEEWAY) return '';
+  return `"${pc.name}" could hold it in memory but not run it: loaded with its context it needs about ${GB(need)} of RAM, and ${GB(room)} is free there besides its own system${loaded ? ' (counting the models loaded there now as let go)' : ''}`;
 }
 
 /** The two ways a model is put on a node, in the page's words. */

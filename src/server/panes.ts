@@ -10,6 +10,7 @@ import { builtInListed, cardsOf, listDevices, listSdDevices, pickSdDevice, start
 import { runnerEnv } from '../worker.ts';
 import { fileTime, oldRunnerNote, type StartedWith } from '../oldrunner.ts';
 import { log } from '../log.ts';
+import { memBreakdown } from '../memlog.ts';
 import type { Gpu } from '../hardware.ts';
 import { buildFits, ccFromName, crashedHere, cudaOrder, type Device, type GpuFacts, firstStartNote, missingCardRunner, pinOfRunner, RUNNER_PINS, runnerDevice, runnerOfPin, type RunnerName, tccNote, testedHere } from '../runtimes.ts';
 import type { Option } from '../runnermatch.ts';
@@ -990,6 +991,9 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     if (!use) return;
     const cache = contextBytes(id, run);
     log.info('fit', `${name}: expected ${gbText(chatNeed(entry.bytes, cache))} (file ${gbText(entry.bytes)}, context cache ${gbText(cache)} for ${run.ctx.toLocaleString()} tokens); holds ${gbText(use.ram + use.gpuDedicated)} once loaded (${gbText(use.ram)} in RAM, ${gbText(use.gpuDedicated)} on a graphics card).`);
+    // On Linux (a stick): the memory in use with it loaded, by what holds it (src/memlog.ts); nothing on Windows.
+    const mem = await memBreakdown();
+    if (mem) log.info('memory', mem);
   }).catch(() => undefined);
   // The next placement waits until this runner shows as loading (after any old model is unloaded), or 30 s at most.
   let settled = false;

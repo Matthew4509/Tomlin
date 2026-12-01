@@ -6,7 +6,7 @@
 import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
-import { writeAtomicSync } from './atomic.ts';
+import { writeAtomic, writeAtomicSync } from './atomic.ts';
 import { log } from './log.ts';
 import { onExit } from './exithook.ts';
 
@@ -20,6 +20,63 @@ export interface Mark {
   version: string;
   started: number;
   alive: number;
+  /** Memory the process held when last seen alive (bytes; 0 or none in a mark from before 1 Dec 2026). */
+  rss?: number;
+  /** The program by the clock that started this run (its process), when it did. */
+  tray?: number;
+}
+
+/**
+ * A stop planned from outside TOMLIN (the installer closing it for an update, the program by the clock's Quit or Start
+ * it again) is written here first, so the next start says why instead of "ended without saying why" (found 1 Dec 2026:
+ * every update was logged as an end from outside).
+ */
+export const PLANNED = 'stop-planned.json';
+
+/** Writes the reason for a stop about to be made from outside ("for the update to 2.2.21"), in the logs folder. Never throws. */
+export function planStop(logDir: string, why: string, now = Date.now()): void {
+  try {
+    writeAtomicSync(join(logDir, PLANNED), JSON.stringify({ why, at: now }));
+  } catch {
+    // Without it the next start says it ended without saying why, as before.
+  }
+}
+
+/**
+ * The planned reason for the run in `m`, when one was written while it ran (or within two alive marks after it was
+ * last seen); null otherwise. The file is removed either way, so an old reason is never given to a later end.
+ */
+export function plannedStop(logDir: string, m: Mark): string | null {
+  const file = join(logDir, PLANNED);
+  let p: { why?: unknown; at?: unknown } | null = null;
+  try {
+    p = JSON.parse(readFileSync(file, 'utf8')) as { why?: unknown; at?: unknown };
+  } catch {
+    return null;
+  }
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    // Left: its time no longer fits the next run, so it is not used again.
+  }
+  const at = Number(p?.at);
+  const why = typeof p?.why === 'string' ? p.why.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  return why && Number.isFinite(at) && at >= m.started && at <= m.alive + 2 * ALIVE_MS ? why : null;
+}
+
+/** The line the next start writes for a run whose stop was planned. */
+export function plannedLine(m: Mark, why: string): string {
+  return `The last run (TOMLIN ${m.version}, process ${m.pid}, started ${hm(m.started)}) stopped ${why.replace(/\.$/, '')}.`;
+}
+
+/** Whether a process is still there (a process TOMLIN may not signal is there too). */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 /** What an exit code means (src/keep.ts, src/update.ts, src/server/core.ts, src/server/install.ts). */
@@ -45,12 +102,20 @@ const hm = (ms: number) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-/** The line the next start writes for a run that ended without last words. `bootAt`: when Windows last started. */
-export function silentEndLine(m: Mark, bootAt: number): string {
-  const head = `The last run (TOMLIN ${m.version}, process ${m.pid}, started ${hm(m.started)}) ended without saying why; it was last seen alive at ${hm(m.alive)}.`;
-  return bootAt > m.alive
-    ? `${head} Windows started again at ${hm(bootAt)}, so the PC was turned off, restarted or lost power while TOMLIN ran (Windows does not start TOMLIN by itself unless "Start TOMLIN when this PC starts" is on).`
-    : `${head} Windows kept running (up since ${hm(bootAt)}), so it was ended from outside: the TOMLIN program by the clock closed or was ended (it ends TOMLIN with it), Task Manager or a command ended node.exe, or Node itself crashed (out of memory). A line from the program by the clock, if it saw it, is above.`;
+/**
+ * The line the next start writes for a run that ended without last words. `bootAt`: when Windows last started.
+ * `trayGone`: the program by the clock that started that run is gone too (true), still there (false), or not known.
+ */
+export function silentEndLine(m: Mark, bootAt: number, o: { trayGone?: boolean } = {}): string {
+  // Found 1 Dec 2026: a run ended at 21:51 with nothing in any log, and nothing said whether the program by the clock
+  // went first (it ends TOMLIN with it) or how much memory TOMLIN held: both are kept in the mark now and said here.
+  const mem = m.rss ? ` It held ${(m.rss / 2 ** 30).toFixed(1)} GB of memory then.` : '';
+  const head = `The last run (TOMLIN ${m.version}, process ${m.pid}, started ${hm(m.started)}) ended without saying why; it was last seen alive at ${hm(m.alive)}.${mem}`;
+  if (bootAt > m.alive) return `${head} Windows started again at ${hm(bootAt)}, so the PC was turned off, restarted or lost power while TOMLIN ran (Windows does not start TOMLIN by itself unless "Start TOMLIN when this PC starts" is on).`;
+  const kept = `${head} Windows kept running (up since ${hm(bootAt)}), so it was ended from outside`;
+  if (m.tray && o.trayGone === true) return `${kept}: the TOMLIN program by the clock that ran it (process ${m.tray}) ended too and wrote nothing, so that program was ended from outside (Task Manager, or a command ending TOMLIN.exe), which ends TOMLIN with it.`;
+  if (m.tray && o.trayGone === false) return `${kept}: the TOMLIN program by the clock (process ${m.tray}) kept running, so Task Manager or a command ended node.exe, or Node itself crashed (out of memory). A line from the program by the clock, if it saw it, is above.`;
+  return `${kept}: the TOMLIN program by the clock closed or was ended (it ends TOMLIN with it), Task Manager or a command ended node.exe, or Node itself crashed (out of memory). A line from the program by the clock, if it saw it, is above.`;
 }
 
 /**
@@ -114,21 +179,43 @@ export function startLastWords(logDir: string, version: string, o: { now?: () =>
   const now = o.now ?? Date.now;
   const file = join(logDir, MARK);
   const before = readMark(file);
-  if (before && before.pid !== process.pid) log.warn('stopped', `${silentEndLine(before, o.bootAt ?? now() - uptime() * 1000)}${fatalReportLine(logDir, before)}`);
-  const mark: Mark = { pid: process.pid, version, started: now(), alive: now() };
-  const keep = () => {
+  if (before && before.pid !== process.pid) {
+    const planned = plannedStop(logDir, before);
+    if (planned) log.info('stopped', plannedLine(before, planned));
+    else {
+      // The program by the clock that ran it: gone when it is not this run's own (it starts each run itself) and not there.
+      const trayGone = before.tray ? (before.tray === process.ppid ? false : !alive(before.tray)) : undefined;
+      log.warn('stopped', `${silentEndLine(before, o.bootAt ?? now() - uptime() * 1000, { trayGone })}${fatalReportLine(logDir, before)}`);
+    }
+  } else {
+    // The last run ended with its own words: a planned reason left from it is only removed (it fits no run).
+    plannedStop(logDir, { pid: 0, version, started: 0, alive: -1e15 });
+  }
+  const tray = process.env.TOMLIN_TRAY === '1' ? process.ppid : 0;
+  const mark: Mark = { pid: process.pid, version, started: now(), alive: now(), rss: process.memoryUsage.rss(), ...(tray ? { tray } : {}) };
+  const text = () => {
     mark.alive = now();
+    mark.rss = process.memoryUsage.rss();
+    return JSON.stringify(mark);
+  };
+  let ending = false;
+  const keep = () => {
     try {
       // Whole or not at all: a mark cut short by a full disk would place the next silent end wrongly.
-      writeAtomicSync(file, JSON.stringify(mark));
+      writeAtomicSync(file, text());
     } catch {
       // A mark that cannot be written must never stop the app.
     }
   };
   keep();
   log.info('started', `TOMLIN ${version} started (process ${process.pid}).`);
-  setInterval(keep, ALIVE_MS).unref();
+  // Each minute's mark is written off the event loop: its flush waited on the drive, and on a USB stick writing out a
+  // big copy that held every answer up for a minute or more (found 1 Dec 2026).
+  setInterval(() => {
+    if (!ending) void writeAtomic(file, text()).catch(() => undefined);
+  }, ALIVE_MS).unref();
   onExit(code => {
+    ending = true;
     const c = typeof code === 'number' ? code : 0;
     (c === 0 || c === 75 || c === 76 || c === 78 ? log.info : log.warn)('stopped', exitLine(c, why));
     try {

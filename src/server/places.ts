@@ -25,11 +25,18 @@ export async function projectFolder(id: string | undefined): Promise<string | nu
   return (await jobRoutes.projectInfo(id))?.folder ?? null;
 }
 
-/** The folder a coder hire's file tools work in (src/filetools.ts): the chat's project's, or the whole workspace in Default. */
-export async function chatFilesRoot(project: string | undefined): Promise<string> {
+/**
+ * The folder a hire's file tools work in (src/filetools.ts): the chat's project's; a chat in Default works in its own
+ * chats\<stamp> folder, where Save on a code block puts its files too. A chat in Default was given the whole workspace:
+ * every project's files were listed to it (329 files, about 4,400 tokens, 52 s of reading on a stick) and could be read
+ * and written over from it (1 Dec, 2.2.18). A project kept at the top of the workspace ('') still works there.
+ */
+export async function chatFilesRoot(project: string | undefined, chatId?: string): Promise<string> {
   const dir = await workspaceDir();
   const sub = await projectFolder(project);
-  const root = sub ? join(dir, sub) : dir;
+  // A chat not found (gone meanwhile): the chats folder, never the whole workspace.
+  const own = sub === null && chatId ? ((await chats.folderOf(chatId)) ?? 'chats') : null;
+  const root = sub ? join(dir, sub) : own ? join(dir, ...own.split('/')) : dir;
   await mkdir(root, { recursive: true });
   return root;
 }

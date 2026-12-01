@@ -17,6 +17,7 @@ import { followAppsEntry, refreshTray } from './trayfresh.ts';
 import { moveStartup } from './autostart.ts';
 import { ALREADY_RUNNING, AskError, HOME, PORT, ROOT, type Route, type Routes, VERSION, apiError, body, decoded, hooks, saidError, json, starting, staff, staticFile, store, modelsHome, backupsHome, runtimes, notifier, mutes } from './server/core.ts';
 import { startDiskCare } from './diskcare.ts';
+import { readStick } from './usbnode.ts';
 import { settingsGet, settingsPost } from './server/settings.ts';
 import { appLock, appLockAction, appLockOn, appLockView, appOk } from './server/locks.ts';
 import { images, loadModel, openAiChat, panesGet, panesPost, unloadPane } from './server/panes.ts';
@@ -260,7 +261,7 @@ const started = () => {
   // What could fill a drive is kept within bounds, and a nearly full drive is said (src/diskcare.ts lists each cleanup).
   // The downloads list carries on where it was (src/dlqueue.ts): the one that was running starts again from its .part.
   resumeDownloads();
-  startDiskCare({ data: HOME.data, models: () => [modelsHome.dir(), HOME.models], get keptRoot() { return backupsHome.dir(); }, runtimes, notifier, mutes });
+  startDiskCare({ data: HOME.data, models: () => [modelsHome.dir(), HOME.models], get keptRoot() { return backupsHome.dir(); }, runtimes, notifier, mutes, stick: readStick() !== null });
   // The link to TOMLIN OS (Settings, Allow remote connections) carries on if it was switched on and linked; off otherwise.
   void startRemote().catch(error => console.error(`The link to TOMLIN OS could not start: ${(error as Error).message}`));
   // Sharing this PC as a worker is off unless its owner turned it on in Jobs.

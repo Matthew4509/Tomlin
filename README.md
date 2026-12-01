@@ -1,50 +1,50 @@
-# TOMLIN
+# TOMLIN: run local LLMs on your own PCs
 
-**Your PCs. Your models. Your AI staff.** A local AI app for Windows: chat, picture and video models, AI staff, projects
-and your other PCs, in one window. A model loads only when you press Connect or send it work; nothing goes to an AI
-service in the cloud.
+**Chat, picture and video models on your own Windows PCs. No cloud, no account, no subscription.**
+
+- Run chat models (LLMs): any GGUF model from Hugging Face, or the ones already in LM Studio or Ollama, on the processor
+  or the graphics card (NVIDIA, AMD, Intel).
+- Assign file, web permissions: what each chat may read, save and search.
+- Run an automated test to find best config, and best tokens /sec for your hardware
+- Build full apps: give a project a one-paragraph prompt, and your AI staff plan it, build it and test it.
+- Draw pictures and make short videos (Realistic Vision, RealVisXL, Qwen-Image, Wan).
+- Link computers to create local clusters: use the models on your other PCs, or split a model too big for one PC across
+  several.
+- Boot a spare PC from a TOMLIN USB stick and add it to your cluster (under development, CPU only).
 
 [Download](https://github.com/Matthew4509/Tomlin/releases) · [Source](https://github.com/Matthew4509/Tomlin) · [Report an issue](https://github.com/Matthew4509/Tomlin/issues)
 
-> **Already using TOMLIN with Bootable USB sticks?** A stick made with a version older than 2.2.5 cannot take an update
-> over the network: make each existing stick again by hand, once, from your main PC (Settings, Bootable USB, Mint). Sticks
-> made with 2.2.5 or later, and so every new user's, get their updates pushed over the network (Settings, Manage, Update all).
-
 > **BETA: not ready for production.** Screens, features and the way data is stored can change from one version to the next,
 > and things will break. Try it on your own PCs and home network, keep your own backups, and do not use it for work or data
-> you cannot afford to lose. A stable version is **planned** for around February 2027; that is a plan, not a promise.
+> you cannot afford to lose. A stable version is planned for around February 2027 (not a promise).
 
 <img src="screenshots/home.webp" width="860" alt="TOMLIN's Home: staff on the left, the PCs they work on, and Lets create a project">
 
 ## Before you use it
 
-- **Free, not for commercial use.** TOMLIN is under the PolyForm Noncommercial License 1.0.0 (see `LICENSE`). The licence
-  permits personal use (research, experiment, testing, study, hobby projects, entertainment, religious observance, with no
-  commercial application in mind) and use by a charitable organisation, an educational institution, a public research
-  organisation, a public safety or health organisation, an environmental protection organisation or a government
-  institution. Any other use, including a business using it, selling it or building it into a paid product, needs the
-  copyright holder's permission first. Keep the licence text and the `Required Notice:` line with any copy you pass on.
-  It is source-available, not open source.
+- **Free for personal and non-profit use.** PolyForm Noncommercial License 1.0.0 (see `LICENSE` for exactly who may use
+  it). A business needs the copyright holder's permission first. Keep the licence text and the `Required Notice:` line
+  with any copy you pass on. Source-available, not open source.
 - **As is, no warranty.** You use it at your own risk. Nobody is responsible for lost data, a PC that is slowed down, or what
   a model writes or draws.
 - **Models are not ours.** You download each model yourself, mostly from Hugging Face. Each has its own licence and limits:
   read them on the model's page.
-- **Windows only, on your own PCs.** 64-bit Windows 11 or 10, on your home network. The release zip carries its own Node.js.
+- **The main app runs on Windows, on your own PCs.** 64-bit Windows 11 or 10, on your home network. The release zip carries its own Node.js.
 - **Not signed for Windows.** Windows may warn the first time ("More info", "Run anyway"). The release zips carry TOMLIN's
   own release signature, and Check for updates refuses a download without it.
 
-## What it does
+## In more detail
 
-- **Chat models.** Find and download GGUF models from Hugging Face, or use the ones you have (LM Studio's folder; Ollama's
-  are found by themselves). They run on the processor and on the graphics card: NVIDIA through CUDA, AMD and Intel through
-  Vulkan. A speed test for each model on each PC, and a guide to which models fit your memory.
+- **Chat models.** Search and download from inside the app; Ollama's models are found by themselves. NVIDIA cards run
+  through CUDA, AMD and Intel through Vulkan. A guide says which models fit each PC's memory.
 - **AI staff.** Hire people with a name, a look and a role, each on the model and PC you choose: Coder, Writer, Project
   manager, Graphic designer, Artist, Videographer, Agent, or a plain chat with no role.
-  Edit staff is one page: who they are, what they work on and where. Move a hire to another PC; a model that will not fit
+  Move a hire to another PC; a model that will not fit
   there is refused, with why. **Agents** work alone on a timer or a trigger, with only the tools you
   approve, and write a report.
 - **Pictures.** An Artist draws what you type, with a style (Photo, Cinematic, Anime, Watercolour and more), drafts to
-  choose from, and a gallery. Chat models that can see can read pictures and scanned pages.
+  choose from, and a gallery. Chat models that can see can read pictures and scanned pages. Picture prompts that
+  sexualise anyone under 18, or real people, are refused.
 - **Character sets.** Keep a project's characters and locations as cards: fixed words that describe each one, words to
   leave out, and its best pictures ticked as references. Write `@Name` in a picture, a clip or a shot and the same words go
   in every time, so a character keeps its look.
@@ -65,14 +65,17 @@ service in the cloud.
 - **Guest passes.** Let someone else's PC use only the models you name, for 1 day, 1 week or with no limit.
 - **Network Storage.** Choose which drives keep a copy of your models and your backups.
 - **The Bridge** (built in): your project folders, local copies, audits, backups and live sites in one place. **Push live**
-  sends a project to your own web host (cPanel, FTPS or SFTP), and is off until you turn it on. A clean audit is not proof
-  the app is safe, and no claim of "secure" rests on a rule count: it covers the checks that ran.
+  sends a project to your own web host (cPanel, FTPS or SFTP), and is off until you turn it on. An audit reports only the
+  checks it ran; a clean one is not proof a site is safe.
 - **The office** (a small game). Your staff as little people at their desks; the tokens they write buy treats and furniture.
   It changes nothing about how they work.
 - **Also:** permissions for what a chat's model may do, Connect Claude (a prompt for Claude Code to manage your PCs; it holds
   no PIN), an app lock, Day / Night / Auto look, a Windows installer, Start with Windows, an icon by the clock, and a local
   API (below).
-- **Tomlin on USB** (under development, not yet booted on real hardware): run TOMLIN from a stick on a spare PC with no disk.
+- **Tomlin on USB** (under development): run TOMLIN from a stick on a spare PC with no disk. It uses more memory than on
+  Windows (about 7 GB before any model on a 24 GB PC, against 3 to 4 GB for Windows) and has no disk to fall back on, so
+  leave room for a model's context. CPU only for now. For the most memory, install TOMLIN on Windows; a Debian version
+  installed on the PC's own drive will fix both.
 
 ## Screenshots
 
@@ -132,7 +135,8 @@ painted up close. TOMLIN 2.1.24, 25 November 2026.
 
 This project's own runs on a few used PCs, not guarantees. Speed is **tokens a second while writing** (a token is about
 three quarters of a word; higher is better). "app" is TOMLIN's own test or a real chat; "llama-bench" is the engine's own
-one-run benchmark.
+one-run benchmark. **Context** is how much of the chat the model holds at once (8k is about 6,000 words); a bigger
+context needs more memory and can be slower.
 
 | Name here | Processor | Memory | Graphics card |
 |---|---|---|---|
@@ -142,27 +146,28 @@ one-run benchmark.
 
 **The Big PC changed three times: compare a row only with rows from the same stage.**
 
-| Model (file size) | Setup | Date, tool, runs | tok/s |
-|---|---|---|---:|
-| LFM2.5-8B-A1B Q4 (4.8 GB) | Main PC alone | 3 Nov; app; 3 | **39.3** |
-| | Max mode: Main PC + Big PC's RTX 3060 (stage A) | 12 Nov; app; 3 | **41.1** |
-| | Max mode: Main PC + Small PC | 3 Nov; app; 3 | **31** |
-| Qwen3.6-35B-A3B Q2 (11 GB) | Main PC alone | 3 Nov; app; 3 | **11.5** |
-| | Max mode: Main PC + Small PC, best split found | 3 Nov; app; 3 | **10.8** |
-| | Big PC alone with its RTX 3060 (3.5, stage A) | 10 Nov; app; 59 | **34.06** |
-| Qwen3-Coder-30B-A3B Q4 (17.7 GB) | Main PC alone | 17 Nov; app; 4 | **9.4** |
-| | Max mode, experts split: Main PC + Big PC (stage B) | 17 Nov; app; 5 | **3.7** |
-| | Big PC alone (stage C) | 21 Nov; app; 60 | **19.36** |
-| Qwen3-Next-80B-A3B Q3 (33 GB) | Main PC alone | 3 Nov; app; 3 | **10.9** |
-| | Max mode: Main PC + Small PC | 3 Nov; app; 3 | **4.6** |
-| | Big PC alone with its RTX 3060 (stage C) | 21 Nov; app; 16 | **9.61** |
-| Qwen3.8-Flash-Next Q3 (89.5 GB) | Cluster, layer split (stage B) | 17 Nov; app; 30 | **1.9** |
-| | Cluster, experts split, encrypted link (stage C) | 22 Nov; app; 8 | **2.85** |
-| | Cluster, experts split, link not encrypted (stage C) | 22 Nov; app; 10 | **3.36** |
-| | Big PC alone (stage C) | 21 Nov; app; 10 | **7.20** |
-| DeepSeek-V4-Flash Q4 (155 GB) | Big PC alone (stage C) | 21 Nov; app; 3 | **2.00** |
-| Qwen3.5-397B IQ4_XS (190 GB) | Big PC alone (stage C) | 21 Nov; app; 6 | **1.90** |
-| GLM-5.3 IQ2_M (239 GB) | Big PC alone (stage C) | 21 Nov; app; 1 | **0.67** |
+| Model (file size) | Setup | Date, tool, runs | Context | tok/s |
+|---|---|---|---:|---:|
+| LFM2.5-8B-A1B Q4 (4.8 GB) | Main PC alone | 3 Nov; app; 3 | not recorded | **39.3** |
+| | Max mode: Main PC + Big PC's RTX 3060 (stage A) | 12 Nov; app; 3 | not recorded | **41.1** |
+| | Max mode: Main PC + Small PC | 3 Nov; app; 3 | not recorded | **31** |
+| Qwen3.6-35B-A3B Q2 (11 GB) | Main PC alone | 3 Nov; app; 3 | not recorded | **11.5** |
+| | Max mode: Main PC + Small PC, best split found | 3 Nov; app; 3 | not recorded | **10.8** |
+| | Big PC alone with its RTX 3060 (3.5, stage A) | 10 Nov; app; 59 | 8k | **34.06** |
+| Qwen3-Coder-30B-A3B Q4 (17.7 GB) | Main PC alone | 17 Nov; app; 4 | 32k | **9.4** |
+| | Max mode, experts split: Main PC + Big PC (stage B) | 17 Nov; app; 5 | 32k | **3.7** |
+| | Big PC alone (stage C) | 21 Nov; app; 60 | 8k | **19.36** |
+| Qwen3-Next-80B-A3B Q3 (33 GB) | Main PC alone | 3 Nov; app; 3 | not recorded | **10.9** |
+| | Max mode: Main PC + Small PC | 3 Nov; app; 3 | not recorded | **4.6** |
+| | Big PC alone with its RTX 3060 (stage C: 256 GB RAM, 2 x Xeon E5-2670) | 1 Dec; app; 16 | 8k | **9.57** |
+| | The same, at a 32k context | 1 Dec; app; 16 | 32k | **9.61** |
+| Qwen3.8-Flash-Next Q3 (89.5 GB) | Cluster, layer split (stage B) | 17 Nov; app; 30 | 8k | **1.9** |
+| | Cluster, experts split, encrypted link (stage C) | 22 Nov; app; 8 | 32k | **2.85** |
+| | Cluster, experts split, link not encrypted (stage C) | 22 Nov; app; 10 | 32k | **3.36** |
+| | Big PC alone (stage C) | 21 Nov; app; 10 | 8k | **7.20** |
+| DeepSeek-V4-Flash Q4 (155 GB) | Big PC alone (stage C) | 21 Nov; app; 3 | 8k | **2.00** |
+| Qwen3.5-397B IQ4_XS (190 GB) | Big PC alone (stage C) | 21 Nov; app; 6 | 8k | **1.90** |
+| GLM-5.3 IQ2_M (239 GB) | Big PC alone (stage C) | 21 Nov; app; 1 | 8k | **0.67** |
 
 **What this shows:**
 
@@ -171,19 +176,20 @@ one-run benchmark.
   raise **reading** speed (the prompt) about four times on the 35B models.
 - **Cluster is for room, not speed.** It ran the 89.5 GB model when no single PC could hold it. Once the Big PC had 256 GB,
   the same model on it alone wrote 7.20, 2 to 2.5 times the cluster's figures in the app.
+- **The RTX 3060 does not make the Big PC faster on Qwen3-Next-80B.** Retested on 1 Dec at 256 GB with both CPUs: 9.57
+  at 8k and 9.61 at 32k, the same as on 21 Nov. Only about 11 GB of the 33 GB model fits on the card; the rest (its
+  experts) is read from RAM for every word, so the PC's memory, not the card, likely sets the pace.
 - **The brake is the network round trip:** about 1.3 ms a layer unencrypted and 2.8 ms encrypted, on a 1 Gb home network.
 - **Thin results:** rows with 1 to 3 runs are firm only as a rough size. The big models think for minutes before
   answering, and whether those tokens count is not checked.
 - **Not measured:** the cluster with a model too big for the Big PC at 256 GB, three PCs at stage C, and Max mode at stage C.
-
-The full rows and notes are kept with the project's working files and are not published here.
 
 ## What it has built so far (tested 6 November 2026)
 
 Each goal was a one-paragraph prompt, left to work. One model (Qwen3.6-35B-A3B Q2, 11.4 GB) did the planning and the
 coding on the Main PC (about 7 to 9 tokens a second). Each result was tried in a real browser.
 
-| Goal | Time | Continue pressed | Result |
+| Goal | Time | Times you pressed Continue | Result |
 |---|---:|---:|---|
 | A Flappy Bird-style game | 28 min | 2 | **Works**: flap, pipes, score, best score kept, restart. The score text is small. |
 | A fitness tracker | 64 min | 4 (and one plan edit) | **Works**: logs workouts, totals and a chart, keeps data after a reload. Labels sit beside the wrong boxes on a narrow screen. |
@@ -225,9 +231,13 @@ in `TOMLIN\models\chat` in your user folder, or write the full path of a folder 
 Everything you keep lives in `TOMLIN` in your Windows user folder: `data` (chats, staff, pictures, memory, settings, links,
 the app lock), `models`, `runtime` and `backups`. The app folder holds only the program.
 
-**Manage updates** (under Settings; also **Manage PC and updates** in the My PC window) has **Check for updates** (it asks GitHub, and installs only a signed release) and **Update
+**Settings, Manage updates** has **Check for updates** (it asks GitHub, and installs only a signed release) and **Update
 via zip**. Or unzip a new version into its own folder and start it. Before a new version first uses your data it zips the
 `data` folder into `backups` (the newest 5 are kept). A copy older than the data it finds says so and stops.
+
+**Bootable USB sticks:** a stick made with a version older than 2.2.5 cannot take an update over the network: make each
+existing stick again by hand, once, from your main PC (Settings, Bootable USB, Mint). Sticks made with 2.2.5 or later get
+their updates pushed over the network (Settings, Manage updates, Update all linked PCs).
 
 ## Backups: what TOMLIN backs up, and what it does not
 
@@ -244,11 +254,12 @@ your home.
 
 ## Privacy: what leaves your PC
 
-No account, no subscription. Your chats, projects, staff and models stay on your PCs. TOMLIN contacts the internet only
-for what you start:
+No account, no subscription. Your chats, projects, staff and models stay on your PCs. TOMLIN only contacts the internet
+when you start:
 
-- **Downloads:** Hugging Face (models), GitHub (model runners, each checked by SHA-256, and update checks) and Microsoft
-  (the Visual C++ Runtime, only if you say yes).
+- **Downloads:** Hugging Face (models), GitHub (model runners, each checked by SHA-256) and Microsoft (the Visual C++
+  Runtime, only if you say yes).
+- **Checking for updates:** GitHub, only when you press Check for updates.
 - **Web in a chat** (off unless you press it): searches go to DuckDuckGo, Brave Search with your key, or your own SearXNG,
   and the model can open the pages it finds.
 - **Site checks and the Bridge:** the sites you add, **Push live** to your own host, and the Git version check if you turn it on.
@@ -279,9 +290,3 @@ for linked PCs only (encrypted, behind its setup code).
 
 The API loads nothing by itself: with no model connected, the chat and picture endpoints answer 409 and say so. With the
 app lock on, the `/v1` endpoints answer 423 while it is locked.
-
-## Tests
-
-`npm test`. The tests stay with the working source: they are not in the release zip or the public copy on GitHub.
-`test/filter.test.ts` is a release blocker: picture prompts that sexualise anyone under 18, or real people, are
-refused.

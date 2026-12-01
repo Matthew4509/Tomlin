@@ -3,7 +3,7 @@
 // this answer; Allow for this thread: kept on the chat). Everything goes through src/workspace.ts, so nothing outside
 // the folder is touched, nothing is run and nothing is deleted; a changed file keeps one .bak. Plain parts, tested in
 // test/filetools.test.ts; the model's side (calls and results) is in src/engine.ts streamChat.
-import type { ToolDef } from './webtools.ts';
+import type { ToolDef, ToolUse } from './webtools.ts';
 import * as ws from './workspace.ts';
 import { paramsB, withFileTools } from './staff.ts';
 import { checkSave, looksSecret } from './rules.ts';
@@ -101,7 +101,9 @@ export function wantsFiles(message: string, inProject = false): boolean {
   const m = message.slice(0, 4000);
   const makes = /^\s*(?:(?:please|kindly)\s+)?(?:(?:can|could|would) you\s+(?:please\s+)?|i (?:need|want) you to\s+|i(?:'d| would) like you to\s+)?(?:write|make|create|build|code|generate|implement|design|draft|produce|program|give me|show me)\b/i;
   // "save it", "save as x.js" ask for a file; "save to localStorage" is part of what is being built.
-  const saves = /\bsave\s+(?:it|this|that|them|these|the (?:files?|code|page|game|result)|as|to|into|in)\b(?!\s*(?:local|session|the browser|a browser|browser|memory))|\b(?:to|onto|on) (?:a |the |my )?(?:file|disk|drive|folder)\b|\bin (?:a |the |my )?(?:folder|directory)\b/i;
+  // "save both files", "save all of them", "save each file", "save the two files" too (1 Dec, 2.2.18: "Save both files."
+  // gave Mistral no file tools, and it wrote its plan in the chat).
+  const saves = /\bsave\s+(?:it|this|that|them|these|those|both\b(?:\s+(?:of\s+)?(?:them|the\s+files|these|those|files|scripts|pages))?|(?:all|each|every)\s+(?:of\s+)?(?:them|(?:the|these|those)\s+(?:files?|scripts?|pages?)|files?|scripts?|pages?)\b|the (?:(?:two|three|four|five|\d+|new|whole)\s+)?(?:files?|code|page|game|result|scripts?)|as|to|into|in)\b(?!\s*(?:local|session|the browser|a browser|browser|memory))|\b(?:to|onto|on) (?:a |the |my )?(?:file|disk|drive|folder)\b|\bin (?:a |the |my )?(?:folder|directory)\b/i;
   const path = /(?:^|[\s"'`(])(?:[\w.-]+[\\/])+[\w.-]+\.\w{1,6}\b/;
   if (!makes.test(m)) {
     // No message of its own (Continue) carries on whatever the answer was doing.
@@ -114,6 +116,43 @@ export function wantsFiles(message: string, inProject = false): boolean {
   }
   const existing = /\b(?:my|the|this|that|our|these|those|existing|current)\s+(?:\w+\s+)?(?:files?|folders?|directory|directories|repo|repository|codebase|project|workspace)\b/i;
   return saves.test(m) || existing.test(m) || path.test(m);
+}
+
+const CLAIM_EXT = 'jsx?|tsx?|mjs|cjs|py|rb|php|sh|ps1|bat|cmd|md|txt|json|csv|tsv|ya?ml|toml|xml|html?|css|scss|sql|go|rs|java|kt|cs|cpp|cc|c|h|hpp|swift|lua|ini|cfg|env|svg';
+const CLAIM_NAME = `[\\w.\\/\\\\-]*[\\w-]\\.(?:${CLAIM_EXT})`;
+/** "Saved clock.html", "I've created wordcount.mjs", "I wrote x.py and y.py". */
+const CLAIM_BEFORE = new RegExp(`\\b(?:saved|created|wrote|written)\\b(?:[^\\n.!?]|\\.(?=\\w)){0,80}`, 'gi');
+/** "fizzbuzz.py has been saved", "clock.html was created". */
+const CLAIM_AFTER = new RegExp(`(?:\`|\\*\\*)?(${CLAIM_NAME})(?:\`|\\*\\*)?(?:\\s+file)?\\s+(?:has been|have been|was|were|is now|is)\\s+(?:successfully\\s+)?(?:saved|created|written)\\b`, 'gi');
+const NAME_IN = new RegExp(`(?:^|[\\s\`"'(*])(${CLAIM_NAME})(?=$|[\\s\`"'),.;:!?*])`, 'gi');
+
+/**
+ * The file names an answer says it saved, created or wrote (as written, without duplicates). A small model can say
+ * "Saved clock.html" with no save_file call at all, and nothing then says otherwise (LFM2.5-8B on a stick, 1 Dec, 2.2.18).
+ */
+export function savedClaims(text: string): string[] {
+  const t = text.replace(/```[\s\S]*?```/g, ' ').slice(0, 20_000);
+  const out: string[] = [];
+  const add = (n: string) => {
+    const name = n.replace(/^[.\/\\]+/, '');
+    if (name && !out.some(x => x.toLowerCase() === name.toLowerCase())) out.push(name);
+  };
+  for (const m of t.matchAll(CLAIM_BEFORE)) for (const n of m[0].matchAll(NAME_IN)) add(n[1]);
+  for (const m of t.matchAll(CLAIM_AFTER)) add(m[1]);
+  return out;
+}
+
+/**
+ * What is said under an answer whose claimed saves did not happen ('' when every one did): `saved`, the paths save_file
+ * saved in this answer; `there(name)`, whether that file is in the chat's folder already (saved by an earlier answer).
+ */
+export function unsavedNote(text: string, saved: string[], there: (name: string) => boolean): string {
+  const base = (p: string) => p.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+  const done = new Set(saved.map(base));
+  const missing = savedClaims(text).filter(n => !done.has(base(n)) && !there(n));
+  if (!missing.length) return '';
+  const names = missing.slice(0, 3).join(', ');
+  return `The answer says it saved ${names}, but no such file was saved: the model did not save it. Ask again, or use Save on the code block.`;
 }
 
 /**
@@ -153,6 +192,14 @@ export function fileCallWords(name: string, args: string): string {
 export class FileTurn {
   /** The files saved in this answer, in order. */
   readonly saved: string[] = [];
+  /** The same with their sizes, for the line under the answer ("Saved: rust-releases.md (170 bytes)"). */
+  readonly savedFiles: { path: string; bytes: number }[] = [];
+  /**
+   * Every file tool call of this answer, in the shape of the web's (src/webtools.ts ToolUse), so the answer's `tools`
+   * lists them too (found 1 Dec 2026: a save_file was missing from them, and nothing said what was saved).
+   */
+  readonly uses: ToolUse[] = [];
+  private okNow = false;
   private readonly root: string;
   /** Characters one call may give back (a long file comes in parts of this size). */
   private readonly perCall: number;
@@ -182,7 +229,31 @@ export class FileTurn {
     return this.asking;
   }
 
+  /** What was saved in this answer, in a line ('' when nothing was): "Saved: notes.md (170 bytes), app.js (2,301 bytes)". */
+  savedLine(): string {
+    return this.savedFiles.length ? `Saved: ${this.savedFiles.map(f => `${f.path} (${f.bytes.toLocaleString('en-GB')} byte${f.bytes === 1 ? '' : 's'})`).join(', ')}` : '';
+  }
+
   async run(name: string, args: string): Promise<string> {
+    this.okNow = false;
+    const text = await this.call(name, args);
+    if (isFileTool(name)) {
+      let path = '';
+      try {
+        const a = JSON.parse(args || '{}') as { path?: unknown };
+        path = typeof a?.path === 'string' ? a.path : '';
+      } catch {
+        // Arguments that are not JSON: said in `said`.
+      }
+      const said = this.okNow
+        ? name === 'save_file' ? `${this.savedFiles.at(-1)!.bytes.toLocaleString('en-GB')} bytes saved` : name === 'read_file' ? 'read' : 'listed'
+        : text.replace(/\s+/g, ' ').slice(0, 160);
+      this.uses.push({ name: name as ToolUse['name'], input: name === 'list_files' ? "the chat's folder" : path.slice(0, 200), ok: this.okNow, said });
+    }
+    return text;
+  }
+
+  private async call(name: string, args: string): Promise<string> {
     if (isFileTool(name) && !(await this.permitted(fileCallWords(name, args).replace(/…$/, '')))) return deniedFor(name);
     let a: Record<string, unknown>;
     try {
@@ -193,6 +264,7 @@ export class FileTurn {
     }
     if (name === 'list_files') {
       const { files, more } = await ws.listAll(this.root);
+      this.okNow = true;
       if (!files.length) return 'There are no text or code files in this folder yet.';
       // Past the list's limit the count is not known: said as more files, so the model does not take the list as all.
       const past = more ? `There are more files in this folder than the ${files.length} listed here: read one by its path with read_file.` : '';
@@ -209,7 +281,8 @@ export class FileTurn {
       if ('error' in r) return r.error;
       const withheld = withheldWhy(r.path, r.text);
       if (withheld) return withheld;
-      const parts = Math.max(1, Math.ceil(r.text.length / this.perCall));
+      this.okNow = true;
+      const parts =Math.max(1, Math.ceil(r.text.length / this.perCall));
       if (parts === 1) return `${r.path}:\n${r.text}`;
       const part = Math.min(parts, Math.max(1, Math.floor(Number(a.part) || 1)));
       const more = part < parts ? ` (ask for part ${part + 1} for the rest)` : '';
@@ -226,6 +299,8 @@ export class FileTurn {
       const r = await ws.save(this.root, a.path, a.text, true, true);
       if ('error' in r) return r.error;
       this.saved.push(r.path);
+      this.savedFiles.push({ path: r.path, bytes: Buffer.byteLength(String(a.text ?? '')) });
+      this.okNow = true;
       return r.created ? `Saved ${r.path} (new file).` : `Saved ${r.path} (the old one is kept as ${r.path}.bak).`;
     }
     return `There is no tool called "${name}". The file tools are list_files, read_file and save_file.`;

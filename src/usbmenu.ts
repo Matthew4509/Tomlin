@@ -13,6 +13,26 @@ export const END = '# <<< TOMLIN node';
 export const HOOK_URL = 'file:///run/live/medium/tomlin/hook.sh';
 
 /**
+ * Whether the stick was made with a persistent partition: Rufus then puts "persistence" on the stick's own live entries
+ * (the ones outside TOMLIN's block). Debian's live system never uses a persistence file on the partition it starts from,
+ * so without that partition only TOMLIN's own folder is kept (tools/usbnode/start.sh keep_own), not Linux or a driver.
+ */
+export function madeWithPersistence(menus: string[]): boolean {
+  for (const text of menus) {
+    let inside = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (line.startsWith(START)) inside = true;
+      else if (line.startsWith(END)) inside = false;
+      else if (!inside && /\bboot=live\b/.test(line) && /(^|\s)persistence(\s|$)/.test(line)) return true;
+    }
+  }
+  return false;
+}
+
+/** Said after Mint on a stick made without a persistent partition. */
+export const NO_PARTITION_WORDS = 'This stick was made without a persistent partition. TOMLIN keeps its own folder in a persistence file on it (its links, updates, its data, and models copied to the stick up to about 4 GB in all); Linux updates and NVIDIA\'s driver are not kept over a power-off. To keep all of it, make the stick again in Rufus with a persistent partition (about a third of the stick), then Mint.';
+
+/**
  * The kernel line's words we drop from the copied entry (splash hides the node's screen; findiso is for ISO files).
  * nouveau is kept off on the node entries: the node has no desktop, and NVIDIA's own driver (installed by the second
  * entry) cannot load while nouveau holds the card; the stick's start files cannot carry the driver's own blacklist.

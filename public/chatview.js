@@ -596,7 +596,7 @@ async function talk(url, body, out, message, from = '') {
           }
           if (data.large && here()) drawLarge(data.large);
           const secs = ((performance.now() - t0) / 1000).toFixed(1);
-          const stats = statsLine([`First word after ${first ? ((first - t0) / 1000).toFixed(1) : secs} s`, `whole answer ${secs} s`, data.ran, data.perSecond ? `${data.perSecond.toFixed(1)} tokens a second` : ''], [data.sources ? `Read: ${data.sources}` : '', ...webLine(data.tools), data.note, permFold(data.perm)]);
+          const stats = statsLine([`First word after ${first ? ((first - t0) / 1000).toFixed(1) : secs} s`, `whole answer ${secs} s`, data.ran, data.perSecond ? `${data.perSecond.toFixed(1)} tokens a second` : ''], [readSaid(data), ...webLine(data.tools), data.filesSaved ?? '', data.note, permFold(data.perm)]);
           if (stats) out.append(stats);
           if (data.unsaved) out.append(saveAnswerAgain(chatId, message, data.text));
           if (data.findings?.length) out.append(findingsCard(streams.get(key)?.liveId ?? chatId, data.findings));

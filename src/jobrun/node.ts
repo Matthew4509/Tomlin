@@ -69,6 +69,7 @@ import { DRAW_BODY, DRAW_REFS_CAN, cleanRefImages } from '../drawrefs.ts';
 import { PROMPT_MOST } from '../cards.ts';
 import { adapterKind } from '../linkhelp.ts';
 import { startDiskLog } from '../disklog.ts';
+import { keptNow as stickKeeps, memBreakdown } from '../memlog.ts';
 import { startReadings } from '../worklog.ts';
 import { MEMORY_CAN } from '../memmodels.ts';
 
@@ -2524,6 +2525,13 @@ export function startNode(): void {
   setInterval(tidyCache, 3600_000).unref();
   // A line about drive space and the weight cache in the log, soon after the start and every 6 hours (src/disklog.ts).
   startDiskLog({ dataDir: d.store.dir, modelsDir: () => d.carry.chatDir, cacheDir: cacheDirOf(d.store.dir), say: line => log.info('disk', line), firstMs: 30_000 });
+  // On Linux (a stick): what the memory in use is made of, once settled after the start (src/memlog.ts).
+  setTimeout(() => void memBreakdown().then(line => { if (line) log.info('memory', line); }), 45_000).unref();
+  // On a stick: what it keeps over a power-off, as its start script found it (none is a warning: copies live in RAM).
+  void stickKeeps().then(line => {
+    if (line && /^Persistence: none/.test(line)) log.warn('stick', line);
+    else if (line) log.info('stick', line);
+  });
   // Answers no linked PC came back for in three days are removed (at the start, then once an hour).
   void box.sweep();
   setInterval(() => void box.sweep(), 3600_000).unref();
@@ -2618,7 +2626,8 @@ export function startNode(): void {
     },
     pinCheck: usbAdminCheck((pin, who, host) => d.updatePinCheck(pin, who, 'power', host)),
     // A stick node (Linux) turns off with systemd; the service is let do it by polkit's rule for its user (start.sh).
-    supported: process.platform === 'win32' || !!usbStick,
+    // Read when asked: startNode runs before startShare finds the stick, so a value fixed here was always false on a stick.
+    get supported() { return process.platform === 'win32' || !!usbStick; },
     // Linux: the stick's start script turns it off as root when asked (no question to answer); a stick minted before that
     // asks logind, which says first whether it would.
     cannot: async () => {

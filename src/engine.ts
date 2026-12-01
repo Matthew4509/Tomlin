@@ -136,6 +136,15 @@ export function turnsFor(given: ChatTurn[], style: ChatStyle): ChatTurn[] {
 }
 
 /** Some models write their reasoning between <think> tags first; people see only the answer. */
+/** A tool call a model wrote as text: Qwen's <tool_call>, Qwen3-Coder's <function=…>, Mistral's [TOOL_CALLS]. */
+const TOOL_MARKUP = /<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\w.-]+>[\s\S]*?(?:<\/function>|$)|\[TOOL_CALLS\][\s\S]*$/g;
+export const hasToolMarkup = (text: string): boolean => /<tool_call>|<function=[\w.-]+>|\[TOOL_CALLS\]/.test(text);
+export const stripToolMarkup = (text: string): string => text.replace(TOOL_MARKUP, '').replace(/\n{3,}/g, '\n\n').trim();
+/** Told to a model whose tool rounds are used up and that still calls one: it answers now with what it has. */
+export const OUT_OF_ROUNDS = 'You have no tool calls left for this answer. Answer now, in words, with what you have found so far. If a file could not be saved, put its whole content in your answer so the person can save it, and say what you could not finish.';
+/** Said when even that answer was only a tool call. */
+export const OUT_OF_ROUNDS_SAID = 'It used all its tool calls for this answer before it finished. Ask it to carry on.';
+
 export function visibleText(raw: string): string {
   return raw.replace(/<think>[\s\S]*?<\/think>\s*/g, '').replace(/<think>[\s\S]*$/, '').trimStart();
 }
@@ -804,6 +813,21 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
       const web = opts.tools && opts.toolTurns?.length ? { tools: opts.tools, toolTurns: opts.toolTurns, round: opts.tools.rounds } : {};
       const again = await streamChat(base, model, withWorking(turns, all), onText, signal, Math.max(512, maxTokens - (opts.thinkRoom ?? THINK_ROOM)), { plain: opts.plain, final: true, ...web, ...(opts.pictures ? { pictures: opts.pictures } : {}) });
       return { ...again, thought, thoughtSeconds, thoughtStopped: why };
+    }
+    // The rounds used up and the model still calling a tool, written as text (Qwen3-Coder's <tool_call><function=…>, with
+    // tool_choice none): never shown as the answer. It is asked once more, told it has no calls left; whatever markup
+    // that still holds is taken out (1 Dec, 2.2.18: a "look it up, then save it" answer ended as a raw web_search call).
+    const said = why ? '' : visibleText(raw);
+    if (said && opts.tools && round >= opts.tools.rounds && hasToolMarkup(said) && !signal.aborted) {
+      if (!opts.final) {
+        onText('');
+        const again = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, final: true, toolTurns: [...(opts.toolTurns ?? []), { role: 'user', content: OUT_OF_ROUNDS }] });
+        return { ...again, thought: [thought, again.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + again.thoughtSeconds };
+      }
+      const left = stripToolMarkup(said);
+      onText(left);
+      if (!signal.aborted) answered.on?.(base, perSecond ?? null);
+      return { text: left || OUT_OF_ROUNDS_SAID, tokens, perSecond, read, readTokens, cut: false, thought, thoughtSeconds };
     }
     // An answer that came back whole: the run history counts it for the runner at `base` (src/server/faults.ts).
     if (!signal.aborted) answered.on?.(base, perSecond ?? null);

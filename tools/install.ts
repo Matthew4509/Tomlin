@@ -23,6 +23,7 @@ import { STAMP, traySum } from '../src/trayfresh.ts';
 import { writeAtomic } from '../src/atomic.ts';
 import { OLD_RULE_NAMES, RULE_NAME } from '../src/firewall.ts';
 import { resolveHome } from '../src/keep.ts';
+import { planStop } from '../src/lastwords.ts';
 import { RUNNER_WORDS, systemDir, VCRT_URL, vcrtMissing, vcrtTooOld } from '../src/vcrt.ts';
 import { planRepair, runRepair, windowsDeps } from '../src/repair.ts';
 
@@ -86,7 +87,14 @@ async function trayRunning(): Promise<boolean> {
     return false;
   }
 }
-const stopTray = () => powershell(inst.trayScript(inst.exeIn(P.root), true)).catch(() => undefined);
+/**
+ * Ends this install's program (and TOMLIN with it), with the reason written first ("for the update to 2.2.21"), so the
+ * next start says why it stopped instead of "ended without saying why" (src/lastwords.ts planStop; 1 Dec 2026).
+ */
+const stopTray = (why: string) => {
+  if (!DRY) planStop(join(resolveHome().data, 'logs'), why);
+  return powershell(inst.trayScript(inst.exeIn(P.root), true)).catch(() => undefined);
+};
 
 /** Who answers on TOMLIN's port: nobody, a TOMLIN (any version), or another program using it. */
 async function answering(): Promise<'none' | 'tomlin' | 'other'> {
@@ -99,10 +107,10 @@ async function answering(): Promise<'none' | 'tomlin' | 'other'> {
 }
 
 /** TOMLIN must not be running while its files are replaced: the installed one is closed (after asking). */
-async function closeRunning(): Promise<boolean> {
+async function closeRunning(why: string): Promise<boolean> {
   if (await trayRunning()) {
     if (!(await ask('TOMLIN is running. Close it to carry on?', true))) return false;
-    await step('close TOMLIN', stopTray);
+    await step('close TOMLIN', () => stopTray(why));
     if (!DRY) await new Promise(r => setTimeout(r, 1500));
   }
   for (let k = 0, who; !DRY && (who = await answering()) !== 'none'; k++) {
@@ -271,7 +279,7 @@ async function install() {
     }
   }
   await chooseFolder(!!was);
-  if (!(await closeRunning())) return 1;
+  if (!(await closeRunning(inst.stopWhy(was?.version ?? null, version)))) return 1;
   await runtimeCheck();
 
   // The app: every file the release holds (src/update.ts), into its own folder beside the earlier ones.
@@ -387,7 +395,7 @@ async function uninstall() {
     say('Nothing was changed.');
     return 0;
   }
-  if (await trayRunning()) await step('close TOMLIN', stopTray);
+  if (await trayRunning()) await step('close TOMLIN', () => stopTray('for TOMLIN to be removed from this PC'));
   const exe = inst.exeIn(P.root).toLowerCase();
   const points = async (lnk: string) => existsSync(lnk) && (await powershell(inst.shortcutTargetScript(lnk)).then(r => r.stdout.trim().toLowerCase() === exe, () => false));
   const desk = P.desktop ?? (DRY ? '' : (await powershell("[Environment]::GetFolderPath('Desktop')").catch(() => ({ stdout: '' }))).stdout.trim());

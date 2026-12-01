@@ -1,6 +1,6 @@
 {
   "name": "tomlin",
-  "version": "2.2.18",
+  "version": "2.2.21",
   "repository": {
     "type": "git",
     "url": "https://github.com/Matthew4509/Tomlin.git"
@@ -14,7 +14,9 @@
   },
   "scripts": {
     "start": "node src/server.ts",
-    "test": "node --test test/*.test.ts test/bridge/*.test.js",
+    "test": "node --test test/*.test.ts",
+    "test:bridge": "node --test test/bridge/*.test.js",
+    "test:all": "node --test test/*.test.ts test/bridge/*.test.js",
     "check": "node tools/check-syntax.ts",
     "typecheck": "tsc -p tsconfig.json",
     "fetch": "node tools/fetch.ts",

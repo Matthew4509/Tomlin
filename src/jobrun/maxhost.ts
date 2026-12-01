@@ -447,7 +447,17 @@ export async function rpcFor(pcs = maxPcs(), host: Option[] = d.runner?.options?
 
 /** Whether any of `pcs` lends a graphics card (its hello says it has one): a dense model too big for this PC's card gains from one. */
 export const lendsCard = (pcs: Remote[], hello: (id: string) => HelloLook = helloNow): boolean =>
-  pcs.some(r => Number((hello(r.id)?.memory as { cards?: { count?: unknown } } | null | undefined)?.cards?.count) > 0);
+  pcs.some(r => {
+    const m = hello(r.id)?.memory as { cards?: { count?: unknown }; gpu?: { total?: unknown; used?: unknown } | null } | null | undefined;
+    if (!(Number(m?.cards?.count) > 0)) return false;
+    // A card its own models fill is no card to lend (1 Dec 2026: Worker PC's, 0.2 GB free under Qwen3-Coder, was borrowed
+    // for Mistral and the load crashed). Room unknown (an older hello): counted, as before.
+    const total = Number(m?.gpu?.total);
+    const used = Number(m?.gpu?.used);
+    return !(total > 0 && Number.isFinite(used)) || total - used >= LEND_CARD_ROOM;
+  });
+/** The least free room on a lender's card for it to count as a card to borrow (its 1.5 GB kept free and a layer or two). */
+export const LEND_CARD_ROOM = 2 * 2 ** 30;
 
 /**
  * Max mode for a chat model about to load (`model`, its name): null with no PC to borrow from; otherwise rpcFor those PCs, and a note when TOMLIN_MAX names none saved here. Every load writes one line to the log, borrowed or not (2 Nov: two

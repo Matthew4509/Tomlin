@@ -4,7 +4,7 @@
 // Started here (startDiskCare, from src/server.ts once the server answers):
 // - Low disk (src/lowdisk.ts): every 5 minutes the drives of the data and models folders are read. Under 10 GB free a
 //   log line, under 5 GB a louder one, one when there is room again, and a notification at most once a day per drive.
-//   Removes nothing.
+//   On a USB stick node the floors are a tenth and a twentieth of its drive instead. Removes nothing.
 // - Old parts (src/oldfiles.ts sweepParts), 1 minute after the start and every hour: ".part" files nothing wrote to for
 //   7 days, directly in the models folders' chat, image, image\loras and helpers folders (downloads, copies from linked
 //   PCs, model moves), in runtime\_downloads (runner downloads), and ".zip.part" files in each linked PC's folder under
@@ -44,6 +44,8 @@ export interface CareDeps {
   runtimes: { downloadsDir: string; downloadNames: () => string[] };
   notifier: { tell: (event: mute.Event, text: string, open: string) => Promise<unknown> };
   mutes: { get: () => Promise<mute.Mutes> };
+  /** A USB stick node (src/usbnode.ts readStick): its drive's floors are a share of its size (src/lowdisk.ts stickFloor). */
+  stick?: boolean;
 }
 
 const HOUR = 3600_000;
@@ -74,6 +76,7 @@ export function startDiskCare(d: CareDeps): void {
       if (mute.shouldTell(await d.mutes.get(), [], 'stuck')) await d.notifier.tell('stuck', text, 'nodes:');
     },
     file: join(d.data, 'disk-warned.json'),
+    stick: d.stick === true,
   }).start();
   const parts = async () => {
     const s = await sweepOldParts(d).catch(() => null);

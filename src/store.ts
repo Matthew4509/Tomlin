@@ -185,8 +185,10 @@ export interface ChatLine {
   cut?: boolean;
   /** Stop was pressed part way (in the chat, or the queue's Stop): the words so far are kept. A queued message runs again on Resume. */
   stopped?: boolean;
-  /** The documents' pages the model was given for this answer ("manual.pdf page 31"), shown under it. */
+  /** The documents' pages the model was given for this answer ("manual.pdf page 31"), then the web pages it opened, shown under it. */
   sources?: string;
+  /** What save_file saved for this answer ("Saved: rust-releases.md (170 bytes)"), shown under it. */
+  filesSaved?: string;
   /** A message sent here with "Send to…": where it came from ("Sam's chat"), shown under it, never sent to a model. */
   from?: string;
   /** A message the queue sent: its queue item's id, so a run again finds this item's own line, not one with the same words. */

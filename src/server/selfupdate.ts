@@ -22,7 +22,8 @@ import { entriesWhy, testStart, unpackedWhy, uploadLeftovers, uploadPlaces, zipE
 import { installRefusal, latestOf, noRelease, repoOf, type SigCode, sigOf, stoppedWhy, WARN, zipCheck, type Latest } from '../release.ts';
 import { appLockOn, appPinCheck } from './locks.ts';
 import * as update from '../update.ts';
-import { BUILD, ROOT, type Routes, VERSION, json, restartInto } from './core.ts';
+import { BUILD, HOME, ROOT, type Routes, VERSION, chatModels, chats, json, restartInto, staff } from './core.ts';
+import { starAsk, updatedBefore } from '../starask.ts';
 import { backupRunning } from './bridge.ts';
 import { jobRoutes } from './jobs.ts';
 
@@ -208,7 +209,11 @@ export async function takeZip(req: IncomingMessage, res: ServerResponse): Promis
 
 export const selfUpdateGet: Routes = {
   // What Update this install shows: this copy's version, whether it can start a new one, a zip waiting for Update now.
-  '/api/install/zip': async ({ res }) => json(res, 200, { version: VERSION, build: update.shortBuild(BUILD), restarts: restarts(), ready: ready ? { version: ready.version, build: update.shortBuild(ready.build), ...signing(ready.check) } : null, git, repo: REPO, busy }),
+  // `star`: ask for a star on GitHub above it (src/starask.ts): updated before, with staff, models and chats of its own.
+  '/api/install/zip': async ({ res }) => {
+    const star = !!REPO && starAsk({ updated: updatedBefore({ root: ROOT, dataDir: HOME.data }), staff: staff.list().length, models: chatModels.list().length, chats: (await chats.list().catch(() => [])).length });
+    return json(res, 200, { version: VERSION, build: update.shortBuild(BUILD), restarts: restarts(), ready: ready ? { version: ready.version, build: update.shortBuild(ready.build), ...signing(ready.check) } : null, git, repo: REPO, busy, star });
+  },
 };
 
 export const selfUpdatePost: Routes = {

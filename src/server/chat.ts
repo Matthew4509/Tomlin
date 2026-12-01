@@ -1,5 +1,7 @@
 // A chat turn: a message, Continue and the handoff, documents in a chat, Send to.
+import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { join } from 'node:path';
 import { TooLarge, readBody } from '../bodyread.ts';
 import { log } from '../log.ts';
 import { cleanDocName, Docs, docSection, findParts, MAX_DOC_BYTES, MAX_DOCS, pagesToRead, picturesNote, picturesSaid, readDoc, reviewSection, sourcesLine, wholeSection, wholeText, type SeePage } from '../docs.ts';
@@ -31,8 +33,8 @@ import { addOwed, dropOwed, notLive } from './owed.ts';
 import { keepFirstAnswer, saveToOf } from './places.ts';
 import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
-import { callWords, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
-import { FILE_ROUNDS, FILE_TOOLS, FileTurn, deniedFor, fileCallWords, filesFor, filesTooSmallWords, isFileTool, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { callWords, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
+import { FILE_ROUNDS, FILE_TOOLS, FileTurn, deniedFor, fileCallWords, filesFor, filesTooSmallWords, isFileTool, unsavedNote, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
@@ -600,7 +602,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       : guestCaps?.web === false ? `Web is on, but "${target!.pc}" does not let guests use the web, so it answered from what it knows.`
       : jobRoutes.canWeb(target!.ref) || jobRoutes.canTools(target!.ref) ? '' : `Web is on, but "${target!.pc}" runs an older TOMLIN without the web tools, so it answered from what it knows. Update it there (Network, Update).`
     : await toolsWhy(runner);
-  const webSeed = [message, ...history.filter(l => l.role === 'user').map(l => l.content), ...found.map(f => f.part.text)];
+  const typed = [message, ...history.filter(l => l.role === 'user').map(l => l.content)];
+  // Sites the person named without https:// count as given (src/webtools.ts sitesNamed); a document's do not.
+  const webSeed = [...typed, ...found.map(f => f.part.text), ...typed.flatMap(t => sitesNamed(typeof t === 'string' ? t : ''))];
   const thinkNote = t.think && mode === 'message' && !thinkNow
     ? olderPc ? `"${target!.pc}" runs an older TOMLIN that cannot think first, so this was answered straight away.` : `${target?.model || runner.view.modelName || 'This model'} cannot think first, so it answered straight away (Qwen 3 and 3.5, and GLM 4.5 and later, can).`
     : '';
@@ -724,6 +728,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // The newer tools of this answer (src/toolkit.ts): the screen, the laptop helper, git and notes.
   let kit: Kit | null = null;
   let filesFolder = '';
+  // This answer's file tools, when it had them: what save_file saved is held against what the answer says it saved.
+  let fileTurn: FileTurn | null = null;
   let webNo = '';
   const WEB_NOT_ALLOWED = 'Web was not allowed for this answer, so it answered from what it knows.';
   // The model called a web tool and the call was refused (a no on the card, or nobody answered it in time).
@@ -812,9 +818,13 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     const turnWeb = webAsked && !webWhy ? new WebTurn(webSeed, { search, perCall: i.webPerCall, total: i.webTotal, onStatus: i.say, ...(research ? { pagesPerAnswer: RESEARCH_BUDGET.pagesPerAnswer } : {}) }) : null;
     web = turnWeb;
     const files = i.filesRoot ? new FileTurn(i.filesRoot, { perCall: i.webPerCall, allowed: true }) : null;
+    fileTurn = files;
     const turnKit = i.kitOk ? await kitFor({ perms, gate, perCall: i.webPerCall, root: i.filesRoot, web: !!turnWeb, webUses: () => turnWeb?.uses ?? [], page: u => turnWeb?.pageOf(u) ?? null, second: i.second, canQueue: true, saved: () => files?.saved ?? [] }) : null;
     kit = turnKit;
-    const baseRounds = files ? FILE_ROUNDS : turnWeb ? (research ? RESEARCH_BUDGET.rounds : WEB_ROUNDS) : 0;
+    // The web and files together: the web's rounds and two more for the saves. With FILE_ROUNDS (6) alone, a "look it up,
+    // then save a table" answer used all six on the web and never saved (1 Dec, 2.2.18).
+    const webRounds = turnWeb ? (research ? RESEARCH_BUDGET.rounds : WEB_ROUNDS) : 0;
+    const baseRounds = files && turnWeb ? Math.max(FILE_ROUNDS, webRounds + 2) : files ? FILE_ROUNDS : webRounds;
     const tools = turnWeb || files || turnKit ? {
       defs: [...(turnWeb ? WEB_TOOLS : []), ...(files ? FILE_TOOLS : []), ...(turnKit?.defs ?? [])],
       run: async (n: string, a: string, sig: AbortSignal, round: number) => {
@@ -868,7 +878,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       const farBox = farTools ? await (async () => {
         const left = Math.max(0, built.room - built.used);
         const webTotal = Math.max(2000, Math.min(60_000, Math.floor(left * 0.7)));
-        const filesRoot = filesOffered ? await chatFilesRoot(info?.project) : null;
+        const filesRoot = filesOffered ? await chatFilesRoot(info?.project, openId) : null;
         if (filesRoot) filesFolder = filesRoot;
         return assembleTools({ say: text => send('status', { text }), filesRoot, kitOk: true, webPerCall: Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3))), webTotal, second: secondModelFor(shortName(target.model ?? '').toLowerCase()) });
       })() : null;
@@ -905,7 +915,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       const webPerCall = Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3)));
       // The model may also list, read and save files in the chat's folder when it can call tools, once the person allows
       // it (src/filetools.ts): asked in the chat the first time, up to 10 minutes; Stop is a no.
-      const filesRoot = mode === 'message' && filesOffered && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner)) ? await chatFilesRoot(info?.project) : null;
+      const filesRoot = mode === 'message' && filesOffered && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner)) ? await chatFilesRoot(info?.project, openId) : null;
       if (filesRoot) filesFolder = filesRoot;
       // The newer tools need a model that can call tools and is big enough for them, as the file tools do.
       const kitOk = mode === 'message' && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner));
@@ -1012,10 +1022,20 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // What this answer could and could not use (files, the web, its context there): folded under "See notes on model
   // permissions" below the answer, apart from what happened to the answer itself.
   const permNotes = [filesSmall, filesNoTools, ctxNotes.filter(n => !/^Web is on: starting /.test(n)).join(' '), webWhy, webNo, target?.brain.toolsOff ? `${target.brain.toolsOff}, so it answered from what it knows.` : ''].filter(Boolean);
-  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, thought?.stopped && shown.trim() ? STOPPED_WORKING[thought.stopped] : '', used?.note() ?? '', sumNote].filter(Boolean).join(' ');
+  // The answer says it saved a file that no save_file call saved (and the chat's folder does not have): said under it.
+  const turnFiles = fileTurn as FileTurn | null;
+  const notSaved = mode === 'message' && shown.trim() ? unsavedNote(shown, turnFiles?.saved ?? [], name => !!filesFolder && existsSync(join(filesFolder, ...name.split(/[\\/]/)))) : '';
+  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, thought?.stopped && shown.trim() ? STOPPED_WORKING[thought.stopped] : '', used?.note() ?? '', notSaved, sumNote].filter(Boolean).join(' ');
   // A continued or handed-on answer has one line only: everything goes on it, as before.
   const note = [answerNote, ...permNotes].filter(Boolean).join(' ');
-  const tools: ToolUse[] = [...((web as WebTurn | null)?.uses ?? awayTools), ...((used?.uses() ?? []) as ToolUse[])];
+  // The file tools' calls are listed with the rest (found 1 Dec 2026: a save_file was missing from `tools`).
+  const tools: ToolUse[] = [...((web as WebTurn | null)?.uses ?? awayTools), ...((used?.uses() ?? []) as ToolUse[]), ...(turnFiles?.uses ?? [])];
+  // What was read for this answer: the documents' parts, then each web page opened (found 1 Dec 2026: `sources` was
+  // empty after pages were read, here and on a linked PC alike, as it held the documents only).
+  const shownSources = sourcesWithPages(sources, tools);
+  // What save_file saved in this answer, said under it ("Saved: rust-releases.md (170 bytes)"); `filesSaved`, as the
+  // done event's `saved` already means the answer was kept.
+  const savedSaid = turnFiles?.savedLine() ?? '';
   // Findings the model suggested: shown with Save buttons, kept only when one is pressed (src/server/tools.ts).
   const findings = used?.findings() ?? [];
   if (mode === 'message') holdFindings(openId, findings);
@@ -1085,7 +1105,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       subNote = `The queued subagent check did not run (${faultWords(e).replace(/\.$/, '').slice(0, 160)}).`;
     }
   }
-  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(sources ? { sources } : {}), ...(thought ? { thought } : {}), ...(tools.length ? { tools } : {}) };
+  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}) };
   // A stand-in for this answer (owed, src/server/owed.ts) never stays beside the answer itself.
   const rid = owe?.rid;
   if (shown.trim() && !(await store.changeChat(file, lines => [...lines.filter(l => !rid || l.waiting?.rid !== rid), line], mark))) return gone();
@@ -1116,7 +1136,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const suggestScope = books.own ?? 'team';
   const waiting = sug.suggest && !ac.signal.aborted ? await notebooks.add(suggestScope, sug.suggest, 'suggested', memory.INBOX_GROUP).catch(() => null) : null;
   const inbox = waiting && !('error' in waiting) ? (waiting.group === memory.INBOX_GROUP ? { suggestId: waiting.id } : { suggestKept: true }) : {};
-  send('done', { text: shown, perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources, thought, ...(tools.length ? { tools } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
+  send('done', { text: shown, perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
   if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });

@@ -98,6 +98,17 @@ export interface Lender {
   speed?: { card: number; ram: number } | null;
   /** A lower cap on its RAM (bytes), remembered after it stopped answering during a loan (src/jobrun/lendcaps.ts); unset: none. */
   capRam?: number | null;
+  /**
+   * What its hello says is free now (bytes) on its card and in its RAM; unset: not known. llama.cpp's rpc-server measures
+   * free memory once, when it starts, so a model the lender loaded since was not counted: Max mode put 25 layers on Worker
+   * PC's card while Qwen3-Coder filled it (0.2 GB free), and the load crashed (1 Dec 2026).
+   */
+  freeNow?: { card?: number | null; ram?: number | null };
+}
+
+/** The room a lender's device is planned with: the smaller of the runner's list and the lender's hello, when it says one. */
+export function liveFree(listed: number, said: number | null | undefined): number {
+  return typeof said === 'number' && Number.isFinite(said) && said >= 0 ? Math.min(listed, said) : listed;
 }
 
 export interface Plan {

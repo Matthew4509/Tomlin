@@ -119,7 +119,7 @@ static class TomlinTray
         // Already running, started another way (Start TOMLIN.cmd in a folder): that one is opened, nothing is started.
         if (Answers()) AlreadyRunning();
         else Start(!quiet);
-        Application.ApplicationExit += delegate { if (child != null) LogLine("TOMLIN was ended because the TOMLIN program by the clock closed."); Stop(); icon.Visible = false; };
+        Application.ApplicationExit += delegate { if (child != null) { LogLine("TOMLIN was ended because the TOMLIN program by the clock closed."); PlannedStop("because the TOMLIN program by the clock closed"); } Stop(); icon.Visible = false; };
         // Signing out, a restart or a shutdown ends this program and TOMLIN with it: said first, while there is time.
         // SessionEnded, not SessionEnding: Ending only asks whether Windows may end the session (a restart that is then
         // cancelled, or another program that says no, left TOMLIN ended with the icon still there).
@@ -128,6 +128,7 @@ static class TomlinTray
         Microsoft.Win32.SystemEvents.SessionEnded += delegate (object s, Microsoft.Win32.SessionEndedEventArgs e)
         {
             if (child != null) LogLine("TOMLIN is being ended because Windows is " + (e.Reason == Microsoft.Win32.SessionEndReasons.Logoff ? "signing out." : "shutting down or restarting."));
+            if (child != null) PlannedStop("because Windows was " + (e.Reason == Microsoft.Win32.SessionEndReasons.Logoff ? "signing out" : "shutting down or restarting"));
             Stop();
             child = null;
         };
@@ -516,12 +517,32 @@ static class TomlinTray
         catch { }
     }
 
+    /**
+     * The reason for a stop this program is about to make, in stop-planned.json in the logs folder (src/lastwords.ts
+     * planStop): the next start of TOMLIN then says it ("stopped by Quit TOMLIN in the icon's menu") instead of "ended
+     * without saying why" (1 Dec 2026). The reason holds no quotes or backslashes, so it is written as it is.
+     */
+    static void PlannedStop(string why)
+    {
+        try
+        {
+            string data = Environment.GetEnvironmentVariable("TOMLIN_DATA");
+            if (string.IsNullOrEmpty(data)) data = Path.Combine(HomeDir(), "data");
+            string dir = Path.Combine(data, "logs");
+            if (!Directory.Exists(dir)) return;
+            long at = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            File.WriteAllText(Path.Combine(dir, "stop-planned.json"), "{\"why\":\"" + why + "\",\"at\":" + at + "}");
+        }
+        catch { }
+    }
+
     static void Restart()
     {
         if (child == null) { Start(false); return; }
         Process old = child;
         child = null;
         LogLine("TOMLIN was ended to start it again (Start it again in the icon's menu).");
+        PlannedStop("to start it again (Start it again in the icon's menu)");
         Kill(old);
         Start(false);
     }
@@ -531,6 +552,7 @@ static class TomlinTray
         quitting = true;
         if (child == null) { Application.Exit(); return; }
         LogLine("TOMLIN was ended by Quit TOMLIN in the icon's menu.");
+        PlannedStop("by Quit TOMLIN in the icon's menu");
         Process gone = child;
         child = null;
         Kill(gone);

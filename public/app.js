@@ -1326,7 +1326,18 @@ function permFold(notes) {
 }
 
 function speedLine(m) {
-  return statsLine([m.ran, m.perSecond ? `${m.perSecond.toFixed(1)} tokens a second` : ''], [m.sources ? `Read: ${m.sources}` : '', ...webLine(m.tools), m.note ?? '']);
+  return statsLine([m.ran, m.perSecond ? `${m.perSecond.toFixed(1)} tokens a second` : ''], [readSaid(m), ...webLine(m.tools), m.filesSaved ?? '', m.note ?? '']);
+}
+
+/**
+ * "Read: manual.pdf page 31" under an answer. Its sources also list the web pages it opened (1 Dec 2026); those are in
+ * the web fold already, so they are left out here.
+ */
+function readSaid(m) {
+  if (!m.sources) return '';
+  const opened = new Set((Array.isArray(m.tools) ? m.tools : []).filter(u => u.name === 'open_page' && u.ok).map(u => u.input));
+  const rest = String(m.sources).split('; ').filter(s => !opened.has(s));
+  return rest.length ? `Read: ${rest.join('; ')}` : '';
 }
 
 /** "Sent from …" on a message that came with Send to…, "Sent to …" under an answer that was handed on (sendto.js). */
@@ -1633,14 +1644,15 @@ function webLine(uses) {
   const web = uses.filter(u => u.name === 'web_search' || u.name === 'open_page');
   // The newer tools (the screen, the laptop helper, git, notes): each step with how it ended and how long it took.
   const step = u => `${TOOL_WORDS[u.name] ?? u.name} ${u.input} (${u.ok ? '' : 'not done: '}${u.said}${Number.isFinite(u.ms) ? `, ${(u.ms / 1000).toFixed(1)} s` : ''})`;
-  const other = uses.filter(u => !web.includes(u));
+  // A save is said on its own line ("Saved: ..."), so it is not listed again here.
+  const other = uses.filter(u => !web.includes(u) && u.name !== 'save_file');
   const read = web.filter(u => u.name === 'open_page' && u.ok).length;
   const searched = web.filter(u => u.name === 'web_search').length;
   const count = [searched ? `${searched} search${searched === 1 ? '' : 'es'}` : '', read ? `${read} page${read === 1 ? '' : 's'} read` : ''].filter(Boolean).join(', ');
   const fold = web.length ? el('details', { class: 'web-used' }, el('summary', { text: `Completed web search: Sources${count ? ` (${count})` : ''}` }), el('ul', {}, ...web.map(u => el('li', { text: one(u) })))) : null;
   return [fold, other.length ? `Tools: ${other.map(step).join('; ')}` : ''];
 }
-const TOOL_WORDS = { window_list: 'listed windows:', screen_look: 'looked at', window_focus: 'window:', click: 'click:', press_key: 'keys:', cam_menus: 'read the menus on', cam_window_state: 'read the window on', git_read: 'git:', run_command: 'ran', save_note: 'note:', suggest_finding: 'finding:' };
+const TOOL_WORDS = { list_files: 'listed', read_file: 'read', window_list: 'listed windows:', screen_look: 'looked at', window_focus: 'window:', click: 'click:', press_key: 'keys:', cam_menus: 'read the menus on', cam_window_state: 'read the window on', git_read: 'git:', run_command: 'ran', save_note: 'note:', suggest_finding: 'finding:' };
 
 /** The newer kinds (src/permits.ts TIER_KINDS), in the order shown, with the tiers each one may have. */
 app.TIER_KINDS = [

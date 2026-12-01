@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { patchGrub, patched, patchSyslinux, patchTimeout, strip, unpatchSyslinux } from './usbmenu.ts';
+import { madeWithPersistence, NO_PARTITION_WORDS, patchGrub, patched, patchSyslinux, patchTimeout, strip, unpatchSyslinux } from './usbmenu.ts';
 import { cleanStick, STICK_ALLOW, type StickConfig } from './usbnode.ts';
 import type { Allow } from './carry.ts';
 import * as adminkey from './adminkey.ts';
@@ -341,6 +341,7 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
       await copyWhole(m, dest);
     }
     for (const f of patchMenus(root)) say(`Boot menu: ${f.slice(root.length).replace(/^[\\/]/, '')} has the TOMLIN node entries (the default).`);
+    if (!madeWithPersistence(menuFiles(root).map(m => readFileSync(m.path, 'utf8')))) say(NO_PARTITION_WORDS);
   } catch (e) {
     throw stickGone(root, e);
   }

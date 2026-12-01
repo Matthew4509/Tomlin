@@ -3454,6 +3454,37 @@ for (const b of document.querySelectorAll('[data-perms-open]')) b.addEventListen
 // ---- Update this install: Check for updates (the newest signed release on GitHub) or Update via zip (a zip uploaded here) becomes
 // this PC's next copy; then the linked PCs from here ----
 
+/**
+ * "Enjoying this app? Please give us a star on GitHub", above Update this install: only when the server says this
+ * install has been updated before and has staff, models and chats (src/starask.ts). Not now, or pressing Star on
+ * GitHub, puts it away for good in this browser.
+ */
+const STAR_KEY = 'tomlin.starAsk.done';
+function starDone() {
+  try {
+    return localStorage.getItem(STAR_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function starPutAway() {
+  try {
+    localStorage.setItem(STAR_KEY, '1');
+  } catch {
+    // No storage here: it is simply asked again next time.
+  }
+  $('#star-ask').hidden = true;
+}
+function drawStarAsk(v) {
+  const box = $('#star-ask');
+  if (!box) return;
+  box.hidden = !v.star || !v.repo || starDone();
+  if (box.hidden) return;
+  $('#star-ask-go').href = `https://github.com/${v.repo}`;
+}
+$('#star-ask-hide')?.addEventListener('click', starPutAway);
+$('#star-ask-go')?.addEventListener('click', starPutAway);
+
 async function drawInstall() {
   const v = await api('/api/install/zip').catch(() => null);
   if (!v) return;
@@ -3464,6 +3495,7 @@ async function drawInstall() {
   $('#node-install-help').hidden = !v.restarts;
   $('#node-install-hand-zip').hidden = !v.restarts;
   if (v.repo) $('#node-install-releases').href = `https://github.com/${v.repo}/releases`;
+  drawStarAsk(v);
   // A download from git still going (the page was left and opened again): followed again.
   if (v.git && ['downloading', 'checking', 'opening'].includes(v.git.state) && !gitFollowing) followGit();
   $('#node-install-line').textContent = `This PC runs TOMLIN ${v.version}${v.build ? ` (build ${v.build})` : ''}.${v.restarts ? '' : ' It was not started by its installed program or Start TOMLIN.cmd, so it cannot update itself from a zip here: close it, unzip the new version and run Install TOMLIN.cmd there.'}`;

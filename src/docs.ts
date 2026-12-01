@@ -724,7 +724,8 @@ function piecePlace(d: Doc, s: ReviewPiece): string {
 
 /** The doc and section the answer before was given, from its sources line ("manual.pdf pages 1-12 (section 1 of 4)"). */
 export function lastReview(sources: string | undefined): { doc: string; n: number; of: number } | null {
-  const m = /^(.+) (?:pages?|lines) [\d-]+ \(section (\d+) of (\d+)\)$/.exec(sources ?? '');
+  // Pages opened on the web come after the section (src/webtools.ts sourcesWithPages, 1 Dec 2026): left out here.
+  const m = /^(.+) (?:pages?|lines) [\d-]+ \(section (\d+) of (\d+)\)(?:; https?:\/\/.*)?$/.exec(sources ?? '');
   return m ? { doc: m[1], n: Number(m[2]), of: Number(m[3]) } : null;
 }
 

@@ -86,6 +86,29 @@ export function normalUrl(raw: string): string | null {
   }
 }
 
+/**
+ * Endings a site the person names without https:// may have. File endings that are also country endings (.py, .sh,
+ * .md, .rs, .pl) are left out, so "save clock.html" or "run fizzbuzz.py" never counts as a site.
+ */
+const SITE_ENDS = 'com|org|net|io|dev|gov|edu|info|app|co|uk|au|nz|ca|us|eu|de|fr|nl|es|it|se|no|dk|fi|ie|ch|at|be|jp|in|me|tv|ai|xyz|tech|blog|news|wiki|page|site|online|cloud';
+const BARE_SITE = new RegExp(`(?:^|[\\s(<"'\`])((?:www\\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${SITE_ENDS})(?:\\/[^\\s<>"'\`]*)?)(?=$|[\\s)>"'\`,;:!?]|\\.(?:\\s|$))`, 'gi');
+
+/**
+ * The sites the person wrote without https:// ("open nodejs.org", "check www.python.org/downloads"), as addresses
+ * open_page may take: https:// in front. Only for the person's own words, never a page's text. An e-mail address is
+ * not a site. Without this, "open the nodejs.org page" was refused as "not an address given in this chat" (1 Dec, 2.2.18).
+ */
+export function sitesNamed(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.slice(0, 20_000).matchAll(BARE_SITE)) {
+    const at = (m.index ?? 0) + m[0].indexOf(m[1]);
+    if (text[at - 1] === '@' || /\/\/$/.test(text.slice(Math.max(0, at - 2), at))) continue;
+    const n = normalUrl(`https://${m[1].replace(/[.,;:!?]+$/, '')}`);
+    if (n && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
 /** The web addresses written in a text (a trailing full stop, comma or bracket is not part of one). */
 export function urlsIn(text: string): string[] {
   const out: string[] = [];
@@ -618,7 +641,7 @@ export function cleanWebAsk(raw: unknown): WebAsk | null {
 /** One tool call, as the chat shows and keeps it under the answer. */
 export interface ToolUse {
   /** The web's two; the newer tools' uses (src/toolkit.ts) are kept in the same list under their own names. */
-  name: 'web_search' | 'open_page' | 'window_list' | 'screen_look' | 'window_focus' | 'click' | 'press_key' | 'cam_menus' | 'cam_window_state' | 'git_read' | 'run_command' | 'save_note' | 'suggest_finding';
+  name: 'web_search' | 'open_page' | 'window_list' | 'screen_look' | 'window_focus' | 'click' | 'press_key' | 'cam_menus' | 'cam_window_state' | 'git_read' | 'run_command' | 'save_note' | 'suggest_finding' | 'list_files' | 'read_file' | 'save_file';
   /** The query, or the address. */
   input: string;
   ok: boolean;
@@ -629,6 +652,15 @@ export interface ToolUse {
   captureMs?: number;
   ocrMs?: number;
 }
+
+/** The addresses of the pages an answer opened, each once, in the order read. */
+export const pagesRead = (uses: ToolUse[]): string[] => [...new Set(uses.filter(u => u.name === 'open_page' && u.ok && u.input).map(u => u.input))];
+
+/**
+ * An answer's sources: the documents' parts it was given (`docs`, src/docs.ts sourcesLine), then each page it opened,
+ * joined by "; " ('' when none). The pages come after, so src/docs.ts lastReview still finds a review's section.
+ */
+export const sourcesWithPages = (docs: string, uses: ToolUse[]): string => [docs, ...pagesRead(uses)].filter(Boolean).join('; ');
 
 /** What was used, in a line: "searched “cuda 13” (8 results); read Releases, 802 words". */
 export function webWords(uses: ToolUse[]): string {

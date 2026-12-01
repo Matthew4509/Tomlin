@@ -32,14 +32,21 @@ export function lendersOf(max: { endpoints: string[]; lent: string[]; ids?: stri
     const name = max.lent[i] ?? '';
     const id = max.ids?.[i] ?? pcs.find(r => labelOf(r) === name)?.id ?? '';
     const hello = lastHello(id);
-    const memory = hello?.memory as { cards?: { count?: unknown } } | null | undefined;
+    const memory = hello?.memory as { cards?: { count?: unknown }; gpu?: { total?: unknown; used?: unknown } | null; ram?: { total?: unknown; used?: unknown } | null } | null | undefined;
     const cards = Number(memory?.cards?.count);
+    // What is free on it now, by its hello: a model it loaded since its rpc-server started is not in that server's figures.
+    const left = (b: { total?: unknown; used?: unknown } | null | undefined) => {
+      const total = Number(b?.total);
+      const used = Number(b?.used);
+      return total > 0 && Number.isFinite(used) && used >= 0 ? Math.max(0, total - used) : null;
+    };
+    const freeNow = { card: left(memory?.gpu), ram: left(memory?.ram) };
     // Its speed test's figures for this model's kind of quantisation (src/speedtest.ts): undefined from a TOMLIN that sends
     // none, null when it has none for this kind. Either way the model is placed by room.
     const speed = hello?.speed === undefined ? undefined : speedFor(hello.speed, kind);
     // A lower cap learned when it stopped answering before (src/jobrun/lendcaps.ts).
     const capRam = id ? capOf(caps, id) : null;
-    return { name, endpoint, hasCard: Number.isFinite(cards) ? cards > 0 : null, speed, ...(capRam ? { capRam } : {}) };
+    return { name, endpoint, hasCard: Number.isFinite(cards) ? cards > 0 : null, speed, ...(capRam ? { capRam } : {}), ...(freeNow.card !== null || freeNow.ram !== null ? { freeNow } : {}) };
   });
 }
 

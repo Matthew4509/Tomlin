@@ -19,6 +19,40 @@ NODE_USER=tomlin-node
 MODE=${1:-}
 SELF_DIR=$(dirname "$0")
 
+# ---- TOMLIN's own folder, kept in the stick's persistence file ----
+# Debian's live system never takes persistence from the partition it started from (live-boot puts /run/live/medium on
+# its blacklist). A stick made in Rufus without a persistent partition has only that one, so the persistence file made
+# below was never used: everything written went to RAM (/run/live/overlay) and was gone at power-off (1 Dec 2026, 2.2.19:
+# 6.4 GB of the stick's RAM, models "copied to its drive" among it). So the file is mounted here, and TOMLIN's folder
+# (its links, the copies sent from the admin PC, copied models, its data) is kept in it. Linux itself and NVIDIA's driver
+# still are not: a stick made in Rufus with a persistent partition keeps those too (live-boot uses that one, and this
+# leaves it alone). What is in use goes in KEPT_AS for TOMLIN's log: live, file or none.
+KEEP=/run/tomlin-node/keep
+KEPT_AS=/run/tomlin-node/persistence
+keep_own() {
+  medium=${TOMLIN_STICK_ROOT:-/run/live/medium}
+  mkdir -p "$(dirname "$KEPT_AS")"
+  if grep -q '/run/live/persistence/' /proc/mounts; then echo live > "$KEPT_AS"; return 0; fi
+  # Already done at this start (the service started again, or a handed start.sh runs setup after this one).
+  mountpoint -q "$STATE" 2>/dev/null && return 0
+  if [ ! -f "$medium/persistence" ]; then echo none > "$KEPT_AS"; return 1; fi
+  mkdir -p "$KEEP" "$STATE"
+  if ! mountpoint -q "$KEEP" 2>/dev/null; then
+    if ! mount -o remount,rw "$medium" >> "$LOG" 2>&1; then echo none > "$KEPT_AS"; return 1; fi
+    # A power cut can leave it unclean: mended first (exit 1 and 2 mean mended).
+    e2fsck -p "$medium/persistence" >> "$LOG" 2>&1
+    if ! mount -o loop,noatime "$medium/persistence" "$KEEP" >> "$LOG" 2>&1; then echo none > "$KEPT_AS"; return 1; fi
+  fi
+  mkdir -p "$KEEP/tomlin-node"
+  # The first time: what this start has written to TOMLIN's folder so far goes with it.
+  if [ ! -e "$KEEP/tomlin-node/.kept" ]; then cp -a "$STATE/." "$KEEP/tomlin-node/" >> "$LOG" 2>&1; touch "$KEEP/tomlin-node/.kept"; fi
+  if ! mount --bind "$KEEP/tomlin-node" "$STATE" >> "$LOG" 2>&1; then echo none > "$KEPT_AS"; return 1; fi
+  echo file > "$KEPT_AS"
+  return 0
+}
+# Before anything reads TOMLIN's folder (the start files a good copy carries are read just below), on the node entries only.
+if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && grep -qw 'tomlin.node=1' /proc/cmdline 2>/dev/null; then keep_own; fi
+
 # ---- The start files travel with updates (src/stickupdate.ts), so a change to them never needs the stick minted again ----
 # The copy of TOMLIN that last started well ("good", pick.sh) carries its own start.sh, pick.sh and service: they are
 # used in place of the minted ones. "setup" prepares them for this start (line ends made plain, in /run, gone at power
@@ -114,8 +148,13 @@ runner() { # $1 archive, $2 runtime id
 if [ ! -f "$OPT/.app-stamp" ] || ! cmp -s "$MEDIUM/tomlin-node.json" "$OPT/.app-stamp"; then
   say "Copying TOMLIN from the stick"
   rm -rf "$APP"; cp -r "$MEDIUM/app" "$APP" && cp -f "$MEDIUM/tomlin-node.json" "$OPT/.app-stamp"
-  # A stick minted again starts on what was minted: copies sent from the admin PC before that are removed.
-  [ "$MODE" = unpack ] || rm -rf "$STATE/apps"
+fi
+# A stick minted again starts on what was minted: copies sent from the admin PC before that are removed. Told by the
+# stamp kept in TOMLIN's folder, not the one in /opt (in RAM, gone at every start): with TOMLIN's folder kept, that one
+# would have removed every copy sent, at every start.
+if [ "$MODE" != unpack ] && ! cmp -s "$MEDIUM/tomlin-node.json" "$STATE/.minted"; then
+  rm -rf "$STATE/apps"
+  cp -f "$MEDIUM/tomlin-node.json" "$STATE/.minted"
 fi
 cp -f "$MEDIUM/tomlin-node.json" "$OPT/tomlin-node.json"
 mkdir -p "$OPT/runners"
@@ -144,11 +183,11 @@ fi
 
 # ---- Persistence: a file on the stick, made once ----
 # The node entries already ask for persistence (src/usbmenu.ts). A stick made in Rufus with no persistent partition has
-# none, so the node forgets its links, its updates, copied models and NVIDIA's driver at every power-off. Debian's live
-# system also takes a file called "persistence" at the root of the stick (a Linux file system in a file, with a
-# persistence.conf), so one is made here in the stick's free space, once, and the node starts again to use it.
-# FAT32 (Rufus's usual choice) holds at most 4 GB in one file: enough for the links, updates and the driver; streamed
-# models are held in RAM anyway.
+# none, so the node would forget its links, its updates and copied models at every power-off. A file called
+# "persistence" (a Linux file system in a file) is made here in the stick's free space, once, and TOMLIN's own folder is
+# kept in it (keep_own, at the top: Debian's live system itself never uses a file on the partition it started from).
+# FAT32 (Rufus's usual choice) holds at most 4 GB in one file: models copied to the stick's drive must fit in that;
+# streamed models are held in RAM anyway.
 ROOT=${TOMLIN_STICK_ROOT:-/run/live/medium}
 make_persistence() {
   fs=$(findmnt -no FSTYPE "$ROOT" 2>/dev/null)
@@ -180,10 +219,10 @@ make_persistence() {
     umount "$mnt"
     mv -f "$part" "$ROOT/persistence" && sync
     rmdir "$mnt"
-    say "Persistence file made. Starting again in 10 seconds to use it..."
-    sleep 10
-    systemctl reboot
-    exit 0
+    # Used at once: nothing needs a restart, since Debian's live system would not take it anyway.
+    if keep_own; then say "Persistence file made: TOMLIN's own folder is kept in it from now on."
+    else say "Persistence file made, but it could not be opened here (see $LOG). TOMLIN starts without it."; fi
+    return 0
   fi
   rm -f "$part"
   rmdir "$mnt" 2>/dev/null
@@ -195,7 +234,11 @@ if grep -q '/run/live/persistence/' /proc/mounts; then
 elif ! grep -qw persistence /proc/cmdline; then
   : # Not a TOMLIN node entry: the stick's own entries are left as they are.
 elif [ -e "$ROOT/persistence" ]; then
-  say "Persistence: this stick has a persistence file, but it was not used at this start (see $LOG). The node forgets its links at power-off."
+  if [ "$(cat "$KEPT_AS" 2>/dev/null)" = file ]; then
+    say "Persistence: TOMLIN's own folder is kept in the stick's persistence file (links, updates, its data, models copied to the stick up to about 4 GB). Linux itself and NVIDIA's driver are not kept: for those, make the stick in Rufus with a persistent partition."
+  else
+    say "Persistence: this stick has a persistence file, but it could not be opened at this start (see $LOG). The node forgets what was copied to it at power-off."
+  fi
 else
   make_persistence
 fi

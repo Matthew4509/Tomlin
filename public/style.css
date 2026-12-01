@@ -3375,6 +3375,11 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .set-card + .set-card { margin-top: 10px; }
 .set-card > .set-row + .set-row { border-top: 1px solid var(--line); }
 .set-row[hidden] { display: none; }
+/* Manage updates: "Enjoying this app?" above Update this install (public/home.js drawStarAsk). */
+.star-ask { margin-top: 22px; }
+.star-ask[hidden] { display: none; }
+.star-ask a.btn { text-decoration: none; }
+.star-ask .set-side { display: flex; gap: 8px; }
 div.set-row, details.set-row > summary { display: flex; align-items: center; gap: 14px; padding: 12px 16px; min-height: 64px; }
 details.set-row > summary { list-style: none; cursor: pointer; }
 details.set-row > summary::-webkit-details-marker { display: none; }

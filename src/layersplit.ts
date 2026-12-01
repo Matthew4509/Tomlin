@@ -13,7 +13,7 @@
 // A lender with 32 GB of RAM or less gives at most about half its free RAM, and none when the model fits without it
 // (14 Nov 2026: the 24 GB HP 800 stalled with 14 to 17 GB of layers); one that stalled is given less (src/jobrun/lendcaps.ts).
 // Pure functions (tested in test/layersplit.test.ts and test/speedsplit.test.ts); the glue that lists the devices is src/jobrun/maxplaced.ts.
-import { LEND_AIM_KEEP, LEND_REFUSE_KEEP, lendRamCap, lenderRamCap, smallPc, SMALL_PC_SHARE, type Lender, type Listed } from './maxplace.ts';
+import { LEND_AIM_KEEP, LEND_REFUSE_KEEP, lendRamCap, lenderRamCap, liveFree, smallPc, SMALL_PC_SHARE, type Lender, type Listed } from './maxplace.ts';
 import type { Speeds } from './cluster/estimate.ts';
 import { gbText } from './bytes.ts';
 
@@ -174,11 +174,14 @@ export function planLayers(m: WholeModel, listed: Listed[], lenders: Lender[], h
       // One device from a lender not known to have a card (its hello not seen yet, or an older PC) counts as its RAM:
       // the RAM policy keeps it 4 GB free, where a card's 1.5 GB filled a 24 GB PC with no card until it fell over.
       const isRam = (devs.length >= 2 && i === devs.length - 1) || (devs.length === 1 && l.hasCard !== true);
+      // The lender's hello says what is free now (its card's one figure only for a lender with one card): a model it
+      // loaded after its rpc-server started is not in the runner's list.
+      const free = isRam ? liveFree(dv.free, l.freeNow?.ram) : devs.length === 2 ? liveFree(dv.free, l.freeNow?.card) : dv.free;
       const small = isRam && smallPc(dv.total);
       const learned = isRam && l.capRam && l.capRam > 0 ? l.capRam : null;
-      const capped = learned && learned < lenderRamCap(dv.free, dv.total) ? `it is given at most ${gbText(learned)}, as it stopped answering with more before`
+      const capped = learned && learned < lenderRamCap(free, dv.total) ? `it is given at most ${gbText(learned)}, as it stopped answering with more before`
         : small ? `a PC with ${gbText(dv.total)} of RAM lends at most ${Math.round(SMALL_PC_SHARE * 100)}% of its free RAM` : '';
-      add({ who: l.name, name: dv.name, free: dv.free, ram: isRam, host: false, speed: rate(l.speed, isRam), ...(small ? { small } : {}), ...(capped ? { capped } : {}), at: keep => Math.floor((isRam ? lenderRamCap(dv.free, dv.total, keep, learned) : Math.max(0, dv.free - CARD_KEEP)) / per) });
+      add({ who: l.name, name: dv.name, free, ram: isRam, host: false, speed: rate(l.speed, isRam), ...(small ? { small } : {}), ...(capped ? { capped } : {}), at: keep => Math.floor((isRam ? lenderRamCap(free, dv.total, keep, learned) : Math.max(0, free - CARD_KEEP)) / per) });
     });
   }
   // This PC's processor and RAM: no name in -dev (llama.cpp keeps the layers not offloaded there).

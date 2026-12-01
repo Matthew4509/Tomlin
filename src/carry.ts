@@ -408,6 +408,19 @@ export async function readPiece(file: string, from: number, size = PIECE): Promi
 }
 
 /**
+ * On Linux, a file coming in is written out to the drive each time this much more of it has come (fdatasync). Found
+ * 1 Dec 2026: a 1.7 GB model copied to a USB stick node (its files in a persistence file on a slow USB 2 stick) sat in
+ * memory as unwritten pages, and when the kernel wrote them all out at the end the node answered nothing for 1 to 2
+ * minutes. Written out in pieces, never more than this much waits, and each wait is a few seconds on that piece's answer.
+ * Windows writes its cache out steadily by itself, so nothing changes there.
+ */
+export const SYNC_EVERY = 64 * 2 ** 20;
+
+/** Whether a piece written from `at` to `at + len` crosses a SYNC_EVERY mark, so the file is written out after it (Linux only). */
+export const syncDue = (at: number, len: number, platform: NodeJS.Platform = process.platform, every = SYNC_EVERY): boolean =>
+  platform === 'linux' && len > 0 && Math.floor((at + len) / every) > Math.floor(at / every);
+
+/**
  * Adds a piece to the file being received, only when it starts where that file ends now (a piece sent again, or one
  * missed, is refused with where the file is, so the sender carries on from there). Gives the new size.
  */
@@ -418,6 +431,8 @@ export async function addPiece(part: string, from: number, piece: Buffer): Promi
   const h = await open(part, at ? 'r+' : 'w');
   try {
     await h.write(piece, 0, piece.length, at);
+    // Off the event loop (a worker thread waits for the drive), so the node keeps answering while it is written out.
+    if (syncDue(at, piece.length)) await h.datasync().catch(() => undefined);
   } finally {
     await h.close();
   }

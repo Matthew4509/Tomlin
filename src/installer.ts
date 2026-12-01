@@ -349,6 +349,15 @@ export function installExe(version: string | null, env: NodeJS.ProcessEnv = proc
 }
 
 /**
+ * Why the installer closes the running TOMLIN, as its next start says it ("stopped for the update to 2.2.21";
+ * src/lastwords.ts planStop). `installed`: the version installed now (null = none found).
+ */
+export function stopWhy(installed: string | null, mine: string): string {
+  if (installed && installed !== mine) return newer(mine, installed) ? `for the update to ${mine}` : `for ${NAME} ${mine} to be installed in place of ${installed}`;
+  return `for ${NAME} ${mine} to be installed again`;
+}
+
+/**
  * What to ask first, from what is installed (null = nothing) and this version. `go: false` means stop after saying it.
  * `repair`: a yes runs Repair install instead of installing (6 Nov slow-start plan, fix 5: a zip older than the install
  * said "Nothing was changed" and left a broken install as it was; Repair keeps the newer copy and fixes the rest).

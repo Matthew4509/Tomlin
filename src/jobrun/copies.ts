@@ -497,7 +497,7 @@ export async function streamBack(offer: LoadBack, stage: (text: string) => void,
       const pct = t.bytes ? Math.floor((t.done / t.bytes) * 100) : 0;
       if (pct >= told + 10 || told < 0) {
         told = pct;
-        stage(`${offer.name} is not in the memory of "${offer.pcName}" any more (it was turned off or started again since): streaming it there again, ${pct}% of ${GBs(offer.bytes)}…`);
+        stage(`${offer.name} is not in the memory of "${offer.pcName}" any more (it was restarted, or let go of it): streaming it there again, ${pct}% of ${GBs(offer.bytes)}…`);
       }
     }
   } finally {
@@ -515,14 +515,18 @@ export async function streamBack(offer: LoadBack, stage: (text: string) => void,
 
 /**
  * Asks a PC's hello until it lists `model` (as its own file), up to `ms`; false when it never did. A hello that fails or
- * is slow is asked again after a short wait.
+ * is slow is asked again after a short wait. Matched by file name: this PC's id for a model in its other models folder
+ * is "*\/name.gguf", and that PC lists the file as "name.gguf" (1 Dec, 2.2.18: the stick listed gemma 4 s after the
+ * stream, and the chat still waited the whole minute and said it had not arrived).
  */
 export async function heldAfterStream(ask: () => Promise<{ models: { id: string }[] }>, model: string, signal?: AbortSignal, ms = 60_000, wait = 2000): Promise<boolean> {
   const until = Date.now() + ms;
+  const fileOf = (id: string) => id.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+  const want = fileOf(model);
   for (;;) {
     if (signal?.aborted) throw new Error('Stopped.');
     const h = await ask().catch(() => null);
-    if (h?.models.some(x => x.id.toLowerCase() === model.toLowerCase())) return true;
+    if (h?.models.some(x => fileOf(x.id) === want)) return true;
     if (Date.now() + wait > until) return false;
     await new Promise(res => setTimeout(res, wait));
   }
