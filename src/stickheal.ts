@@ -4,6 +4,18 @@
 // hires and jobs move to the new id, and no second card is left behind. Only a stick minted with this PC's admin key is
 // healed (src/jobrun/linking.ts). Tested in test/stickheal.test.ts.
 import { cleanMac } from './wake.ts';
+import * as adminkey from './adminkey.ts';
+import * as usbadmin from './usbadmin.ts';
+
+/**
+ * Whether what a PC says of itself (its /worker/whoami) is a stick minted by this admin and still on its list (not
+ * marked lost). Proof comes later: linking with the admin key needs the stick's own signature (src/link.ts).
+ */
+export function ownStick(who: Record<string, unknown>, usb: usbadmin.UsbRecords): boolean {
+  if (!usb.key || who.app !== 'smart-manager' || who.usb !== true) return false;
+  const tag = adminkey.keyTag(usb.key.pub);
+  return !!tag && Array.isArray(who.admin) && who.admin.includes(tag) && !!usbadmin.stickPubOf(usb, adminkey.cleanStickId(who.stick));
+}
 
 /**
  * The linked PC a stick just found at `url` with network card `mac` takes over, or undefined: the one saved at that

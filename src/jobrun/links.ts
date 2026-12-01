@@ -183,6 +183,9 @@ export async function answersAt(r: Remote, url: string, ms = 4000): Promise<bool
 /** Called after each hello a linked PC answered (src/jobrun/passsync.ts: its guest passes go when it is behind). */
 export const helloHooks: ((r: Remote, h: Hello) => void)[] = [];
 
+/** Called after each hello a linked PC answered with a refusal (src/jobrun/linking.ts: a stick of this admin's started again). */
+export const refusedHooks: ((r: Remote, status: number) => void)[] = [];
+
 /** `stop` (a chat's Stop): ends the wait at once; what the PC said before stays as it was. */
 export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<Hello> {
   let res: Response;
@@ -207,6 +210,7 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     seen.delete(r.id);
     // A guest pass there that ended (expired: its host may be asked) or was removed: kept, for Search and its staff.
     await notePassEnd(r, res.status, data).catch(() => undefined);
+    for (const f of refusedHooks) f(r, res.status);
     throw Object.assign(new Error(String(data.error ?? `it answered ${res.status}`)), { answered: true });
   }
   learnMac(r);
@@ -441,8 +445,11 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     const onTool = tools && body.tools && rid ? hostHandler(tools, signal, (id, result) => workerPost(r, '/worker/tool-result', { rid, id, result }, AbortSignal.timeout(60_000))) : null;
     // How long that PC has said nothing: told in the chat after a minute, and named when the link then closes.
     let lastWord = Date.now();
+    /** Until when that PC is loading a model, by its own words (0: it is not). */
+    let loadingUntil = 0;
     const quiet = () => Date.now() - lastWord;
-    const watch = setInterval(() => quiet() >= wake.SILENT_WARN_MS && stage?.(wake.silentWords(r.name, quiet())), 15_000);
+    // While a load it announced is under way, its silence is that load: not "asleep or off the network".
+    const watch = setInterval(() => quiet() >= wake.SILENT_WARN_MS && stage?.(Date.now() < loadingUntil ? wake.loadingQuietWords(r.name, loadingUntil - Date.now()) : wake.silentWords(r.name, quiet())), 15_000);
     const cutBy = (e: unknown) => (quiet() >= wake.SILENT_WARN_MS && nodestaff.cutWords(r.name, (e as Error).message) !== (e as Error).message ? new Error(`${wake.silentWords(r.name, quiet())} The link then closed. Press Send again once it is awake.`) : e);
     try {
       // A new answer may wake that PC again (once for the answer, its reconnect tries included).
@@ -463,7 +470,12 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
           const text = await share.readStream(res, t => { lastWord = Date.now(); onText(t); }, (ev, data) => {
             // A heartbeat is not a word from that PC: it would reset the clock the silence warning reads.
             if (ev !== 'quiet') lastWord = Date.now();
-            if (ev === 'status') stage?.(`"${r.name}": ${String(data.text ?? '')}`);
+            if (ev === 'status') {
+              stage?.(`"${r.name}": ${String(data.text ?? '')}`);
+              // It said it is loading and for about how long: a connection lost meanwhile is waited out that long.
+              const patience = wake.loadingPatienceMs(String(data.text ?? ''));
+              loadingUntil = patience ? Date.now() + patience : /\bloaded in [\d.]+ s\.$/.test(String(data.text ?? '')) ? 0 : loadingUntil;
+            }
             // Only heartbeats for a minute or more: said plainly, not left as a silent chat.
             if (ev === 'quiet') stage?.(`"${r.name}" has sent nothing for ${Number(data.seconds) || 60} s: it is loading the model, reading a long prompt, or not answering. Still waiting (or press Stop).`);
             if (ev === 'tool') onTool?.(data);
@@ -507,8 +519,8 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
         // The connection was lost part-way: that PC carries on. It is asked again with the same id every 5 s, which
         // follows the answer there (or gets it, once done); after two minutes the chat is told, with Reconnect.
         for (;;) {
-          if (Date.now() - lostAt > RECONNECT_MS) throw Object.assign(new Error(`Lost the connection to "${r.name}" part-way: it is still working on it.`), { lost: { pc: r.id, name: r.name, rid } });
-          stage?.(`Lost the connection to "${r.name}": it is still working on it. Reconnecting…`);
+          if (Date.now() - lostAt > RECONNECT_MS && Date.now() > loadingUntil) throw Object.assign(new Error(`Lost the connection to "${r.name}" part-way: it is still working on it.`), { lost: { pc: r.id, name: r.name, rid } });
+          stage?.(Date.now() < loadingUntil ? wake.loadingQuietWords(r.name, loadingUntil - Date.now()) : `Lost the connection to "${r.name}": it is still working on it. Reconnecting…`);
           await sleep(5000);
           if (signal.aborted) throw new Error('Stopped.');
           try {

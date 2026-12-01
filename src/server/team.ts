@@ -21,6 +21,9 @@ import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats,
 import { answeringNow, hireModelOf, offHost, setWho, whoList } from './people.ts';
 import { fileStem, hireModelShort, sameFileHere } from '../hiremodel.ts';
 import { jobRoutes } from './jobs.ts';
+
+/** Whether any hire of this PC still uses this model (first choice, fallback, or a backup picked in a chat). */
+const usedByHire = (ref: string): boolean => staff.list().some(m => m.model === ref || m.fallback === ref || m.cover?.ref === ref);
 import { freeOn } from '../jobrun/copies.ts';
 import { officeFeed } from './notices.ts';
 import { queueHome } from './queue.ts';
@@ -893,9 +896,13 @@ export const teamPost: Routes = {
           console.log(`Unloading ${left}: ${now!.name} was given another model and nobody else runs on it.`);
           await holder.disconnect();
         }
+        // A model they left that was streamed into a USB node's memory: let go there when no hire uses it now. (`ran`:
+        // what they had before; `was` is the same record as `now`, changed in place.)
+        if (ran?.model && ran.model !== now?.model) void jobRoutes.freeStreamLeft(ran.model, usedByHire).catch(() => undefined);
       } else if (b.action === 'fire') {
         const was = staff.get(String(b.id));
         if (!(await staff.fire(String(b.id)))) return json(res, 404, { error: 'There is no such person on the team.' });
+        if (was?.model) void jobRoutes.freeStreamLeft(was.model, usedByHire).catch(() => undefined);
         // Their photo stays with their chats (an id is never given out again, so nobody hired later inherits it); it
         // goes with their last chat (Clear chats from people who left, src/server/people.ts).
         if ((await store.settings()).who === 'staff:' + b.id) await setWho('standard');

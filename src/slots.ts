@@ -5,7 +5,8 @@
 // as many as fit in memory with that context, only on a runner build that takes --parallel, and not with Max mode or
 // expert parallel (their own split of the memory): fewer is said on the page. Whether it is faster is not measured here
 // (tools/slotspeed.ts measures it on a real PC). Plain functions, tested in test/slots.test.ts.
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { libDirEnv } from './libdir.ts';
 
 /** 1, 2, 3 or 4; anything else is 1. */
 export const cleanAtOnce = (v: unknown): number => {
@@ -24,20 +25,53 @@ export function parallelSupport(help: string): { parallel: boolean; split: boole
   return { parallel: /--parallel\b/.test(help), split: /--no-kv-unified\b/.test(help) };
 }
 
-/** Each runner build's --help, read once (it prints at once and starts nothing). */
+/** Whether a runner's help offers --no-repack (keep the weights where they are: a model held in the memory folder). */
+export const hasNoRepack = (help: string): boolean => /--no-repack\b/.test(help);
+
+/** A help that lists the runner's switches (anything else is a failed read, not a runner without switches). */
+export const helpRead = (h: string): boolean => /--ctx-size\b|--model\b/.test(h);
+
+/**
+ * Each runner build's --help, read once it reads well (it prints at once and starts nothing). Not waited for in one
+ * block, with room for a stick's first read after boot from a cold USB drive (it had 8 s). A failed read is said in the
+ * log and tried again at the next load, never kept. (--no-repack was never passed on 2.2.17 because the test for it had
+ * a real backspace character in place of \b: hasNoRepack, test/slots.test.ts.)
+ */
 const helps = new Map<string, string>();
-export function runnerHelp(exe: string): string {
-  let h = helps.get(exe);
-  if (h === undefined) {
-    try {
-      const r = spawnSync(exe, ['--help'], { encoding: 'utf8', timeout: 8000, windowsHide: true });
-      h = `${r.stdout ?? ''}${r.stderr ?? ''}`;
-    } catch {
-      h = '';
-    }
-    helps.set(exe, h);
+const reading = new Map<string, Promise<string>>();
+export async function runnerHelp(exe: string, run: (exe: string) => Promise<{ out: string; why: string }> = readHelp): Promise<string> {
+  const had = helps.get(exe);
+  if (had !== undefined) return had;
+  let p = reading.get(exe);
+  if (!p) {
+    p = run(exe).then(({ out, why }) => {
+      if (helpRead(out)) helps.set(exe, out);
+      else console.warn(`The model runner's list of switches could not be read (${why || 'it printed none'}), so switches such as --no-repack are left out of this load; it is read again at the next one. Runner: ${exe}`);
+      return out;
+    }).finally(() => reading.delete(exe));
+    reading.set(exe, p);
   }
-  return h;
+  return p;
+}
+
+/** Runs `exe --help` with the library path the runner starts with (src/libdir.ts): on Linux it cannot start without it. */
+function readHelp(exe: string): Promise<{ out: string; why: string }> {
+  return new Promise(done => {
+    try {
+      execFile(exe, ['--help'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 2 ** 20, windowsHide: true, env: libDirEnv(exe, undefined) }, (err, stdout, stderr) => {
+        const e = err as (NodeJS.ErrnoException & { killed?: boolean; code?: number | string }) | null;
+        done({ out: `${stdout ?? ''}${stderr ?? ''}`, why: !e ? '' : e.killed ? 'it took over 30 s' : `${e.code ?? e.message}` });
+      });
+    } catch (e) {
+      done({ out: '', why: (e as Error).message });
+    }
+  });
+}
+
+/** Forgets every help read (tests). */
+export function forgetHelps(): void {
+  helps.clear();
+  reading.clear();
 }
 
 /**

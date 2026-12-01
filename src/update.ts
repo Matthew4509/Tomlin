@@ -26,6 +26,13 @@ export const NEXT_COPY_FILE = 'next-copy.txt';
 
 export const PARTS = ['src', 'public', 'tools', 'test', 'registry', 'runtime/node', 'runtime/llama-cpu', 'runtime/sd-cpu', 'runtime/llama-vulkan', 'runtime/sd-vulkan', 'node_modules', 'package.json', 'package-lock.json',
   'runtimes.json', 'README.md', 'LICENSE', 'THIRD-PARTY.md', 'Start TOMLIN.cmd', 'Install TOMLIN.cmd', 'Welcome to TOMLIN.html', 'models/helpers/u2netp.onnx', 'stick-files.json'];
+/**
+ * What a release zip and an update carry: PARTS but the tests (2.2.18). Users do not run them, and every test file was
+ * one more for the release scan. `test` stays in PARTS so a PC still takes an update from an older linked PC that
+ * sends them (each older copy refuses a copy naming a part it does not know, so the list a PC accepts never shrinks).
+ */
+export const NOT_SHIPPED = ['test'];
+export const SHIPPED_PARTS = PARTS.filter(p => !NOT_SHIPPED.includes(p));
 // stick-files.json: the release-signed file list a Bootable USB stick is updated by (src/stickupdate.ts, 2.2.5).
 // Other platforms' copies of the ONNX runtime and image library are left out (Windows x64 only).
 // Paths are matched with either slash ("\" on Windows, "/" elsewhere).
@@ -168,7 +175,7 @@ export async function appFiles(root: string, cache = new Map<string, { key: stri
     }
     out.push({ path: rel, bytes: s.size, sha });
   };
-  for (const p of PARTS) await add(p);
+  for (const p of SHIPPED_PARTS) await add(p);
   return out;
 }
 

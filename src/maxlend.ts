@@ -19,6 +19,7 @@ import * as leftovers from './leftovers.ts';
 import { LEND_AIM_KEEP } from './maxplace.ts';
 import { cleanedTail } from './runnerexit.ts';
 import { onExit } from './exithook.ts';
+import { gbText } from './bytes.ts';
 
 /** The RPC servers and presence readers running now: ended with TOMLIN (its window closed, Quit), never left lending. */
 const running = new Set<ChildProcess>();
@@ -62,10 +63,9 @@ export function keepTail(child: Pick<ChildProcess, 'stderr'>, n = 20): () => str
  * the signal, this PC's free RAM at that moment, and its last lines. For the log, so a crash can be read afterwards.
  */
 export function stoppedWords(code: number | null, signal: string | null, mem: { total: number; free: number }, tail: string[]): string {
-  const gb = (n: number) => `${(n / 2 ** 30).toFixed(1)} GB`;
   const how = code !== null ? `exit code ${code} (0x${(code >>> 0).toString(16).toUpperCase()})` : signal ? `ended by ${signal}` : 'no exit code';
   const said = tail.length ? `; its last lines: ${tail.join(' | ')}` : '; it wrote nothing to its error output';
-  return `its RPC server stopped: ${how}; this PC had ${gb(mem.free)} free of ${gb(mem.total)}${said}`;
+  return `its RPC server stopped: ${how}; this PC had ${gbText(mem.free)} free of ${gbText(mem.total)}${said}`;
 }
 
 /** Minutes with no key press or mouse move before this PC lends (its owner picks one). */
@@ -235,11 +235,15 @@ export interface Lease {
  * Why this PC will not lend to `by` now, in plain words for the linked PC; '' when it will. `presence` null: not read
  * yet (or it cannot be read on this PC): it does not lend then.
  */
-export function lendWhy(o: { pc: string; on: boolean; allow: Allow; away: boolean; presence: Presence | null; idleMinutes: number; lease: Lease | null; by: { hash: string } }): string {
+export function lendWhy(o: { pc: string; on: boolean; allow: Allow; away: boolean; presence: Presence | null; idleMinutes: number; lease: Lease | null; by: { hash: string }; busy?: string | null }): string {
   if (!o.on) return `"${o.pc}" is not lending to other PCs now (it is not a node).`;
   if (!o.allow.lend) return `"${o.pc}" does not lend its card memory: its owner ticks "Allow to be used as part of a cluster" there (Network, Sharing and cluster permissions).`;
   if (o.away) return `someone is using "${o.pc}" (they pressed "I need to use the pc"), so it lends nothing for now.`;
   if (o.lease && o.lease.hash !== o.by.hash) return `"${o.pc}" is lending its card memory to "${o.lease.name}" now. One PC borrows it at a time.`;
+  // Its own work first: a PC answering with its own model has no card or memory to spare, and lending then slows both
+  // (1 Dec: a 24B split onto a PC that was answering with a 144 GB model wrote under a word a second). A borrower's own
+  // further streams for the loan it holds are not refused.
+  if (o.busy && !(o.lease && o.lease.hash === o.by.hash)) return `"${o.pc}" is busy with its own work (${o.busy}), so it lends nothing until that is done.`;
   if (!o.presence) return `"${o.pc}" could not tell whether someone is using it, so it lends nothing.`;
   if (!nobodyThere(o.presence, o.idleMinutes)) return `someone is using "${o.pc}" (${presenceWords(o.presence)}). It lends once Windows is locked there, or after ${o.idleMinutes} minutes with nobody using it.`;
   return '';
@@ -547,17 +551,16 @@ export class MemoryWatch {
 
   /** The log lines for a reading taken at `now` (ms): `start` forces the loan's first line. */
   step(now: number, total: number, free: number, start = false): string[] {
-    const gb = (n: number) => `${(n / 2 ** 30).toFixed(1)} GB`;
     const lines: string[] = [];
     const moved = Math.abs(free - this.lastFree) >= this.moveBytes && now - this.last >= 60_000;
     if (start || moved || now - this.last >= this.everyMs) {
       this.last = now;
       this.lastFree = free;
-      lines.push(`Lending: this PC has ${gb(free)} of its ${gb(total)} of RAM free.`);
+      lines.push(`Lending: this PC has ${gbText(free)} of its ${gbText(total)} of RAM free.`);
     }
     if (free < this.soft && !this.low) {
       this.low = true;
-      lines.push(`This PC's free memory is ${gb(free)}, under the ${gb(this.soft)} it aims to keep free. It keeps lending; the other PC places less here at its next load.`);
+      lines.push(`This PC's free memory is ${gbText(free)}, under the ${gbText(this.soft)} it aims to keep free. It keeps lending; the other PC places less here at its next load.`);
     } else if (this.low && free >= this.soft + 2 ** 29) this.low = false;
     return lines;
   }

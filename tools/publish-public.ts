@@ -13,7 +13,7 @@
 // Your private list: TOMLIN_PUBLISH_PRIVATE, or private-details.json in the private folder beside the release key
 // (~/claude-private), in the Bridge's own shape: { "details": [{ "label": "...", "value": "..." }] }. Never shipped.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -22,8 +22,11 @@ import { gitExe } from './backup-source.ts';
 import { keyHits } from './sign.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-/** Never public: the working notes and the design record, the handoffs, scratch pages, benchmark runs and pictures kept with them. */
-export const DROP = ['docs', 'PLAN.md', 'TOKEN-LOG.md', 'USABILITY-AUDIT*', 'HANDOFF-*', 'scratch', 'benchmarks', 'images_and_animations', '.gitattributes'];
+/**
+ * Never public: the working notes and the design record, the handoffs, scratch pages, benchmark runs and pictures kept
+ * with them, and the tests (2.2.18: not in the release zip either, src/update.ts NOT_SHIPPED).
+ */
+export const DROP = ['docs', 'PLAN.md', 'TOKEN-LOG.md', 'USABILITY-AUDIT*', 'HANDOFF-*', 'scratch', 'benchmarks', 'images_and_animations', '.gitattributes', 'test'];
 // Keys GitHub refuses on push, as docs/public-scan.py looked for them. Spelled in parts so this file is not a hit itself.
 const KEY = new RegExp(['sk_live_[0-9A-Za-z]{8,}', 'sk_test_[0-9A-Za-z]{16,}', 'AKIA[0-9A-Z]{16}', 'ghp_[0-9A-Za-z]{30,}', 'github_pat_[0-9A-Za-z_]{30,}',
   'xox[baprs]-[0-9A-Za-z-]{10,}', 'AIza[0-9A-Za-z_-]{35}', 'sk-ant-[0-9A-Za-z_-]{20,}', 'sk-[0-9A-Za-z]{40,}'].join('|'));
@@ -31,14 +34,6 @@ const BINARY = /\.(png|jpe?g|gif|webp|ico|bmp|woff2?|ttf|otf|exe|dll|node|wasm|o
 /** Findings that are meant to be public, by rule and file, each with why. Anything else stops the publish. */
 export const ACCEPTED: { rule: string; file: string; why: string }[] = [
   { rule: 'DISC-003', file: 'src/staff.ts', why: 'the answer cleaner takes the "as an AI ..." opener out of answers: the phrase is what it looks for' },
-  { rule: 'DISC-003', file: 'test/staff.test.ts', why: 'the answer cleaner\'s test' },
-  { rule: 'DISC-003', file: 'test/claude.test.ts', why: 'Connect Claude writes a prompt naming a handover note: the test uses a made-up one' },
-  { rule: 'DISC-004', file: 'test/claude.test.ts', why: 'a made-up home folder for the same prompt' },
-  { rule: 'DISC-001', file: 'test/report.test.ts', why: 'the public repo address (owner/name) in the issue-link test' },
-  { rule: 'DISC-004', file: 'test/report.test.ts', why: 'made-up user names in paths, to prove the report scrubber takes them out' },
-  { rule: 'DISC-004', file: 'test/runnerexit.test.ts', why: 'a made-up user name in a path, to prove the runner log scrubber takes it out' },
-  { rule: 'DISC-004', file: 'test/installer.test.ts', why: 'made-up folders for the text of the setup window' },
-  { rule: 'DISC-001', file: 'test/release.test.ts', why: 'the public repo\'s own address (owner/name), as package.json gives it' },
 ];
 
 interface Finding { rule: string; sev: string; title: string; where: string }
@@ -46,30 +41,26 @@ const disclosure = createRequire(import.meta.url)('../src/bridge/disclosure.js')
   disclosurePass: (dir: string, ctx: object) => Promise<{ findings: Finding[]; notes: string[]; read: { files: number } }>;
   autoDetails: (folders: string[]) => { label: string; value: string; near?: boolean }[];
   readPrivateList: (file: string) => { label: string; value: string }[];
+  siblingProjects: (projectsDir: string, skip?: string[]) => string[];
+  PLAIN_WORDS: string[];
 };
 
 /** Where the public clone is: TOMLIN_PUBLIC_CLONE, else Tomlin-public beside the source folder. */
 export const publicClone = (source = ROOT) => process.env.TOMLIN_PUBLIC_CLONE ?? join(source, '..', 'Tomlin-public');
 
-/** What the disclosure pass looks for in the public copy of `source`. */
-/**
- * Folders beside this one whose name is also an ordinary word of this app, so it is not looked for as "the name of
- * another project": the Bridge has a Skills page (public/bridge/js/skills.js, src/bridge/routes/skills.js), and a
- * folder called "skills" beside the source made every use of the word a finding. Whole names only, any case.
- */
-export const PLAIN_WORDS = ['skills'];
+/** Folder names that are ordinary words of this app, not other projects (kept in src/bridge/disclosure.js). */
+export const PLAIN_WORDS = disclosure.PLAIN_WORDS;
 
+/** What the disclosure pass looks for in the public copy of `source`. */
 export function publicContext(source = ROOT, privateFile = process.env.TOMLIN_PUBLISH_PRIVATE ?? join(homedir(), 'claude-private', 'private-details.json')) {
   const projects = dirname(source);
   // A short Windows user name ("User", "Admin") is also an ordinary word: the pass reads it beside any backslash (a
   // regex's \.user), so it is left to "your home folder", which finds it in a path (audit D21).
   const details = disclosure.autoDetails([projects]).filter(d => !(d.label === 'your user name on this PC' && d.near));
   const own = existsSync(privateFile) ? disclosure.readPrivateList(privateFile) : [];
-  // The other folders beside this one, as the Bridge lists projects: tool folders (.claude, .agents) and ones named
-  // like options or scratch (--help, _unpack-log) are not projects.
-  const others = readdirSync(projects, { withFileTypes: true })
-    .filter(e => e.isDirectory() && e.name !== basename(source) && join(projects, e.name) !== resolve(publicClone(source)) && !/^[.\-_]/.test(e.name)).map(e => e.name)
-    .filter(name => !PLAIN_WORDS.includes(name.toLowerCase()));
+  // The other projects beside this one (src/bridge/disclosure.js siblingProjects), less the public clone, which is
+  // this project's own copy.
+  const others = disclosure.siblingProjects(projects, [basename(source)]).filter(name => join(projects, name) !== resolve(publicClone(source)));
   return { details: [...own, ...details], others, own: [basename(source), 'TOMLIN'], privateFile, privateCount: own.length };
 }
 

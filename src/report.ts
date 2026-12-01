@@ -4,6 +4,7 @@
 // and press Submit there) or copies the text. Nothing here reads a chat's words, a prompt or a file's text; the log
 // it quotes holds none (src/log.ts), and every line is scrubbed again here: user and PC names, paths under a user
 // folder, addresses, keys, PINs and the query part of a link. Tested in test/report.test.ts.
+import { gbShort } from './bytes.ts';
 
 /** The longest new-issue link that opens everywhere (browsers and GitHub take about 8,000 characters). */
 export const MAX_URL = 7000;
@@ -68,9 +69,6 @@ export interface ReportFacts {
   log?: string[];
 }
 
-const GB = 2 ** 30;
-const gb = (n: number | null | undefined) => (n ? `${(n / GB).toFixed(n >= 10 * GB ? 0 : 1)} GB` : 'unknown');
-
 export interface Report {
   title: string;
   body: string;
@@ -89,9 +87,9 @@ export function buildReport(f: ReportFacts, names: string[] = []): Report {
   out.push('### This PC', '');
   out.push(`- TOMLIN ${f.version}${f.build ? ` (build ${f.build})` : ''}`);
   if (f.os) out.push(`- ${s(f.os)}`);
-  out.push(`- Memory: ${gb(f.ram)}`);
+  out.push(`- Memory: ${f.ram ? gbShort(f.ram) : 'unknown'}`);
   const cards = (f.cards ?? []).filter(c => c.name);
-  out.push(`- Graphics: ${cards.length ? cards.map(c => `${s(c.name ?? '')} (${gb(c.total)})`).join(', ') : 'none found'}`);
+  out.push(`- Graphics: ${cards.length ? cards.map(c => `${s(c.name ?? '')} (${c.total ? gbShort(c.total) : 'unknown'})`).join(', ') : 'none found'}`);
   if (f.driver) out.push(`- NVIDIA driver: ${s(f.driver)}`);
   for (const r of f.runners ?? []) out.push(`- Runner: ${s(r)}`);
   if (f.model) out.push(`- Model: ${s(f.model)}`);

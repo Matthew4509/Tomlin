@@ -14,9 +14,9 @@ import { lendRamCap, lenderRamCap, LEND_AIM_KEEP } from '../maxplace.ts';
 import type { TensorParts } from '../gguf.ts';
 import { expectedLayerMs, layerNetMs, GIGABIT, type NetFacts } from './estimate.ts';
 import { improveShares } from './experts.ts';
+import { gbText } from '../bytes.ts';
 
 const GB = 2 ** 30;
-const gb = (n: number) => `${(n / GB).toFixed(1)} GB`;
 
 /** What this PC's card keeps free beside the layers with -b 32 -ub 32 (compute buffers and the runner's own use). */
 export const EP_CARD_KEEP = 0.5 * GB;
@@ -177,7 +177,7 @@ export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFa
   }
   if (!best) {
     const need = perExpert * m.experts + tables.reduce((n, t) => n + t.bytes, 0);
-    return { why: `the PCs cannot hold ${m.name}'s experts (${gb(need)} with its tables) while each keeps its RAM free` };
+    return { why: `the PCs cannot hold ${m.name}'s experts (${gbText(need)} with its tables) while each keeps its RAM free` };
   }
 
   // The runner's devices: this PC's card, then the lenders' RAM in use. Every layer's non-expert part on the card
@@ -204,7 +204,7 @@ export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFa
   const usedLenders = lenders;
   const msPerWord = known && host.cardSpeed > 0 ? wordMs(p, card, kvPer, host, best.cost) : null;
   const notes: string[] = [];
-  if (card.ngl < L) notes.push(`This PC's card holds the attention of ${card.ngl} of ${L} layers (${gb(card.bytes)} of its ${gb(host.card.free)} free); the other ${L - card.ngl} run on its processor.`);
+  if (card.ngl < L) notes.push(`This PC's card holds the attention of ${card.ngl} of ${L} layers (${gbText(card.bytes)} of its ${gbText(host.card.free)} free); the other ${L - card.ngl} run on its processor.`);
   if (!known) notes.push('A PC has no speed test figures for this kind of model yet, so the experts are shared by free RAM.');
   const words = `expert parallel: ${shares.map(s => `"${s.member}" holds experts ${s.from} to ${s.to - 1} of every layer`).join(', ')}; "${host.name}" does the attention on its card${Object.entries(tableAt).filter(([, w]) => w !== host.name).map(([t, w]) => `; ${t} in "${w}"'s RAM`).join('')}`;
   return {

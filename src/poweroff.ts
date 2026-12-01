@@ -29,6 +29,8 @@ export interface PowerOffDeps {
   pinCheck: (pin: unknown, who: string, host?: { pin: unknown; link: string | undefined }) => Promise<Pin>;
   /** Whether this PC can be shut down by TOMLIN (Windows). */
   supported: boolean;
+  /** Why this PC's system would refuse the shutdown TOMLIN asks for, asked before anything is answered; null when it would not, or it cannot be told. */
+  cannot?: () => Promise<string | null>;
   /** Starts the shutdown, `seconds` from now, naming who asked. */
   run: (seconds: number, by: string) => void;
 }
@@ -48,9 +50,29 @@ export function powerOffSide(d: PowerOffDeps) {
     // The app lock PIN typed on the host: the tick alone is not enough to switch a PC off.
     const pin = await d.pinCheck(body.appPin, who.key, body.hostPin !== undefined ? { pin: body.hostPin, link: who.link } : undefined);
     if ('error' in pin) return { status: pin.status, json: { error: `"${name}" ${pin.error}.`, needPin: pin.status === 403 } };
+    // A PC that would not go off says so now: "is turning off" is never answered and then not done.
+    const cannot = await d.cannot?.().catch(() => null);
+    if (cannot) return { status: 501, json: { error: `"${name}" cannot be turned off by TOMLIN: ${cannot}.` } };
     d.run(OFF_SECONDS, who.name);
     return { status: 200, json: { said: `"${name}" is turning off in ${OFF_SECONDS} seconds.`, in: OFF_SECONDS } };
   };
+}
+
+/** A Bootable USB stick's start script (tools/usbnode/start.sh) leaves this when root there turns the PC off for TOMLIN... */
+export const STICK_OFF_DOOR = '/run/tomlin-node/off-door';
+/** ...as soon as this file is made. */
+export const STICK_OFF_ASK = '/run/tomlin-node/poweroff';
+
+/**
+ * Why Linux would refuse TOMLIN's "systemctl poweroff", from logind's own answer to CanPowerOff (busctl's line, `s "yes"`):
+ * null for yes, and for an answer that cannot be read (the turn-off is then tried, and a failure written to the log).
+ */
+export function linuxOffWhy(busctl: string): string | null {
+  const a = /"(\w+)"/.exec(busctl)?.[1];
+  if (!a || a === 'yes') return null;
+  return a === 'challenge'
+    ? 'its Linux asks for a password before it powers off (this stick was minted before TOMLIN turned sticks off without one: mint it again, or switch it off at its power button)'
+    : 'its Linux says it cannot power this PC off (switch it off at its power button)';
 }
 
 /** The arguments of Windows' shutdown.exe: off in `seconds`, with a note on the screen that names who asked. */

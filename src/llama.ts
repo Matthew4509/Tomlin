@@ -217,6 +217,12 @@ export interface ChatRun {
   /** The runner build has llama.cpp's MMQ expert-matrix padding fault (runtimes.json `mmqIdsFault`): no 2048-token chunks, whatever the model. */
   smallBatch?: boolean;
   /**
+   * The model's file is held in the memory folder (src/memmodels.ts), so it is in RAM already: the runner's repacked copy
+   * of the weights would be a second one beside it (GLM-4.7-Flash, 16.6 GB mapped and 14.2 GB repacked, on a 23 GB node:
+   * the runner was killed and TOMLIN restarted with it). Started with --no-repack, it reads the weights where they are.
+   */
+  noRepack?: boolean;
+  /**
    * Max mode: linked PCs' cards (or RAM) as more devices, each an address on 127.0.0.1 that is a sealed stream to that
    * PC (src/jobrun/maxhost.ts). llama.cpp's own fit then places the layers over them and this PC.
    */
@@ -276,6 +282,7 @@ export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' |
   if (run.batch && run.batch > 0) args.push('-b', String(run.batch), '-ub', String(run.batch));
   else if (run.moe && !run.smallBatch && device !== 'cpu') args.push('-ub', '2048');
   if (t > 0) args.push('-t', String(t));
+  if (run.noRepack) args.push('--no-repack');
   if (plainTemplates) args.push('--no-jinja');
   if (key) args.push('--api-key', key, '--no-slots');
   // With lenders, the weights are read into memory, not mapped from the file: a model bigger than this PC's RAM, mapped,

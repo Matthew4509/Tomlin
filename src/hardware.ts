@@ -60,6 +60,11 @@ export interface HardwareInfo {
   gpus: Gpu[];
   /** The NVIDIA driver's version (e.g. "581.57"), from nvidia-smi; null with no NVIDIA card, or when it could not be read. */
   nvidiaDriver?: string | null;
+  /**
+   * Linux: an NVIDIA card is in the PC, but NVIDIA's driver is not installed (nvidia-smi lists nothing), so no runner can
+   * use it. On a Bootable USB stick its "install NVIDIA driver" boot entry puts the driver in (public/usb.js).
+   */
+  nvidiaNoDriver?: boolean;
   /** Processors in the PC (2 on a Z820), when read (Linux: /proc/cpuinfo). */
   sockets?: number;
 }
@@ -98,6 +103,26 @@ export function linuxCim(cards: DrmCard[]): string {
 }
 
 /** Linux: the graphics devices under /sys/class/drm (card0, card1...), their vendor and memory. */
+/**
+ * Linux: an NVIDIA display device on the PCI bus (vendor 0x10de, class 0x03…), bound to a driver or not. A Bootable USB
+ * stick keeps nouveau off, so a card without NVIDIA's driver has no DRM entry and only shows here (1 Dec, HP 800 K1200).
+ */
+export function pciNvidiaDisplay(root = '/sys/bus/pci/devices'): boolean {
+  let names: string[] = [];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return false;
+  }
+  return names.some(n => {
+    try {
+      return readFileSync(`${root}/${n}/vendor`, 'utf8').trim().toLowerCase() === '0x10de' && /^0x03/i.test(readFileSync(`${root}/${n}/class`, 'utf8').trim());
+    } catch {
+      return false;
+    }
+  });
+}
+
 function readDrm(): DrmCard[] {
   const out: DrmCard[] = [];
   let names: string[] = [];
@@ -316,7 +341,11 @@ export async function readHardware(): Promise<HardwareInfo> {
     const rows = await smi.rows();
     const caps = rows.length ? await smi.caps() : [];
     info.nvidiaDriver = rows.find(g => g.driver)?.driver ?? null;
-    info.gpus = strongestFirst(gpusFrom(linuxCim(readDrm()), rows, caps, []));
+    const drm = readDrm();
+    info.gpus = strongestFirst(gpusFrom(linuxCim(drm), rows, caps, []));
+    // Seen on the bus, not by its driver: said, never left as "no graphics card" (1 Dec, a stick node with a 4 GB card).
+    // With nouveau kept off (a stick's node entries), the card has no /sys/class/drm entry at all: the PCI bus is read too.
+    if (!rows.length && (drm.some(c => c.vendor.toLowerCase() === '0x10de') || pciNvidiaDisplay())) info.nvidiaNoDriver = true;
     return info;
   }
   if (process.platform !== 'win32') return info;

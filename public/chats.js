@@ -492,7 +492,7 @@ function drawHead() {
   app.drawStaffModel?.(!gone && person && String(person.who).startsWith('staff:') ? person : null, deleted ? '' : software, pc);
   // Whole, for the top of a saved chat (app.js chatText).
   $('#chat-who-box').dataset.full = software && !deleted ? `${person.name} · ${software} on ${pc}` : $('#chat-with').textContent;
-  $('#chat-who-box').title = software ? `${person.name} · ${software}\n${pc}${app.lastRan ? `\nThe last answer ran on ${app.lastRan}.` : ''}` : $('#chat-name').textContent;
+  $('#chat-who-box').title = software ? `${person.name} · ${software}\n${pc}${app.lastRan ? `\nThe last answer ran ${app.lastRan}.` : ''}` : $('#chat-name').textContent;
   drawChatProject(chat);
   if (chat && !chat.here) $('#chat-input').placeholder = READ_ONLY_BOX;
   // A hire who lives on another PC answers there: this PC's own model controls have nothing to do with this chat. So

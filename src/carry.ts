@@ -1124,7 +1124,7 @@ export async function pullBackup(w: Wire, o: { name: string; bytes: number; dest
 export interface Transfer {
   id: string;
   /** copy: a model from a linked PC; send: one of this PC's to a linked PC; move: one of this PC's to a linked PC, checked there, then removed here; backup: a restore point to it; bring: one back; update: this TOMLIN to it; pull: its TOMLIN taken into this PC; projects: the projects backed up to it; restore: brought back from it; fetch: a model that PC downloads itself; runner: the CUDA runner sent to it. */
-  kind: 'copy' | 'send' | 'move' | 'backup' | 'bring' | 'update' | 'pull' | 'projects' | 'restore' | 'fetch' | 'runner';
+  kind: 'copy' | 'send' | 'move' | 'backup' | 'bring' | 'update' | 'pull' | 'projects' | 'restore' | 'fetch' | 'runner' | 'linux';
   what: string;
   pc: string;
   pcName: string;
@@ -1208,13 +1208,14 @@ export class Transfers {
 
   /** What Stop leaves, said when it is pressed: a copy here carries on; a send was cleared on that PC. */
   static stopped(kind: Transfer['kind'], pcName: string): string {
-    if (kind === 'send') return `Stopped. Nothing half-sent is left on "${pcName}": Send a copy starts it again.`;
+    if (kind === 'send') return `Stopped. Nothing half-sent is left on "${pcName}": send it again (Copy file or Stream on demand) to start over.`;
     if (kind === 'move') return `Stopped. Nothing was removed from this PC, and nothing half-sent is left on "${pcName}": Move starts it again.`;
     if (kind === 'runner') return `Stopped. Nothing half-sent is left on "${pcName}", and what was downloaded here is kept: send it again to carry on.`;
     if (kind === 'backup' || kind === 'projects') return 'Stopped. Back up again when you are ready.';
     if (kind === 'update') return `Stopped. Nothing was changed on "${pcName}": it still runs its old version.`;
     if (kind === 'pull') return 'Stopped. Nothing was changed on this PC: it still runs its old version.';
     if (kind === 'fetch') return `Stopped on "${pcName}". Download it again when you are ready.`;
+    if (kind === 'linux') return `Stopped. Nothing was installed on "${pcName}"; what was downloaded here is kept for the next try.`;
     return 'Stopped. Press it again to carry on from where it stopped.';
   }
 

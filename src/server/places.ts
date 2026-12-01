@@ -226,7 +226,7 @@ export async function handInClip(c: { file: string; prompt: string; chat: string
   if ('error' in r) console.warn(`A clip was not copied to its project: ${r.error}`);
 }
 
-/** A voice-over made from a project's chat is handed in the same way, to its specialistsoice folder. */
+/** A voice-over made from a project's chat is handed in the same way, to its specialists\voice folder. */
 export async function handInVoice(v: { file: string; text: string; chat: string }, file: string): Promise<void> {
   if (!v.chat) return;
   const chat = await chats.get(v.chat).catch(() => null);

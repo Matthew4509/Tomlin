@@ -92,6 +92,14 @@ export function repairedWords(name: string): string {
   return `Repaired. "${name}" was started from a stick minted again, so its old link no longer worked; it is linked again with this PC's admin key, with its staff as they were.`;
 }
 
+/**
+ * Said when the PC is the same Bootable USB stick of this admin's, started again with its links gone (a stick with no
+ * persistent partition keeps none over a power-off), and it was linked again with the admin key.
+ */
+export function restartedWords(name: string): string {
+  return `Repaired. "${name}" was started again from its stick and had lost its link to this PC (a stick with no persistent partition keeps no links over a power-off); it is linked again with this PC's admin key, with its staff as they were.`;
+}
+
 /** Said when the PC answers but refuses this PC's link, and it is not a stick this PC minted: only linking it again helps. */
 export function cannotRepairWords(name: string): string {
   return `"${name}" answers, but it no longer knows this PC, and it was not started from a stick minted by this PC, so it cannot be repaired from here. Link it again: Find PCs on my network, then its setup code.`;

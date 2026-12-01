@@ -6,7 +6,7 @@
 'use strict';
 
 {
-  const mg = { pcs: [], read: false };
+  const mg = { pcs: [], read: false, offSaid: '', linuxSaid: '', linuxWait: [] };
 
   /** One tile (three across): a drawn mark, its name and what it does, the line it reports on, and its button at the foot. */
   function row(key, icon, name, about, button, said) {
@@ -84,6 +84,49 @@
       } });
     up.replaceChildren(...(checking ? [ring(), 'Checking…'] : [canUpdate.length ? `Update all (${canUpdate.length})` : 'Update all']));
 
+    // Linux on the sticks (src/linuxupdate.ts): only when pressed, Check first, then Install for those that have some.
+    const stickPcs = pcs.filter(p => p.usb);
+    const linuxReady = stickPcs.filter(p => p.ok && (p.can ?? []).includes('linux-update'));
+    const linuxOld = stickPcs.filter(p => p.ok && !(p.can ?? []).includes('linux-update'));
+    const linuxSaid = el('span', { class: 'set-said', role: 'status', text: mg.linuxSaid });
+    const linuxRun = async (p, action) => {
+      const started = (await api('/api/network/linux', { pc: p.id, action })).transfer;
+      let t = started;
+      while (t.state === 'working') {
+        await new Promise(r => setTimeout(r, 2000));
+        try {
+          t = (await api('/api/network/transfers')).transfers.find(x => x.id === started.id) ?? { ...started, state: 'failed', said: 'TOMLIN was restarted while it worked.' };
+        } catch {
+          // TOMLIN did not answer just now: asked again.
+        }
+        if (t.state === 'working') linuxSaid.replaceChildren(ring(), `"${p.name}": ${t.stage === 'get' ? 'downloading from Debian' : t.stage === 'send' ? 'sending' : t.stage === 'start' ? 'installing' : 'working it out'}${t.bytes ? ` (${Math.floor((t.done / t.bytes) * 100)}%)` : ''}…`);
+      }
+      return t;
+    };
+    const linuxAll = (action, list) => async () => {
+      linuxCheck.disabled = true;
+      if (linuxInstall) linuxInstall.disabled = true;
+      const lines = [];
+      const wait = [];
+      for (const p of list) {
+        try {
+          const t = await linuxRun(p, action);
+          lines.push(t.said || `"${p.name}": ${t.state}.`);
+          if (action === 'check' && t.state === 'done' && !/^Linux is up to date/.test(t.said)) wait.push(p.id);
+        } catch (e) {
+          lines.push(`"${p.name}": ${e.message}`);
+        }
+        linuxSaid.textContent = lines.join(' ');
+      }
+      mg.linuxSaid = lines.join(' ');
+      mg.linuxWait = action === 'check' ? wait : [];
+      await load();
+    };
+    const linuxCheck = el('button', { class: 'btn', type: 'button', 'data-key': 'manage-linux', disabled: !linuxReady.length, onclick: linuxAll('check', linuxReady) },
+      linuxReady.length ? `Check Linux updates (${linuxReady.length})` : 'Check Linux updates');
+    const waiting = linuxReady.filter(p => (mg.linuxWait ?? []).includes(p.id));
+    const linuxInstall = waiting.length ? el('button', { class: 'btn primary', type: 'button', 'data-key': 'manage-linux-install', onclick: linuxAll('install', waiting) }, `Install them (${waiting.length})`) : null;
+
     const scanSaid = el('span', { class: 'set-said', role: 'status' });
     const scan = el('button', { class: 'btn', type: 'button', 'data-key': 'manage-scan', onclick: async () => {
       scan.disabled = true;
@@ -117,7 +160,8 @@
       await load();
     } }, 'Add my new sticks');
 
-    const offSaid = el('span', { class: 'set-said', role: 'status' });
+    // What the last Shut down all said stays while the list is read again, until this page is opened again.
+    const offSaid = el('span', { class: 'set-said', role: 'status', text: mg.offSaid });
     const ask = el('div', { hidden: true });
     const off = el('button', { class: 'btn', type: 'button', 'data-key': 'manage-off', disabled: !canOff.length,
       onclick: async () => {
@@ -132,7 +176,7 @@
           } catch (e) {
             said.push(`"${p.name}": ${e.message}`);
           }
-          offSaid.textContent = said.join(' ');
+          offSaid.textContent = mg.offSaid = said.join(' ');
         }
         off.disabled = false;
         await load();
@@ -147,6 +191,9 @@
         row('update', mark(ICON_UPDATE), 'Update all',
           checking ? checkingLine('Checking which linked PCs are behind this one…') : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one. One that does not hold this PC's admin key asks for its own PIN once.` : 'Every linked PC that answers is up to date with this one.',
           up, upSaid),
+        ...(stickPcs.length ? [row('linux', mark(ICON_UPDATE), 'Linux on the sticks',
+          `Debian's updates for the PCs started from a stick, only when you press Check: this PC downloads them once for all the sticks (kept in the backup folder) and sends them, so the sticks never go to the internet for them. The kernel and NVIDIA's driver are held: a new kernel comes with a new Mint.${linuxOld.length ? ` Not ${linuxOld.map(p => `"${p.name}"`).join(', ')}: minted before this could be done, so mint ${linuxOld.length === 1 ? 'it' : 'them'} again (Settings, Bootable USB).` : ''}`,
+          linuxInstall ? el('span', {}, linuxCheck, ' ', linuxInstall) : linuxCheck, linuxSaid)] : []),
         row('scan', mark(ICON_SCAN), 'Scan for hardware changes',
           'Reads the processor, RAM and graphics cards of this PC and every linked PC again, and says what changed. TOMLIN otherwise reads them only when it starts.',
           scan, scanSaid),
@@ -161,6 +208,7 @@
 
   app.openManage = () => {
     mg.read = false;
+    mg.offSaid = '';
     draw();
     showSettingsPage('manage', '#settings-manage');
     void load();

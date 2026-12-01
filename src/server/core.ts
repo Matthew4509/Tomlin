@@ -373,7 +373,7 @@ export async function staticFile(res: ServerResponse, path: string): Promise<voi
 
 export const GB = 2 ** 30;
 
-export const gbText = (n: number) => `${(n / GB).toFixed(1)} GB`;
+export { gbText } from '../bytes.ts';
 
 /** Settings as the page may see them: the worker PCs' keys stay on the server. */
 export function publicSettings(s: Settings) {

@@ -95,6 +95,20 @@ function autoDetails(workingFolders = [], who = {}) {
   return out;
 }
 
+// Folders beside a project whose name is also an ordinary word of this app, so it is not looked for as "the name of
+// another project": the Bridge has a Skills page (public/bridge/js/skills.js, src/bridge/routes/skills.js), and a folder
+// called "skills" beside the source made every use of the word a finding. Whole names only, any case.
+const PLAIN_WORDS = ['skills'];
+
+// The other projects in projectsDir, as the Bridge lists projects: folders only, not tool folders (.claude, .agents) or
+// ones named like options or scratch (--help, _unpack-log), not the names in skip, not a PLAIN_WORDS name. One list for
+// tools/publish-public.ts and the disclosure test.
+function siblingProjects(projectsDir, skip = []) {
+  return fs.readdirSync(projectsDir, { withFileTypes: true })
+    .filter(e => e.isDirectory() && !/^[.\-_]/.test(e.name) && !skip.includes(e.name) && !PLAIN_WORDS.includes(e.name.toLowerCase()))
+    .map(e => e.name);
+}
+
 // The person's own list, in the Bridge's ignored data folder: [{ id, label, value }].
 // A damaged file is moved aside (private-details.damaged-<time>.json) and remembered, so the next audit says so.
 let privateListDamaged = null;
@@ -892,4 +906,4 @@ function batch(dir, args, input) {
   });
 }
 
-module.exports = { disclosurePass, publishedFiles, scratchGitDir, listDamaged, autoDetails, readPrivateList, savePrivateList, listForPage, makeMatcher, readZip, decodeText, projectNamePatterns, RULE };
+module.exports = { disclosurePass, publishedFiles, scratchGitDir, listDamaged, autoDetails, siblingProjects, PLAIN_WORDS, readPrivateList, savePrivateList, listForPage, makeMatcher, readZip, decodeText, projectNamePatterns, RULE };

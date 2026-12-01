@@ -32,6 +32,7 @@ import * as mute from './mute.ts';
 import { LowDiskWatch } from './lowdisk.ts';
 import { sweepParts, sweepUnpinned, type Swept } from './oldfiles.ts';
 import { trimProjectStores } from './projectstore.ts';
+import { gbOrMb } from './bytes.ts';
 
 export interface CareDeps {
   /** TOMLIN's data folder (the home's data\). */
@@ -46,7 +47,6 @@ export interface CareDeps {
 }
 
 const HOUR = 3600_000;
-const gb = (n: number) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 
 /** The folders model parts can be left in: chat, image, image\loras and helpers in each models folder. */
 export const partFolders = (models: string[]): string[] => models.flatMap(m => [join(m, 'chat'), join(m, 'image'), join(m, 'image', 'loras'), join(m, 'helpers')]);
@@ -56,7 +56,7 @@ async function pcFolders(keptRoot: string): Promise<string[]> {
   return (await readdir(keptRoot, { withFileTypes: true }).catch(() => [])).filter(e => e.isDirectory()).map(e => join(keptRoot, e.name));
 }
 
-const said = (what: string, s: Swept) => `${what}: removed ${s.files} file${s.files === 1 ? '' : 's'} (${gb(s.bytes)}).`;
+const said = (what: string, s: Swept) => `${what}: removed ${s.files} file${s.files === 1 ? '' : 's'} (${gbOrMb(s.bytes)}).`;
 
 /** The old parts, once. Never throws. */
 export async function sweepOldParts(d: Pick<CareDeps, 'models' | 'keptRoot' | 'runtimes'>, now = Date.now()): Promise<Swept> {
@@ -85,7 +85,7 @@ export function startDiskCare(d: CareDeps): void {
   };
   const projects = async () => {
     const r = await trimProjectStores(d.keptRoot).catch(() => null);
-    if (r && (r.objects || r.leftovers)) log.info('disk', `Project backups kept for linked PCs: ${r.commits} older backup${r.commits === 1 ? '' : 's'} let go, ${r.objects + r.leftovers} files removed (${gb(r.bytes)}).`);
+    if (r && (r.objects || r.leftovers)) log.info('disk', `Project backups kept for linked PCs: ${r.commits} older backup${r.commits === 1 ? '' : 's'} let go, ${r.objects + r.leftovers} files removed (${gbOrMb(r.bytes)}).`);
   };
   setTimeout(() => void parts().then(runners), 60_000).unref();
   setInterval(() => void parts(), HOUR).unref();

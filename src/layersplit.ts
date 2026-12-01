@@ -15,6 +15,7 @@
 // Pure functions (tested in test/layersplit.test.ts and test/speedsplit.test.ts); the glue that lists the devices is src/jobrun/maxplaced.ts.
 import { LEND_AIM_KEEP, LEND_REFUSE_KEEP, lendRamCap, lenderRamCap, smallPc, SMALL_PC_SHARE, type Lender, type Listed } from './maxplace.ts';
 import type { Speeds } from './cluster/estimate.ts';
+import { gbText } from './bytes.ts';
 
 const GB = 2 ** 30;
 /** llama.cpp's own fit, when it stays with lenders: MiB it leaves free on every device (its default is 1024, which crashed a 24 GB lender). */
@@ -78,7 +79,6 @@ interface Holder {
   capped?: string;
 }
 
-const gb = (n: number) => `${(n / GB).toFixed(1)} GB`;
 /** A speed in plain words: "6.7 GB/s" (decimal, as memory speeds are said). */
 export const rateWords = (bytesPerSec: number) => `${(bytesPerSec / 1e9).toFixed(1)} GB/s`;
 const place = (h: Holder) => `${h.host ? 'this PC' : `"${h.who}"`}'s ${h.ram ? 'RAM' : 'card'}`;
@@ -176,8 +176,8 @@ export function planLayers(m: WholeModel, listed: Listed[], lenders: Lender[], h
       const isRam = (devs.length >= 2 && i === devs.length - 1) || (devs.length === 1 && l.hasCard !== true);
       const small = isRam && smallPc(dv.total);
       const learned = isRam && l.capRam && l.capRam > 0 ? l.capRam : null;
-      const capped = learned && learned < lenderRamCap(dv.free, dv.total) ? `it is given at most ${gb(learned)}, as it stopped answering with more before`
-        : small ? `a PC with ${gb(dv.total)} of RAM lends at most ${Math.round(SMALL_PC_SHARE * 100)}% of its free RAM` : '';
+      const capped = learned && learned < lenderRamCap(dv.free, dv.total) ? `it is given at most ${gbText(learned)}, as it stopped answering with more before`
+        : small ? `a PC with ${gbText(dv.total)} of RAM lends at most ${Math.round(SMALL_PC_SHARE * 100)}% of its free RAM` : '';
       add({ who: l.name, name: dv.name, free: dv.free, ram: isRam, host: false, speed: rate(l.speed, isRam), ...(small ? { small } : {}), ...(capped ? { capped } : {}), at: keep => Math.floor((isRam ? lenderRamCap(dv.free, dv.total, keep, learned) : Math.max(0, dv.free - CARD_KEEP)) / per) });
     });
   }
@@ -200,7 +200,7 @@ export function planLayers(m: WholeModel, listed: Listed[], lenders: Lender[], h
   const devices = holders.reduce((n, h) => n + h.max, 0);
   if (devices + here.max < total) {
     const need = Math.max(0, m.bytes + m.kv - (devices + here.max) * per);
-    return { why: `this model needs ${gb(need)} more room than the PCs have free (each is kept at least ${gb(LEND_REFUSE_KEEP)} free)${skipped.length ? `; ${skipped.map(n => `"${n}"`).join(' and ')} could not be listed and is left out` : ''}`, refuse: true };
+    return { why: `this model needs ${gbText(need)} more room than the PCs have free (each is kept at least ${gbText(LEND_REFUSE_KEEP)} free)${skipped.length ? `; ${skipped.map(n => `"${n}"`).join(' and ')} could not be listed and is left out` : ''}`, refuse: true };
   }
 
   const notes: string[] = [];
@@ -230,8 +230,8 @@ export function planLayers(m: WholeModel, listed: Listed[], lenders: Lender[], h
     if (byRoom) notes.push(`Layers dealt by room, not speed: ${byRoom}.`);
   }
   notes.push(...holders.filter(h => h.count > 0 && h.capped).map(h => `${place(h).replace(/^./, c => c.toUpperCase())} holds ${h.count} layer${h.count === 1 ? '' : 's'} at most: ${h.capped}.`));
-  notes.push(...holders.filter(h => !h.host && h.ram && h.free < LEND_AIM_KEEP + 4 * GB).map(h => `"${h.who}" has only ${gb(h.free)} free: it holds less this time.`));
-  if (keep < LEND_AIM_KEEP) notes.push(`Memory is tight: the PCs in use are left with about ${gb(LEND_REFUSE_KEEP)} free, not ${gb(LEND_AIM_KEEP)}.`);
+  notes.push(...holders.filter(h => !h.host && h.ram && h.free < LEND_AIM_KEEP + 4 * GB).map(h => `"${h.who}" has only ${gbText(h.free)} free: it holds less this time.`));
+  if (keep < LEND_AIM_KEEP) notes.push(`Memory is tight: the PCs in use are left with about ${gbText(LEND_REFUSE_KEEP)} free, not ${gbText(LEND_AIM_KEEP)}.`);
   const ramHeld: Record<string, number> = {};
   for (const h of holders) if (!h.host && h.ram && h.count > 0) ramHeld[h.who] = (ramHeld[h.who] ?? 0) + h.count * per;
   return { dev: used.map(h => h.name), split: used.map(h => h.count), ngl: lastLayers, words, notes, ramHeld, how: perWord !== undefined ? 'speed' : 'room', ...(byRoom ? { byRoom } : {}), ...(perWord !== undefined ? { perWord } : {}) };

@@ -117,7 +117,9 @@ function usbTaskBox(t) {
   const pct = t.of ? Math.min(100, Math.round((t.got / t.of) * 100)) : null;
   const pace = usbPace(t);
   return el('div', { class: 'usb-task', role: 'status', 'aria-live': 'polite' },
-    el('p', {}, el('strong', { text: t.what }), t.done ? (t.error ? ': stopped.' : ': done.') : pct !== null ? `: ${pct}% (${usbMb(t.got)} of ${usbMb(t.of)})${pace ? ` · ${pace}` : ''}` : ': working…'),
+    // Finished well: said larger, with "done" in green, so it is seen above the lines.
+    t.done && !t.error ? el('p', { class: 'usb-done' }, el('strong', { text: t.what }), ': ', el('span', { class: 'usb-done-word', text: 'done' }), '.')
+    : el('p', {}, el('strong', { text: t.what }), t.done ? ': stopped.' : pct !== null ? `: ${pct}% (${usbMb(t.got)} of ${usbMb(t.of)})${pace ? ` · ${pace}` : ''}` : ': working…'),
     pct !== null && !t.done ? el('progress', { max: '100', value: String(pct), 'aria-label': `${t.what}, ${pct}%` }) : null,
     t.error ? el('p', { class: 'fault-line', role: 'alert', text: t.error }) : null,
     t.lines.length ? el('pre', { class: 'usb-lines', text: t.lines.join('\n') }) : null);
@@ -206,7 +208,14 @@ function usbDraw() {
       el('li', {}, 'Take the stick out, put it in the PC that is to be a node, with a network cable, and start that PC from it (F9, F12 or Esc for its boot menu; "TOMLIN node" starts by itself after 5 seconds). The first start takes a few minutes. Its screen shows its address.'),
       el('li', {}, 'NVIDIA card: start the entry "TOMLIN node (install NVIDIA driver once, needs a network)" once, with Secure Boot off. Without it the card is not used and the PC lends its processor and memory.'),
       el('li', {}, 'Here: Add another PC finds it on your network. A PC started from a stick minted here says "Made with your admin key": press Add.')),
-    el('div', { class: 'usb-row' }, el('button', { class: 'btn primary', type: 'button', text: 'Add another PC', title: 'Opens Add another PC and scans your network', onclick: () => { app.openAddPc?.(); $('#node-scan')?.click(); } })));
+    el('div', { class: 'usb-row' }, el('button', { class: 'btn primary', type: 'button', text: 'Add another PC', title: 'Opens Add another PC and scans your network', onclick: () => { app.openAddPc?.(); $('#node-scan')?.click(); } })),
+    // What a minted stick takes later, and what it never does by itself: said before it is minted.
+    el('h4', { text: 'Updates later' }),
+    el('ul', { class: 'usb-howto' },
+      el('li', {}, 'TOMLIN: this PC sends each new version to the stick when you press Update all (Settings, Manage). The stick keeps it on its persistent part, with its start script.'),
+      el('li', {}, 'Linux (Debian): the stick never updates its Linux by itself. When you press Check Linux updates (Settings, Manage), this PC downloads Debian\'s updates once for all your sticks, keeps them in its backup folder and sends them; each stick checks Debian\'s signature before it installs anything. The kernel and NVIDIA\'s driver are held.'),
+      el('li', {}, 'Still from the internet, by the stick itself: at its first start a few packages from Debian (for reading its hardware, and Vulkan), NVIDIA\'s driver when you pick that entry, and the time from Debian\'s web server at each start.'),
+      el('li', {}, 'A newer Linux kernel, a newer Node.js or a change to the boot menu needs a new Mint.')));
 
   const minted = usbSticksPart(v);
 

@@ -8,6 +8,7 @@
 //   32 GB i5 desktop, CPU only: 35B-A3B (about 1.9 GB read a word) 5.2 -> 9.9 GB/s; Mistral Nemo 12B (7.5 GB) 2.1 -> 15.8 GB/s
 // So a CPU is 7-16 GB/s, about 10. A graphics card is far faster (its own memory). "Test this PC" measures the real
 // figure, which then replaces the guess for this PC.
+import { gbShort } from './bytes.ts';
 
 export const GB = 2 ** 30;
 
@@ -170,9 +171,8 @@ export const ramNearlyFull = (used: number, total: number) => total > 0 && used 
 
 /** Why a move was refused: the model, what it needs, what that PC has, and what to do instead. */
 export function moveWontFit(model: string, need: number, pcWord: string, mem: { ram: number; vram: number }): string {
-  const gb = (n: number) => `${(n / GB).toFixed(n >= 10 * GB ? 0 : 1)} GB`;
-  const card = mem.vram ? ` and ${gb(mem.vram)} of graphics-card memory` : '';
-  return `Not moved: ${model} needs about ${gb(need)} of memory, and ${pcWord} has ${gb(mem.ram)} of RAM${card} (3 GB of it is kept for Windows). Pick a smaller model for them there, or move them to a PC with more memory.`;
+  const card = mem.vram ? ` and ${gbShort(mem.vram)} of graphics-card memory` : '';
+  return `Not moved: ${model} needs about ${gbShort(need)} of memory, and ${pcWord} has ${gbShort(mem.ram)} of RAM${card} (3 GB of it is kept for Windows). Pick a smaller model for them there, or move them to a PC with more memory.`;
 }
 
 /** Tokens a second for `read` bytes a word. `tested` is this PC's measured CPU speed (GB/s), when there is one. */
@@ -313,11 +313,10 @@ export function pictureCpuSeconds(m: PictureFacts, cores = 4): number {
  */
 export function pictureFit(m: PictureFacts, pc: { ram: number; vram: number; cores?: number }, where = 'this PC'): PictureFit | null {
   if (!pc.ram) return null;
-  const gb = (n: number) => `${(n / GB).toFixed(n >= 10 * GB ? 0 : 1)} GB`;
   const card = where === 'this PC' ? "this PC's card" : "that PC's card";
   const minutes = () => Math.max(1, Math.round(pictureCpuSeconds(m, pc.cores) / 60));
   const slow = (n: number) => `slow: roughly ${timeText(n * 60)} a picture`;
-  if (pc.ram < m.minRamGB * GB * 0.9) return { level: 'no', word: 'Not enough memory', short: 'not enough memory', line: `Needs ${m.minRamGB} GB of RAM; ${where} has ${gb(pc.ram)}.`, minutes: null };
+  if (pc.ram < m.minRamGB * GB * 0.9) return { level: 'no', word: 'Not enough memory', short: 'not enough memory', line: `Needs ${m.minRamGB} GB of RAM; ${where} has ${gbShort(pc.ram)}.`, minutes: null };
   const vramGB = pc.vram / GB;
   if (!pc.vram && m.minVramGB < 4) {
     const n = minutes();
@@ -327,10 +326,10 @@ export function pictureFit(m: PictureFacts, pc: { ram: number; vram: number; cor
     const n = minutes();
     const made = `Made for a graphics card with ${m.minVramGB} GB or more`;
     return pc.vram
-      ? { level: 'cpu', word: `Too big for ${card}`, short: `too big for ${card}: ${slow(n)}`, line: `${made}; the card of ${where} has ${gb(pc.vram)}, so it draws on the processor: ${slow(n)}.`, minutes: n }
+      ? { level: 'cpu', word: `Too big for ${card}`, short: `too big for ${card}: ${slow(n)}`, line: `${made}; the card of ${where} has ${gbShort(pc.vram)}, so it draws on the processor: ${slow(n)}.`, minutes: n }
       : { level: 'cpu', word: 'No graphics card', short: `no graphics card: ${slow(n)}`, line: `${made}; ${where} has none, so it draws on the processor: ${slow(n)}.`, minutes: n };
   }
   const need = m.bytes + ((m.native ?? 512) >= 1024 ? 1.5 : 0.6) * GB;
-  if (need > pc.vram) return { level: 'tight', word: 'Tight fit', short: 'tight', line: `Needs about ${gb(need)} on the card; the card of ${where} has ${gb(pc.vram)}, so part of it waits in RAM while it draws: slower.`, minutes: null };
-  return { level: 'ok', word: 'Fits', short: '', line: `Fits the ${gb(pc.vram)} card of ${where}.`, minutes: null };
+  if (need > pc.vram) return { level: 'tight', word: 'Tight fit', short: 'tight', line: `Needs about ${gbShort(need)} on the card; the card of ${where} has ${gbShort(pc.vram)}, so part of it waits in RAM while it draws: slower.`, minutes: null };
+  return { level: 'ok', word: 'Fits', short: '', line: `Fits the ${gbShort(pc.vram)} card of ${where}.`, minutes: null };
 }

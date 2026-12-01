@@ -1215,8 +1215,29 @@ async function moveCatalog(stem) {
   return null;
 }
 
+/** Debian and the runner on a node, besides the model's file and its context (an estimate: about 1 GB and 0.8 GB). */
+const NODE_BESIDES = 1.8 * GB;
+/**
+ * How much context a PC with `ram` leaves room for, for a model of `bytes` whose context costs `kv` bytes per 1,000
+ * tokens at f16 (read from its file): "about 55K tokens of context (about 100K with the q8_0 cache)". Capped at what the
+ * model was trained for. '' when it cannot be worked out.
+ */
+function ctxRoomWords(bytes, kv, trained, ram) {
+  if (!kv || !ram || !bytes) return '';
+  const room = ram - bytes - NODE_BESIDES;
+  if (room <= 0) return '';
+  const k = n => (trained && n * 1000 >= trained ? `${Math.round(trained / 1000)}K (all it was trained for)` : `${Math.max(1, Math.floor(n))}K`);
+  const f16 = room / kv;
+  // Already all it was trained for at f16: the q8_0 cache adds nothing to say.
+  const a = k(f16);
+  const b = k(f16 * 2);
+  return a === b ? `about ${a} tokens of context` : `about ${a} tokens of context (about ${b} with the q8_0 cache)`;
+}
+
 async function deskMove(s, pc, pcName) {
   let net = null;
+  // This PC's models as the network list gives them: each chat model's context cost (kv), for the room it leaves.
+  let mineNet = [];
   let cat = null;
   // Kept free besides a model sent there (src/carry.ts SPARE; the server says it with the network list).
   let spare = 2 * GB;
@@ -1230,6 +1251,8 @@ async function deskMove(s, pc, pcName) {
       $('#desk-move-head').hidden = true;
       $('#desk-move-go').hidden = true;
       $('#desk-move-go').disabled = false;
+      $('#desk-move-only').hidden = true;
+      $('#desk-move-cancel').textContent = 'Cancel';
       $('#desk-move-sum').hidden = true;
       $('#desk-move-other').hidden = true;
       $('#desk-move-where').hidden = true;
@@ -1258,6 +1281,7 @@ async function deskMove(s, pc, pcName) {
     if (pc) {
       const all = await api('/api/network?known=1').catch(() => null);
       net = all?.pcs?.find(p => p.id === pc) ?? null;
+      mineNet = all?.mine ?? [];
       if (all?.spare) spare = all.spare;
       // The same for a model of a linked PC with no copy of its file on this PC (that PC gone, or no longer holding it).
       const lost = s.modelGone ? s.modelWas : !s.sendId ? s.modelFile : '';
@@ -1304,9 +1328,11 @@ async function deskMove(s, pc, pcName) {
   // and copied again when next needed. `way(bytes)` gives why each cannot be done for a file of that size ('' when it can).
   const way = bytes => ({
     drive: net?.free != null && bytes + spare > net.free ? `Not enough room: its drive has ${gb(net.free)} free, and ${gb(bytes)} is needed with ${gb(spare)} kept free.` : '',
-    memory: net?.stream ? moveCap(net.stream) : !net ? `${pcName} did not say whether it can.` : net.memFree != null && bytes + spare > net.memFree ? `Not enough memory: ${gb(net.memFree)} is free for models there, and ${gb(bytes)} is needed with ${gb(spare)} kept free.` : '',
+    memory: net?.stream ? moveCap(net.stream) : !net ? `${pcName} did not say whether it can.` : net.memFree != null && bytes + spare > net.memFree ? `Not enough memory: the model is ${gb(bytes)}, and ${gb(net.memFree)} is free for models there with ${gb(spare)} kept free. Free a model there first.` : '',
   });
   const ways = way(ownC?.bytes ?? 0);
+  // The context that PC leaves room for with this model, from the model file's own layout (this PC's copy).
+  const ctxOf = c => { const m = c ? mineNet.find(x => x.kind === 'chat' && x.id === c.id) : null; return m ? ctxRoomWords(m.bytes, m.kv, m.trained, mem?.ram) : ''; };
   const canChoose = !!pc && kind === 'chat' && !net?.send;
   // Stream on demand where that PC can hold it, else Copy file (the one that cannot says why on its button).
   if (!canChoose) moveDlg.where = 'drive';
@@ -1340,9 +1366,9 @@ async function deskMove(s, pc, pcName) {
   // What is wrong, when something is, in words.
   const what = s.modelGone && uses ? `${uses}, ${s.name}'s model, was deleted from this PC, and ${pcName} does not have it.` : s.pcGone && uses ? `${uses}, ${s.name}'s model, was on a PC that is no longer linked, and ${pcName} does not have it.` : uses ? `${s.name} uses ${uses}, which ${pcName} does not have.` : !s.model ? `${s.name} has no model picked.` : `${pcName} does not have ${s.name}'s software.`;
   if (main?.how === 'pick') line.textContent = `${pcName} has ${uses}: ${s.name} keeps the same software there.`;
-  else if (main?.how === 'send' && where === 'memory') line.replaceChildren(what, el('br'), `Continue streams it from this PC into the memory of ${pcName} (${gb(ownC.bytes)}). Nothing is written to its drive: it is gone when ${pcName} is turned off, and is copied again when next needed. ${s.name} moves when it has arrived.`);
-  else if (main?.how === 'send') line.replaceChildren(what, el('br'), `Continue copies it from this PC over your network (${gb(ownC.bytes)}). It stays on this PC too, and ${s.name} moves when it has arrived.`);
-  else if (main?.how === 'fetch') line.replaceChildren(what, el('br'), `Continue has ${pcName} download it (${gb(cat.bytes)}) from Hugging Face itself; nothing passes through this PC. ${s.name} moves when it has arrived.`);
+  else if (main?.how === 'send' && where === 'memory') line.replaceChildren(what, el('br'), `Moving streams it from this PC into the memory of ${pcName} (${gb(ownC.bytes)}${net?.memFree != null ? `, ${gb(net.memFree)} free there` : ''}${ctxOf(ownC) ? `: that leaves room for ${ctxOf(ownC)}` : ''}). Nothing is written to its drive: it is gone when ${pcName} is turned off, and is copied again when next needed. ${s.name} moves when it has arrived.`);
+  else if (main?.how === 'send') line.replaceChildren(what, el('br'), `Moving copies it from this PC over your network (${gb(ownC.bytes)}). It stays on this PC too, and ${s.name} moves when it has arrived.`);
+  else if (main?.how === 'fetch') line.replaceChildren(what, el('br'), `Moving has ${pcName} download it (${gb(cat.bytes)}) from Hugging Face itself; nothing passes through this PC. ${s.name} moves when it has arrived.`);
   else if (same) line.textContent = `${pcName} has ${uses}, but it needs about ${gb(same.need)} and ${ram || 'that PC has less'}.`;
   else if (models.length && !fits.length) line.textContent = `None of the models on ${pcName} fits its memory${ram ? ` (${ram})` : ''}. Send a smaller model there first, or move ${s.name} to a PC with more memory.`;
   else if (fits.length || mine) line.textContent = what;
@@ -1419,6 +1445,10 @@ async function deskMove(s, pc, pcName) {
   moveDlg.dataset.pcName = pcName;
   moveDlg.dataset.cat = cat ? JSON.stringify(cat) : '';
   $('#desk-move-go').hidden = !main;
+  // A chat hire: "Move and load model" loads it there at once; "Move only" moves them, and it loads at the first message.
+  const loadable = !!main && kind === 'chat';
+  $('#desk-move-go').textContent = loadable ? 'Move and load model' : 'Continue';
+  $('#desk-move-only').hidden = !loadable;
   moveDlg.dataset.id = s.id;
   if (!moveDlg.open) moveDlg.showModal();
   };
@@ -1437,11 +1467,31 @@ for (const k of ['drive', 'memory']) {
 
 /** Starts the copy or download, shows how far it is, and moves them when the model is listed on that PC (its id there is given back). Closing the window ends it with them where they were. */
 async function moveAfter(run, start, who, pcName, uses, matches) {
+  // In progress: the window shows only the copy (how far, and the time left) and that it may be closed meanwhile.
+  const first = who.split(/s+/)[0];
+  const busy = start.body.hire
+    ? `Safe to close this window: it carries on in the background, and ${first} moves to ${pcName} when it has arrived.`
+    : 'Safe to close this window: it carries on in the background (Network shows how far it is).';
+  for (const id of ['#desk-move-head', '#desk-move-sum', '#desk-move-where', '#desk-move-other', '#desk-move-go', '#desk-move-only']) $(id).hidden = true;
+  $('#desk-move-line').textContent = busy;
+  $('#desk-move-cancel').textContent = 'Close';
+  $('#desk-move-title').textContent = `In progress: ${uses} to ${pcName}`;
   const say = text => { const p = $('#desk-move-progress'); p.textContent = text; p.hidden = false; };
+  // The time left, from the speed since the first reading (said once a few seconds of it are known).
+  let since = null;
+  const left = t => {
+    if (!t.bytes || !t.done) return '';
+    const now = Date.now();
+    if (!since) since = { at: now, done: t.done };
+    const secs = (now - since.at) / 1000;
+    if (secs < 4 || t.done <= since.done) return '';
+    const rest = ((t.bytes - t.done) / ((t.done - since.done) / secs));
+    return rest < 60 ? ' · under a minute left' : ` · about ${Math.round(rest / 60)} min left`;
+  };
   const stage = t => {
     const pct = t.bytes ? ` ${Math.min(99, Math.floor((t.done / t.bytes) * 100))}%` : '';
     if (t.queued) return `${uses}: waiting for its turn…`;
-    return `${t.kind === 'fetch' ? `${pcName} is downloading` : start.body.where === 'memory' ? `Streaming into the memory of ${pcName}:` : `Copying to ${pcName}:`} ${uses}${pct}…`;
+    return `${t.kind === 'fetch' ? `${pcName} is downloading` : start.body.where === 'memory' ? `Streaming into the memory of ${pcName}:` : `Copying to ${pcName}:`} ${uses}${pct}${left(t)}…`;
   };
   say('Starting…');
   const started = (await api(start.path, start.body)).transfer;
@@ -1504,10 +1554,11 @@ async function moveLoad(run, pc, ref, uses, pcName) {
 }
 
 /** One press: Continue (their own model: kept, copied there or downloaded there) or a model tile (that model, copied there first when it is not on that PC). */
-async function moveGo(act) {
+async function moveGo(act, load = true) {
   if (!act || moveDlg.dataset.busy) return;
   const go = $('#desk-move-go');
   go.disabled = true;
+  $('#desk-move-only').disabled = true;
   moveDlg.dataset.busy = '1';
   $('#desk-move-fault').hidden = true;
   const run = moveRun.n;
@@ -1521,14 +1572,16 @@ async function moveGo(act) {
       there = act.model;
     } else if (act.how === 'send') {
       const file = moveNorm(act.send);
-      there = await moveAfter(run, { path: '/api/network/send', body: { pc, kind, model: act.send, ...(moveDlg.where === 'memory' && kind === 'chat' ? { where: 'memory' } : {}) } }, who, pcName, act.uses, c => c.id === `remote:${pc}:${act.send}` || moveNorm(c.id).endsWith(file));
+      there = await moveAfter(run, { path: '/api/network/send', body: { pc, kind, model: act.send, ...(kind === 'chat' ? { hire: moved } : {}), ...(moveDlg.where === 'memory' && kind === 'chat' ? { where: 'memory' } : {}) } }, who, pcName, act.uses, c => c.id === `remote:${pc}:${act.send}` || moveNorm(c.id).endsWith(file));
     } else {
       const c = JSON.parse(moveDlg.dataset.cat);
       there = await moveAfter(run, { path: '/api/network/fetch', body: { pc, kind: 'chat', repo: c.repo, rev: c.rev, name: c.name, what: c.what } }, who, pcName, act.uses, m => moveNorm(m.id).endsWith(moveNorm(c.name)) || moveNorm(m.name).includes(moveNorm(c.name)));
     }
     if (run !== moveRun.n) return;
-    // On a linked PC: their chat model is loaded there now, not at the first message.
-    const notLoaded = pc && kind === 'chat' && there ? await moveLoad(run, pc, there, act.uses, pcName) : '';
+    // On a linked PC: their chat model is loaded there now, not at the first message (Move only: at the first message).
+    // On this PC: the load is started, and the bar at the top shows how far it is.
+    if (load && !pc && kind === 'chat' && there) await loadModel(there, {}).catch(() => undefined);
+    const notLoaded = load && pc && kind === 'chat' && there ? await moveLoad(run, pc, there, act.uses, pcName) : '';
     if (run !== moveRun.n) return void refresh();
     if (notLoaded) {
       // They are moved all the same: said, with the window left open to read it.
@@ -1537,6 +1590,7 @@ async function moveGo(act) {
       $('#desk-move-fault').textContent = `${who} is on ${pcName} now. ${notLoaded} It loads when ${who} is first asked something.`;
       $('#desk-move-fault').hidden = false;
       go.hidden = true;
+      $('#desk-move-only').hidden = true;
       $('#desk-move-other').hidden = true;
       return;
     }
@@ -1552,10 +1606,12 @@ async function moveGo(act) {
     $('#desk-move-fault').hidden = false;
   } finally {
     go.disabled = false;
+    $('#desk-move-only').disabled = false;
     delete moveDlg.dataset.busy;
   }
 }
 $('#desk-move-go').addEventListener('click', () => moveGo(moveDlg.main));
+$('#desk-move-only').addEventListener('click', () => moveGo(moveDlg.main, false));
 
 // Two formatters made once: toLocaleString makes a new one on every call, which cost 0.8 s over 2,000 chats.
 const TIME_ONLY = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
@@ -2988,21 +3044,24 @@ function findAgainButton(p, say, done) {
   // called Repair. A stick this PC minted is linked again with the admin key; any other PC says to link it again.
   const label = p.answered ? 'Repair' : 'Find it on my network';
   const b = el('button', { class: 'btn primary', type: 'button', text: label, 'data-key': `find-again:${p.id}`, title: p.answered
-    ? `"${p.name}" answers but no longer knows this PC. If it was started from a stick you minted here again, Repair links it again with this PC's admin key: no setup code, and its staff stay on it.`
+    ? `"${p.name}" answers but no longer knows this PC. If it was started from a stick you minted here (minted again, or started again with its links gone), Repair links it again with this PC's admin key: no setup code, and its staff stay on it.`
     : `Looks for "${p.name}" on your home network, in case the router gave it another address, and connects to it again there. No setup code is needed: only that PC can answer on its link.` });
   b.addEventListener('click', async () => {
     b.disabled = true;
     b.textContent = 'Looking…';
     say(`Looking for "${p.name}" on your home network. This takes a few seconds.`, false);
+    // Repaired: the stick is linked again under a new PC id, so what is redrawn is that one, not the id gone now.
+    let now = p.id;
     try {
       const r = await api('/api/remotes', { action: 'find-again', id: p.id });
       say(r.note ?? `"${p.name}" was found.`, false);
+      if (r.repaired && typeof r.linked?.id === 'string') now = r.linked.id;
     } catch (err) {
       say(err.message, true);
     }
     b.disabled = false;
     b.textContent = label;
-    done?.();
+    done?.(now);
   });
   return b;
 }
@@ -3201,7 +3260,7 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
           el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Hire staff on it', 'data-key': `hire:${p.id}`, title: `Opens Hire staff with ${p.name} picked: then choose one of its models`, onclick: () => app.openHire?.({ pc: p.id }) })))
         : el('span', { class: 'hint', text: 'Lets this PC use: no models yet, as that PC has none. Send one there from Models.' })) : null,
       // How fast its loaded model answers for this PC (its answers here are timed; Test speed runs the example prompt there).
-      p.ok && p.model && !away && !p.backupsOnly ? el('span', { class: 'hint' }, p.speed?.expect ? `Speed: ${app.speedWords(p.speed.expect)} (${p.speed.basis === 'answers' ? `the average of ${p.speed.average.n} answers` : 'tested'}) · ` : 'Speed: not measured yet · ', app.speedLink(`remote:${p.id}`, msg => sayHere($('#node-others-ask'), msg), refreshOthers)) : null,
+      p.ok && p.model && !away && !p.backupsOnly ? el('span', { class: 'hint' }, p.speed?.expect ? `Speed: ${app.speedWords(p.speed.expect)} (${p.speed.basis === 'answers' ? `the average of ${p.speed.average.n} answer${p.speed.average.n === 1 ? "" : "s"}` : 'tested'}) · ` : 'Speed: not measured yet · ', app.speedLink(`remote:${p.id}`, msg => sayHere($('#node-others-ask'), msg), refreshOthers)) : null,
       // Lets go of the models it loaded for linked PCs now (not after its idle minutes), so another can load there. It never
       // cuts one answering or drawing, nor one its own owner loaded; it needs the owner's tick, and says why not in its words.
       // Offered by the same rule as in that PC's window (pcs.js freeOffered).

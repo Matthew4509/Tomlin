@@ -756,7 +756,7 @@
     const m = v.memory;
     // The card TOMLIN uses there (the strongest: src/hardware.ts strongestFirst); "and N more" when it has others.
     const more = Math.max(0, (m?.cards?.list?.length ?? 0) - 1);
-    const card = m?.gpu && !m.gpu.shared && m.gpu.total ? `${(m.gpu.name ?? 'graphics card').replace(/^(NVIDIA|AMD)\s+(?!card\b)/i, '')} with ${GBs(m.gpu.total)}${more ? ` and ${more} more card${more === 1 ? '' : 's'}` : ''}` : m?.ram?.total ? 'no graphics card' : '';
+    const card = m?.gpu && !m.gpu.shared && m.gpu.total ? `${(m.gpu.name ?? 'graphics card').replace(/^(NVIDIA|AMD)\s+(?!card\b)/i, '')} with ${GBs(m.gpu.total)}${more ? ` and ${more} more card${more === 1 ? '' : 's'}` : ''}` : m?.noDriver ? 'NVIDIA card without its driver' : m?.ram?.total ? 'no graphics card' : '';
     const cpu = v.cpu?.name?.replace(/\(R\)|\(TM\)|\bCPU\b|@.*$/g, '').replace(/^Intel\s+Core\s+/i, '').replace(/\s+/g, ' ').trim();
     return [cpu, m?.ram?.total ? `${GBs(m.ram.total)} of RAM` : '', card].filter(Boolean).join(', ');
   };
@@ -770,7 +770,7 @@
     const rows = [];
     if (v.cpu) rows.push(['Processor', `${v.cpu.name} (${v.cpu.cores} cores, ${v.cpu.threads} threads)`]);
     rows.push(['RAM', m?.ram?.total ? GBs(m.ram.total) : 'Not known yet']);
-    rows.push(['Graphics memory', m?.gpu && !m.gpu.shared && m.gpu.total ? `${GBs(m.gpu.total)}${m.gpu.name ? ` (${m.gpu.name})` : ''}${m.gpu.guessed ? ', worked out from its cards together: it runs an older TOMLIN' : ''}` : m?.ram?.total ? 'None of its own' : 'Not known yet']);
+    rows.push(['Graphics memory', m?.gpu && !m.gpu.shared && m.gpu.total ? `${GBs(m.gpu.total)}${m.gpu.name ? ` (${m.gpu.name})` : ''}${m.gpu.guessed ? ', worked out from its cards together: it runs an older TOMLIN' : ''}` : m?.noDriver ? 'None it can use: an NVIDIA card is in it, but NVIDIA\'s driver is not installed. On a Bootable USB stick, start it once from the boot entry "TOMLIN node (install NVIDIA driver once, needs a network)", with Secure Boot off.' : m?.ram?.total ? 'None of its own' : 'Not known yet']);
     // Two or more cards: each one, the one TOMLIN uses first at the top (src/pccards.ts).
     const cards = m?.cards?.list ?? [];
     if (cards.length > 1) rows.push(['Graphics cards', cards.map((c, i) => `${c.name}, ${GBs(c.total)}${i ? '' : ' (used first)'}`).join('; ')]);
@@ -981,7 +981,7 @@
       }
       // Not answering: perhaps the router gave it another address. Found again over its own link (home.js, src/findagain.ts).
       // Its outcome is said beside "This PC is not answering" (nearSay), not at the foot of the window, and the window does not move.
-      const findBtn = !on && typeof app.findAgainButton === 'function' ? app.findAgainButton({ id: v.id, name: title, answered: /^It answered but said/.test(String(v.fault ?? '')) }, nearSay(v.id), () => { if (current()) load(v.id); }) : null;
+      const findBtn = !on && typeof app.findAgainButton === 'function' ? app.findAgainButton({ id: v.id, name: title, answered: /^It answered but said/.test(String(v.fault ?? '')) }, nearSay(v.id), now => { if (current()) load(now || v.id); }) : null;
       // What is loaded there now can be let go from this window too (as Free its memory on its Network card does): that PC
       // never cuts one answering or drawing, nor one its own owner loaded, and says why not in its own words.
       const freeBtn = app.freeOffered({ answers: on, away: look.activity === 'owner', backupsOnly: v.backupsOnly, can: v.can, loaded: loadedThere(v).listed.length > 0 || loadedThere(v).other }) ? el('button', { class: 'btn', type: 'button', text: 'Free its memory', 'data-key': `pc-free:${v.id}`, title: `Lets "${title}" unload the models it loaded for linked PCs, now, so another model can load there. One answering or drawing is left to finish.` }) : null;

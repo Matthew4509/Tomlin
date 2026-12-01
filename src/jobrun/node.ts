@@ -1,7 +1,7 @@
 // This PC as a node for other PCs: its share settings and its worker door. Linking other PCs to this one is
 // linking.ts; giving way to its owner ("I need to use the pc") is giveway.ts.
 import { execFile } from 'node:child_process';
-import { appendFileSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFile, writeFileSync } from 'node:fs';
 import { TooLarge, readBody } from '../bodyread.ts';
 import { callWords, cleanWebAsk, WEB_ROUNDS, WEB_TOOLS, WebTurn } from '../webtools.ts';
 import { webGuard } from '../promptscan.ts';
@@ -36,7 +36,8 @@ import { CONTEXT_SIZES, planWebContext } from '../webctx.ts';
 import * as owner from '../owner.ts';
 import * as update from '../update.ts';
 import * as stickupdate from '../stickupdate.ts';
-import { POWER_DOOR, USED_MINUTES, powerOffSide, shutdownArgs } from '../poweroff.ts';
+import { LINUX_CAN, linuxSide } from '../linuxupdate.ts';
+import { POWER_DOOR, STICK_OFF_ASK, STICK_OFF_DOOR, USED_MINUTES, linuxOffWhy, powerOffSide, shutdownArgs } from '../poweroff.ts';
 import { PERM_CAN, PERM_DOOR, PERM_KEYS, permSetSide, type PermKey } from '../permset.ts';
 import * as hostpin from '../hostpin.ts';
 import * as adminkey from '../adminkey.ts';
@@ -343,7 +344,10 @@ async function lineReady(what: 'chat' | 'picture', b: Record<string, unknown>, g
   const busy = slots > 1 ? lending.count(want) >= slots : lending.has(want) || (!!runner && d.busy(runner)) || (!!swapped && (d.busy(swapped) || lending.has(swapped.view.model ?? '')));
   const loadedOrBusy = d.chatList().some(m => d.runnerFor(m.id)?.view.state === 'connected' || d.runnerFor(m.id)?.view.state === 'loading') || serving.size > 0 || drawing || d.imagePane.view.state === 'connected';
   const name = d.chatList().find(m => m.id === want)?.name ?? want;
-  return nodeline.chatTurn({ placeError: at && 'error' in at ? at.error : null, busy, loadedOrBusy, guest, replaces, name, pc: shareState.name }, Date.now());
+  // Models streamed into the memory folder hold RAM whether loaded or not: named when this one cannot be placed.
+  const inMem = d.chatList().filter(m => (m as { memory?: boolean }).memory === true && m.id !== want);
+  const memHeld = inMem.length ? { names: inMem.map(m => m.name), bytes: inMem.reduce((n, m) => n + (m.bytes ?? 0), 0) } : null;
+  return nodeline.chatTurn({ placeError: at && 'error' in at ? at.error : null, busy, loadedOrBusy, guest, replaces, name, pc: shareState.name, memHeld }, Date.now());
 }
 
 /**
@@ -574,10 +578,23 @@ function runnerHello(): runnerpush.RunnerHello {
   return { nvidia: d.runner.nvidia(), driver: d.runner.driver(), why: d.runner.why('llama-cuda', shareState.name), cuda: s.state, pins, ...(best ? { best } : {}), ...(d.rpcBuilds ? { rpc: d.rpcBuilds() } : {}), ...(d.runner.options ? { can: d.runner.options() } : {}), ...(d.runner.check ? { check: d.runner.check() } : {}), said, last: lastStart ? { ...lastStart, lines: [...lastStart.lines] } : null, loads: loads.recent(5) };
 }
 
+/** Where a stick's start script says its root helper for Linux updates is ready (tools/usbnode/start.sh). */
+const LINUX_RUN = '/run/tomlin-node/linux';
+const LINUX_DOOR = `${LINUX_RUN}/door`;
+/** A stick's doors for Linux updates (src/linuxupdate.ts). */
+const linuxNode = linuxSide({
+  pcName: () => shareState.name,
+  mirror: join(process.env.TOMLIN_STATE || '/var/lib/tomlin-node', 'linux-mirror'),
+  run: LINUX_RUN,
+  helper: () => existsSync(LINUX_DOOR),
+  admin: key => !!usbStick && shareState.paired.some(x => x.byKey === true && keepOf(x) === key),
+});
 /** The doors for updates pushed by a linked PC (src/update.ts). Made by startNode. */
 let updateNode: ReturnType<typeof update.updateSide>;
 /** A host turning this PC off (src/poweroff.ts). */
 let powerOffNode: ReturnType<typeof powerOffSide>;
+/** What this PC is busy with itself now (answering, drawing, a job, a model loading), or null; lending aside. Set by startNode. */
+export let ownWorkNow: () => string | null = () => null;
 let permNode: ReturnType<typeof permSetSide>;
 /** The doors a linked PC pulls this PC's TOMLIN through, behind "Let linked PCs pull TOMLIN updates from here". Made by startNode. */
 let giveNode: ReturnType<typeof update.giveSide>;
@@ -1643,7 +1660,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     if (!keys) return workerJson(res, 401, { error: 'this link was made before links were encrypted. Link this PC again from the main PC (Network, Find PCs on my network, then the setup code).' });
     if (req.method !== 'POST') return workerJson(res, 405, { error: 'this PC only takes sealed messages. Update TOMLIN on the main PC.' });
     // A piece of a file (a model or a restore point sent here): the request rides in a header, the piece is the body.
-    const putDoor = p === '/worker/carry-put' || p === '/worker/backup-put' || p === '/worker/update-put' || p === '/worker/git-put' || p === '/worker/runner-put';
+    const putDoor = p === '/worker/carry-put' || p === '/worker/backup-put' || p === '/worker/update-put' || p === '/worker/git-put' || p === '/worker/runner-put' || p === '/worker/linux-put';
     // A project backup's file list and the ids asked about are long (up to 100,000 files); a clip's job may carry its start picture.
     const limit = p === '/worker/run' || p === '/worker/tool-result' ? chatBytesFor(await chatCharsHere()) : p === '/worker/update-offer' ? 4 << 20 : p === VIDEO_MAKE ? VIDEO_MAKE_BODY : p === '/worker/draw' ? DRAW_BODY : p === '/worker/git-commit' ? 32 << 20 : p === '/worker/git-have' || p === '/worker/passes-put' || p === '/worker/peer-put' ? 1 << 20 : 16_384;
     // Read whole before the seal can be checked: refused at once when it says it is larger than this door takes, or when
@@ -1697,7 +1714,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       // long it has been up, or when its owner is at it: only whether it is busy. Its own tally is at /worker/usage.
       const asGuest = <T extends Record<string, unknown>>(h: T) => {
         // A host's link may give this PC a host PIN (src/hostpin.ts): it is told so, and whether it holds one here now.
-        if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, ...(usbStick && stickApps ? [stickupdate.CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(usbStick ? { usb: true } : {}) };
+        if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, ...(usbStick && stickApps ? [stickupdate.CAN] : []), ...(usbStick && existsSync(LINUX_DOOR) ? [LINUX_CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(usbStick ? { usb: true } : {}) };
         const pass = guestpass.passOf(shareState, who);
         const busy = !!away || line.running().length > 0 || line.waiting().length > 0;
         // Each pass model without what it says of the owner (guest audit P2-1): when it was last used here, the hires on
@@ -1887,6 +1904,12 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     }
     // A runner a linked PC sends here (only the build this PC pins, checked before it is unpacked), not while someone
     // here is using it.
+    // Linux updates sent by the admin PC (src/linuxupdate.ts): a stick only, the admin key's link only.
+    if (p.startsWith('/worker/linux-')) {
+      if (!usbStick) return workerJson(res, 404, { error: 'only a Bootable USB stick takes Linux updates from another PC.' });
+      const a = await linuxNode.handle(p, body, { key: keepOf(who) }, piece ?? undefined);
+      return workerJson(res, a.status, 'json' in a ? a.json : { error: 'a Linux update door sent a piece.' });
+    }
     if (p.startsWith('/worker/runner-')) {
       if (away && (p === '/worker/runner-offer' || p === '/worker/runner-put')) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
       const a = await runnerNode.handle(p, body, { key: keepOf(who), name: who.name }, piece ?? undefined);
@@ -2541,7 +2564,8 @@ export function startNode(): void {
     if (until && Date.now() >= Date.parse(until)) void comeBack(true, 'the end of the time asked for').catch(() => undefined);
   }, 30_000).unref();
   /** Why this PC cannot restart or go off now (someone at it, or work for a linked PC), or null. */
-  const nodeBusyNow = () => loanBusyNow() ?? [...serving.values()][0] ?? (lending.size || drawing ? 'answering for a linked PC' : d.busy() ? 'someone at that PC is getting an answer' : d.imageBusy() ? 'someone at that PC is drawing a picture' : actionBusy() ? 'a job is running on that PC' : d.chat.view.state === 'loading' || d.imagePane.view.state === 'loading' ? 'a model is loading on that PC' : null);
+  ownWorkNow = () => [...serving.values()][0] ?? (lending.size || drawing ? 'answering for a linked PC' : d.busy() ? 'someone at that PC is getting an answer' : d.imageBusy() ? 'someone at that PC is drawing a picture' : actionBusy() ? 'a job is running on that PC' : d.chat.view.state === 'loading' || d.imagePane.view.state === 'loading' ? 'a model is loading on that PC' : null);
+  const nodeBusyNow = () => loanBusyNow() ?? ownWorkNow();
   updateNode = update.updateSide({
     root: d.update.root,
     version: d.version,
@@ -2595,10 +2619,20 @@ export function startNode(): void {
     pinCheck: usbAdminCheck((pin, who, host) => d.updatePinCheck(pin, who, 'power', host)),
     // A stick node (Linux) turns off with systemd; the service is let do it by polkit's rule for its user (start.sh).
     supported: process.platform === 'win32' || !!usbStick,
+    // Linux: the stick's start script turns it off as root when asked (no question to answer); a stick minted before that
+    // asks logind, which says first whether it would.
+    cannot: async () => {
+      if (process.platform === 'win32' || existsSync(STICK_OFF_DOOR)) return null;
+      return new Promise<string | null>(done => execFile('busctl', ['call', 'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'CanPowerOff'], { timeout: 4000 }, (e, out) => done(e ? null : linuxOffWhy(String(out)))));
+    },
     run: (seconds, by) => {
       noted(`"${by}" turned this PC off: it shuts down in ${seconds} seconds.`);
-      if (process.platform === 'win32') execFile('shutdown.exe', shutdownArgs(seconds, by), { windowsHide: true }, () => undefined);
-      else setTimeout(() => execFile('systemctl', ['poweroff'], () => undefined), seconds * 1000).unref();
+      const failed = (how: string) => (e: Error | null, _out?: unknown, err?: unknown) => { if (e) noted(`This PC did not turn off (${how}): ${String(err || e.message).trim().slice(0, 300)}`); };
+      if (process.platform === 'win32') execFile('shutdown.exe', shutdownArgs(seconds, by), { windowsHide: true }, failed('shutdown.exe'));
+      else setTimeout(() => {
+        if (existsSync(STICK_OFF_DOOR)) writeFile(STICK_OFF_ASK, `${by}\n`, e => failed('the stick\'s turn-off')(e));
+        else execFile('systemctl', ['poweroff'], failed('systemctl poweroff'));
+      }, seconds * 1000).unref();
     },
   });
   permNode = permSetSide({

@@ -282,5 +282,6 @@ app lock on, the `/v1` endpoints answer 423 while it is locked.
 
 ## Tests
 
-`npm test`. `test/filter.test.ts` is a release blocker: picture prompts that sexualise anyone under 18, or real people, are
+`npm test`. The tests stay with the working source: they are not in the release zip or the public copy on GitHub.
+`test/filter.test.ts` is a release blocker: picture prompts that sexualise anyone under 18, or real people, are
 refused.

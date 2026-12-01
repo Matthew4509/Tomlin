@@ -1,9 +1,9 @@
 // Nodes: this PC and the PCs it is linked with, and how their memory is used. Plain functions, tested in
 // test/nodes.test.ts; the server gathers the facts. Every number here is measured (the memory sampler) or read from
 // files; nothing is guessed by a model.
+import { gbShort } from './bytes.ts';
 
 const GB = 2 ** 30;
-const gb = (n: number) => `${(n / GB).toFixed(n >= 10 * GB ? 0 : 1)} GB`;
 
 /** What a loaded model holds right now (from the sampler: its process's working set and graphics memory). */
 export interface Held {
@@ -38,8 +38,8 @@ export function memoryBar(total: number, used: number, held: { name: string; byt
     { kind: 'other', label: 'Other programs and Windows', bytes: u - m, share: (u - m) / t },
     { kind: 'free', label: 'Free', bytes: t - u, share: (t - u) / t },
   ];
-  const words = segments.filter(s => s.bytes > 0 || s.kind === 'free').map(s => `${s.kind === 'models' ? 'models loaded' : s.kind === 'other' ? 'other programs' : 'free'} ${gb(s.bytes)}`);
-  return { segments: segments.filter(s => s.bytes > 0), text: `${words.join(' · ')} (of ${gb(t)})` };
+  const words = segments.filter(s => s.bytes > 0 || s.kind === 'free').map(s => `${s.kind === 'models' ? 'models loaded' : s.kind === 'other' ? 'other programs' : 'free'} ${gbShort(s.bytes)}`);
+  return { segments: segments.filter(s => s.bytes > 0), text: `${words.join(' · ')} (of ${gbShort(t)})` };
 }
 
 /** About what a model needs loaded, from its file size: the same rule as the fit check before Connect. */

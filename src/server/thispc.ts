@@ -57,6 +57,8 @@ export function memoryNow() {
     ...(memoryLow() ? { low: true } : {}),
     // `list`: each card by name, the one TOMLIN uses first (src/hardware.ts strongestFirst), for the PC window.
     cards: { count: own.length, total: own.reduce((n, g) => n + (g.total ?? 0), 0), list: own.map(g => ({ name: g.name, total: g.total ?? 0 })) },
+    // An NVIDIA card is in it, but not its driver (src/hardware.ts nvidiaNoDriver): the PC window says how to put it in.
+    ...(hardware.nvidiaNoDriver ? { noDriver: true } : {}),
     // The computer's own name (Windows'), sent in the hello: two linked PCs both called "Worker PC" are told apart by it.
     computer: hostname().slice(0, 40),
     // Its maker and model ("HP EliteDesk 800 G1 SFF"), read once at start (src/pcmake.ts): a linked PC's suggested name.

@@ -96,10 +96,15 @@ function addRunner(): Pane {
 addRunner();
 export const watchedPids = () => [...runners.map(p => p.worker.pid), images.pane.worker.pid].filter((p): p is number => !!p);
 /** Every runner as src/runners.ts sees it: the model, the memory it holds now, when it last answered, answering now. */
+/** A loaded model's file size, which it holds in RAM (src/runners.ts RunnerLook.file); 0 for one in the memory folder, already counted as used there. */
+function fileHeld(model: string | null | undefined): number {
+  const m = model ? chatModels.list().find(x => x.id === model) : undefined;
+  return m && !m.memory ? m.bytes : 0;
+}
 function runnerLooks(): runnersOf.RunnerLook[] {
   return runners.map(p => {
     const v = p.view;
-    return { model: v.model ?? null, name: shortName(v.modelName ?? v.model ?? ''), state: v.state, ram: v.pid ? sampler.latest.processes[v.pid]?.ram ?? 0 : 0, usedAt: runnerUsed.get(p) ?? 0, busy: answeringBusy(p) };
+    return { model: v.model ?? null, name: shortName(v.modelName ?? v.model ?? ''), state: v.state, ram: v.pid ? sampler.latest.processes[v.pid]?.ram ?? 0 : 0, usedAt: runnerUsed.get(p) ?? 0, busy: answeringBusy(p), file: fileHeld(v.model) };
   });
 }
 /** The runner that answers a chat with no model of its own (the manager, enhance, alt text, /v1 without a model). */
@@ -700,7 +705,10 @@ export function chatPlace(id: string): runnersOf.Place {
   const s = store.peek();
   const saved = s ? runOf(s, id) : { ...DEFAULT_RUN };
   const run = autoCache(saved, { f16Bytes: contextBytes(id, { ...saved, cache: 'f16' }), cardBytes: s?.chat.asked === 'cpu' ? 0 : cardMem().total }).run;
-  return runnersOf.place(id, shortName(entry.file.split('/').pop()!.replace(/\.gguf$/i, '')), chatNeed(entry.bytes + draftBytes(run), contextBytes(id, run)), freemem() + maxLent(), runnerLooks());
+  // A model streamed into the memory folder (src/memmodels.ts) is in RAM already, and counts as used there: its file is
+  // read from that memory where it is, not loaded a second time, so its size is free for it (a node counted it twice).
+  const inRam = entry.memory ? entry.bytes : 0;
+  return runnersOf.place(id, shortName(entry.file.split('/').pop()!.replace(/\.gguf$/i, '')), chatNeed(entry.bytes + draftBytes(run), contextBytes(id, run)), freemem() + maxLent() + inRam, runnerLooks());
 }
 
 /** The memory a chat model is expected to need: its file and context cache, a tenth more, and 0.8 GB for the runner. */
@@ -916,7 +924,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const wantSlots = slotsLib.slotWant.want(id);
   if (wantSlots > 1) {
     const exe = devices[0] ? chatExe(devices[0] as Device, held, run, want).exe : '';
-    const support = exe ? slotsLib.parallelSupport(slotsLib.runnerHelp(exe)) : { parallel: false, split: false };
+    const support = exe ? slotsLib.parallelSupport(await slotsLib.runnerHelp(exe)) : { parallel: false, split: false };
     const plan = slotsLib.slotPlan({ want: wantSlots, support, need: n => chatNeed(entry.bytes + draftBytes(run), contextBytes(id, { ...run, ctx: run.ctx * n })), free: freemem() + maxLent(), plain: !ep && !placed && !started.rpc?.length && !started.maxPlace });
     started = { ...started, ...(plan.n > 1 ? { slots: plan.n, slotSplit: support.split } : {}) };
     runnerSlots.set(runner, plan.n);
@@ -928,7 +936,13 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   }
   // A runner build with the MMQ expert-matrix padding fault (pin `mmqIdsFault`, src/runtimes.ts) is not given the big prompt chunks.
   // Each start's arguments say whether it had the vision add-on (the last start is the one that runs).
-  const ubFor = (device: Device, r: ChatRun): ChatRun => (runnerSees.set(runner, !!r.mmproj), runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r);
+  // A model held in the memory folder is in RAM already: no repacked second copy of its weights (a runner build that has the switch).
+  // Read before the start (a stick's first read after boot can take many seconds): each device's runner, once. The
+  // pattern was once written with a real backspace in place of \b, so it never matched and --no-repack was never passed.
+  const repackOff = new Map<Device, boolean>();
+  if (entry.memory) for (const device of devices as Device[]) repackOff.set(device, slotsLib.hasNoRepack(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)));
+  const inMemory = (device: Device, r: ChatRun): ChatRun => (entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r);
+  const ubFor = (device: Device, r0: ChatRun): ChatRun => { const r = inMemory(device, r0); return (runnerSees.set(runner, !!r.mmproj), runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r); };
   const build = (device: Device) => ({ ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit });
   const loading = runner.connect({
     model: id,

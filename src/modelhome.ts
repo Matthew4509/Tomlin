@@ -12,9 +12,9 @@ import { dirname, join, parse, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { writeAtomicSync } from './atomic.ts';
+import { gbText } from './bytes.ts';
 
 const GB = 2 ** 30;
-const gb = (n: number) => `${(Math.max(0, n) / GB).toFixed(1)} GB`;
 const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
 
 /** Kept free on a drive after a download or a move: 2 GB, as copies, restore points and backups keep (it was 0.5 GB). */
@@ -348,7 +348,7 @@ export async function freeOn(dir: string): Promise<number> {
  */
 export function otherDriveHint(need: number, here: string, all: Drive[]): string {
   const d = roomyDrive(need, here, all);
-  return d ? ` Or keep your models on another drive: ${d.drive}${d.label ? ` (${d.label})` : ''} has ${gb(d.free)} free. Choose it under Network Storage (or Models, Import models, Where models are kept).` : '';
+  return d ? ` Or keep your models on another drive: ${d.drive}${d.label ? ` (${d.label})` : ''} has ${gbText(d.free)} free. Choose it under Network Storage (or Models, Import models, Where models are kept).` : '';
 }
 
 /** The drive other than `here`'s with the most room for `need` and the spare, never one formatted FAT (no file over 4 GB). */
@@ -363,7 +363,7 @@ function roomyDrive(need: number, here: string, all: Drive[]): Drive | undefined
  */
 export function theirDriveHint(need: number, here: string, all: Drive[]): string {
   const d = roomyDrive(need, here, all);
-  return d ? ` It has ${gb(d.free)} free on ${d.drive}${d.label ? ` (${d.label})` : ''}: pick its ${d.drive} under Network Storage, Where each PC runs its models from (on the PC that sent it, or on this one), then send it again.` : '';
+  return d ? ` It has ${gbText(d.free)} free on ${d.drive}${d.label ? ` (${d.label})` : ''}: pick its ${d.drive} under Network Storage, Where each PC runs its models from (on the PC that sent it, or on this one), then send it again.` : '';
 }
 
 /** The models on this PC, by the drive each is on: for the list split C:, D:, USB. */
@@ -565,7 +565,7 @@ export async function moveFiles(files: MoveFile[], to: string, o: MoveOptions = 
 /** One file to another drive: copied beside its place, checked, put in place, then removed from where it was. Returns why not, or ''. */
 async function copyAcross(f: MoveFile, dest: string, s: MoveState, free: (dir: string) => Promise<number>, signal?: AbortSignal): Promise<string> {
   const room = await free(dirname(dest));
-  if (f.bytes + SPARE > room) return `there is not enough free space on ${driveOf(dest)} (it needs ${gb(f.bytes)}, and ${gb(room)} is free)`;
+  if (f.bytes + SPARE > room) return `there is not enough free space on ${driveOf(dest)} (it needs ${gbText(f.bytes)}, and ${gbText(room)} is free)`;
   const part = `${dest}.part`;
   const before = s.got;
   try {
@@ -602,7 +602,7 @@ export function moveSaid(s: MoveState): string {
   if (!s.moved && !s.skipped.length) return s.state === 'stopped' ? 'Stopped before anything was moved.' : `There was nothing to move: your models are in ${s.to} already.`;
   const out: string[] = [];
   if (s.state === 'stopped') out.push('Stopped. Press Move again to carry on.');
-  out.push(s.moved ? `Moved ${s.moved} model file${s.moved === 1 ? '' : 's'} (${gb(s.got)}) to ${s.to}.` : 'No model file was moved.');
+  out.push(s.moved ? `Moved ${s.moved} model file${s.moved === 1 ? '' : 's'} (${gbText(s.got)}) to ${s.to}.` : 'No model file was moved.');
   const busy = s.skipped.filter(x => x.why === IN_USE).map(x => x.name);
   if (busy.length) out.push(`${list(busy)} could not be moved as ${busy.length === 1 ? 'it is' : 'they are'} in use${s.moved ? '; all others are now moved to the new location' : ''}. Press Drop in the top bar, then Move again. Until then ${busy.length === 1 ? 'it is' : 'they are'} still used from where ${busy.length === 1 ? 'it is' : 'they are'}.`);
   for (const x of s.skipped.filter(x => x.why !== IN_USE).slice(0, 4)) out.push(`${x.name} was not moved: ${x.why}.`);

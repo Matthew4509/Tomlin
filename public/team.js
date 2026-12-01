@@ -768,6 +768,30 @@ function drawProfile() {
 
 /** Edit Staff: one hire of this PC, like a profile page on a jobs site, on the right of the Staff window. */
 /** A chat hire's own tone for a letter, article or post (until one is picked, the host's, from the chat's gear). */
+/** A model's size in billions from its name ("gemma-2-2b-it" is 2), as src/staff.ts paramsB reads it; null when not named. */
+const sizeB = name => {
+  const m = [...String(name ?? '').replace(/[_-]a\d+(?:\.\d+)?b/gi, ' ').matchAll(/(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)\s*b(?![a-z])/gi)];
+  return m.length ? Number(m[m.length - 1][1]) : null;
+};
+/** Files are given to models of 4B or more (src/filetools.ts FILES_MIN_B). */
+const FILES_MIN_B = 4;
+
+/**
+ * "Allow files" (Edit staff, Who): for a chat hire on a model under 4B, which is not given files unless the owner says
+ * so here. Shown while it is on too, so it can be turned off again after a change of model.
+ */
+function filesLine(m) {
+  if (notChat(m)) return null;
+  const size = sizeB(m.model);
+  const small = size !== null && size < FILES_MIN_B;
+  if (!small && !m.files) return null;
+  const first = m.name.split(/\s+/)[0];
+  const sw = app.setSwitch(!!m.files, `Allow files for ${first}`, on => teamAct({ action: 'change', id: m.id, files: on }));
+  return el('div', { class: 'files-line' },
+    el('label', { class: 'tone-line' }, el('span', { text: 'Allow files' }), sw),
+    el('p', { class: 'hint', text: `Models under ${FILES_MIN_B}B are not given files: they often make up file and folder names. Turn this on to give ${first} files anyway, and check what ${first} says about them.` }));
+}
+
 /**
  * Tone for writing, on one line with its list, under Role (Edit staff, Who). Only where it is used: a chat hire with a
  * role (a Default hire is sent no instructions, so a tone would do nothing). Used when they write a letter, article,
@@ -1115,7 +1139,7 @@ function drawEdit() {
   const models = modelOptions(m);
   const pcs = workPart(m, models);
   const body = [
-    section('Who', el('div', { class: 'profile-line' }, renameForm(m), rolePick), toneLine(m), roleAsk),
+    section('Who', el('div', { class: 'profile-line' }, renameForm(m), rolePick), toneLine(m), filesLine(m), roleAsk),
     section('Works on',
       pcs,
       models.parentNode ? null : sub('Models', models),

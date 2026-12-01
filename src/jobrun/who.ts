@@ -1,4 +1,5 @@
 // Who answers: a model on this PC, a linked PC's, or a hire's own brains with their fallback and backup.
+import { loadWaitMs } from '../wake.ts';
 import { CONTINUE_ASK, NoPrefill, streamChat, repeatWatch, type AskOpts, type ChatTurn } from '../engine.ts';
 import * as brains from '../brains.ts';
 import { matchModel, nowModel, type StaffMember } from '../staff.ts';
@@ -11,6 +12,7 @@ import * as replacement from '../replacement.ts';
 import * as carry from '../carry.ts';
 import type { Brain, ChatSeat, HireBrain, Hello } from '../jobrun.ts';
 import { askerWords, loads } from '../loadlog.ts';
+import { log } from '../log.ts';
 
 // ---- Who answers ----
 
@@ -209,7 +211,13 @@ export async function brainForRef(want: string, forWhat: string, change: string,
     // While the old model is unloading the runner still names it: only another model connected (or nothing at all
     // for a while) means someone else took the runner.
     if (v.model !== id && (v.state === 'connected' || (v.state === 'disconnected' && Date.now() - t0 > 30_000))) throw new Error(`Another model was loaded in place of ${entry.name} while it was loading. Try again.`);
-    if (Date.now() - t0 > 15 * 60_000) throw new Error(`${entry.name} took over 15 minutes to load. Try a smaller model.`);
+    // 15 minutes, or twice what this model took here before: a model known to take 16 minutes is not stopped at 15.
+    if (Date.now() - t0 > loadWaitMs(expected)) {
+      // Given up on: the load is stopped too. Left running, it finished later with nobody waiting and no mark that a
+      // linked PC loaded it, so it was held as the owner's own and never let go (1 Dec: 144 GB on Worker PC).
+      if (runner.view.model === id) await runner.disconnect().catch(() => undefined);
+      throw new Error(`${entry.name} took over ${Math.round(loadWaitMs(expected) / 60_000)} minutes to load, so its load was stopped. Try a smaller model.`);
+    }
   }
   stage(`${entry.name} loaded in ${runner.view.loadSeconds ?? Math.round((Date.now() - t0) / 1000)} s.`);
   return here(entry.name, entry.name, runner);
@@ -220,7 +228,7 @@ export async function brainForRef(want: string, forWhat: string, change: string,
  * preferred one cannot answer at all (its PC is off, it does not fit here). A hire with no model given answers on the connected model, as before. Nothing is loaded on a
  * paired PC.
  */
-export async function hireBrain(m: StaffMember, stage: (text: string) => void, signal: AbortSignal, only?: string): Promise<HireBrain> {
+export async function hireBrain(m: StaffMember, stage: (text: string) => void, signal: AbortSignal, only?: string, streamedBack = false): Promise<HireBrain> {
   // A switch made by a paired PC (one of the hire's own models) counts here too, until "Back to the default".
   const own = brains.refsOf({ model: nowModel(m) ?? m.model, fallback: m.fallback });
   // A backup picked while their PC was off comes after the first choice and before the fallback.
@@ -238,7 +246,31 @@ export async function hireBrain(m: StaffMember, stage: (text: string) => void, s
     const suggest = input ? replacement.replacementLines(input) : [];
     const goneWhy = replacement.goneWords(goneNameOf(m, refs[0]), await wasOnOf(refs[0]));
     const message = input ? replacement.goneMessage(input, cands.slice(1).map(c => c.why).filter(Boolean)) : `${first}'s model is gone: ${goneWhy}. Pick another model for ${first} in Team.`;
-    throw Object.assign(new Error(message), { backup: only === undefined ? m.id : undefined, reasons: pick.error, gone: true, goneWhy, suggest });
+    // Gone from a linked PC (a stick switched off forgets what was streamed or copied to it) and the same model is here:
+    // offered back with one press, which sends it and returns to the chat.
+    const was = brains.parseRef(refs[0]);
+    const copies = await import('./copies.ts');
+    const reload = was.kind === 'remote' ? await copies.loadBackOffer(was.pc, goneNameOf(m, refs[0])).catch(() => null) : null;
+    // A Bootable USB stick forgets what was streamed into its memory at every start: the hire stays on it, and the model
+    // is streamed there again now, once, before this answer. Anything that stops it leaves the offer below as it was.
+    // Why it could not be streamed back (no room in the stick's memory, it has not said it holds it yet): said in the
+    // chat in place of "it may have been deleted", and in the log (1 Dec, 2.2.17: both went only to the window).
+    let backWhy = '';
+    if (reload && !streamedBack && only === undefined) {
+      const back = await copies.streamBack(reload, stage, signal).then(() => true, e => {
+        if (signal.aborted) throw new Error('Stopped.');
+        if (!/^not a model a stick holds/.test((e as Error).message)) {
+          backWhy = (e as Error).message;
+          log.info('stick', `${first}: ${reload.name} was not streamed back to "${reload.pcName}": ${backWhy}.`);
+        }
+        return false;
+      });
+      if (back) {
+        log.info('stick', `${first}: ${reload.name} was streamed back into the memory of "${reload.pcName}" (it had been turned off or started again).`);
+        return hireBrain(m, stage, signal, only, true);
+      }
+    }
+    throw Object.assign(new Error(backWhy ? `${first} cannot answer yet: ${backWhy}.` : message), { backup: only === undefined ? m.id : undefined, reasons: pick.error, gone: true, goneWhy: backWhy || goneWhy, suggest, reload });
   }
   // None can answer: the chat offers "Pick a backup" (the error carries who it is for).
   if ('error' in pick) throw Object.assign(new Error(`${refs.length > 1 ? `Neither of ${first}'s models can` : `${first}'s model cannot`} answer now: ${pick.error.join('; ')}. Pick a backup for ${first} in their chat, connect it, or switch ${first}'s brain.`), { backup: only === undefined ? m.id : undefined, reasons: pick.error });

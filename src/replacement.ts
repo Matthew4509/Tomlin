@@ -4,9 +4,7 @@
 // owner presses (Pick a backup in the chat, Get a copy under Network, Copy to <PC> in Hire staff).
 import { sameModel, type BackupChoice } from './brains.ts';
 import { roomWhy, type NetRow } from './carry.ts';
-
-const GB = 2 ** 30;
-const gb = (n: number) => `${(n / GB).toFixed(n >= 10 * GB ? 0 : 1)} GB`;
+import { gbShort } from './bytes.ts';
 
 export interface ReplaceInput {
   /** The hire's first name. */
@@ -28,7 +26,7 @@ export interface ReplaceInput {
 }
 
 /** Why a hire's model is gone, in one plain clause. */
-export const goneWords = (name: string, wasOn: string | null) => (wasOn ? `${name} is no longer on "${wasOn}" (it was deleted or moved there)` : `${name} is no longer on this PC (it was deleted or moved)`);
+export const goneWords = (name: string, wasOn: string | null) => (wasOn ? `${name} is not on "${wasOn}": it may have been deleted, or set to stream on demand from the network` : `${name} is no longer on this PC (it was deleted or moved)`);
 
 /** Up to three suggestions, best first. Empty when TOMLIN knows of nothing close. */
 export function replacementLines(i: ReplaceInput): string[] {
@@ -41,7 +39,7 @@ export function replacementLines(i: ReplaceInput): string[] {
     let copy = '';
     if (row) {
       const short = i.freeHere === null ? null : roomWhy(row.bytes, i.freeHere, 'this PC');
-      copy = `, or copy it to this PC (Network, Models on my other PCs, Get a copy from "${there.pc}"; ${gb(row.bytes)} needed${i.freeHere === null ? '' : `, ${gb(i.freeHere)} free here`}${short ? ': Free up space on this PC first' : ''})`;
+      copy = `, or copy it to this PC (Network, Models on my other PCs, Get a copy from "${there.pc}"; ${gbShort(row.bytes)} needed${i.freeHere === null ? '' : `, ${gbShort(i.freeHere)} free here`}${short ? ': Free up space on this PC first' : ''})`;
     }
     out.push(`The same model, ${there.model}, is on "${there.pc}": pick it as ${i.first}'s backup in this chat to use it there${copy}.`);
   }
@@ -51,7 +49,7 @@ export function replacementLines(i: ReplaceInput): string[] {
     const mine = i.mine.find(m => sameModel(m.name, here.model));
     const back = i.wasOn ? i.pcs.find(p => p.name === i.wasOn) : undefined;
     let send = '';
-    if (back && mine && !back.send) send = `, or send a copy back to "${back.name}" so ${i.first} uses it there again (Hire staff, All models, Copy to ${back.name}; ${gb(mine.bytes)}, and "${back.name}" checks it has room before anything is sent)`;
+    if (back && mine && !back.send) send = `, or send a copy back to "${back.name}" so ${i.first} uses it there again (Hire staff, All models, Copy to ${back.name}; ${gbShort(mine.bytes)}, and "${back.name}" checks it has room before anything is sent)`;
     out.push(`The same model, ${here.model}, is on this PC: pick it as ${i.first}'s first choice in Team${send}.`);
   }
   // 3. Nothing the same: the nearest in size, as the backup list already orders them.

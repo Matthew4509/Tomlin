@@ -7,6 +7,7 @@
 import { guessersFor, type Listed } from './runset.ts';
 import { RUNNER_NAMES, type RunnerName } from './runtimes.ts';
 import type { RunOptions } from './store.ts';
+import { gbText } from './bytes.ts';
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;
@@ -81,7 +82,6 @@ const BIG_DRAFT_CACHE = 0.25 * GB;
  */
 const BIG_CACHE = 2 * GB;
 const family = (name: string) => name.toLowerCase().split('-')[0];
-const gbText = (n: number) => `${(Math.round((n / GB) * 10) / 10).toFixed(1)} GB`;
 
 /**
  * The first N of `--n-cpu-moe` worth trying, worked out from the sizes: the card's room for experts is what row a held

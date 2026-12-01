@@ -10,7 +10,7 @@ import * as netfacts from '../netfacts.ts';
 import { refsMoved, restored, whenReleased } from '../staff.ts';
 import { d } from './shared.ts';
 import type { Remote } from '../store.ts';
-import { answersAt, hello, pullOf, seen, sendPassAsk, workerPost } from './links.ts';
+import { answersAt, hello, pullOf, refusedHooks, seen, sendPassAsk, workerPost } from './links.ts';
 import * as findagain from '../findagain.ts';
 import * as guestpass from '../guestpass.ts';
 import { setup } from './sizing.ts';
@@ -21,11 +21,53 @@ import { lanAddresses, lanList, shareState } from './node.ts';
 import * as usbadmin from '../usbadmin.ts';
 import * as adminkey from '../adminkey.ts';
 import { suggestName } from '../pcmake.ts';
-import { healTarget, healWords } from '../stickheal.ts';
+import { healTarget, healWords, ownStick } from '../stickheal.ts';
 import { PcProfileStore, shownName } from '../pcprofile.ts';
 import * as wake from '../wake.ts';
 import { readArp } from '../findagain.ts';
 import { join } from 'node:path';
+
+/** A refused PC is checked for being a stick of this admin's at most this often (a link that fails is not retried in a loop). */
+export const STICK_RELINK_GAP_MS = 5 * 60_000;
+const stickTried = new Map<string, number>();
+
+/**
+ * A linked PC refused this PC's link. When it is a stick of this admin's at the saved address (started again with its
+ * links gone, or minted again), it is linked again with the admin key at once, as Repair does: no setup code, nothing to
+ * press, and its staff stay on it. Anything else is left for the person (Repair, or its setup code).
+ */
+export async function relinkOwnStick(r: Remote): Promise<boolean> {
+  const usb = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
+  if (!usb.key || r.role === 'guest') return false;
+  if (await share.homeNetworkWhy(r.url)) return false;
+  let who: Record<string, unknown>;
+  try {
+    who = (await (await fetch(`${r.url}/worker/whoami`, { signal: AbortSignal.timeout(3000) })).json()) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  if (!ownStick(who, usb)) return false;
+  // Still linked as it was (removed meanwhile, or already linked again by Repair): nothing to do.
+  if (!(await d.store.settings()).remotes.some(x => x.id === r.id && x.url === r.url)) return false;
+  const a = await remotes({ action: 'add', url: r.url, adminKey: true });
+  if (a.status !== 200) {
+    console.log(`"${r.name}" is a stick of this PC's that lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? a.status)}`);
+    return false;
+  }
+  console.log(`"${r.name}" was started again from its stick with its links gone: linked again with this PC's admin key.`);
+  return true;
+}
+
+/** Each refused hello: a stick of this admin's is linked again by itself (at most once every few minutes for each PC). */
+export function startStickRelink(): void {
+  refusedHooks.push((r, status) => {
+    if (status !== 401) return;
+    const last = stickTried.get(r.id) ?? 0;
+    if (Date.now() - last < STICK_RELINK_GAP_MS) return;
+    stickTried.set(r.id, Date.now());
+    void relinkOwnStick(r).catch(() => undefined);
+  });
+}
 
 /** The link request with as many extra proofs as fit: a node reads only 4 KB of it (and an older one cuts the rest). */
 function pairBody(ask: Record<string, unknown>, proofs: string[]): string {
@@ -202,6 +244,15 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
         const a = await remotes({ action: 'add', url: stick.url, adminKey: true });
         if (a.status !== 200) return { status: a.status, body: { error: `"${r.name}" was found as a stick minted again, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? 'no reason given')}` } };
         return { status: 200, body: { ...(a.body as Record<string, unknown>), note: findagain.repairedWords(stick.heals!.name), repaired: true } };
+      }
+      // The same stick started again, with its links gone (a stick with no persistent partition keeps none over a
+      // power-off): still at its address, still the stick this PC minted, and it refused the saved link. Linked again
+      // through the same door, where the stick proves itself with its own key.
+      const again = refused ? found.find(f => f.mine && f.linked && f.url === r.url) : undefined;
+      if (again) {
+        const a = await remotes({ action: 'add', url: again.url, adminKey: true });
+        if (a.status !== 200) return { status: a.status, body: { error: `"${r.name}" was started again from its stick and lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? 'no reason given')}` } };
+        return { status: 200, body: { ...(a.body as Record<string, unknown>), note: findagain.restartedWords(r.name), repaired: true } };
       }
       // Read after the scan: every PC that answered it is now in the ARP table.
       const order = findagain.rankFound(r, found, findagain.ipForMac(await findagain.readArp(), r.mac));

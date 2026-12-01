@@ -35,9 +35,10 @@ export function withheldWhy(path: string, text: string | null): string | null {
 /** Offered to a model of 4B or more (or of a size its name does not tell): a 0.8B offered them stopped answering what was asked. */
 export const FILES_MIN_B = 4;
 export const filesFit = (model: string): boolean => (paramsB(model) ?? FILES_MIN_B) >= FILES_MIN_B;
+/** Whether this chat's model gets the file tools: 4B or more, or a hire whose owner switched on "Allow files" (Edit staff). */
+export const filesFor = (model: string, hire?: { files?: true } | null): boolean => filesFit(model) || hire?.files === true;
 /** Said under an answer that asked about files, on a model too small to be given them. */
-export const filesTooSmallWords = (model: string): string => `Files are not given to models under ${FILES_MIN_B}B, and ${shortModel(model) || 'this model'} is smaller, so it could not see or save any file: what it said about a folder was made up. Pick a model of ${FILES_MIN_B}B or more for work with files (Edit staff, Change model).`;
-const shortModel = (model: string) => String(model).replace(/^.*[\\/]/, '').replace(/\.gguf$/i, '').replace(/-(?:UD-)?(?:I?Q\d\w*|TQ\d_\d|F16|BF16|MXFP4)$/i, '');
+export const filesTooSmallWords = (_model?: string): string => `File and folder access not available to models under ${FILES_MIN_B}B.`;
 
 /** The person's answer to "may this chat use your files?" (src/permits.ts: always is Auto in Settings). */
 export { cleanPermit, type Permit } from './permits.ts';

@@ -54,7 +54,7 @@
 <p>A stick minted with TOMLIN 2.2.5 or later is updated from here like any other linked PC: <b>Update it</b> in its PC window, or <b>Update all linked PCs</b>. It asks no PIN: only this PC, the one holding its admin key, can send it an update.</p>
 <p>It takes only a TOMLIN release signed by TOMLIN's maker. The new version goes on the stick's persistent part, beside the version minted on it, which is never changed. If the new version does not start, the stick goes back to the version before it by itself.</p>
 <p>A stick minted before 2.2.5 cannot take an update: press <b>Mint</b> once more on the same stick with this version. Updates then work from here.</p>
-<p>Some things still need a new Mint: a stick made without a persistent partition (it goes back to its minted version at every power-off), and a change to the stick's own start script.</p>
+<p>A stick minted with TOMLIN 2.2.16 or later also takes its own start files (the start script and its service) with Update all: from the next start after a new copy has started once, it uses the ones that copy carries. A stick minted before 2.2.16 needs one more Mint for that. After it, a new Mint is needed only for what lives on the stick itself: the Linux it starts, Node.js, and the boot menu.</p>
 <p>Minting again always starts the stick on what was minted. Its settings, links and models are kept on the stick's persistent part.</p>
 </article>
 <!--nav-bottom--><nav class="pager" aria-label="Previous and next topic"><a class="prev" href="adding-pc.html" rel="prev"><span>&larr; Previous</span><b>Adding a PC</b></a><a class="next" href="linked-pcs.html" rel="next"><span>Next &rarr;</span><b>Linked PCs</b></a></nav><!--/nav-bottom-->

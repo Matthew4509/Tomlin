@@ -225,11 +225,15 @@ export const capsWords = (c: GuestCaps) => [c.answer ? `answers up to ${c.answer
  * what loading it here said, after models loaded for linked PCs made way; `loadedOrBusy`: something else is loaded or
  * running there, so room may come.
  */
-export function chatTurn(f: { placeError: string | null; busy: boolean; loadedOrBusy: boolean; guest: boolean; replaces: { forLinked: boolean; busy: boolean; usedAt: number | null } | null; name: string; pc: string }, now = Date.now()): 'go' | { wait: string } | { refuse: string } {
+export function chatTurn(f: { placeError: string | null; busy: boolean; loadedOrBusy: boolean; guest: boolean; replaces: { forLinked: boolean; busy: boolean; usedAt: number | null } | null; name: string; pc: string; memHeld?: { names: string[]; bytes: number } | null }, now = Date.now()): 'go' | { wait: string } | { refuse: string } {
   if (f.busy) return { wait: `${f.name} is answering someone else there.` };
   if (f.placeError) {
     if (f.loadedOrBusy) return { wait: `${f.name} waits for room there: another model is loaded or running.` };
     const need = /needs about ([\d.]+ ?[GMT]B)/.exec(f.placeError)?.[1];
+    // Other models streamed into its memory folder hold that RAM (a stick): named, not "even with nothing else loaded"
+    // (1 Dec: GLM's 17.5 GB in the folder, and LFM from the drive was called too big for the PC).
+    const held = f.memHeld?.names ?? [];
+    if (held.length) return { refuse: `${f.name} does not fit "${f.pc}" now: ${held.join(', ')} ${held.length === 1 ? 'was' : 'were'} streamed into its memory and ${held.length === 1 ? 'takes' : 'take'} ${(f.memHeld!.bytes / 2 ** 30).toFixed(1)} GB of its RAM${need ? ` (${f.name} needs about ${need} with its context)` : ''}. Let go of ${held.length === 1 ? 'it' : 'one'} (move its hire to another model, or delete it in Network), then press Send again.` };
     return { refuse: `${f.name} is too big for "${f.pc}" even with nothing else loaded there${need ? ` (it needs about ${need} with its context)` : ''}. Choose a smaller model or context.` };
   }
   const r = f.replaces;

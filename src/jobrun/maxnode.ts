@@ -12,7 +12,7 @@ import { newNonce, plainPipe, sealedPipe, streamKeys } from '../linkstream.ts';
 import { log } from '../log.ts';
 import { loanEndWords } from '../runnerexit.ts';
 import { d } from './shared.ts';
-import { shareState, taken } from './node.ts';
+import { ownWorkNow, shareState, taken } from './node.ts';
 import { keepWireAlive } from './maxhost.ts';
 
 export const MAX_DOOR = '/worker/max-open';
@@ -95,7 +95,7 @@ export async function maxUpgrade(req: IncomingMessage, socket: Duplex, head: Buf
     const l = theLender();
     // The reader starts at the first ask: a second or two for its first reading.
     const p = presence.now() ?? (await presence.first());
-    const why = maxlend.lendWhy({ pc: shareState.name, ...facts(), presence: p, idleMinutes: idleMinutes(), lease: l.lease, by: who });
+    const why = maxlend.lendWhy({ pc: shareState.name, ...facts(), presence: p, idleMinutes: idleMinutes(), lease: l.lease, by: who, busy: ownWorkNow() });
     if (why) return no(409, why);
     const fresh = !l.lease;
     let port: number;

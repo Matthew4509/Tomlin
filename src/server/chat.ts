@@ -32,7 +32,7 @@ import { keepFirstAnswer, saveToOf } from './places.ts';
 import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
 import { callWords, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
-import { FILE_ROUNDS, FILE_TOOLS, FileTurn, deniedFor, fileCallWords, filesFit, filesTooSmallWords, isFileTool, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { FILE_ROUNDS, FILE_TOOLS, FileTurn, deniedFor, fileCallWords, filesFor, filesTooSmallWords, isFileTool, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
@@ -455,7 +455,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       if (hire && !ac.signal.aborted && mode === 'message') {
         await store.changeChat(file, lines => lines.filter(l => l !== mine && !(l.role === 'user' && l.at === now && l.content === message)), mark);
         const reasons = (error as { reasons?: string[] }).reasons ?? [];
-        send('backup', { hire, name: member!.name, why: reasons.join('; '), off: reasons.some(r => /is off|not answering|log off|using it/.test(r)), ...((error as { gone?: boolean }).gone ? { gone: true, suggest: (error as { suggest?: string[] }).suggest ?? [], why: (error as { goneWhy?: string }).goneWhy ?? '' } : {}), ...(await jobRoutes.backupChoices(member!)) });
+        send('backup', { hire, name: member!.name, why: reasons.join('; '), off: reasons.some(r => /is off|not answering|log off|using it/.test(r)), ...((error as { gone?: boolean }).gone ? { gone: true, suggest: (error as { suggest?: string[] }).suggest ?? [], why: (error as { goneWhy?: string }).goneWhy ?? '', reload: (error as { reload?: unknown }).reload ?? null } : {}), ...(await jobRoutes.backupChoices(member!)) });
         return void res.end();
       }
       if (ac.signal.aborted) send('error', { text: 'Stopped.' });
@@ -562,7 +562,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // A message bigger than this model's context can read with an answer: said plainly, never sent to be cut or refused.
   if (mode === 'message' && message.length > Math.floor(built.room * 0.9)) {
     const tokens = (chars: number) => Math.ceil(chars / memory.CHARS_PER_TOKEN).toLocaleString('en-GB');
-    await fault(`This message is about ${tokens(message.length)} word-pieces; at the context it runs with here (${ctx.toLocaleString('en-GB')}), ${target?.model || runner.view.modelName || 'this model'} reads about ${tokens(Math.floor(built.room * 0.9))} in one message. Choose a bigger context for it in Models, or add the text as a document (it is then read whole when it fits, or the parts that match).`);
+    // A bigger context saved for it since it was loaded is used from its next load: said so, not "choose a bigger one".
+    const savedCtx = (!target || target.here) && runner.view.model ? (await store.settings()).run?.[runner.view.model]?.ctx ?? 0 : 0;
+    const next = savedCtx > ctx ? ` A context of ${savedCtx.toLocaleString('en-GB')} is saved for it in Models, used from its next load: press Reconnect (Models), then send this again.` : ' Choose a bigger context for it in Models, or add the text as a document (it is then read whole when it fits, or the parts that match).';
+    await fault(`This message is about ${tokens(message.length)} word-pieces; at the context it runs with here (${ctx.toLocaleString('en-GB')}), ${target?.model || runner.view.modelName || 'this model'} reads about ${tokens(Math.floor(built.room * 0.9))} in one message.${next}`);
     return void res.end();
   }
   lastContext.set(openId, { ctx: built.ctx, at: Date.now(), model: ran });
@@ -591,7 +594,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // says neither, which reads as allowed). That PC takes out of a guest's request what it does not allow.
   const guestCaps = linkRef?.kind === 'remote' ? jobRoutes.lastHello(linkRef.pc)?.guest?.caps : undefined;
   // A linked PC that can call this PC's tools (2.0.82 on) gets them all, the web among them, run here: it does not search itself.
-  const farTools = !!target && !target.here && mode === 'message' && jobRoutes.canTools(target.ref) && filesFit(target.model ?? '') && guestCaps?.tools !== false;
+  const farTools = !!target && !target.here && mode === 'message' && jobRoutes.canTools(target.ref) && filesFor(target.model ?? '', member) && guestCaps?.tools !== false;
   const webWhy = !webAsked ? '' : webAway
     ? farTools ? ''
       : guestCaps?.web === false ? `Web is on, but "${target!.pc}" does not let guests use the web, so it answered from what it knows.`
@@ -902,10 +905,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       const webPerCall = Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3)));
       // The model may also list, read and save files in the chat's folder when it can call tools, once the person allows
       // it (src/filetools.ts): asked in the chat the first time, up to 10 minutes; Stop is a no.
-      const filesRoot = mode === 'message' && filesOffered && filesFit(runner.view.model ?? '') && !(await toolsWhy(runner)) ? await chatFilesRoot(info?.project) : null;
+      const filesRoot = mode === 'message' && filesOffered && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner)) ? await chatFilesRoot(info?.project) : null;
       if (filesRoot) filesFolder = filesRoot;
       // The newer tools need a model that can call tools and is big enough for them, as the file tools do.
-      const kitOk = mode === 'message' && filesFit(runner.view.model ?? '') && !(await toolsWhy(runner));
+      const kitOk = mode === 'message' && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner));
       const secondModel = secondModelFor(shortName(runner.view.modelName ?? runner.view.model ?? '').toLowerCase());
       const ask = async () => {
         // Asked again (a smaller context, or no prefill): the web is used afresh, and only that ask's use is kept.
@@ -971,7 +974,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       stillOwed = !!(await store.changeChat(file, lines => [...lines, line], mark));
       if (!stillOwed) return gone();
       notLive(owe.rid);
-      log.error('chat', `message on ${ran}: lost the connection part-way; the answer is owed (${owe.rid}).`);
+      log.error('chat', `message ${ran}: lost the connection part-way; the answer is owed (${owe.rid}).`);
       send('done', { text: shown, perSecond: 0, ran, waiting: line.waiting, saved: true, note: '' });
       return void res.end();
     }
@@ -1001,8 +1004,17 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // Asked about files, on a model under 4B: it is never given them (src/filetools.ts FILES_MIN_B), so it is said why,
   // not left to the model (a 2B told of "the folder you were given" made up its name).
   const filesModel = (target && !target.here ? target.model : runner.view.model) ?? '';
-  const filesSmall = mode === 'message' && !filesFit(filesModel) && wantsFilesFor(message, history, !!info?.project) ? filesTooSmallWords(filesModel) : '';
-  const note = [stalledNote, filesSmall, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, ctxNotes.filter(n => !/^Web is on: starting /.test(n)).join(' '), webWhy, webNo, heldNote, ...permitLate,target?.brain.toolsOff ? `${target.brain.toolsOff}, so it answered from what it knows.` : '', thought?.stopped && shown.trim() ? STOPPED_WORKING[thought.stopped] : '', used?.note() ?? '', sumNote].filter(Boolean).join(' ');
+  const filesSmall = mode === 'message' && !filesFor(filesModel, member) && wantsFilesFor(message, history, !!info?.project) ? filesTooSmallWords(filesModel) : '';
+  // Allowed files (its size, or Allow files on the hire) on a model whose chat format has no tools: it was given none,
+  // and that is said, not left to the model (gemma-2-2b with Allow files on answered with a file name it made up).
+  const filesNoTools = mode === 'message' && !filesSmall && (!target || target.here) && filesFor(filesModel, member) && wantsFilesFor(message, history, !!info?.project) && (await toolsWhy(runner))
+    ? `${runner.view.modelName || 'This model'} cannot call tools (its chat format has none), so it was not given files and answered from what it knows.` : '';
+  // What this answer could and could not use (files, the web, its context there): folded under "See notes on model
+  // permissions" below the answer, apart from what happened to the answer itself.
+  const permNotes = [filesSmall, filesNoTools, ctxNotes.filter(n => !/^Web is on: starting /.test(n)).join(' '), webWhy, webNo, target?.brain.toolsOff ? `${target.brain.toolsOff}, so it answered from what it knows.` : ''].filter(Boolean);
+  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, thought?.stopped && shown.trim() ? STOPPED_WORKING[thought.stopped] : '', used?.note() ?? '', sumNote].filter(Boolean).join(' ');
+  // A continued or handed-on answer has one line only: everything goes on it, as before.
+  const note = [answerNote, ...permNotes].filter(Boolean).join(' ');
   const tools: ToolUse[] = [...((web as WebTurn | null)?.uses ?? awayTools), ...((used?.uses() ?? []) as ToolUse[])];
   // Findings the model suggested: shown with Save buttons, kept only when one is pressed (src/server/tools.ts).
   const findings = used?.findings() ?? [];
@@ -1097,13 +1109,14 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const maxSaid = afterAnswer({ on: maxOn, away: here ? '' : target!.pc, fitsAlone: modelId ? fitsAloneNow(modelId) : null, loaded: loadedAs, gate: lenders, engine: maxEngine, perSecond, measured: modelId ? maxSpeeds.get(modelId, loadedAs?.engine === 'experts' ? loadedAs.ids : lenders.ids, speedAt) : {}, model: runner.view.modelName || modelId, seconds: maxEngine?.use === 'experts' ? maxLoadEta(modelId, lenders.names) : null });
   // Web was on and the message asked for it, yet the model called no web tool: said, so a made-up answer is not taken for a lookup.
   const webIdle = webAsked && !webWhy && !webNo && !webRefused && !target?.brain.toolsOff && !ac.signal.aborted && !((web as WebTurn | null)?.uses ?? awayTools).length ? webUnusedWords(message) : '';
-  const said = [note, webIdle, subNote, keptSaid, maxSaid.note].filter(Boolean).join(' ');
+  const said = [answerNote, subNote, keptSaid].filter(Boolean).join(' ');
+  const perm = [...permNotes, webIdle, maxSaid.note].filter(Boolean);
   // A model's suggested line waits in the notebook's Inbox (never sent to a model) until he keeps or drops it there or
   // under the answer. Already kept word for word: nothing new. The notebook full: offered under the answer only, as before.
   const suggestScope = books.own ?? 'team';
   const waiting = sug.suggest && !ac.signal.aborted ? await notebooks.add(suggestScope, sug.suggest, 'suggested', memory.INBOX_GROUP).catch(() => null) : null;
   const inbox = waiting && !('error' in waiting) ? (waiting.group === memory.INBOX_GROUP ? { suggestId: waiting.id } : { suggestKept: true }) : {};
-  send('done', { text: shown, perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources, thought, ...(tools.length ? { tools } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(unsaved ? { unsaved } : {}) });
+  send('done', { text: shown, perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources, thought, ...(tools.length ? { tools } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
   if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });
@@ -1322,6 +1335,8 @@ function awayFault(pc: string, error: unknown): string {
   if (/^(terminated|fetch failed|other side closed|socket hang up)\b|ECONNRESET|UND_ERR_SOCKET/i.test(said)) return `${pc} cut the link part-way (it restarted its link, went to sleep or lost the network). Press Send again once it is back.`;
   if (!/^The worker (said|went quiet|stopped)/.test(said)) return said;
   const why = said.replace(/^The worker said: /, '').replace(/^The worker /, 'it ').replace(/\.$/, '');
+  // A refusal before any words (it does not fit there): said as it is, not as a PC that stopped part-way (1 Dec).
+  if (/^The worker said: /.test(said) && /\b(too big for|does not fit)\b/.test(why)) return `"${pc}" cannot run it: ${why}.`;
   return `${pc} stopped answering part-way (${why}). Check that PC is on and TOMLIN is still open there, then press Send again.`;
 }
 

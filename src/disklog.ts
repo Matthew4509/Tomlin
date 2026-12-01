@@ -4,6 +4,7 @@
 // this line: the low-disk warning is another part. Tested in test/disklog.test.ts.
 import { readdir, stat, statfs } from 'node:fs/promises';
 import { join, parse, resolve } from 'node:path';
+import { gbShort } from './bytes.ts';
 
 /** How often the line is written after the first. */
 export const DISK_LOG_MS = 6 * 3600_000;
@@ -22,18 +23,12 @@ export function driveOf(dir: string): string {
   return /^[A-Za-z]:$/.test(root) ? root.toUpperCase() : root || '/';
 }
 
-/** GB in plain words: whole above 10 GB, one decimal under. */
-const gb = (n: number) => {
-  const g = n / 2 ** 30;
-  return `${g >= 10 ? Math.round(g) : g.toFixed(1)} GB`;
-};
-
 /** The line: "Disk: C: has 113 GB free of 238 GB; D: (models) has 500 GB free of 931 GB; weight cache 24 GB." */
 export function diskWords(o: { data: DriveSpace | null; models?: DriveSpace | null; cache: number | null }): string {
-  const one = (x: DriveSpace, label = '') => `${x.drive}${label} has ${gb(x.free)} free of ${gb(x.total)}`;
+  const one = (x: DriveSpace, label = '') => `${x.drive}${label} has ${gbShort(x.free)} free of ${gbShort(x.total)}`;
   const parts = [o.data ? one(o.data) : 'the data drive could not be read'];
   if (o.models && o.models.drive !== o.data?.drive) parts.push(one(o.models, ' (models)'));
-  parts.push(o.cache === null ? 'no weight cache' : `weight cache ${gb(o.cache)}`);
+  parts.push(o.cache === null ? 'no weight cache' : `weight cache ${gbShort(o.cache)}`);
   return `Disk: ${parts.join('; ')}.`;
 }
 

@@ -1024,7 +1024,7 @@
                 <button class="g-shelf" type="button" data-think="think" aria-pressed="false" title="Think: works it out first, then answers. Better for sums, code and plans; slower, because it writes its working before the first word of the answer. Only models that can think do it (Qwen 3 and 3.5).">Think</button>
               </div>
               <div class="g-shelves think-pick web-pick" role="group" aria-label="Web">
-                <button class="g-shelf" type="button" id="web-pick" aria-pressed="false" title="Web: the model may search the web and read pages while it answers (models that can call tools, such as Qwen 3 and 3.5, on this PC). Your search words go to the search engine chosen in Settings, Data and lock; a page on this PC or your home network is never opened.">Web: off</button>
+                <button class="g-shelf" type="button" id="web-pick" aria-pressed="false" title="Web: the model may search the web and read pages while it answers (models that can call tools, such as Qwen 3 and 3.5, on this PC). Your search words go to the search engine chosen in Settings, Chat permissions; a page on this PC or your home network is never opened.">Web: off</button>
               </div>
               <div class="g-shelves think-pick web-pick max-pick" role="group" aria-label="Max mode">
                 <button class="g-shelf" type="button" id="max-pick" aria-pressed="false" title="Max mode: needs another PC linked on your network that is switched on and not being used. That PC lends its memory and graphics card to this chat's model. It needs 'Allow to be used as part of a cluster' ticked on that PC, and the same llama.cpp build on both PCs. It helps most with reading long messages. Writing speed is often the same or slower. For a model too big for one PC, use Cluster instead.">Max: off</button>
@@ -1939,7 +1939,7 @@
               <h3>Roles:</h3>
               <div class="job-roles" id="job-roles"></div>
 
-              <label class="check" id="job-web-row"><input type="checkbox" id="job-web"> Web: the staff may search the web and read pages for this job's steps (models that can call tools, on this PC or on a linked PC with the web tools; the search engine is in Settings, Web search)</label>
+              <label class="check" id="job-web-row"><input type="checkbox" id="job-web"> Web: the staff may search the web and read pages for this job's steps (models that can call tools, on this PC or on a linked PC with the web tools; the search engine is in Settings, Chat permissions)</label>
               <label class="field" id="job-expect-row"><span>For final audit, what is your expectations</span><textarea id="job-expect" rows="2" maxlength="300" placeholder="(eg, make 1 billion dollar saas, with no mistakes)"></textarea></label>
               <p class="hint" id="job-team-said" role="status"></p>
             </div>
@@ -2061,7 +2061,7 @@
     <details id="desk-move-more" hidden><summary>More</summary><div id="desk-move-more-body"></div></details>
     <div class="team-actions" id="desk-move-send"></div>
     <div class="fault" id="desk-move-fault" role="alert" hidden></div>
-    <div class="team-actions"><button class="btn primary" type="button" id="desk-move-go">Continue</button><button class="btn quiet" type="button" id="desk-move-cancel">Cancel</button></div>
+    <div class="team-actions"><button class="btn primary" type="button" id="desk-move-go">Continue</button><button class="btn" type="button" id="desk-move-only" hidden>Move only</button><button class="btn quiet" type="button" id="desk-move-cancel">Cancel</button></div>
   </div>
 </dialog>
 

@@ -260,9 +260,14 @@
     // The model kept when it is still offered; else the one loaded now on this PC; else the first on the list.
     if (!list.some(c => c.id === hs.model)) {
       // Moving: their own model first, when it is on the PC picked.
-      const now = hs.move?.model && list.some(c => c.id === hs.move.model) ? hs.move.model : !hs.pc && kind() !== 'video' ? (kind() === 'image' ? d().connectedImage : d().connected) : null;
+      // The same file on another PC has another id there (a linked PC's carries that PC): matched by its file name.
+      const fileOf = id => String(id).split(/[:/\\]/).pop();
+      const theirs = hs.move?.model ? (list.find(c => c.id === hs.move.model) ?? list.find(c => fileOf(c.id) === fileOf(hs.move.model)))?.id : null;
+      const now = theirs ? theirs : !hs.pc && kind() !== 'video' ? (kind() === 'image' ? d().connectedImage : d().connected) : null;
       // A video model not downloaded here is never picked for them.
-      hs.model = list.find(c => c.id === now)?.id ?? list.find(c => c.here !== false)?.id ?? '';
+      // Nor one that cannot fit that PC's memory, while another on the list can.
+      const fits = c => (c.ramFit ?? c.fit) !== 'no' && c.videoFit !== 'Not enough memory';
+      hs.model = list.find(c => c.id === now)?.id ?? list.find(c => c.here !== false && fits(c))?.id ?? list.find(c => c.here !== false)?.id ?? '';
     }
     keepCards($('#hs-models'), list.length ? list.map(modelCard) : empty);
     $('#hs-models-title').textContent = `Choose a model${list.length ? ` (${list.length})` : ''}`;
@@ -388,6 +393,22 @@
     // A Backups only PC's copy comes to this PC first, then goes on (it is not introduced to the other PCs for copying).
     return linked ? { from: linked, direct: !linked.backup } : { why: e.on.find(o => o.pc)?.why || 'it cannot be copied now' };
   }
+  /**
+   * "Stream on demand" to the PC picked: held in its memory, nothing written to its drive (a chat model, on a USB or Linux
+   * node that says it can). null: not offered there. { from } as routeTo (a copy on a linked PC comes to this PC first),
+   * or { why } it cannot now. Its drive's room does not count: only the room in its memory.
+   */
+  function streamRoute(e, target) {
+    const net = target ? hs.net?.pcs.find(p => p.id === target) : null;
+    if (kind() !== 'chat' || !net || net.stream !== '') return null;
+    if (net.send) return { why: net.send };
+    if (typeof net.memFree === 'number' && e.bytes && e.bytes + (hs.net?.spare ?? 0) > net.memFree) return { why: `not enough memory free on ${pcName(target)} to stream it: needs ${GBs(e.bytes)}${hs.net?.spare ? ` with ${GBs(hs.net.spare)} kept free besides` : ''}, ${GBs(net.memFree)} free` };
+    const here = e.on.find(o => !o.pc);
+    const linked = e.on.find(o => o.pc && o.copy) ?? null;
+    return here ? { from: here } : linked ? { from: linked } : { why: e.on.find(o => o.pc)?.why || 'it cannot be copied now' };
+  }
+  const STREAM_NOTE = "Stream on demand is only for USB and Linux nodes: the model is held in that PC's memory, not on its drive, so it is streamed again from this PC or a network backup each time that PC is restarted.";
+
   /** "Insufficient space" when the PC's models drive (as it last said) has not room for the file and the spare kept free. */
   function roomWhy(e, target) {
     const free = target ? hs.net?.pcs.find(p => p.id === target)?.free : hs.net?.free;
@@ -419,7 +440,7 @@
       : list.length ? 'Choose and pull a model from across your network.'
       : `${pcName(target)} has every ${thing.slice(0, -1)} your linked PCs share${q ? ` that matches "${hs.q.trim()}"` : ''}.`;
     // The PC that Install puts a model on, as a tile like the left panel's.
-    $('#hs-all-to').replaceChildren(railPc(target), el('span', { class: 'hint hs-all-to-line', text: 'Install puts a model here' }));
+    $('#hs-all-to').replaceChildren(railPc(target), el('span', { class: 'hint hs-all-to-line', text: hs.net?.pcs.find(p => p.id === target)?.stream === '' && kind() === 'chat' ? 'Install puts a model on its drive; Stream holds it in its memory' : 'Install puts a model here' }));
     // Blurred stand-ins while the PCs are asked: the page keeps its shape, then the cards come in.
     keepButtons($('#hs-all'), !hs.net ? [1, 2, 3, 4].map(waitCard) : list.map(allCard));
   }
@@ -447,6 +468,17 @@
     const route = routeTo(e, target);
     const moving = hs.moving.get(e.key);
     const btn = el('button', { class: 'btn', type: 'button', 'data-key': e.key, text: 'Install', title: `Install on ${pcName(target)}`, disabled: !!route.why || !!moving, onclick: () => pull(e) });
+    // Stream beside Install, on a PC that can hold a model in memory; its "!" says what that means.
+    const sr = streamRoute(e, target);
+    const streamBtn = sr ? el('button', { class: 'btn', type: 'button', 'data-key': `stream:${e.key}`, text: 'Stream', title: sr.why ? cap(sr.why) : `Stream into the memory of ${pcName(target)}`, disabled: !!sr.why || !!moving, onclick: () => pull(e, true) }) : null;
+    const noteOpen = whereOpen.has(`stream:${e.key}`);
+    // The context that PC leaves room for with this model streamed (home.js ctxRoomWords, from the file's own layout).
+    const kvOf = (hs.net?.mine ?? []).find(m => m.kind === 'chat' && keyOf('chat', m.id) === e.key);
+    const ctx = sr && !sr.why && kvOf && typeof ctxRoomWords === 'function' ? ctxRoomWords(kvOf.bytes, kvOf.kv, kvOf.trained, d()?.pcs.find(p => p.id === target)?.ram) : '';
+    const streamBang = sr ? el('button', { class: 'hs-where', type: 'button', 'data-key': `stream-note:${e.key}`, text: '!', title: STREAM_NOTE, 'aria-label': 'What Stream does', 'aria-expanded': String(noteOpen), onclick: () => {
+      if (!whereOpen.delete(`stream:${e.key}`)) whereOpen.add(`stream:${e.key}`);
+      drawAllModels();
+    } }) : null;
     // Where it is stays behind a "!": hover for it, or press to show it under the size (kept open when the cards redraw).
     const open = whereOpen.has(e.key);
     const bang = el('button', { class: 'hs-where', type: 'button', 'data-key': `where:${e.key}`, text: '!', title: `On ${where}`, 'aria-label': `Where it is: on ${where}`, 'aria-expanded': String(open), onclick: () => {
@@ -458,8 +490,10 @@
         el('strong', { text: e.name }),
         el('span', { class: 'hint' }, e.bytes ? `file ${GBs(e.bytes)} ` : '', bang),
         open ? el('span', { class: 'hint', text: `On ${where}` }) : null,
-        moving ? el('span', { class: 'hint', role: 'status', text: moving.said }) : route.why ? el('span', { class: 'hs-warn', text: `${cap(route.why)}.` }) : null),
-      el('span', { class: 'hs-net-acts' }, btn));
+        noteOpen ? el('span', { class: 'hint', text: STREAM_NOTE }) : null,
+        ctx ? el('span', { class: 'hint', text: `Streamed: ${ctx}.` }) : null,
+        moving ? el('span', { class: 'hint', role: 'status', text: moving.said }) : route.why ? el('span', { class: 'hs-warn', text: `${cap(route.why)}.${sr && !sr.why ? ' Stream holds it in memory instead.' : ''}` }) : sr?.why ? el('span', { class: 'hs-warn', text: `${cap(sr.why)}.` }) : null),
+      el('span', { class: 'hs-net-acts' }, btn, streamBtn ?? '', streamBang ?? ''));
   }
   const cap = t => `${t.charAt(0).toUpperCase()}${t.slice(1)}`;
   // Each PC by the name that tells it apart (two linked PCs both called "Worker PC" are not one PC).
@@ -519,11 +553,12 @@
   }
 
   /** Copies a model to a PC (the one picked): from a linked PC, from this PC, or from one linked PC straight to another. */
-  async function pull(e) {
+  async function pull(e, stream = false) {
     const target = hs.pc;
     const k = kind();
-    const route = routeTo(e, target);
-    if (route.why) return;
+    // Streamed: never one linked PC straight to another (that writes to its drive); a copy elsewhere comes here first.
+    const route = stream ? streamRoute(e, target) : routeTo(e, target);
+    if (!route || route.why) return;
     hs.moving.set(e.key, { said: 'Starting…', to: target });
     drawAllModels();
     try {
@@ -540,8 +575,8 @@
       }
       if (target && !route.direct) {
         if (!local) throw new Error('it came to this PC but is not listed here yet: send it from Models on my other PCs');
-        const r = await api('/api/network/send', { pc: target, model: local, kind: k });
-        await follow(e, r.transfer.id, `Sending to ${pcName(target)}`);
+        const r = await api('/api/network/send', { pc: target, model: local, kind: k, ...(stream ? { where: 'memory' } : {}) });
+        await follow(e, r.transfer.id, stream ? `Streaming into the memory of ${pcName(target)}` : `Sending to ${pcName(target)}`);
       }
       hs.moving.delete(e.key);
       await app.hireRedraw();
@@ -556,7 +591,7 @@
     } catch (err) {
       hs.moving.delete(e.key);
       drawAllModels();
-      fault(`${e.name} was not copied to ${pcName(target)}: ${err.message}`);
+      fault(`${e.name} was not ${stream ? 'streamed' : 'copied'} to ${pcName(target)}: ${err.message}`);
     }
   }
 

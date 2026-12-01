@@ -41,7 +41,7 @@ function drawLarge(l) {
 
 /** The handoff written into a new chat that carries on from this one (the bar's button, and Memory's in a layered chat). */
 function writeHandoff() {
-  if (streamingHere()) return app.chatNote('This chat is still answering: wait for it, or press Stop, then try again.');
+  if (streamingHere()) return app.chatNote(busyNote('try again'));
   large.hidden = true;
   log.querySelector('.empty')?.remove();
   const out = el('div', { class: 'msg assistant' }, typingNote('Writing the handoff'));
@@ -146,6 +146,14 @@ const streamKey = (id, who) => id || `new:${who ?? ''}`;
 const streamOf = id => streams.get(id) ?? (id ? [...streams.values()].find(s => s.liveId === id) : undefined);
 const hereKey = () => streamKey(app.chatId ?? '', app.chatWho?.());
 const streamingHere = () => streams.has(hereKey());
+/**
+ * Said when something is asked while this chat's answer is still on its way: what it is doing now (its model loading,
+ * reading the message) when the answer has not started, else that it is still answering. `then`: what to do after.
+ */
+const busyNote = then => {
+  const now = String(streams.get(hereKey())?.now ?? '').trim().replace(/[.…:]+$/, '');
+  return now ? `${now}… Wait for the answer, or press Stop, then ${then}.` : `This chat is still answering: wait for it, or press Stop, then ${then}.`;
+};
 app.liveChat = id => streams.has(id);
 /** Send and Stop for the chat on screen: Stop while its own answer streams, Send otherwise. */
 function syncSend() {
@@ -263,7 +271,7 @@ function maxCard(text, model) {
   const card = el('div', { class: 'tier-card max-card' }, el('p', { text }), el('div', { class: 'row' }, go, no), said);
   no.addEventListener('click', () => card.remove());
   go.addEventListener('click', async () => {
-    if (streamingHere()) return app.chatNote('This chat is still answering: wait for it, or press Stop, then reload.');
+    if (streamingHere()) return app.chatNote(busyNote('reload'));
     go.disabled = no.disabled = true;
     said.textContent = 'Unloading it and loading it again with the linked PCs…';
     try {
@@ -285,7 +293,7 @@ function roomCard(room, message, from, failed) {
   const pick = el('select', { 'aria-label': 'Room for the working' }, ...room.sizes.map(s => el('option', { value: String(s), text: `${Math.round(s / 1024)}k word-pieces` })));
   const go = el('button', { class: 'btn primary', type: 'button', text: 'Give it more room and ask again' });
   go.addEventListener('click', () => {
-    if (streamingHere()) return app.chatNote('This chat is still answering: wait for it, or press Stop, then ask again.');
+    if (streamingHere()) return app.chatNote(busyNote('ask again'));
     go.disabled = true;
     send(message, from, false, false, false, Number(pick.value), failed);
   });
@@ -299,7 +307,7 @@ function roomCard(room, message, from, failed) {
 function webOffCard(text, message, from) {
   const go = el('button', { class: 'btn primary', type: 'button', text: 'Turn Web on and ask again' });
   go.addEventListener('click', () => {
-    if (streamingHere()) return app.chatNote('This chat is still answering: wait for it, or press Stop, then ask again.');
+    if (streamingHere()) return app.chatNote(busyNote('ask again'));
     go.disabled = true;
     setWeb(true);
     api('/api/chat/web', { chatId: app.chatId ?? '', on: true }).catch(() => undefined);
@@ -468,6 +476,8 @@ async function talk(url, body, out, message, from = '') {
         buf = buf.slice(i + 2);
         const ev = /^event: (\w+)/m.exec(block)?.[1];
         const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? '{}');
+        const live = streams.get(key);
+        if (live) live.now = ev === 'status' ? data.text : ev === 'progress' ? progressText(data) : ev === 'reading' && !first && !thought ? readingText(data) || live.now : ev === 'text' || ev === 'thinking' ? '' : live.now;
         if (ev === 'thinking') {
           thought = thoughtFold(data.text, data.seconds, false, thought);
           hurry ??= hurryButton();
@@ -586,7 +596,7 @@ async function talk(url, body, out, message, from = '') {
           }
           if (data.large && here()) drawLarge(data.large);
           const secs = ((performance.now() - t0) / 1000).toFixed(1);
-          const stats = statsLine([`First word after ${first ? ((first - t0) / 1000).toFixed(1) : secs} s`, `whole answer ${secs} s`, data.ran, data.perSecond ? `${data.perSecond.toFixed(1)} tokens a second` : ''], [data.sources ? `Read: ${data.sources}` : '', ...webLine(data.tools), data.note]);
+          const stats = statsLine([`First word after ${first ? ((first - t0) / 1000).toFixed(1) : secs} s`, `whole answer ${secs} s`, data.ran, data.perSecond ? `${data.perSecond.toFixed(1)} tokens a second` : ''], [data.sources ? `Read: ${data.sources}` : '', ...webLine(data.tools), data.note, permFold(data.perm)]);
           if (stats) out.append(stats);
           if (data.unsaved) out.append(saveAnswerAgain(chatId, message, data.text));
           if (data.findings?.length) out.append(findingsCard(streams.get(key)?.liveId ?? chatId, data.findings));
@@ -702,7 +712,7 @@ $('#chat-form').addEventListener('submit', e => {
   // A picture with no words is asked about as a whole.
   const message = input.value.trim() || (pendingPic ? 'What is in this picture?' : '');
   if (!message) return;
-  if (streamingHere()) return app.chatNote('This chat is still answering: wait for it, or press Stop, then send.');
+  if (streamingHere()) return app.chatNote(busyNote('send'));
   // A Videographer's chat makes a clip of the words as typed (clips.js), with no chat model.
   if (app.isClipChat?.()) return void app.makeClip(message);
   // "find: words" opens Find in this chat with them (chatlog.js), where this chat keeps a log; it is not sent.

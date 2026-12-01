@@ -23,11 +23,14 @@ import { cleanPin, hashSecret } from '../lock.ts';
 import { cleanBackupName, NUDGE_CHECKS } from '../owner.ts';
 import type { Remote } from '../store.ts';
 import { d, sleep } from './shared.ts';
-import { hello, lastHello, onHomeNetwork, remoteStatus } from './links.ts';
+import { hello, helloHooks, lastHello, onHomeNetwork, remoteStatus } from './links.ts';
 import { keyIdHeld, ownPinTaken, pinTyped } from './hostpins.ts';
 import { pullHere } from './node.ts';
 import type { Hello } from '../jobrun.ts';
 import { streamRoomWhy, streamWhy, whereOf } from '../memmodels.ts';
+import { cacheBytes, modelShape } from '../gguf.ts';
+import * as linux from '../linuxupdate.ts';
+import { log } from '../log.ts';
 
 // ---- Copies between linked PCs (src/carry.ts): this PC's side ----
 
@@ -149,7 +152,13 @@ export async function network(known = false) {
       // What tells the PCs apart (shown on hover), and when an off one last answered: both from its last hello.
       specs: specsOf(pc.memory ?? lastHello(pc.id)?.memory), cpu: lastHello(pc.id)?.cpu ?? null, seenAt: lastHello(pc.id)?.at ?? null, runner: pc.runner ?? null, runnerWhy: runnerpush.sendRunnerWhy({ ...pc, runner: pc.runner ?? null }), runnerWhys: Object.fromEntries(sendableRunners().map(id => [id, runnerpush.sendRunnerWhy({ ...pc, runner: pc.runner ?? null }, id)])) }))),
     mine: [
-      ...chats.filter(m => !m.id.startsWith('ollama:')).map(m => ({ kind: 'chat' as const, id: m.id, name: m.name, bytes: m.bytes })),
+      // A chat model's context cost (bytes per 1,000 tokens at f16, from its file's header) and how far it was trained:
+      // the move window says how much context a PC leaves room for (null when the file cannot be read).
+      ...(await Promise.all(chats.filter(m => !m.id.startsWith('ollama:')).map(async m => {
+        const file = d.carry.chatFiles(m.id)?.[0];
+        const shape = file ? await modelShape(file.path).catch(() => null) : null;
+        return { kind: 'chat' as const, id: m.id, name: m.name, bytes: m.bytes, kv: shape ? Math.round(cacheBytes(shape, 1000)) : null, trained: shape?.trainedContext || null };
+      }))),
       ...pictures.filter(m => m.installed).map(m => ({ kind: 'image' as const, id: m.id, name: m.name.replace(/\s*\(.*\)$/, ''), bytes: m.bytes ?? 0 })),
       ...videosHere(),
     ],
@@ -247,13 +256,276 @@ export async function sendTo(b: Record<string, unknown>) {
     if (room) return { status: 409, body: { error: `${room.charAt(0).toUpperCase()}${room.slice(1)}.` } };
   }
   const w = wireFor(r);
+  // A hire to put on it once it has arrived (the move window): done here, so the window may be closed while it copies.
+  const hire = kind === 'chat' && typeof b.hire === 'string' && d.staff.get(b.hire) ? b.hire : '';
   const t = transfers.start({ kind: 'send', what: name, pc: r.id, pcName: r.name }, async (progress, signal) => {
     const sent = await carry.push(w, { kind, model, name, files, progress, signal, ...(where === 'memory' ? { where } : {}) });
+    const moved = hire ? await moveHireThere(r, files[0].name, hire) : '';
+    if (moved) return `${name} is on "${r.name}" now.${moved}`;
     if (where === 'memory') return sent ? `${name} is in the memory of "${r.name}" now, with nothing written to its drive. It is gone when "${r.name}" is turned off, and is copied again when next needed.` : `${name} was on "${r.name}" already: nothing was sent.`;
     if (kind === 'video') return sent ? `${name} is on "${r.name}" now, checked: a Videographer there can make clips with it once it has the video runner (Models, Model runners).` : `${name} was on "${r.name}" already: nothing was sent.`;
     return sent ? `${name} is on "${r.name}" now. This PC can use it.` : `${name} was on "${r.name}" already: nothing was sent.`;
   });
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+}
+
+/**
+ * Puts a hire on a model that has just arrived on linked PC `r` (its file name `file`), once that PC lists it (asked
+ * every two seconds, for a minute at most). Gives back what is said, or '' when it is not listed in time or the hire is gone.
+ */
+async function moveHireThere(r: Remote, file: string, hireId: string): Promise<string> {
+  const base = (x: string) => x.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+  const want = base(file);
+  for (let i = 0; i < 30; i++) {
+    const h = await hello(r, 4000).catch(() => null);
+    const m = h?.models.find(x => x.kind === 'chat' && base(x.id) === want);
+    const who = d.staff.get(hireId);
+    if (!who) return '';
+    if (m) {
+      const ref = `remote:${r.id}:${m.id}`;
+      if (who.model !== ref) await d.staff.change(hireId, { model: ref });
+      return ` ${who.name.split(/\s+/)[0]} is on "${r.name}" now.`;
+    }
+    await sleep(2000);
+  }
+  return '';
+}
+
+/** A hire's model that is gone from a linked PC, offered back from this PC with one press (the chat's gone window). */
+export interface LoadBack {
+  pc: string;
+  pcName: string;
+  /** This PC's model id, and its name and size. */
+  model: string;
+  name: string;
+  bytes: number;
+  /** Streamed into that PC's memory when it can hold it there, else copied to its drive. */
+  where: 'memory' | 'drive';
+  /** A PC that can hold models in memory, but not this one now: why (its memory free against the size). */
+  roomWhy?: string;
+}
+
+/**
+ * The same model as the one gone from linked PC `pcId`, on this PC and sendable there now: streamed when that PC can
+ * hold it in memory with room, else copied. Null when this PC has no such model, or that PC cannot take one now.
+ */
+export async function loadBackOffer(pcId: string, goneName: string): Promise<LoadBack | null> {
+  const mine = d.chatList().find(x => brains.sameModel(x.name, goneName));
+  if (!mine) return null;
+  const files = d.carry.chatFiles(mine.id);
+  if (!files?.length) return null;
+  const pc = (await netPcs()).find(x => x.id === pcId);
+  if (!pc || carry.sendWhy(pc)) return null;
+  const bytes = files.reduce((n, f) => n + f.bytes, 0);
+  const roomWhy = streamWhy(pc) ? '' : streamRoomWhy(pc, bytes, carry.SPARE);
+  const where = !streamWhy(pc) && !roomWhy ? 'memory' : 'drive';
+  return { pc: pc.id, pcName: pc.name, model: mine.id, name: mine.name, bytes, where, ...(roomWhy ? { roomWhy } : {}) };
+}
+
+/**
+ * Linux (Debian) updates for a Bootable USB stick (src/linuxupdate.ts), only when asked: {pc, action: 'check'} sends
+ * Debian's signed lists and has the stick work out what is newer; {pc, action: 'install'} downloads those packages here
+ * once (kept in the backup folder, "Linux updates", for every stick), sends them, and has the stick install them. One
+ * transfer each; the stick itself never reaches the internet.
+ */
+export async function linuxOn(b: Record<string, unknown>) {
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more.' } };
+  let h: Hello;
+  try {
+    h = await hello(r, 5000);
+  } catch (e) {
+    return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
+  }
+  if (h.usb !== true) return { status: 409, body: { error: `"${r.name}" is not a Bootable USB stick: its own system updates itself (Windows Update), not through TOMLIN.` } };
+  if (!h.can.includes(linux.LINUX_CAN)) return { status: 409, body: { error: `"${r.name}" was minted before TOMLIN could update its Linux. Mint it again (Settings, Bootable USB), then Check works for it.` } };
+  const install = b.action === 'install';
+  const w = wireFor(r);
+  const cache = join(d.carry.keptRoot, 'Linux updates');
+  const t = transfers.start({ kind: 'linux', what: install ? 'Linux updates: install' : 'Linux updates: check', pc: r.id, pcName: r.name }, async (progress, signal) => {
+    const now = await w.ask('/worker/linux-state', {});
+    const codename = linux.cleanCodename(now.codename);
+    if (!codename) throw new Error(`"${r.name}" did not say which Debian release it runs.`);
+    const send = async (files: { path: string; file: string; bytes: number; sha256: string }[]) => {
+      const total = files.reduce((n, f) => n + f.bytes, 0);
+      let before = 0;
+      for (const f of files) {
+        await linux.pushFile(w, f.file, f.path, f.bytes, f.sha256, signal, at => progress({ stage: 'send', done: before + at, bytes: total }));
+        before += f.bytes;
+      }
+    };
+    if (!install) {
+      // Debian's lists, fresh (an hour old at most), from here: one download for every stick checked in that hour.
+      progress({ stage: 'get', done: 0, bytes: 0 });
+      for (const path of linux.indexFiles(codename)) await linux.fetchToCache(cache, path, { signal });
+      await send(await linux.listFacts(cache, codename));
+      await w.ask('/worker/linux-plan', {});
+      progress({ stage: 'check', done: 0, bytes: 0 });
+      const end = await linux.follow(w, signal);
+      if (end.state !== 'planned') throw new Error(end.said || `"${r.name}" could not work out its Linux updates.`);
+      return linux.planWords(r.name, end.plan);
+    }
+    if (now.state !== 'planned') throw new Error(`Press Check for "${r.name}" first: it has no list of Linux updates to install.`);
+    const plan = linux.cleanPlan(now.plan);
+    if (!plan.length) return `Linux is up to date on "${r.name}": nothing to install.`;
+    // Each package once: one another stick fetched already is taken from the backup folder.
+    const total = plan.reduce((n, f) => n + f.bytes, 0);
+    const files: { path: string; file: string; bytes: number; sha256: string }[] = [];
+    let got = 0;
+    for (const f of plan) {
+      progress({ stage: 'get', done: got, bytes: total });
+      files.push({ path: f.path, file: await linux.fetchToCache(cache, f.path, { sha256: f.sha256, bytes: f.bytes, signal }), bytes: f.bytes, sha256: f.sha256 });
+      got += f.bytes;
+    }
+    await send(files);
+    await w.ask('/worker/linux-install', {});
+    progress({ stage: 'start', done: total, bytes: total });
+    const end = await linux.follow(w, signal);
+    if (end.state !== 'installed') throw new Error(end.said || `Not all of the Linux updates installed on "${r.name}".`);
+    return `"${r.name}": ${end.said}`;
+  });
+  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+}
+
+/** Streams already started, once per start of that stick: `${pc} ${since} ${model}`. */
+const aheadTried = new Set<string>();
+/** Why a model was not streamed ahead, said once per start of that stick and reason. */
+const aheadSaid = new Set<string>();
+/** Sticks being worked through now (hellos come often, and a nested one must not start a second round beside it). */
+const aheadBusy = new Set<string>();
+
+/** What one round of stream-ahead needs (the real ones below; tests give their own). */
+export interface AheadDeps {
+  offer: (pcId: string, name: string) => Promise<LoadBack | null>;
+  send: (o: LoadBack) => Promise<{ status: number; body: unknown }>;
+  say: (line: string) => void;
+}
+
+/**
+ * One round for a stick that said hello: the models its hires want (in staff order, not held there now) are tried in
+ * turn; the first that can be streamed into its memory is sent, and the round ends (one stream at a time: the next
+ * hello takes the next). One that cannot go now (no copy here, no room in its memory) is said in the log once and
+ * tried again at the next hello, so it is not lost for the rest of that start (1 Dec: Test Stick Two's model was never
+ * streamed ahead, and why went only to the window). Returns the model sent, or ''.
+ */
+export async function streamAheadRound(pc: { id: string; name: string; since: string }, models: string[], deps: AheadDeps): Promise<string> {
+  for (const model of models) {
+    const key = `${pc.id} ${pc.since} ${model}`;
+    if (aheadTried.has(key)) continue;
+    const name = model.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, '');
+    const offer = await deps.offer(pc.id, name);
+    const why = !offer ? `this PC has no copy of it to send, or "${pc.name}" takes no models now` : offer.where !== 'memory' ? `it does not fit the memory free on "${pc.name}" now` : '';
+    if (why) {
+      if (!aheadSaid.has(`${key} ${why}`)) {
+        aheadSaid.add(`${key} ${why}`);
+        deps.say(`${name} was not streamed back to "${pc.name}" yet: ${why}. It is tried again at its next hello, and before a chat that needs it.`);
+      }
+      continue;
+    }
+    aheadTried.add(key);
+    const sent = await deps.send(offer!);
+    if (sent.status === 200) {
+      deps.say(`${offer!.name}: "${pc.name}" started without it, so it is streamed back into its memory now, before anyone asks (a hire works on it).`);
+      return offer!.model;
+    }
+    // Refused (another stream there, the PC busy): tried again at a later hello.
+    aheadTried.delete(key);
+    deps.say(`${offer!.name} was not streamed back to "${pc.name}" yet: ${String((sent.body as { error?: unknown }).error ?? 'it could not be sent')}`);
+    return '';
+  }
+  return '';
+}
+
+/** Forgets every round (tests). */
+export function forgetAhead(): void {
+  aheadTried.clear();
+  aheadSaid.clear();
+  aheadBusy.clear();
+}
+
+/**
+ * A Bootable USB stick has said hello, and a hire here works on a model it no longer holds (its memory folder is empty
+ * at every start): that model is streamed back into its memory now, before anyone asks, so it is there by the time it
+ * is wanted. Only on a stick, only into memory with room, once for each start of that stick (a model deleted there on
+ * purpose during the same run is not brought back), and one at a time (streamAheadRound). Never throws.
+ */
+export function streamAheadOnHello(r: Remote, h: Hello): void {
+  if (h.usb !== true || !h.up?.since || h.guest) return;
+  if (aheadBusy.has(r.id) || transfers.view().some(t => t.pc === r.id && t.state === 'working')) return;
+  const have = new Set(h.models.map(m => m.id.toLowerCase()));
+  const models = [...new Set(d.staff.list().flatMap(m => [m.model, m.fallback]).map(x => brains.parseRef(x ?? '')).filter(b => b.kind === 'remote' && b.pc === r.id && !!b.model).map(b => (b as { model: string }).model))].filter(m => !have.has(m.toLowerCase()));
+  if (!models.length) return;
+  aheadBusy.add(r.id);
+  void streamAheadRound({ id: r.id, name: r.name, since: h.up.since }, models, {
+    offer: loadBackOffer,
+    send: o => sendTo({ pc: o.pc, kind: 'chat', model: o.model, where: 'memory' }),
+    say: line => log.info('stick', line),
+  }).catch(() => '').finally(() => aheadBusy.delete(r.id));
+}
+helloHooks.push(streamAheadOnHello);
+
+/**
+ * A hire's model was streamed into a Bootable USB stick's memory, and the stick was turned off or restarted since (its
+ * memory folder is empty at every start): the same model on this PC is streamed there again, the chat told how far it
+ * is, and this waits until that PC lists it. Only a stick (it forgets by design, so a deliberate delete is not undone on
+ * a Windows PC) and only into memory with room. Throws what went wrong; Stop stops the stream.
+ */
+export async function streamBack(offer: LoadBack, stage: (text: string) => void, signal: AbortSignal): Promise<void> {
+  if (offer.where !== 'memory' || lastHello(offer.pc)?.usb !== true) {
+    // A stick whose memory is full of other streamed models: said, not left as "it may have been deleted" (1 Dec).
+    if (offer.roomWhy && lastHello(offer.pc)?.usb === true) throw new Error(`${offer.name} is not in the memory of "${offer.pcName}" any more, and it does not fit there now: ${offer.roomWhy}. Let go of a model streamed there (move its hire to another model, or delete it in Network), or copy this one to its drive instead`);
+    throw new Error('not a model a stick holds in memory');
+  }
+  // Already on its way (streamed ahead when the stick said hello): that stream is waited for, not a second one.
+  const going = transfers.view().find(t => t.pc === offer.pc && t.kind === 'send' && t.state === 'working' && t.what === offer.name);
+  let id = going?.id ?? '';
+  if (!going) {
+    const sent = await sendTo({ pc: offer.pc, kind: 'chat', model: offer.model, where: 'memory' });
+    if (sent.status !== 200) throw new Error(String((sent.body as { error?: unknown }).error ?? 'it could not be sent'));
+    id = (sent.body as { transfer: { id: string } }).transfer.id;
+  }
+  const stop = () => transfers.stop(id);
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    let told = -1;
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const t = transfers.view().find(x => x.id === id);
+      if (!t) throw new Error('the stream was lost from the list');
+      if (t.state === 'done') break;
+      if (t.state !== 'working') throw new Error(t.said || 'the stream stopped');
+      const pct = t.bytes ? Math.floor((t.done / t.bytes) * 100) : 0;
+      if (pct >= told + 10 || told < 0) {
+        told = pct;
+        stage(`${offer.name} is not in the memory of "${offer.pcName}" any more (it was turned off or started again since): streaming it there again, ${pct}% of ${GBs(offer.bytes)}…`);
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+  if (signal.aborted) throw new Error('Stopped.');
+  // Its hello is read again until it lists the model, so the chat does not ask on the list from before. One try with a
+  // 10 s limit was not enough with the stick busy answering another chat: the chat then said the model "may have been
+  // deleted" right after it arrived (1 Dec, 2.2.17).
+  const r = (await d.store.settings()).remotes.find(x => x.id === offer.pc);
+  if (r && !(await heldAfterStream(() => hello(r, 15_000), offer.model, signal))) {
+    throw new Error(`${offer.name} reached "${offer.pcName}", but it has not said so yet (it may be busy answering): press Send again in a moment`);
+  }
+}
+
+/**
+ * Asks a PC's hello until it lists `model` (as its own file), up to `ms`; false when it never did. A hello that fails or
+ * is slow is asked again after a short wait.
+ */
+export async function heldAfterStream(ask: () => Promise<{ models: { id: string }[] }>, model: string, signal?: AbortSignal, ms = 60_000, wait = 2000): Promise<boolean> {
+  const until = Date.now() + ms;
+  for (;;) {
+    if (signal?.aborted) throw new Error('Stopped.');
+    const h = await ask().catch(() => null);
+    if (h?.models.some(x => x.id.toLowerCase() === model.toLowerCase())) return true;
+    if (Date.now() + wait > until) return false;
+    await new Promise(res => setTimeout(res, wait));
+  }
 }
 
 /**
@@ -422,6 +694,30 @@ const holdsHostPin = (r: Remote): boolean => {
 };
 
 /**
+ * A hire left a model that was streamed into a linked PC's memory ("Stream on demand"): when no hire here uses it any
+ * more, nobody there was given it, and it is not loaded, it is deleted there, so its RAM is free for the next model. Only
+ * on a Bootable USB stick, where this PC's admin link deletes without a PIN; anything else is left as it is. Gives back
+ * what was said, or ''.
+ */
+export async function freeStreamLeft(ref: string | null | undefined, stillUsed: (ref: string) => boolean): Promise<string> {
+  const b = brains.parseRef(ref ?? '');
+  if (b.kind !== 'remote' || !b.model || stillUsed(ref!)) return '';
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  const h = r ? lastHello(r.id) : null;
+  const m = h?.models.find(x => x.id === b.model && x.kind === 'chat');
+  if (!r || !h || !h.usb || !m || m.memory !== true || m.loaded || (m.assigned?.length ?? 0) > 0) return '';
+  try {
+    await wireFor(r).ask('/worker/model-remove', { kind: 'chat', id: m.id });
+    const said = `${m.name} was let go from the memory of "${r.name}": no hire uses it now.`;
+    console.log(said);
+    return said;
+  } catch (e) {
+    console.log(`${m.name} stays in the memory of "${r.name}": ${(e as Error).message}`);
+    return '';
+  }
+}
+
+/**
  * Deletes a model from a linked PC's disk (kind and id only; that PC checks the id against its own models and its
  * owner's "Accept models from linked PCs" tick, and refuses a hidden, loaded or Ollama model in its own words).
  */
@@ -435,7 +731,8 @@ export async function removeModelOn(b: Record<string, unknown>) {
     const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r));
     const a = await wireFor(r).ask('/worker/model-remove', { kind: b.kind === 'image' ? 'image' : 'chat', id: String(b.id ?? ''), ...sent });
     await ownPinTaken(sent, r);
-    return { status: 200, body: { said: String(a.said ?? `Deleted from "${r.name}".`) } };
+    // That PC says "this PC" of itself: here it is named (1 Dec: a stick's delete read as one on the admin PC).
+    return { status: 200, body: { said: String(a.said ?? `Deleted from "${r.name}".`).replace(/\bfrom this PC\b/, `from "${r.name}"`) } };
   } catch (e) {
     const { status, said, data } = e as { status?: number; said?: string; data?: Record<string, unknown> };
     // Its app lock PIN is asked on this page and checked there (a wrong one is counted there, per link).

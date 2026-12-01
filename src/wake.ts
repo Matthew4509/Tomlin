@@ -90,6 +90,21 @@ export function wakeFailed(pc: string, seconds: number, hadMac: boolean): string
 /** How long a node may say nothing before the chat says so. */
 export const SILENT_WARN_MS = 60_000;
 
+/** A load is waited for this long at least, and for twice the time the PC said it takes (a slow drive reads slower with other work on it). */
+export const LOAD_WAIT_MIN_MS = 15 * 60_000;
+export const loadWaitMs = (expectedSeconds: number) => Math.max(LOAD_WAIT_MIN_MS, Math.round((Number(expectedSeconds) || 0) * 2000));
+/**
+ * A linked PC's status line said it is loading a model and about how long that takes ("Loading X for Y (about 995 s)…"):
+ * how long from now a lost connection is not yet "lost" (that PC may not answer anything while a big model is read from
+ * its drive); 0 for any other line.
+ */
+export function loadingPatienceMs(status: string): number {
+  const s = /\b[Ll]oading .*\(about ([\d.]+) s\)…$/.exec(status)?.[1];
+  return s ? loadWaitMs(Number(s)) + 2 * 60_000 : 0;
+}
+/** Said in the chat while such a PC does not answer. */
+export const loadingQuietWords = (pc: string, leftMs: number) => `"${pc}" is not answering while it loads the model: a big model on a slow drive can take that PC's whole attention. Still waiting, up to ${Math.max(1, Math.ceil(leftMs / 60_000))} more minute${Math.ceil(leftMs / 60_000) > 1 ? 's' : ''} (or press Stop).`;
+
 /** A linked PC that has said nothing for a while, in plain words. */
 export function silentWords(pc: string, ms: number): string {
   const s = Math.round(ms / 1000);

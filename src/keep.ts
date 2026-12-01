@@ -18,6 +18,7 @@ import { entriesWhy, unpackedWhy, zipEntries } from './newcopy.ts';
 import { allUtf8Names, checkZip, listFolder, unpackZip, writeZip } from './zip.ts';
 import { PIN_FILE, pinKey, type RuntimePin } from './runtimes.ts';
 import { CODES_FILE } from './recovery.ts';
+import { gbShort, gbText } from './bytes.ts';
 
 const run = promisify(execFile);
 
@@ -359,8 +360,7 @@ export const BACKUP_SPARE = 2 * 2 ** 30;
  */
 export function noRoomWhy(need: number, free: number | null): string | null {
   if (free === null || free >= need + BACKUP_SPARE) return null;
-  const gb = (n: number) => `${(Math.max(0, n) / 2 ** 30).toFixed(1)} GB`;
-  return `there is not enough free space on the drive for it: about ${gb(need + BACKUP_SPARE)} is needed and ${gb(free)} is free`;
+  return `there is not enough free space on the drive for it: about ${gbText(need + BACKUP_SPARE)} is needed and ${gbText(free)} is free`;
 }
 
 /** The same as `backup`, and `links`: the links and junctions in data/, which are not followed, so what they lead to is not in the zip. */
@@ -604,8 +604,6 @@ async function moveFiles(from: string, to: string, tally: { files: number; bytes
   }
 }
 
-const gbText = (n: number) => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
-
 /** After the swap the new data is in place, so a fault saving the note is never told as "your data is as it was". */
 const saveNote = (home: Home, v: VersionFile) => writeVersion(home, v).catch(e => console.error(`The note about your data could not be saved: ${(e as Error).message}`));
 
@@ -654,7 +652,7 @@ export async function bringIn(home: Home, root: string, from: string, appVersion
   const note = [
     `Imported your chats, staff, pictures, memory, settings and PC links from ${what}. Its own data folder was left as it was.`,
     kept ? `The data that was here before is kept as the backup "${kept.replace(/\.zip$/, '')}" (Settings, Your data).` : '',
-    tally.files || runners ? `Moved ${tally.files} model file${tally.files === 1 ? '' : 's'} (${gbText(tally.bytes)})${runners ? ` and ${runners} graphics-card runner${runners === 1 ? '' : 's'}` : ''} into ${home.home}, so nothing is downloaded again.` : '',
+    tally.files || runners ? `Moved ${tally.files} model file${tally.files === 1 ? '' : 's'} (${gbShort(tally.bytes)})${runners ? ` and ${runners} graphics-card runner${runners === 1 ? '' : 's'}` : ''} into ${home.home}, so nothing is downloaded again.` : '',
     tally.left ? `${tally.left} file${tally.left === 1 ? '' : 's'} stayed where ${tally.left === 1 ? 'it was' : 'they were'} (another drive, or in use): TOMLIN still uses ${tally.left === 1 ? 'it' : 'them'} from there while that folder is kept.` : '',
     repointed ? 'Starting with Windows now starts this copy.' : '',
     modelsFolderLost ? 'The setting for your other models folder could not be copied: if you use one, choose it again.' : '',

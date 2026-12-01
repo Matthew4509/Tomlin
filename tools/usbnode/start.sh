@@ -17,6 +17,38 @@ STATE=${TOMLIN_STATE:-/var/lib/tomlin-node}
 LOG=/var/log/tomlin-node-setup.log
 NODE_USER=tomlin-node
 MODE=${1:-}
+SELF_DIR=$(dirname "$0")
+
+# ---- The start files travel with updates (src/stickupdate.ts), so a change to them never needs the stick minted again ----
+# The copy of TOMLIN that last started well ("good", pick.sh) carries its own start.sh, pick.sh and service: they are
+# used in place of the minted ones. "setup" prepares them for this start (line ends made plain, in /run, gone at power
+# off) and runs them; "run" uses what setup prepared. Start files there that are the same as these, do not read as a
+# shell script, or fail their setup are not used: the minted ones carry on, as before.
+HANDED=${TOMLIN_HANDED:-/run/tomlin-node/start-files}
+if [ -z "${TOMLIN_START_HANDED:-}" ] && [ "$MODE" = setup ]; then
+  rm -rf "$HANDED"
+  g=$(head -n1 "$STATE/apps/good" 2>/dev/null || true)
+  case "$g" in */*|*..*) g="" ;; tomlin-[0-9]*) ;; *) g="" ;; esac
+  src="$STATE/apps/$g/tools/usbnode"
+  if [ -n "$g" ] && [ -f "$src/start.sh" ] && [ -f "$src/pick.sh" ] && [ -f "$src/tomlin-node.service" ]; then
+    mkdir -p "$HANDED"
+    for f in start.sh pick.sh tomlin-node.service; do tr -d '\r' < "$src/$f" > "$HANDED/$f"; done
+    chmod 0755 "$HANDED"; chmod 0644 "$HANDED"/*
+    if cmp -s "$HANDED/start.sh" "$0" || ! sh -n "$HANDED/start.sh" 2>/dev/null; then
+      rm -rf "$HANDED"
+    elif TOMLIN_START_HANDED=1 sh "$HANDED/start.sh" setup; then
+      exit 0
+    else
+      echo "$(date -Is) The start files of $g failed their setup: the minted ones are used." >> /var/log/tomlin-node-setup.log
+      rm -rf "$HANDED"
+    fi
+  fi
+fi
+if [ -z "${TOMLIN_START_HANDED:-}" ] && [ "$MODE" = run ] && [ -f "$HANDED/start.sh" ]; then
+  export TOMLIN_START_HANDED=1
+  exec sh "$HANDED/start.sh" run
+fi
+
 # The ports TOMLIN uses on a node: the link (8741), a cluster's RPC servers (50052 up) and Max mode's lending door.
 LINK_PORT=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$MEDIUM/tomlin-node.json" 2>/dev/null | head -n1)
 LINK_PORT=${LINK_PORT:-8741}
@@ -102,9 +134,70 @@ done
 find "$APP/runtime" -type f \( -name 'llama-*' -o -name '*rpc-server' \) -exec chmod 0755 {} + 2>/dev/null
 [ "$MODE" = unpack ] && { say "Unpacked into $OPT"; exit 0; }
 if [ ! -x "$OPT/node/bin/node" ]; then say "Node.js is not on this stick: on the admin PC, Settings, Bootable USB, press Mint again."; sleep 600; exit 1; fi
-# A stick minted again may carry a changed service: put it in place for the next start.
-if ! cmp -s "$MEDIUM/stick/tomlin-node.service" /etc/systemd/system/tomlin-node.service; then
-  cp -f "$MEDIUM/stick/tomlin-node.service" /etc/systemd/system/tomlin-node.service && systemctl daemon-reload >> "$LOG" 2>&1
+# A stick minted again, or start files sent with an update (above), may carry a changed service: put it in place for the
+# next start. It is the one beside this script: the minted one, or the one the good copy carries.
+SERVICE="$SELF_DIR/tomlin-node.service"
+[ -f "$SERVICE" ] || SERVICE="$MEDIUM/stick/tomlin-node.service"
+if ! cmp -s "$SERVICE" /etc/systemd/system/tomlin-node.service; then
+  cp -f "$SERVICE" /etc/systemd/system/tomlin-node.service && systemctl daemon-reload >> "$LOG" 2>&1
+fi
+
+# ---- Persistence: a file on the stick, made once ----
+# The node entries already ask for persistence (src/usbmenu.ts). A stick made in Rufus with no persistent partition has
+# none, so the node forgets its links, its updates, copied models and NVIDIA's driver at every power-off. Debian's live
+# system also takes a file called "persistence" at the root of the stick (a Linux file system in a file, with a
+# persistence.conf), so one is made here in the stick's free space, once, and the node starts again to use it.
+# FAT32 (Rufus's usual choice) holds at most 4 GB in one file: enough for the links, updates and the driver; streamed
+# models are held in RAM anyway.
+ROOT=${TOMLIN_STICK_ROOT:-/run/live/medium}
+make_persistence() {
+  fs=$(findmnt -no FSTYPE "$ROOT" 2>/dev/null)
+  case "$fs" in
+    vfat) cap=4095 ;;
+    exfat|ntfs|ntfs3|fuseblk|ext2|ext3|ext4) cap=16384 ;;
+    *) say "Persistence: this stick's file system (${fs:-not known}) cannot hold a persistence file. Make the stick again in Rufus with a persistent partition."; return 0 ;;
+  esac
+  if ! mount -o remount,rw "$ROOT" >> "$LOG" 2>&1; then
+    say "Persistence: the stick could not be written to here (written in DD mode?). Make the stick again in Rufus with a persistent partition."
+    return 0
+  fi
+  free=$(df -B1M --output=avail "$ROOT" 2>/dev/null | tail -n1 | tr -d ' ')
+  size=$(( ${free:-0} - 512 ))
+  [ "$size" -gt "$cap" ] && size=$cap
+  if [ "$size" -lt 2048 ]; then
+    say "Persistence: only ${free:-0} MB free on the stick, and it needs about 2.5 GB. Free some room on the stick (or use a bigger one), then start again."
+    mount -o remount,ro "$ROOT" >> "$LOG" 2>&1
+    return 0
+  fi
+  say "Making this stick keep its links, updates and drivers over a power-off: a persistence file of $(( size / 1024 )) GB (once, a few minutes)..."
+  part="$ROOT/persistence.part"
+  rm -f "$part"
+  mnt=$(mktemp -d)
+  if dd if=/dev/zero of="$part" bs=1M count="$size" conv=fsync status=none >> "$LOG" 2>&1 \
+    && mkfs.ext4 -q -F -L persistence "$part" >> "$LOG" 2>&1 \
+    && mount -o loop "$part" "$mnt" >> "$LOG" 2>&1; then
+    echo '/ union' > "$mnt/persistence.conf"
+    umount "$mnt"
+    mv -f "$part" "$ROOT/persistence" && sync
+    rmdir "$mnt"
+    say "Persistence file made. Starting again in 10 seconds to use it..."
+    sleep 10
+    systemctl reboot
+    exit 0
+  fi
+  rm -f "$part"
+  rmdir "$mnt" 2>/dev/null
+  mount -o remount,ro "$ROOT" >> "$LOG" 2>&1
+  say "Persistence: the file could not be made (see $LOG). TOMLIN starts without it."
+}
+if grep -q '/run/live/persistence/' /proc/mounts; then
+  say "Persistence: on (links, updates, copied models and drivers are kept over a power-off)."
+elif ! grep -qw persistence /proc/cmdline; then
+  : # Not a TOMLIN node entry: the stick's own entries are left as they are.
+elif [ -e "$ROOT/persistence" ]; then
+  say "Persistence: this stick has a persistence file, but it was not used at this start (see $LOG). The node forgets its links at power-off."
+else
+  make_persistence
 fi
 
 # ---- Network: a wired card with DHCP ----
@@ -218,6 +311,18 @@ if [ -d /etc/polkit-1 ] || [ -d /usr/share/polkit-1 ]; then
     '  if (subject.user == "tomlin-node" && action.id.indexOf("org.freedesktop.login1.power-off") == 0) return polkit.Result.YES;' \
     '});' > /etc/polkit-1/rules.d/50-tomlin-node.rules
 fi
+# The same turn-off with no polkit in it (a live Debian may carry none, and "systemctl poweroff" is then refused to a
+# plain user): systemd, as root, powers the PC off when TOMLIN makes the file /run/tomlin-node/poweroff. TOMLIN reads
+# off-door to know this is here (src/poweroff.ts).
+mkdir -p /run/tomlin-node /run/systemd/system
+rm -f /run/tomlin-node/poweroff /run/tomlin-node/off-door
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: turn this PC off when TOMLIN asks' '' '[Path]' 'PathExists=/run/tomlin-node/poweroff' > /run/systemd/system/tomlin-node-off.path
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: turn this PC off' '' '[Service]' 'Type=oneshot' 'ExecStart=/bin/systemctl --no-block poweroff' > /run/systemd/system/tomlin-node-off.service
+if systemctl daemon-reload >> "$LOG" 2>&1 && systemctl --no-block start tomlin-node-off.path >> "$LOG" 2>&1; then
+  : > /run/tomlin-node/off-door
+else
+  say "Turning this PC off from the admin PC may not work on this stick (see $LOG)."
+fi
 # The node's screen: tty1 (no login prompt there on the node entries), written by TOMLIN (src/usbscreen.ts).
 chown "$NODE_USER" /dev/tty1 2>/dev/null
 mkdir -p /run/tomlin-node && chown "$NODE_USER:$NODE_USER" /run/tomlin-node
@@ -227,6 +332,67 @@ mkdir -p /run/tomlin-node/models
 grep -q ' /run/tomlin-node/models tmpfs ' /proc/mounts || mount -t tmpfs -o size=80%,mode=0700,uid="$(id -u "$NODE_USER")",gid="$(id -g "$NODE_USER")" tomlin-models /run/tomlin-node/models >> "$LOG" 2>&1 || say "No memory folder for streamed models: /dev/shm is used instead."
 # dmidecode (the RAM's speed, for the hardware kind) needs root: read once here for TOMLIN.
 command -v dmidecode >/dev/null 2>&1 && dmidecode -t memory > /run/tomlin-node/dmi-memory.txt 2>> "$LOG"
+
+# ---- Linux updates, only when the admin PC's owner asks (src/linuxupdate.ts) ----
+# The stick never fetches them itself: the admin PC sends Debian's signed lists and packages into the local copy
+# ($STATE/linux-mirror). TOMLIN (a plain user) can only write files there and ask this root helper for one of two jobs
+# by writing "plan" or "install" to /run/tomlin-node/linux/ask. The helper reads the copy with apt, with its own list
+# folder (the system's own sources are left alone), trusting Debian's key only, the kernel and NVIDIA's driver held.
+LINUX_RUN=/run/tomlin-node/linux
+mkdir -p "$LINUX_RUN" && chown "$NODE_USER:$NODE_USER" "$LINUX_RUN"
+rm -f "$LINUX_RUN/ask" "$LINUX_RUN/door"
+(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}") > "$LINUX_RUN/codename"
+cat > /run/tomlin-node-linux.sh <<'LINUX'
+#!/bin/sh
+R=${TOMLIN_LINUX_RUN:-/run/tomlin-node/linux}
+MIR=${TOMLIN_LINUX_MIRROR:-/var/lib/tomlin-node/linux-mirror}
+L=${TOMLIN_LINUX_APT:-/var/lib/tomlin-apt}
+U=${TOMLIN_LINUX_USER:-tomlin-node}
+LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
+job=$(cat "$R/ask" 2>/dev/null)
+rm -f "$R/ask"
+put() { printf '%s\n' "$2" > "$R/$1"; chown "$U" "$R/$1" 2>/dev/null; }
+said() { put said "$*"; echo "$(date -Is) Linux updates: $*" >> "$LOG"; }
+c=$(cat "$R/codename" 2>/dev/null)
+case "$c" in ''|*[!a-z]*) put state failed; said "This stick's Debian release could not be read."; exit 0 ;; esac
+K=/usr/share/keyrings/debian-archive-keyring.gpg
+mkdir -p "$L/lists/partial" "$L/archives/partial"
+for s in "debian $c" "debian $c-updates" "debian-security $c-security"; do
+  set -- $s
+  echo "deb [signed-by=$K] file:$MIR/$1 $2 main contrib non-free non-free-firmware"
+done > "$L/sources.list"
+A="-o Dir::Etc::sourcelist=$L/sources.list -o Dir::Etc::sourceparts=/nonexistent -o Dir::State::Lists=$L/lists -o Dir::Cache::Archives=$L/archives -o Acquire::Languages=none -o Acquire::By-Hash=no -o APT::Get::List-Cleanup=false -o APT::Sandbox::User=root"
+export DEBIAN_FRONTEND=noninteractive
+held=$(dpkg-query -W -f '${Package}\n' 'linux-image-*' 'linux-headers-*' 'linux-kbuild-*' 'nvidia-*' 'libnvidia-*' 'firmware-nvidia-*' 2>/dev/null | grep -v '^$')
+[ -n "$held" ] && apt-mark hold $held >> "$LOG" 2>&1
+case "$job" in
+  plan)
+    if ! apt-get $A update >> "$LOG" 2>&1; then
+      put state failed; said "Debian's lists could not be read here (their signature did not check, or a file is missing). Press Check again."; exit 0
+    fi
+    apt-get $A -s upgrade 2>/dev/null | sed -n 's/^Inst \([^ ]*\) .*(\([^ ]*\) .*/\1 \2/p' | while read -r p v; do
+      apt-cache $A show "$p=$v" 2>/dev/null | awk -v pv="$p=$v" '/^Filename:/{f=$2} /^Size:/{s=$2} /^SHA256:/{h=$2} /^$/{if(f)exit} END{if(f)print f" "s" "h" "pv}'
+    done > "$R/plan.new"
+    mv -f "$R/plan.new" "$R/plan"; chown "$U" "$R/plan" 2>/dev/null
+    put state planned; said "$(grep -c . "$R/plan") packages to update." ;;
+  install)
+    if apt-get $A -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade >> "$LOG" 2>&1; then
+      rm -rf "$MIR/debian/pool" "$MIR/debian-security/pool"
+      apt-get $A clean >> "$LOG" 2>&1
+      put state installed; said "Installed $(grep -c . "$R/plan" 2>/dev/null) packages. The kernel and NVIDIA's driver are held (a new kernel comes with a new Mint)."
+    else
+      put state failed; said "Not all of them installed (see /var/log/tomlin-node-setup.log on the stick). Press Check again."
+    fi ;;
+esac
+LINUX
+chmod 0700 /run/tomlin-node-linux.sh
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: Linux updates when the admin PC asks' '' '[Path]' "PathExists=$LINUX_RUN/ask" > /run/systemd/system/tomlin-node-linux.path
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: Linux updates' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=infinity' 'Nice=10' 'ExecStart=/bin/sh /run/tomlin-node-linux.sh' > /run/systemd/system/tomlin-node-linux.service
+if systemctl daemon-reload >> "$LOG" 2>&1 && systemctl --no-block start tomlin-node-linux.path >> "$LOG" 2>&1; then
+  : > "$LINUX_RUN/door"
+else
+  say "Linux updates from the admin PC may not work on this stick (see $LOG)."
+fi
 
 say "Starting TOMLIN..."
 exit 0

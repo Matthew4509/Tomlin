@@ -7,6 +7,7 @@
 import { statfs } from 'node:fs/promises';
 import { driveOf } from './cleanup.ts';
 import { readData, writeAtomic } from './atomic.ts';
+import { gbText } from './bytes.ts';
 
 const GB = 2 ** 30;
 /** Under this much free on a drive TOMLIN writes to, it says so. */
@@ -28,7 +29,6 @@ export interface DriveState {
   toldAt: number;
 }
 
-const gb = (n: number) => `${(Math.max(0, n) / GB).toFixed(1)} GB`;
 
 /**
  * One reading of one drive: the state after it, the log line it calls for (null: none) and the notification words
@@ -37,15 +37,15 @@ const gb = (n: number) => `${(Math.max(0, n) / GB).toFixed(1)} GB`;
 export function diskStep(was: DriveState, free: number, drive: string, what: string, now: number): { state: DriveState; line: { loud: boolean; text: string } | null; tell: string | null } {
   const level: Level = free < VERY_LOW_DISK ? 'very low' : free < LOW_DISK ? 'low' : was.level !== 'ok' && free < ROOM_AGAIN ? was.level : 'ok';
   let line: { loud: boolean; text: string } | null = null;
-  if (level === 'very low' && was.level !== 'very low') line = { loud: true, text: `Drive ${drive} is nearly full: only ${gb(free)} free. TOMLIN keeps ${what} there. Windows and programs start to fail when a drive is full: free up space on it now.` };
-  else if (level === 'low' && was.level === 'ok') line = { loud: false, text: `Drive ${drive} has ${gb(free)} free, under the ${gb(LOW_DISK)} TOMLIN keeps free. TOMLIN keeps ${what} there. Free up some space on it.` };
-  else if (level === 'ok' && was.level !== 'ok') line = { loud: false, text: `Drive ${drive} has room again: ${gb(free)} free.` };
+  if (level === 'very low' && was.level !== 'very low') line = { loud: true, text: `Drive ${drive} is nearly full: only ${gbText(free)} free. TOMLIN keeps ${what} there. Windows and programs start to fail when a drive is full: free up space on it now.` };
+  else if (level === 'low' && was.level === 'ok') line = { loud: false, text: `Drive ${drive} has ${gbText(free)} free, under the ${gbText(LOW_DISK)} TOMLIN keeps free. TOMLIN keeps ${what} there. Free up some space on it.` };
+  else if (level === 'ok' && was.level !== 'ok') line = { loud: false, text: `Drive ${drive} has room again: ${gbText(free)} free.` };
   let tell: string | null = null;
   let toldAt = was.toldAt;
   // A time more than a day ahead was kept while the clock was wrong: it holds nothing back (else a clock set back by
   // years kept every notification back for years).
   if (level !== 'ok' && Math.abs(now - was.toldAt) >= TELL_EVERY_MS) {
-    tell = `Drive ${drive} is nearly full: ${gb(free)} free. TOMLIN keeps ${what} there. Free up some space on it, or downloads, backups and lending will stop.`;
+    tell = `Drive ${drive} is nearly full: ${gbText(free)} free. TOMLIN keeps ${what} there. Free up some space on it, or downloads, backups and lending will stop.`;
     toldAt = now;
   }
   return { state: { level, toldAt }, line, tell };
@@ -137,5 +137,5 @@ export const PICTURE_ROOM = 2 * GB;
 /** The picture pane's reminder ('' when there is room, or the free space could not be read). `drive`: "C:", or '' when not known. */
 export function pictureRoomLine(free: number | null, drive: string): string {
   if (free === null || free >= PICTURE_ROOM) return '';
-  return `${drive ? `Drive ${drive}` : 'The drive the gallery is on'} has ${gb(free)} free. Pictures still save; free up space soon.`;
+  return `${drive ? `Drive ${drive}` : 'The drive the gallery is on'} has ${gbText(free)} free. Pictures still save; free up space soon.`;
 }

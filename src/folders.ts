@@ -136,7 +136,7 @@ export const projectImages = (projectFolder: string): string => inProject(projec
 /** A project's Start frames folder for clips: specialists\videos\Start frames. */
 export const startFrames = (projectFolder: string): string => inProject(projectFolder, SPECIALISTS, 'videos', 'Start frames');
 
-/** Where a clip made in a project chat is handed in: specialistsideos<stamp> <words>.webm. */
+/** Where a clip made in a project chat is handed in: specialists\videos<stamp> <words>.webm. */
 export function clipPath(projectFolder: string, prompt: string, ext: string, now = new Date()): string {
   return inProject(projectFolder, SPECIALISTS, 'videos', `${stamp(now)} ${firstWords(prompt)}${ext}`);
 }

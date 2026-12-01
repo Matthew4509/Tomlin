@@ -149,6 +149,8 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/video-make', '/worker/video-state', '/worker/video-get', '/worker/video-stop', '/worker/video-drop',
   // The admin PC sets and reads this PC's agents, and collects their reports (src/server/agents.ts).
   '/worker/agents',
+  // Linux updates sent to a Bootable USB stick by its admin PC (src/linuxupdate.ts).
+  '/worker/linux-state', '/worker/linux-put', '/worker/linux-plan', '/worker/linux-install', '/worker/linux-drop',
 ];
 
 export interface Refusal {

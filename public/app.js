@@ -1312,10 +1312,17 @@ function statsLine(figures, rest) {
   const folds = rest.filter(x => x && typeof x !== 'string');
   rest = rest.filter(x => x && typeof x === 'string');
   if (!figures.length && !rest.length && !folds.length) return null;
-  return el('span', { class: `speed${rest.length ? '' : ' stats-only'}` },
+  return el('span', { class: `speed${rest.length || folds.length ? '' : ' stats-only'}` },
     figures.length ? el('span', { class: 'live-stats', text: `${figures.join(' · ')}${rest.length ? ' · ' : ''}` }) : null,
     rest.length ? rest.join(' · ') : null,
     ...folds);
+}
+
+/** What an answer could and could not use (files, the web, its context there, Max mode): folded under one line. */
+function permFold(notes) {
+  const list = (Array.isArray(notes) ? notes : []).filter(x => typeof x === 'string' && x);
+  if (!list.length) return null;
+  return el('details', { class: 'perm-notes' }, el('summary', { text: 'See notes on model permissions' }), ...list.map(t => el('p', { class: 'hint', text: t })));
 }
 
 function speedLine(m) {

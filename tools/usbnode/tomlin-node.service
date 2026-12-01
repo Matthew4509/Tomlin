@@ -19,6 +19,9 @@ ExecStart=/bin/sh /run/live/medium/tomlin/stick/start.sh run
 # NVIDIA's driver build in the setup can take 20 minutes.
 TimeoutStartSec=infinity
 Restart=on-failure
+# A model runner that Linux ends for want of memory is that runner's fault alone: TOMLIN stays up and says the model did
+# not load. (systemd otherwise stops the whole service with it, and the node drops off the network for a minute.)
+OOMPolicy=continue
 # 30 s: a lock file left by a power cut is cleared by a start 20 s or more after it (src/onecopy.ts).
 RestartSec=30
 StandardInput=null

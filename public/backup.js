@@ -67,7 +67,47 @@ app.openBackup = (data, message) => {
     goBtns();
   }
 
-  const go = how => el('button', { class: `btn${how === (data.gone ? 'always' : 'back') ? ' primary' : ''}`, type: 'button', 'data-go': how, text: how === 'back' ? `Until ${first}'s PC is back` : `Use this for ${first} from now on`, onclick: async e => {
+  // ---- The model is gone from a linked PC and the same one is here: sent back with one press, then the chat goes on ----
+  const r = data.gone && data.reload ? data.reload : null;
+  const gbs = n => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
+  const loadNote = el('p', { class: 'hint', role: 'status', hidden: true });
+  const loadBtn = r ? el('button', { class: 'btn primary', type: 'button', text: 'Yes, and return to chat', 'data-key': 'backup-reload', title: `Sends ${r.name} from this PC to "${r.pcName}", then sends your message again` }) : null;
+  loadBtn?.addEventListener('click', async () => {
+    loadBtn.disabled = true;
+    fault.hidden = true;
+    const say = t => { loadNote.textContent = t; loadNote.hidden = false; };
+    const doing = r.where === 'memory' ? `Streaming ${r.name} into the memory of "${r.pcName}"` : `Copying ${r.name} to "${r.pcName}"`;
+    try {
+      say(`${doing}…`);
+      const started = (await api('/api/network/send', { pc: r.pc, kind: 'chat', model: r.model, ...(r.where === 'memory' ? { where: 'memory' } : {}) })).transfer;
+      let t = started;
+      while (t.state === 'working') {
+        await new Promise(res => setTimeout(res, 2000));
+        if (!backupDlg.open) return;
+        try {
+          t = (await api('/api/network/transfers')).transfers.find(x => x.id === started.id) ?? { ...started, state: 'failed', said: 'TOMLIN was restarted while it worked.' };
+        } catch {
+          // TOMLIN did not answer just now: asked again.
+        }
+        if (t.state === 'working') say(t.queued ? `${r.name}: waiting for its turn…` : `${doing}: ${t.bytes ? Math.min(99, Math.floor((t.done / t.bytes) * 100)) : 0}%…`);
+      }
+      if (t.state !== 'done') throw new Error(t.said || `${r.name} did not reach "${r.pcName}".`);
+      backupDlg.close();
+      input.value = message;
+      $('#chat-form').requestSubmit();
+    } catch (err) {
+      loadBtn.disabled = false;
+      loadNote.hidden = true;
+      fault.textContent = err.message;
+      fault.hidden = false;
+    }
+  });
+  const reloadPart = r ? el('div', { class: 'backup-reload' },
+    el('p', { text: `Model not on "${r.pcName}". Load it from This PC?` }),
+    el('p', { class: 'hint', text: `${r.name}, ${gbs(r.bytes)}: ${r.where === 'memory' ? `streamed into its memory (gone again when "${r.pcName}" is turned off)` : 'copied to its drive'}.` }),
+    el('div', { class: 'team-actions' }, loadBtn), loadNote) : null;
+
+  const go = how => el('button', { class: `btn${how === (data.gone ? 'always' : 'back') && !r ? ' primary' : ''}`, type: 'button', 'data-go': how, text: how === 'back' ? `Until ${first}'s PC is back` : `Use this for ${first} from now on`, onclick: async e => {
     e.target.disabled = true;
     try {
       await api('/api/staff/backup', { id: data.hire, ref: pick, for: how });
@@ -88,8 +128,10 @@ app.openBackup = (data, message) => {
   backupDlg.replaceChildren(el('div', { class: 'help-body' },
     el('h2', { id: 'backup-title', text: data.gone ? `${first}'s model is gone.` : data.off ? `${first}'s PC is offline.` : `${first}'s own model cannot answer now.` }),
     data.why ? el('p', { class: 'hint', text: `Why: ${data.why}.` }) : null,
+    reloadPart,
     // The model itself is gone: what TOMLIN knows that could take its place. Only said; each action named is a button of its own.
-    ...(data.gone ? [el('p', { text: data.suggest?.length ? 'Suggested:' : `TOMLIN knows of no close match: pick another model for ${first} below, or in Team.` }), ...(data.suggest ?? []).map(s => el('p', { class: 'hint', text: s })), el('p', { class: 'hint', text: 'Nothing is copied, sent or changed until you press it.' })] : []),
+    // With the one-press load back offered, the long suggestions are left out: the other models stay below.
+    ...(data.gone && !r ? [el('p', { text: data.suggest?.length ? 'Suggested:' : `TOMLIN knows of no close match: pick another model for ${first} below, or in Team.` }), ...(data.suggest ?? []).map(s => el('p', { class: 'hint', text: s })), el('p', { class: 'hint', text: 'Nothing is copied, sent or changed until you press it.' })] : []),
     sendTo,
     el('h3', { text: `Or use another model for ${first}` }),
     ...(data.choices.length ? [chips, list, el('div', { class: 'team-actions' }, widen)] : [el('p', { text: `No PC that is on has a chat model that fits. Connect one on another PC, or wait for ${first}'s PC.` })]),

@@ -9,8 +9,8 @@
 // that fits the lead alone may stay there. Tested in test/clusterexperts.test.ts.
 import { cardRoom, ramRoom, type ClusterEngine, type EnginePlan, type Estimate, type ExpertShare, type LoadContext, type Member, type ModelFacts, type Refusal } from './engine.ts';
 import { estimateExperts, expertBytes, expectedLayerMs, layerNetMs, restActive, type NetFacts } from './estimate.ts';
+import { gbText } from '../bytes.ts';
 
-const gb = (n: number) => `${(n / 2 ** 30).toFixed(1)} GB`;
 
 /** The model architectures the prototype knows the expert layout of (expert tensors blk.N.ffn_{gate,up,down}_exps, expert id outermost). */
 export const EXPERT_ARCHES = ['qwen3moe', 'qwen3next', 'qwen35moe', 'qwen4exp'];
@@ -134,7 +134,7 @@ export class ExpertParallelEngine implements ClusterEngine {
     if (!owned) {
       const room = members.reduce((n, m) => n + expertRoom(model, m), 0);
       const need = model.layers * model.moe.expertLayer;
-      return { why: `${model.name}'s experts need ${gb(need)} and the PCs have ${gb(room)} free for them (each keeps 4 GB free)`, refuse: true };
+      return { why: `${model.name}'s experts need ${gbText(need)} and the PCs have ${gbText(room)} free for them (each keeps 4 GB free)`, refuse: true };
     }
     const shares = sharesOf(members, owned);
     const lead = members.find(m => m.loader)!;

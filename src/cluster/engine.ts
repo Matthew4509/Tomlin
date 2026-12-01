@@ -12,6 +12,7 @@ import type { ChatRun } from '../llama.ts';
 import { lendRamCap, lenderRamCap, type Lender, type Listed } from '../maxplace.ts';
 import { planLayers } from '../layersplit.ts';
 import { estimateLayers, type Speeds, type NetFacts } from './estimate.ts';
+import { gbText } from '../bytes.ts';
 
 const GB = 2 ** 30;
 
@@ -246,12 +247,11 @@ export function fitsOnePc(f: Pick<AloneFacts, 'need' | 'card' | 'ram'>): boolean
  * this PC's card, and a lending PC brings a card for the spill.
  */
 export function borrowRule(f: AloneFacts, lenderCard: boolean): { borrow: boolean; words: string } {
-  const gb = (n: number) => `${(Math.max(0, n) / GB).toFixed(1)} GB`;
-  if (f.card > 0 && f.need <= f.card) return { borrow: false, words: `it fits this PC's graphics card (needs ${gb(f.need)}, ${gb(f.card)} free on the card), and one PC alone is faster than a split` };
+  if (f.card > 0 && f.need <= f.card) return { borrow: false, words: `it fits this PC's graphics card (needs ${gbText(f.need)}, ${gbText(f.card)} free on the card), and one PC alone is faster than a split` };
   const here = f.card + f.ram;
-  if (!fitsOnePc(f)) return { borrow: true, words: `it does not fit this PC alone (needs ${gb(f.need)}, ${gb(here)} free here on the card and in RAM)` };
-  if (f.moe) return { borrow: false, words: `it fits this PC's card and RAM (needs ${gb(f.need)} of ${gb(here)} free), and a mixture-of-experts model that fits one PC runs faster there than split` };
-  if (lenderCard && f.card > 0) return { borrow: true, words: `it is too big for this PC's graphics card (needs ${gb(f.need)}, ${gb(f.card)} free on the card), and a lent card holds the rest faster than this PC's RAM` };
+  if (!fitsOnePc(f)) return { borrow: true, words: `it does not fit this PC alone (needs ${gbText(f.need)}, ${gbText(here)} free here on the card and in RAM)` };
+  if (f.moe) return { borrow: false, words: `it fits this PC's card and RAM (needs ${gbText(f.need)} of ${gbText(here)} free), and a mixture-of-experts model that fits one PC runs faster there than split` };
+  if (lenderCard && f.card > 0) return { borrow: true, words: `it is too big for this PC's graphics card (needs ${gbText(f.need)}, ${gbText(f.card)} free on the card), and a lent card holds the rest faster than this PC's RAM` };
   if (lenderCard) return { borrow: true, words: `this PC has no graphics card free for it, and a lent card runs a dense model faster than this PC's RAM` };
-  return { borrow: false, words: `it fits this PC's RAM (needs ${gb(f.need)} of ${gb(here)} free) and no lending PC has a graphics card, so a split would only add the network` };
+  return { borrow: false, words: `it fits this PC's RAM (needs ${gbText(f.need)} of ${gbText(here)} free) and no lending PC has a graphics card, so a split would only add the network` };
 }

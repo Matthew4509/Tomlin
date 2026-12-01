@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stagedMissing } from '../src/installer.ts';
 import { repoOf } from '../src/release.ts';
-import { PARTS, SKIP } from '../src/update.ts';
+import { SHIPPED_PARTS, SKIP } from '../src/update.ts';
 import { checkStickList, signStickList, STICK_FILES, stickFiles } from '../src/stickupdate.ts';
 import { carried, ensureKey, keyHits, nativeGaps, nextSteps, signZip } from './sign.ts';
 import { buildSetupExe } from './setupexe.ts';
@@ -39,7 +39,7 @@ await rm(stage, { recursive: true, force: true });
 await rm(zip, { force: true });
 await rm(`${zip}.sig`, { force: true });
 // stick-files.json is made below, for the stage only.
-for (const p of PARTS.filter(x => x !== STICK_FILES)) await cp(join(ROOT, p), join(stage, name, p), { recursive: true, filter: src => !SKIP.test(src.slice(ROOT.length)) });
+for (const p of SHIPPED_PARTS.filter(x => x !== STICK_FILES)) await cp(join(ROOT, p), join(stage, name, p), { recursive: true, filter: src => !SKIP.test(src.slice(ROOT.length)) });
 for (const d of ['models/chat', 'models/image/loras']) await mkdir(join(stage, name, ...d.split('/')), { recursive: true });
 // The Windows builds of sharp and onnxruntime landed (npm install --include=optional puts them there).
 const gaps = nativeGaps(join(stage, name));

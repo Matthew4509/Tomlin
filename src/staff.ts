@@ -259,6 +259,8 @@ export interface StaffMember {
   look?: Look | null;
   /** "Show initials instead" (Edit staff > Look): their round picture shows the initials, not a made-up look. */
   initials?: boolean;
+  /** "Allow files" (Edit staff): files are given to this hire's model even under 4B (src/filetools.ts FILES_MIN_B), at the owner's word. */
+  files?: true;
 }
 
 /** Every model a hire may use on this PC, the default first: `model` and the group, without blanks, repeats or other PCs. */
@@ -646,7 +648,7 @@ export class Staff {
     return m;
   }
 
-  async change(id: string, change: { name?: unknown; role?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown }): Promise<StaffMember | null> {
+  async change(id: string, change: { name?: unknown; role?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown; files?: unknown }): Promise<StaffMember | null> {
     const m = this.get(id);
     if (!m) return null;
     if (typeof change.name === 'string' && change.name.trim()) m.name = change.name.trim().replace(/\s+/g, ' ').slice(0, 30);
@@ -677,6 +679,8 @@ export class Staff {
     // A saved look, or forgetting it, ends "Show initials instead"; only that button (initials: true) sets it.
     if (change.look !== undefined || change.initials !== undefined) delete m.initials;
     if (change.initials === true) m.initials = true;
+    if (change.files === true) m.files = true;
+    else if (change.files !== undefined) delete m.files;
     if (change.cover !== undefined) {
       const c = (change.cover && typeof change.cover === 'object' ? change.cover : {}) as { ref?: unknown; once?: unknown };
       m.cover = typeof c.ref === 'string' && c.ref ? { ref: c.ref, ...(c.once === true ? { once: true } : {}) } : null;
