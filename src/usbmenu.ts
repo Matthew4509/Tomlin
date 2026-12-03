@@ -1,7 +1,8 @@
 // Bootable USB (Settings): adding the TOMLIN node entries to a Debian live stick's boot menus (GRUB for UEFI, isolinux for BIOS), made by
 // copying the stick's own first live entry (its kernel and initrd) and changing its line: persistence on (Rufus adds it
 // to the stick's own entries when a persistent partition was made), the node's hook named by its path on the stick, and
-// tomlin.node=1. A second entry also installs NVIDIA's driver once (it needs a network). Our lines sit between two
+// tomlin.node=1. One entry for every PC: an NVIDIA card is found and its driver put in by the start script itself (2 Dec
+// 2026; before, a second entry did that, picked by hand). Our lines sit between two
 // marker lines, so making the stick again replaces them and removing takes them out; the stick's own entries are not
 // changed, except that ours becomes the default.
 //
@@ -30,12 +31,14 @@ export function madeWithPersistence(menus: string[]): boolean {
 }
 
 /** Said after Mint on a stick made without a persistent partition. */
-export const NO_PARTITION_WORDS = 'This stick was made without a persistent partition. TOMLIN keeps its own folder in a persistence file on it (its links, updates, its data, and models copied to the stick up to about 4 GB in all); Linux updates and NVIDIA\'s driver are not kept over a power-off. To keep all of it, make the stick again in Rufus with a persistent partition (about a third of the stick), then Mint.';
+export const NO_PARTITION_WORDS = 'This stick was made without a persistent partition. TOMLIN keeps its own folder in a persistence file on it (its links, updates, its data, and models copied to the stick up to about 4 GB in all); the packages it fetches and NVIDIA\'s driver are kept there as copies, put back at each start; Linux updates are not kept over a power-off. To keep all of it, make the stick again in Rufus with a persistent partition (about a third of the stick), then Mint.';
 
 /**
  * The kernel line's words we drop from the copied entry (splash hides the node's screen; findiso is for ISO files).
  * nouveau is kept off on the node entries: the node has no desktop, and NVIDIA's own driver (installed by the second
- * entry) cannot load while nouveau holds the card; the stick's start files cannot carry the driver's own blacklist.
+ * start script) cannot load while nouveau holds the card; the stick's start files cannot carry the driver's own blacklist.
+ * `nvidia` (tomlin.nvidia=1) is no longer used by new menus; a stick minted before still has that entry, and it now does
+ * the same as the plain one.
  */
 const DROP = /^(splash|findiso=.*|persistence|persistence-media=.*|quiet|loglevel=.*|live-config\.hooks=.*|hooks=.*|tomlin\..*|modprobe\.blacklist=.*)$/;
 
@@ -80,7 +83,7 @@ export function patchGrub(text: string): string {
   const live = grubLive(clean);
   if (!live) throw new Error('no live entry (a linux line with boot=live) in grub.cfg');
   const entry = (label: string, nvidia: boolean) => [`menuentry "${label}" {`, `\tlinux\t${live.kernel} ${nodeParams(live.words, nvidia)}`, `\tinitrd\t${live.initrd}`, '}'];
-  const block = [START, 'set default=0', 'set timeout=5', ...entry('TOMLIN node', false), ...entry('TOMLIN node (install NVIDIA driver once, needs a network)', true), END];
+  const block = [START, 'set default=0', 'set timeout=5', ...entry('TOMLIN node', false), END];
   const lines = clean.split('\n');
   const at = lines.findIndex(l => /^\s*menuentry\s/.test(l));
   lines.splice(at < 0 ? lines.length : at, 0, ...block);
@@ -112,7 +115,7 @@ export function patchSyslinux(text: string): string {
   ];
   const others = muteTimeouts(clean).split('\n').map(l => (/^\s*menu default\s*$/i.test(l) ? `${l.replace(/menu default/i, '# menu default')} ${'# (TOMLIN node is the default)'}` : l));
   // timeout is in tenths of a second: an unattended PC starts the node after 5 s (Debian's own menu waits for a key).
-  const block = [START, 'timeout 50', ...entry('tomlin-node', '^TOMLIN node', false, true), ...entry('tomlin-node-nvidia', 'TOMLIN node (install ^NVIDIA driver once)', true, false), END];
+  const block = [START, 'timeout 50', ...entry('tomlin-node', '^TOMLIN node', false, true), END];
   const at = others.findIndex(l => /^\s*label\s/i.test(l));
   others.splice(at < 0 ? others.length : at, 0, ...block);
   return others.join('\n');

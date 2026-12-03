@@ -1,3 +1,4 @@
+// @ts-check
 // The queue (src/server/queue.ts): Home's Queue panel (each line in order with its PC, Stop or Resume, up and down,
 // Cancel), the lines that wait for him when work comes back (Review photos, Review documents, Reply and answer), the
 // photos to review, and "Add to the queue" from the Images window, the Jobs window and a chat whose PC is busy.
@@ -177,17 +178,13 @@
   function pictureFields() {
     const num = id => (Number($(id).value) > 0 ? Number($(id).value) : undefined);
     // Draft, Mid or High and the seed go with it, so the queue draws what the Images window would have drawn.
-    const quality = document.querySelector('input[name="img-quality"]:checked')?.value || undefined;
+    const quality = /** @type {HTMLInputElement | null} */ (document.querySelector('input[name="img-quality"]:checked'))?.value || undefined;
     const seedText = $('#img-seed')?.value.trim() ?? '';
     const seed = !$('#img-random')?.checked && /^\d+$/.test(seedText) ? Number(seedText) : undefined;
     // The style picked (stylepick.js tiles), none while Custom style is ticked.
-    const style = $('#img-custom')?.checked ? undefined : document.querySelector('input[name="img-style"]:checked')?.value || undefined;
+    const style = $('#img-custom')?.checked ? undefined : /** @type {HTMLInputElement | null} */ (document.querySelector('input[name="img-style"]:checked'))?.value || undefined;
     // The chat on screen keeps the pictures, as Draw does: each one comes into it as it is drawn.
     return { kind: 'picture', as: $('#draw-as').value || undefined, mode: $('#img-mode').value, style, width: num('#img-w'), height: num('#img-h'), quality, seed, project: $('#img-queue-project').value || undefined, ...(app.chatId ? { chat: app.chatId } : {}) };
-  }
-  /** What a list put in the queue says: how many, for what, and where they come in. */
-  function listAdded(n, forWhat, inChat) {
-    return `${n} picture${n === 1 ? '' : 's'} added to the queue ${forWhat}.${inChat ? ` ${n === 1 ? 'It comes' : 'They come'} into this chat as ${n === 1 ? 'it is' : 'they are'} drawn;` : ''} Home says when ${n === 1 ? 'it is' : 'they are'} back.`;
   }
   function imgNote(text) {
     $('#img-note').textContent = text;

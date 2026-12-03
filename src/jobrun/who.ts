@@ -1,5 +1,5 @@
 // Who answers: a model on this PC, a linked PC's, or a hire's own brains with their fallback and backup.
-import { loadWaitMs } from '../wake.ts';
+import { loadGivenUp, loadWaitMs } from '../wake.ts';
 import { CONTINUE_ASK, NoPrefill, streamChat, repeatWatch, type AskOpts, type ChatTurn } from '../engine.ts';
 import * as brains from '../brains.ts';
 import { matchModel, nowModel, type StaffMember } from '../staff.ts';
@@ -13,6 +13,8 @@ import * as carry from '../carry.ts';
 import type { Brain, ChatSeat, HireBrain, Hello } from '../jobrun.ts';
 import { askerWords, loads } from '../loadlog.ts';
 import { log } from '../log.ts';
+import { totalmem } from 'node:os';
+import { expectFor, kindWords, warmNow } from '../loadwarm.ts';
 
 // ---- Who answers ----
 
@@ -42,7 +44,14 @@ export function localBrain(label: string, runner?: Pane): Brain {
           repeated = true;
           ac.abort();
         }
-      }, ac.signal, maxTokens, opts);
+      }, ac.signal, maxTokens, {
+        ...opts,
+        // The working's last part in place of an empty answer: not put through the repeat watch (it repeats by nature).
+        onStandIn: text => {
+          shown = text;
+          onText(shown);
+        },
+      });
       let got;
       try {
         got = await ask(turns);
@@ -186,7 +195,9 @@ export async function brainForRef(want: string, forWhat: string, change: string,
   if ('error' in at) throw new Error(`${at.error.replace(/\.$/, '')} (for ${forWhat}).`);
   const swapped = !at.already && at.replaces ? d.runnerFor(at.replaces) : null;
   if (swapped && d.busy(swapped)) throw new Error('That model is still answering. Wait for it to finish (or press Stop), then try again.');
-  const expected = s.loadSeconds[`chat:${id}`] ?? Math.round(entry.bytes / (150 * 2 ** 20)) + 4;
+  // Cold or warm, each kind's own time (src/loadwarm.ts): one time kept for both said 22.8 s before a 470 s load (L1).
+  const warm = warmNow(s.loadSeconds, `chat:${id}`, entry.bytes, totalmem());
+  const expected = Math.round(expectFor(s.loadSeconds, `chat:${id}`, warm, Math.round(entry.bytes / (150 * 2 ** 20)) + 4));
   const from = swapped ? swapped.view.modelName : null;
   if (!at.already) {
     // Who made this PC load it, kept for the hello and written to the log (an unexplained load spoiled a run, 10 Nov).
@@ -194,13 +205,21 @@ export async function brainForRef(want: string, forWhat: string, change: string,
     loads.add({ model: entry.name, asker });
     console.log(`Loading ${entry.name} for ${asker} (${forWhat}).`);
   }
-  if (!at.already) stage(`${from ? `Unloading ${from}, then loading` : 'Loading'} ${entry.name} for ${forWhat} (about ${expected} s)…`);
+  if (!at.already) stage(`${from ? `Unloading ${from}, then loading` : 'Loading'} ${entry.name} for ${forWhat} (about ${expected} s, ${kindWords(warm)})…`);
   const got = await d.connectChat(id, s.chat.asked, s.chat.threads);
   if ('error' in got) throw new Error(`${got.error.replace(/\.$/, '')} (for ${forWhat}).`);
   const runner = got.runner;
   const t0 = Date.now();
+  // How far the load has got (the runner's own count, or the bytes read: src/loadeta.ts), and when it last went up.
+  let done = -1;
+  let movedAt: number | null = null;
   for (;;) {
     await sleep(400);
+    const now = runner.worker?.track?.view(t0).done;
+    if (typeof now === 'number' && now > done) {
+      done = now;
+      movedAt = Date.now();
+    }
     if (signal.aborted) {
       if (runner.view.state === 'loading') await runner.disconnect();
       throw new Error('Stopped.');
@@ -211,8 +230,9 @@ export async function brainForRef(want: string, forWhat: string, change: string,
     // While the old model is unloading the runner still names it: only another model connected (or nothing at all
     // for a while) means someone else took the runner.
     if (v.model !== id && (v.state === 'connected' || (v.state === 'disconnected' && Date.now() - t0 > 30_000))) throw new Error(`Another model was loaded in place of ${entry.name} while it was loading. Try again.`);
-    // 15 minutes, or twice what this model took here before: a model known to take 16 minutes is not stopped at 15.
-    if (Date.now() - t0 > loadWaitMs(expected)) {
+    // 15 minutes, or twice what this model took here before: a model known to take 16 minutes is not stopped at 15. Still
+    // reading by then: waited for, until it has not moved for 5 minutes.
+    if (loadGivenUp(Date.now() - t0, expected, movedAt === null ? null : Date.now() - movedAt)) {
       // Given up on: the load is stopped too. Left running, it finished later with nobody waiting and no mark that a
       // linked PC loaded it, so it was held as the owner's own and never let go (1 Dec: 144 GB on Worker PC).
       if (runner.view.model === id) await runner.disconnect().catch(() => undefined);

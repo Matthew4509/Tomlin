@@ -1,6 +1,7 @@
 // The chat runner: llama.cpp's own server (llama-server), one model per process, started by Connect and ended by
 // Disconnect (src/pane.ts). It listens on 127.0.0.1 only, on a free port, and is never reached from outside this PC.
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { RUNNER_FILE_HELP, RUNNER_FILE_LINE, VCRT_HELP, vcrtFault } from './vcrt.ts';
 import { idsFor } from './devices.ts';
@@ -124,8 +125,37 @@ export function plainModelName(file: string): string {
  * (the one llama.cpp is given), the size of all its parts, `parts` (how many it should have) and `missing` (the parts not
  * there). A model with a part missing is still listed, so it can be seen and deleted, but it cannot be loaded.
  */
-export function listModels(modelsDir: string): Array<{ file: string; bytes: number; parts?: number; missing?: number[] }> {
-  const found: Array<{ file: string; bytes: number; parts?: number; missing?: number[] }> = [];
+export type ModelFile = { file: string; bytes: number; parts?: number; missing?: number[] };
+
+/** The models among one folder's files (`rel` is the folder inside the models folder): a split model is one entry. */
+function modelsIn(rel: string, files: { name: string; size: number }[]): ModelFile[] {
+  const found: ModelFile[] = [];
+  // Each split model in this folder, by its name and part count: the parts there, their size together, its first part.
+  const groups = new Map<string, { of: number; have: Set<number>; bytes: number; first: { part: number; name: string } }>();
+  for (const { name: n, size } of files) {
+    if (!/\.gguf$/i.test(n) || /mmproj/i.test(n)) continue;
+    const split = splitPart(n);
+    if (split) {
+      const key = `${split.base.toLowerCase()}|${split.of}`;
+      const g = groups.get(key) ?? { of: split.of, have: new Set<number>(), bytes: 0, first: { part: split.part, name: n } };
+      if (!g.have.has(split.part)) g.bytes += size;
+      g.have.add(split.part);
+      if (split.part < g.first.part) g.first = { part: split.part, name: n };
+      groups.set(key, g);
+      continue;
+    }
+    found.push({ file: rel ? `${rel}/${n}` : n, bytes: size });
+  }
+  // A split model: one entry, the size of all its parts; the parts not there are named (it cannot be loaded).
+  for (const g of groups.values()) {
+    const missing = Array.from({ length: g.of }, (_, i) => i + 1).filter(p => !g.have.has(p));
+    found.push({ file: rel ? `${rel}/${g.first.name}` : g.first.name, bytes: g.bytes, parts: g.of, ...(missing.length ? { missing } : {}) });
+  }
+  return found;
+}
+
+export function listModels(modelsDir: string): ModelFile[] {
+  const found: ModelFile[] = [];
   const walk = (dir: string, rel: string, depth: number) => {
     let names: string[];
     try {
@@ -133,40 +163,53 @@ export function listModels(modelsDir: string): Array<{ file: string; bytes: numb
     } catch {
       return;
     }
-    // Each split model in this folder, by its name and part count: the parts there, their size together, its first part.
-    const groups = new Map<string, { of: number; have: Set<number>; bytes: number; first: { part: number; name: string } }>();
+    const files: { name: string; size: number }[] = [];
     for (const n of names) {
-      const full = join(dir, n);
       let st;
       try {
-        st = statSync(full);
+        st = statSync(join(dir, n));
       } catch {
         continue;
       }
       if (st.isDirectory()) {
-        if (depth < 3 && !n.startsWith('.')) walk(full, rel ? `${rel}/${n}` : n, depth + 1);
-        continue;
-      }
-      if (!/\.gguf$/i.test(n) || /mmproj/i.test(n)) continue;
-      const split = splitPart(n);
-      if (split) {
-        const key = `${split.base.toLowerCase()}|${split.of}`;
-        const g = groups.get(key) ?? { of: split.of, have: new Set<number>(), bytes: 0, first: { part: split.part, name: n } };
-        if (!g.have.has(split.part)) g.bytes += st.size;
-        g.have.add(split.part);
-        if (split.part < g.first.part) g.first = { part: split.part, name: n };
-        groups.set(key, g);
-        continue;
-      }
-      found.push({ file: rel ? `${rel}/${n}` : n, bytes: st.size });
+        if (depth < 3 && !n.startsWith('.')) walk(join(dir, n), rel ? `${rel}/${n}` : n, depth + 1);
+      } else files.push({ name: n, size: st.size });
     }
-    // A split model: one entry, the size of all its parts; the parts not there are named (it cannot be loaded).
-    for (const g of groups.values()) {
-      const missing = Array.from({ length: g.of }, (_, i) => i + 1).filter(p => !g.have.has(p));
-      found.push({ file: rel ? `${rel}/${g.first.name}` : g.first.name, bytes: g.bytes, parts: g.of, ...(missing.length ? { missing } : {}) });
-    }
+    found.push(...modelsIn(rel, files));
   };
   walk(modelsDir, '', 0);
+  return found.sort((a, b) => a.bytes - b.bytes);
+}
+
+/**
+ * listModels, read without holding TOMLIN up: each file's size is asked of the disk while TOMLIN answers others. On a
+ * PC loading a 144 GB model from the same spinning disk, every size waited behind the load's reads, and the folder was
+ * walked every 2 seconds on TOMLIN's one thread, so it answered nobody for most of 40 minutes (1 and 3 Dec 2026).
+ */
+export async function listModelsAsync(modelsDir: string): Promise<ModelFile[]> {
+  const found: ModelFile[] = [];
+  const walk = async (dir: string, rel: string, depth: number) => {
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch {
+      return;
+    }
+    const files: { name: string; size: number }[] = [];
+    for (const n of names) {
+      let st;
+      try {
+        st = await stat(join(dir, n));
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (depth < 3 && !n.startsWith('.')) await walk(join(dir, n), rel ? `${rel}/${n}` : n, depth + 1);
+      } else files.push({ name: n, size: st.size });
+    }
+    found.push(...modelsIn(rel, files));
+  };
+  await walk(modelsDir, '', 0);
   return found.sort((a, b) => a.bytes - b.bytes);
 }
 
@@ -243,6 +286,8 @@ export interface ChatRun {
   slotSplit?: boolean;
   /** The cards it runs on and its guessing model's card (src/devices.ts names; unset: every card, as llama.cpp picks). */
   cards?: string[];
+  /** A start on the mixed runner (src/mixedrunner.ts): the NVIDIA cards' CUDA ids and the other cards' Vulkan ids, named as they are. */
+  mixedCards?: string[];
   draftCard?: string[];
   /**
    * The model's vision add-on (an mmproj file beside it, src/capabilities.ts visionPathFor): started with it, the model
@@ -290,7 +335,7 @@ export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' |
   // over three PCs ran at 1.31 tok/s read in, against 0.25 mapped (docs/cluster-native/deepseek3-2026-11-14.txt).
   if (run.rpc?.length) args.push('--rpc', run.rpc.join(','), '-lm', 'none');
   // Card choice: only these cards (with Max mode's lent ones, RPC0, RPC1… in --rpc order, which must be named too).
-  const mine = placed ? [] : idsFor(device, run.cards);
+  const mine = placed ? [] : device === 'cuda' && run.mixedCards?.length ? run.mixedCards : idsFor(device, run.cards);
   if (placed) args.push('-dev', run.maxPlace!.dev.join(','), '-ts', run.maxPlace!.split.join(','), ...(run.maxPlace!.override.length ? ['-ot', run.maxPlace!.override.join(',')] : []));
   else if (mine.length) args.push('-dev', [...mine, ...(run.rpc ?? []).map((_, i) => `RPC${i}`)].join(','));
   if (run.draft) {

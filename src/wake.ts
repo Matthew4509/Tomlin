@@ -93,6 +93,16 @@ export const SILENT_WARN_MS = 60_000;
 /** A load is waited for this long at least, and for twice the time the PC said it takes (a slow drive reads slower with other work on it). */
 export const LOAD_WAIT_MIN_MS = 15 * 60_000;
 export const loadWaitMs = (expectedSeconds: number) => Math.max(LOAD_WAIT_MIN_MS, Math.round((Number(expectedSeconds) || 0) * 2000));
+/** A load past its wait that is still reading (it moved within this long) is waited for: it is slow, not stuck. */
+export const LOAD_STUCK_MS = 5 * 60_000;
+/**
+ * Whether a load is given up on: past its wait (loadWaitMs) AND not moved for LOAD_STUCK_MS. `movedAt`: when its
+ * progress last went up (null: no progress is counted for this load, so the wait alone decides, as before). A 144 GB
+ * load on a linked PC's disk was stopped at 15 minutes while still reading, about half way (3 Dec 2026).
+ */
+export function loadGivenUp(elapsedMs: number, expectedSeconds: number, movedAgoMs: number | null): boolean {
+  return elapsedMs > loadWaitMs(expectedSeconds) && (movedAgoMs === null || movedAgoMs > LOAD_STUCK_MS);
+}
 /**
  * A linked PC's status line said it is loading a model and about how long that takes ("Loading X for Y (about 995 s)…"):
  * how long from now a lost connection is not yet "lost" (that PC may not answer anything while a big model is read from

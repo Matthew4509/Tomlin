@@ -1,6 +1,6 @@
 // Settings, Manage: one press each for the linked PCs as a whole. Update all (the same run as Network's Update all
-// linked PCs, home.js updateAllLinked), Scan for hardware changes (this PC and every linked PC read their hardware again,
-// src/jobrun/hwscan.ts), Add my new sticks (home.js addMySticks), and Shut down all linked PCs (each asks its own PIN unless it holds this admin PC's key; this PC stays on).
+// linked PCs, update.js updateAllLinked), Scan for hardware changes (this PC and every linked PC read their hardware again,
+// src/jobrun/hwscan.ts), Add my new sticks (linking.js addMySticks), and Shut down all linked PCs (each asks its own PIN unless it holds this admin PC's key; this PC stays on).
 // The work is done where it always was; this page only gathers it. Uses app.js's helpers (el, api, $, askHere, sayHere)
 // and home.js's (updateAllLinked, powerOffWithPin, askHostPin, canTurnOff, refreshPcs).
 'use strict';

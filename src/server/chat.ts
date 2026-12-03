@@ -1,4 +1,5 @@
 // A chat turn: a message, Continue and the handoff, documents in a chat, Send to.
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { TooLarge, readBody } from '../bodyread.ts';
 import { log } from '../log.ts';
 import { cleanDocName, Docs, docSection, findParts, MAX_DOC_BYTES, MAX_DOCS, pagesToRead, picturesNote, picturesSaid, readDoc, reviewSection, sourcesLine, wholeSection, wholeText, type SeePage } from '../docs.ts';
 import type { ChatLine } from '../store.ts';
-import { ANSWER_CEILING, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, withContinueAsk, thinkRoomOf, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
+import { alwaysReasons, ANSWER_CEILING, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
 import * as brains from '../brains.ts';
 import { pictureAsk } from '../chatpic.ts';
 import { isVideographer } from '../clips.ts';
@@ -21,7 +22,7 @@ import { cleanFoldWait, findInChat, FOLD_WAIT_MAX, isBigRead, leaving, LOG_KINDS
 import { HOME, HOST_OFF, HOST_ON, type Route, type Routes, SECURITY_HEADERS, chatLogs, chatModels, chats, faultWords, json, notebooks, shortName, staff, staffId, store, workspaceDir } from './core.ts';
 import { chat, chatList, fitsAloneNow, lastUsed, main, maxEngineFor, maxGateNow, maxLoadEta, maxRunOf, maxSpeeds, runOn, runnerFor, runners, runnerUsed, seesPictures, toolsModels } from './panes.ts';
 import { AskPics, dataUrlOf, noVisionWords, PICTURES_HERE_ONLY, PICTURES_SENT, readPicture, type Picture, type PicTurn } from '../askpics.ts';
-import { visionPathFor } from '../capabilities.ts';
+import { modelThinkSwitch, visionPathFor } from '../capabilities.ts';
 import { plainModelName } from '../llama.ts';
 import { afterAnswer } from '../maxmode.ts';
 import { answeringBusy, askOnce, chatAnswering, chatContext, endAnswer, lastContext, layerAsk, notebooksOf, reserve, setPhase, startAnswer, stopChats, takeChat, takeTurn, workOn } from './answering.ts';
@@ -34,19 +35,20 @@ import { keepFirstAnswer, saveToOf } from './places.ts';
 import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
 import { callWords, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
-import { FILE_ROUNDS, FILE_TOOLS, FileTurn, deniedFor, fileCallWords, filesFor, filesTooSmallWords, isFileTool, unsavedNote, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { FILES_HELD_NOTE, FILE_ROUNDS, FILE_TOOLS, FileTurn, asksChange, deniedFor, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, isFileTool, isSaveTool, unsavedNote, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
 import { loadAsk, widenForWeb } from './webctx.ts';
+import { LOOP_WAIT_MS } from '../jobrun/loopask.ts';
 import type { Kit } from '../toolkit.ts';
-import { holdFindings, kitFor } from './tools.ts';
+import { holdFindings, holdUndo, kitFor } from './tools.ts';
 import { chatFilesRoot } from './places.ts';
 import { projectRulesForModel, withProjectRules } from '../rules.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import type { Pane } from '../pane.ts';
 import { faultFor, faultFrom, thisPc } from './faults.ts';
-import { permitTimedOut, PERMIT_WAIT_MS, toolsNotice, webOffWords, webUnusedWords } from '../toolsnotice.ts';
+import { permitTimedOut, PERMIT_DOUBLE_MS, PERMIT_WAIT_MS, toolsNotice, webOffWords, webUnusedWords } from '../toolsnotice.ts';
 import { noticeTitle } from '../faults.ts';
 import * as Q from '../queue.ts';
 import { beatTo } from '../heartbeat.ts';
@@ -290,12 +292,23 @@ export async function queuedMessage(chatId: string, message: string, think: bool
   return { error: String(got.data.text ?? 'The answer did not come.') };
 }
 
+/**
+ * The working's room the person picked on the card (one of THINK_SIZES), or 0 for none: the room is then chosen for the
+ * model (engine.ts thinkRoomFor), 12k for one that always reasons (2 Dec 2026).
+ */
+const pickedRoom = (n: unknown): number => THINK_SIZES.find(s => s === n) ?? 0;
+
+/** The line shown in a watched chat when its working may be going round in circles (engine.ts AskOpts.loopAsk). */
+export const LOOP_ASK = 'possible loop detected - end now?';
+
 /** Said under an answer whose working was stopped before it began (engine.ts ThoughtStop). */
 const STOPPED_WORKING: Record<ThoughtStop, string> = {
   loop: 'Its working went round in circles, so it was stopped and the answer asked for with the working so far.',
   long: 'Its working ran past its room, so it was stopped and the answer asked for with the working so far.',
   hurry: 'Answer now: the working was stopped and the answer asked for with the working so far.',
 };
+/** Said in place of STOPPED_WORKING.long when the room was all this chat's context leaves (2 Dec 2026). */
+const STOPPED_AT_CONTEXT = 'Its working used all the room this chat\'s context leaves for the answer, so it was stopped there and the answer asked for with the working so far. A new chat, or a bigger context in Models, leaves more room.';
 
 /** What the model is asked when a chat has grown large: the handoff that opens the next chat. */
 const HANDOFF_ASK = 'This chat has grown large, so the work carries on in a new chat that will read only what you write now. Write a handoff for it: what we are working on and why; what is decided; what is done (file names, names, numbers, settings); what is still open, and the next step. Short plain sentences and short lists, at most about 400 words. Only facts from this chat: invent nothing, and say plainly when something was left unsure.';
@@ -350,6 +363,15 @@ class LiveAnswer {
   readonly hurry = new AbortController();
   /** The open "may this chat use your files?" question, answered by POST /api/chat/permit. */
   permit: ((p: Permit) => void) | null = null;
+  /** The open card's id (sent with it), and when the last card was answered (TL-17). */
+  permitId = '';
+  answeredAt = 0;
+  /** The open "possible loop detected - end now?" question (true: end now), answered by POST /api/chat/loop. */
+  loop: ((end: boolean) => void) | null = null;
+  /** Someone has the chat page open on this answer now (the page that asked, or one following it). */
+  watched(): boolean {
+    return [...this.followers].some(r => !r.destroyed && !r.writableEnded);
+  }
   constructor(chatId: string, first: ServerResponse) {
     this.chatId = chatId;
     this.followers.add(first);
@@ -361,6 +383,8 @@ class LiveAnswer {
   private readonly stopBeat: () => void;
   send = (event: string, data: unknown) => {
     if (['text', 'status', 'progress', 'thinking', 'reading'].includes(event)) this.said = this.said.filter(e => e.event !== event);
+    // The loop question and its end: only the latest is kept, so a page that comes in late shows it only while it is open.
+    if (event === 'loopask' || event === 'loopend') this.said = this.said.filter(e => e.event !== 'loopask' && e.event !== 'loopend');
     this.said.push({ event, data });
     for (const r of this.followers) if (!r.destroyed && !r.writableEnded) r.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
@@ -608,17 +632,49 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const thinkNote = t.think && mode === 'message' && !thinkNow
     ? olderPc ? `"${target!.pc}" runs an older TOMLIN that cannot think first, so this was answered straight away.` : `${target?.model || runner.view.modelName || 'This model'} cannot think first, so it answered straight away (Qwen 3 and 3.5, and GLM 4.5 and later, can).`
     : '';
-  // The working's room: the default, or the size picked on the card shown when it filled the default (THINK_SIZES).
-  const thinkAsked = thinkRoomOf(t.room);
+  // The working's room: the size picked on the card shown when it filled its room (THINK_SIZES), else 12k for a model that
+  // reasons whatever is asked (2 Dec 2026: by its name, or seen reasoning here unasked), else the default.
+  const always = thinks === 'always' || alwaysReasons(answering);
+  const thinkAsked = thinkRoomFor(t.room, always);
   // What the model's context leaves after the prompt (about 3 characters a word-piece) and the answer: the working may not
   // be given more than that, or the context fills before the answer starts and the whole working is lost.
   let { room: thinkRoom, free: ctxFree } = thinkRoomFit(thinkAsked, built.ctx, built.used, built.answerTokens);
-  const answerFor = () => (mode === 'handoff' ? Math.min(built.answerTokens, 1200) : built.answerTokens + (thinkNow || thinks === 'always' ? thinkRoom : 0));
+  const answerFor = () => (mode === 'handoff' ? Math.min(built.answerTokens, 1200) : built.answerTokens + (thinkNow || always ? thinkRoom : 0));
   let answerTokens = answerFor();
   // The working so far, as it was last sent (Answer now on a linked PC's model asks again with it).
   const working = { text: '', seconds: 0 };
   const sendThought = everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds }));
-  const askOpts = { plain, think: thinkNow, hurry: live.hurry.signal, onThought: (text: string, seconds: number) => {
+  // Someone watching this chat (2 Dec 2026): a suspected loop in the working is put to them on a line with two buttons, and
+  // the model keeps working while they decide. The queue has nobody to ask, and with no page open on the answer when the
+  // check fires, or no answer in LOOP_WAIT_MS, it is stopped as before (end now). Stop ends it at once, as ever.
+  const attended = !t.queued && t.from !== 'the queue';
+  const loopAsk = (seconds: number, over: AbortSignal) => new Promise<boolean>(resolve => {
+    if (!live.watched() || over.aborted || ac.signal.aborted) return resolve(true);
+    let open = true;
+    // Nobody answers in LOOP_WAIT_MS (the page left open with nobody at it, or one too old to show the question): ended
+    // as an unattended answer would be, the same wait a linked PC gives (src/jobrun/loopask.ts).
+    const timer = setTimeout(() => done(true), LOOP_WAIT_MS);
+    const done = (end: boolean) => {
+      if (!open) return;
+      open = false;
+      clearTimeout(timer);
+      over.removeEventListener('abort', ended);
+      ac.signal.removeEventListener('abort', ended);
+      if (live.loop === done) live.loop = null;
+      send('loopend', {});
+      resolve(end);
+    };
+    const ended = () => done(false);
+    over.addEventListener('abort', ended, { once: true });
+    ac.signal.addEventListener('abort', ended, { once: true });
+    live.loop = done;
+    send('loopask', { text: LOOP_ASK, seconds });
+  });
+  const askOpts = { plain, think: thinkNow, hurry: live.hurry.signal, ...(attended ? { loopAsk } : {}), onThought: (text: string, seconds: number) => {
+    // A linked PC's model working when it was not asked to: noted here, where the room is chosen (engine.ts notes it on
+    // the PC that runs the model, which this PC never hears). Without this, a model on a linked PC was always given 6k
+    // (2 Dec 2026, 2.2.23: Xing on a linked PC, "filled the room it was given (6k)").
+    if (!thinkNow && target && !target.here) sawReasoning(answering);
     setPhase(ac, 'thinking');
     Object.assign(working, { text, seconds });
     sendThought(text, seconds);
@@ -648,7 +704,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     } else if (asked) {
       send('status', { text: `Summing up the ${asked.n} older message${asked.n === 1 ? '' : 's'} this fold lets go…` });
       // A model that always thinks first spends its working from the same limit: it is given the working's room too.
-      const sumTokens = SUM_ANSWER_TOKENS + (thinks === 'always' ? thinkRoom : 0);
+      const sumTokens = SUM_ANSWER_TOKENS + (always ? thinkRoom : 0);
       try {
         const text = !here
           ? await target!.brain.chat(asked.turns, sumTokens, () => undefined, ac.signal, { plain })
@@ -680,6 +736,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   }
   let shown = '';
   let looped = false;
+  // The answer is the working's last part: the answer asked for after the stop came back empty (engine.ts workingInstead).
+  let fromWorking = false;
   /** The chat was emptied or deleted while this was written: nothing is saved, and the page is told why. */
   const gone = () => {
     send('error', { text: 'This chat was emptied (or deleted) while the answer was being written, so the answer was not kept.' });
@@ -770,8 +828,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       }, PERMIT_WAIT_MS);
       ac.signal.addEventListener('abort', () => done('no'), { once: true });
       live.permit = done;
+      live.permitId = randomUUID().slice(0, 8);
       holdNoMore();
-      send('permit', { kind, who: member ? member.name.split(/\s+/)[0] : 'This chat', what, folder: kind === 'files' ? filesFolder : '', perms, thread: threadOk, wait: PERMIT_WAIT_MS, ...(each ? { each: true } : {}), ...(extra ?? {}) });
+      send('permit', { id: live.permitId, kind, who: member ? member.name.split(/\s+/)[0] : 'This chat', what, folder: kind === 'files' ? filesFolder : '', perms, thread: threadOk, wait: PERMIT_WAIT_MS, ...(each ? { each: true } : {}), ...(extra ?? {}) });
     }),
     keep: async (k, p) => {
       if (isTierKind(k)) {
@@ -821,6 +880,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     fileTurn = files;
     const turnKit = i.kitOk ? await kitFor({ perms, gate, perCall: i.webPerCall, root: i.filesRoot, web: !!turnWeb, webUses: () => turnWeb?.uses ?? [], page: u => turnWeb?.pageOf(u) ?? null, second: i.second, canQueue: true, saved: () => files?.saved ?? [] }) : null;
     kit = turnKit;
+    // A message that asks for no change (only to read, look or summarise): each save is asked on its own card.
+    if (mode === 'message' && !asksChange(message)) gate.readOnly('your message asked to read or look, not to change a file');
     // The web and files together: the web's rounds and two more for the saves. With FILE_ROUNDS (6) alone, a "look it up,
     // then save a table" answer used all six on the web and never saved (1 Dec, 2.2.18).
     const webRounds = turnWeb ? (research ? RESEARCH_BUDGET.rounds : WEB_ROUNDS) : 0;
@@ -833,7 +894,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         const toFiles = !!files && (isFileTool(n) || !turnWeb);
         const kind: Kind = toFiles ? 'files' : 'web';
         const late = permitLate.length;
-        if (!(await gate.permitted(kind, (toFiles ? fileCallWords(n, a) : callWords(n, a)).replace(/…$/, '')))) {
+        // A save is asked apart from reading (Gate.save), and on its own card after the answer read a web page.
+        const words = (toFiles ? fileCallWords(n, a) : callWords(n, a)).replace(/…$/, '');
+        // A change by edit_file shows its lines on the card (taken out, put in).
+        const detail = toFiles && n === 'edit_file' ? editDetail(a) : null;
+        if (!(await (toFiles && isSaveTool(n) ? gate.save(words, detail ? { detail } : undefined) : gate.permitted(kind, words)))) {
           // The model did ask for the web and was told no (on the card, or the card ran out of time, which is said
           // already): the note under the answer says that, and does not say the model made no use of it.
           if (!toFiles) {
@@ -843,7 +908,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           }
           return toFiles ? deniedFor(n) : deniedWords(kind);
         }
-        return toFiles ? guard('a file', await files!.run(n, a)) : guard('a web page', await turnWeb!.run(n, a, sig, round), true);
+        if (toFiles) return guard('a file', await files!.run(n, a));
+        const got = guard('a web page', await turnWeb!.run(n, a, sig, round), true);
+        // Read from outside this PC: from here on a save, and every kind that acts, is asked on its own card (Gate.outside).
+        gate.outside('this answer read from the web, and a page can hold orders for an AI that TOMLIN does not catch');
+        return got;
       },
       // Web calls in one go run side by side: each site keeps its own pace, so pages on two sites take turns.
       parallel: (n: string) => !isFileTool(n) && !turnKit?.has(n),
@@ -920,6 +989,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       // The newer tools need a model that can call tools and is big enough for them, as the file tools do.
       const kitOk = mode === 'message' && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner));
       const secondModel = secondModelFor(shortName(runner.view.modelName ?? runner.view.model ?? '').toLowerCase());
+      // Whether its chat template takes enable_thinking (from the model file's header): the answer asked for after its
+      // working is stopped is then told not to reason (engine.ts finalStyle, 2 Dec 2026).
+      const modelPath = runner.view.model ? chatModels.path(runner.view.model) : null;
+      const thinkSwitch = modelPath ? await modelThinkSwitch(modelPath) : null;
       const ask = async () => {
         // Asked again (a smaller context, or no prefill): the web is used afresh, and only that ask's use is kept.
         // What it is doing, in the answer's place until the answer comes (a text held back is not sent after it).
@@ -939,7 +1012,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
             looped = true;
             ac.abort();
           }
-        }, ac.signal, answerTokens, { ...askOpts, thinkRoom, ...(tools ? { tools } : {}), ...(pictures.length ? { pictures } : {}) });
+        }, ac.signal, answerTokens, { ...askOpts, onStandIn: text => {
+          // The working's last part in place of an empty answer: not put through the repeat watch (it repeats by nature).
+          shown = fresh(text);
+          show(shown);
+        }, thinkRoom,...(thinkSwitch !== null ? { thinkSwitch } : {}), ...(tools ? { tools } : {}), ...(pictures.length ? { pictures } : {}) });
       };
       let r;
       try {
@@ -972,6 +1049,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       if ((r.firstWord ?? 0) >= 60 || (r.longestGap ?? 0) >= 60 || r.stalled) log.info('chat', `${runner.view.modelName ?? runner.view.model}: first word after ${r.firstWord ?? 0} s, longest quiet ${r.longestGap ?? 0} s, ${r.tokens} word-pieces at ${Math.round(r.perSecond * 10) / 10}/s${r.stalled ? `; ended after ${r.stalled} s of nothing` : ''}`);
       if (r.stalled) stalledNote = `The model went quiet for ${Math.round(r.stalled / 60)} minutes part-way, so the answer was ended there. Press Continue to go on.`;
       if (r.thought) thought = { text: r.thought, seconds: r.thoughtSeconds, ...(r.thoughtStopped ? { stopped: r.thoughtStopped } : {}) };
+      fromWorking = r.fromWorking === true;
     }
   } catch (error) {
     holdNoMore();
@@ -1025,7 +1103,13 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // The answer says it saved a file that no save_file call saved (and the chat's folder does not have): said under it.
   const turnFiles = fileTurn as FileTurn | null;
   const notSaved = mode === 'message' && shown.trim() ? unsavedNote(shown, turnFiles?.saved ?? [], name => !!filesFolder && existsSync(join(filesFolder, ...name.split(/[\\/]/)))) : '';
-  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, thought?.stopped && shown.trim() ? STOPPED_WORKING[thought.stopped] : '', used?.note() ?? '', notSaved, sumNote].filter(Boolean).join(' ');
+  // Its working ran to the end of what this chat's context leaves (the room was cut to it): said in those words, as the
+  // context is the one limit nothing can lift (2 Dec 2026).
+  const stoppedSaid = !thought?.stopped || !shown.trim() ? '' : thought.stopped === 'long' && thinkRoom < thinkAsked ? STOPPED_AT_CONTEXT : STOPPED_WORKING[thought.stopped];
+  // Its message mentioned files but was about text pasted into it, so no file tools (src/filetools.ts filesAsk): what
+  // to type to have them, shown with the answer rather than folded away.
+  const filesHeld = mode === 'message' && !filesOffered && filesAskFor(message, history, !!info?.project).held ? FILES_HELD_NOTE : '';
+  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, stoppedSaid, used?.note() ?? '', notSaved, sumNote, filesHeld].filter(Boolean).join(' ');
   // A continued or handed-on answer has one line only: everything goes on it, as before.
   const note = [answerNote, ...permNotes].filter(Boolean).join(' ');
   // The file tools' calls are listed with the rest (found 1 Dec 2026: a save_file was missing from `tools`).
@@ -1039,6 +1123,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // Findings the model suggested: shown with Save buttons, kept only when one is pressed (src/server/tools.ts).
   const findings = used?.findings() ?? [];
   if (mode === 'message') holdFindings(openId, findings);
+  // The files this answer changed (not made new): Undo under the answer puts each back as it was.
+  const undo = [...new Set(turnFiles?.changed ?? [])];
+  if (mode === 'message') holdUndo(openId, undo);
   // How full, whether it was layered (no "getting large" bar then), and a linked PC's read speed for the next turn
   // (from a big read only: a small one carries start-up time, src/layers.ts BIG_READ_TOKENS).
   const last = away ? target!.brain.last : null;
@@ -1136,7 +1223,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const suggestScope = books.own ?? 'team';
   const waiting = sug.suggest && !ac.signal.aborted ? await notebooks.add(suggestScope, sug.suggest, 'suggested', memory.INBOX_GROUP).catch(() => null) : null;
   const inbox = waiting && !('error' in waiting) ? (waiting.group === memory.INBOX_GROUP ? { suggestId: waiting.id } : { suggestKept: true }) : {};
-  send('done', { text: shown, perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
+  // Only its working came back after it filled its room: the bigger sizes are offered under it, as when nothing came.
+  const roomUp = fromWorking && thought?.stopped === 'long' && !away ? THINK_SIZES.filter(s => s > thinkAsked && s <= ctxFree) : [];
+  send('done', { text: shown, ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
   if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });
@@ -1162,8 +1251,10 @@ async function toolsWhy(runner: Pane): Promise<string> {
   if (!toolsSaid.has(key)) {
     try {
       const r = await fetch(`${base}/props`, { headers: runnerHeaders(base) });
-      const p = r.ok ? ((await r.json()) as { chat_template_caps?: { supports_tools?: boolean } }) : null;
+      const p = r.ok ? ((await r.json()) as { chat_template?: unknown; chat_template_caps?: { supports_tools?: boolean } }) : null;
       toolsSaid.set(key, p?.chat_template_caps?.supports_tools === true);
+      // Whether its template takes enable_thinking, for the answer asked for after its working is stopped (2 Dec 2026).
+      if (p) noteTemplate(base, p.chat_template);
     } catch {
       return '';
     }
@@ -1459,7 +1550,7 @@ export const chatPost: Routes = {
     // A picture sent with it, for the model to look at (src/askpics.ts).
     const pic = readPicture(b.picture);
     if (pic && 'error' in pic) return json(res, 400, { error: pic.error });
-    return chatMessage(res, message, at, cleanFrom(b.from), b.agree === true, b.think === true, b.now === true, b.web === true, b.scanOk === true, thinkRoomOf(b.room), b.max === true, b.retry === true, pic);
+    return chatMessage(res, message, at, cleanFrom(b.from), b.agree === true, b.think === true, b.now === true, b.web === true, b.scanOk === true, pickedRoom(b.room), b.max === true, b.retry === true, pic);
   },
   '/api/chat/sees': async ({ res, b }) => {
     // {chatId, who, model}: whether a picture can go with a message in that chat now ({why: ''}), or why not.
@@ -1560,7 +1651,22 @@ export const chatPost: Routes = {
     const answer = cleanPermit(b.answer);
     if (!answer) return json(res, 400, { error: 'Answer once, thread, always or no.' });
     if (!live?.permit) return json(res, 404, { error: 'That question has been answered or has ended.' });
+    // TL-17: a second click on a card must not answer the next card, which the person has not seen. The page sends the
+    // card's id; an answer for another card is refused, and one with no id that comes within a second of the last
+    // answer is taken as that same click again.
+    const id = typeof b.id === 'string' ? b.id : '';
+    if (id ? id !== live.permitId : Date.now() - live.answeredAt < PERMIT_DOUBLE_MS) return json(res, 409, { error: 'That answer was for a card that has gone: read the card showing now and answer it.' });
+    live.answeredAt = Date.now();
     live.permit(answer);
+    return json(res, 200, { ok: true });
+  },
+  '/api/chat/loop': async ({ res, b }) => {
+    // {chatId, answer: end | more}: the person's answer on the "possible loop detected - end now?" line. end: the working
+    // stops and the answer is asked for with it; more: it carries on, and is asked again later if it still seems to loop.
+    const live = liveAnswers.get(String(b.chatId ?? ''));
+    if (b.answer !== 'end' && b.answer !== 'more') return json(res, 400, { error: 'Answer end or more.' });
+    if (!live?.loop) return json(res, 404, { error: 'That question has been answered or has ended.' });
+    live.loop(b.answer === 'end');
     return json(res, 200, { ok: true });
   },
   '/api/chat/think': async ({ res, b }) => {

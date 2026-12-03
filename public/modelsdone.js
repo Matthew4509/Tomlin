@@ -1,3 +1,4 @@
+// @ts-check
 // This PC's "Models on this PC": what the models have done in the last 7 days (W2-23), from /api/models/done
 // (src/modelsdone.ts): a line for today, then chat models (answers, seconds each), picture models (pictures, seconds by
 // size) and video models (clips, minutes for 5 s). Read when the block comes on screen, and again at most every 30 s.

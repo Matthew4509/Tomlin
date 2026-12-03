@@ -1,3 +1,4 @@
+// @ts-check
 // Storage (left panel, Storage): two tiles side by side, Main model storage and Backup storage (the pools of
 // src/drivejobs.ts: the Model store and Backups jobs). Each tile says how its drives work together, Duplicate (each
 // file twice, on two different PCs: the pool's "mirror") or Extended (each file once, the room adds up: "spread"),
@@ -7,7 +8,8 @@
 // in a folder used before. Server: src/server/modelhome.ts, src/jobrun/storage.ts.
 'use strict';
 (() => {
-  const st = { where: null, net: null, timer: 0, wasMoving: false, adding: '', noteOpen: new Set() };
+  /** `where` is the /api/models/where answer and `net` the /api/network one (server shapes). */
+  const st = { where: /** @type {any} */ (null), net: /** @type {any} */ (null), timer: 0, wasMoving: false, adding: '', noteOpen: new Set() };
   /** The two tiles: the pool each one is, its name, and what it is for. */
   const TILES = [
     { job: 'store', name: 'Main model storage', note: 'You can queue models to download directly, and it will download by itself even if all other PCs are off.', about: 'A copy of each model for all your PCs, so none has to download one again. Models run from each PC\'s own drive, set below.' },
@@ -112,7 +114,7 @@
         el('h4', { text: 'Backed up' }), el('ul', {}, ...t.kept.map(x => el('li', { text: x }))),
         el('h4', { text: 'Not backed up' }), el('ul', {}, ...t.notKept.map(x => el('li', { text: x })))) : null,
       seg,
-      el('p', { class: 'set-about', text: MODES.find(m => m.mode === mode).about }),
+      el('p', { class: 'set-about', text: MODES.find(m => m.mode === mode)?.about }),
       ...rows, room,
       ...(v?.warnings ?? []).map(w => el('p', { class: 'set-about storage-warn', text: w })),
       el('button', { class: 'btn storage-add', type: 'button', 'aria-expanded': String(open), 'aria-controls': 'storage-picker', onclick: () => openPicker(open ? '' : t.job) }, '+ Add'));
@@ -216,7 +218,7 @@
 
   /** Opens Storage; `add` ('store' or 'backups', from the Network map's Add) opens that tile's picker at once. */
   app.openStorage = ({ add = '' } = {}) => {
-    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) d.close();
     say('');
     st.adding = tileOf(add) ? add : '';
     setView('storage');

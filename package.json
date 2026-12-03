@@ -1,13 +1,13 @@
 {
   "name": "tomlin",
-  "version": "2.2.21",
+  "version": "2.2.28",
   "repository": {
     "type": "git",
     "url": "https://github.com/Matthew4509/Tomlin.git"
   },
   "private": true,
   "description": "Local chat and image generation on your own PC: CPU first, graphics chip when there is one.",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -18,7 +18,9 @@
     "test:bridge": "node --test test/bridge/*.test.js",
     "test:all": "node --test test/*.test.ts test/bridge/*.test.js",
     "check": "node tools/check-syntax.ts",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.page.json",
+    "typecheck:page": "tsc -p tsconfig.page.json",
+    "page-ids": "node tools/page-ids.ts",
     "fetch": "node tools/fetch.ts",
     "pack": "node tools/pack.ts",
     "release": "node tools/release.ts",

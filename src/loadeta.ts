@@ -345,9 +345,12 @@ const blend = (old: Figure | undefined, rate: number): Figure => ({ rate: Math.r
  * load, once the drive's part is taken off). `seconds`: from Connect to the runner answering. `dotRate`: the runner's
  * own measure, when it gave one (a load on this PC alone).
  */
-export function learned(plan: LoadPlan, seconds: number, dotRate: number | null, fromDrive?: number | null): { read?: number; net?: number } {
+export function learned(plan: LoadPlan, seconds: number, dotRate: number | null, fromDrive?: number | null, warm = false): { read?: number; net?: number } {
   const work = seconds - START_SECONDS;
   if (!(work > 1) || !(plan.bytes > 0)) return {};
+  // A warm load (src/loadwarm.ts) where the drive's own count is not known: mostly from memory, so it says nothing of the
+  // drive. Kept, it taught a linked PC's drive a speed that put 144 GB at 2 minutes (3 Dec 2026).
+  if (warm && typeof fromDrive !== 'number') return {};
   // Under half of it came off the drive (the rest was in Windows' memory): the time says nothing of the drive or the
   // link. gpt-oss-20b loaded in 18.5 s that way, and would have put D: at 490 MB/s.
   if (typeof fromDrive === 'number' && fromDrive < plan.bytes / 2) return {};

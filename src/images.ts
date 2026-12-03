@@ -1002,10 +1002,10 @@ export class Images {
 
   // ---- Routes ----
 
-  async get(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
-    const p = url.pathname;
-    if (p === '/api/images/job') return send(res, 200, this.jobView()), true;
-    if (p === '/api/images/gallery') {
+  /** GET routes by exact path. src/server.ts joins them with every other area's, and a path two areas answer stops the start. */
+  readonly getRoutes: Record<string, (a: ImageAsk) => Promise<unknown>> = {
+    '/api/images/job': async ({ res }) => void (send(res, 200, this.jobView())),
+    '/api/images/gallery': async ({ res, url }) => {
       const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
       const shelf = (['gallery', 'drafts', 'all'] as const).find(x => x === url.searchParams.get('shelf')) ?? 'all';
       const q = (url.searchParams.get('q') ?? '').slice(0, 200);
@@ -1013,10 +1013,10 @@ export class Images {
       const chat = url.searchParams.get('chat');
       const list = await this.gallery.list(offset, Math.min(200, Number(url.searchParams.get('limit')) || 60), shelf as Shelf, q, chat === null ? undefined : chat.slice(0, 40));
       // Under 2 GB free where pictures are kept: a quiet line in the pane, no limit (src/lowdisk.ts pictureRoomLine).
-      return send(res, 200, { ...list, lowDisk: pictureRoomLine(await freeOn(this.gallery.dir), driveOf(this.gallery.dir)) }), true;
-    }
-    if (p === '/api/downloads') return send(res, 200, { image: this.list(), helpers: this.helpers() }), true;
-    if (p === '/api/images/plan') {
+      return void (send(res, 200, { ...list, lowDisk: pictureRoomLine(await freeOn(this.gallery.dir), driveOf(this.gallery.dir)) }));
+    },
+    '/api/downloads': async ({ res }) => void (send(res, 200, { image: this.list(), helpers: this.helpers() })),
+    '/api/images/plan': async ({ res, url }) => {
       // What a prompt will do, for the hint under the prompt box (no model needed).
       const parsed = parseSize(url.searchParams.get('prompt') ?? '');
       const target = parsed.size ?? fieldSize(url.searchParams.get('width'), url.searchParams.get('height')) ?? (portraitAsk(parsed.prompt) ? PORTRAIT_SIZE : groupAsk(parsed.prompt) ? GROUP_SIZE : null);
@@ -1041,8 +1041,14 @@ export class Images {
       // A style picked leaves out its own words, as when drawing.
       const preset = look ? presetOf(look) : PRESETS[mode];
       const negative = negativeParts({ recipe: recipe?.negative, mode: preset.negative, portrait: portraitAsk(parsed.prompt), model: m?.defaults?.negative }).filter(x => x.source !== 'typed');
-      return send(res, 200, { size: parsed.size, prompt: parsed.prompt, target, generated: qualitySize(model, quality, target), quality, qualities, mode, why, ...(look ? { style: look.id, styleName: look.name } : {}), drafts: draftCount(model, quality), portrait: portraitAsk(parsed.prompt), group: !parsed.size && groupAsk(parsed.prompt), better: this.betterFor(mode, m), negative }), true;
-    }
+      return void (send(res, 200, { size: parsed.size, prompt: parsed.prompt, target, generated: qualitySize(model, quality, target), quality, qualities, mode, why, ...(look ? { style: look.id, styleName: look.name } : {}), drafts: draftCount(model, quality), portrait: portraitAsk(parsed.prompt), group: !parsed.size && groupAsk(parsed.prompt), better: this.betterFor(mode, m), negative }));
+    },
+  };
+
+  async get(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const p = url.pathname;
+    const route = Object.hasOwn(this.getRoutes, p) ? this.getRoutes[p] : undefined;
+    if (route) return await route({ req, res, url, b: {} }), true;
     const file = /^\/api\/images\/file\/(.+)$/.exec(p);
     if (file) {
       // A broken %-escape names no file: not found.
@@ -1064,89 +1070,91 @@ export class Images {
     return false;
   }
 
+  /** POST routes by exact path, joined the same way. Cancel is src/server/pictures.ts's (it also stops a picture drawn on another PC), which calls cancel(). */
+  readonly postRoutes: Record<string, (a: ImageAsk) => Promise<unknown>> = {
+    '/api/images/finalise': async ({ res, url, b }) => {
+      const id = String(b.id ?? '');
+      const r = await this.generate({ prompt: '', source: 'page', ...(url.pathname.endsWith('finalise') ? { finalOf: id } : { again: id }), ico: b.ico === true });
+      if (!('id' in r)) return void (send(res, r.status, { error: r.error }));
+      return void (send(res, 202, { id: r.id, job: this.jobView() }));
+    },
+    '/api/images/again': (a: ImageAsk) => this.postRoutes['/api/images/finalise'](a),
+    '/api/images/keep': async ({ res, b }) => {
+      const r = await this.gallery.keep(String(b.id ?? ''), b.kept !== false);
+      if (!r) return void (send(res, 404, { error: 'That picture is not in the gallery any more.' }));
+      // Where the hand-in went is said under the picture; a fault in it never stops the keep. Every keep asks: a picture
+      // kept again after its copy was taken away is copied once more, one whose copy is there is not (handInPicture).
+      const saved = b.kept !== false && this.onKept ? await this.onKept(r.picture, await this.gallery.file(r.picture.output)).catch((e: Error) => ({ error: e.message })) : null;
+      const picture = (await this.gallery.get(r.picture.id)) ?? r.picture;
+      return void (send(res, 200, saved ? { ...picture, saved } : picture));
+    },
+    '/api/images/delete': async ({ res, b }) => {
+      // {ids}: the pictures picked; or {chat, which: 'recent' | 'all'}: a chat's pictures from today, or all of them.
+      // Deleted for good (files and entry).
+      const live = (await this.gallery.all()).filter(p => !p.removed && !p.private);
+      let pick: typeof live = [];
+      if (Array.isArray(b.ids)) {
+        const want = new Set(b.ids.filter((x): x is string => typeof x === 'string').slice(0, 500));
+        pick = live.filter(p => want.has(p.id));
+      } else if (typeof b.chat === 'string' && (b.which === 'recent' || b.which === 'all')) {
+        const since = new Date();
+        since.setHours(0, 0, 0, 0);
+        pick = live.filter(p => (p.chat ?? '') === b.chat && (b.which === 'all' || new Date(p.at) >= since));
+      } else return void (send(res, 400, { error: 'Say which pictures to delete.' }));
+      let left = 0;
+      let started = 0;
+      for (const p of pick) {
+        if (await this.gallery.isNeeded(p)) started++;
+        left += (await this.gallery.remove(p.id)).length;
+      }
+      // A deleted picture also leaves the latest results, or a reload draws it again with its files gone.
+      const gone = new Set(pick.map(p => p.id));
+      for (const j of [this.current, this.lastJob, ...this.jobs]) if (j) j.results = j.results.filter(p => !gone.has(p.id));
+      // Out of the gallery either way; a file another program holds open stays on the disk, which is said.
+      const notes = [
+        left ? `${left === 1 ? 'One file' : `${left} files`} could not be deleted from the disk (another program may have ${left === 1 ? 'it' : 'them'} open): the picture is out of the gallery.` : '',
+        started ? `${started === 1 ? 'One picture is' : `${started} pictures are`} the start of a clip on the Videos shelf, so ${started === 1 ? 'its file stays' : 'their files stay'} on this PC for that clip's Make again.` : '',
+      ].filter(Boolean);
+      const note = notes.length ? notes.join(' ') : undefined;
+      return void (send(res, 200, { deleted: pick.length, ids: [...gone], ...(note ? { note } : {}) }));
+    },
+    '/api/images/enhance': async ({ res, b }) => {
+      const no = this.needChat();
+      if (no) return void (send(res, 409, { error: no }));
+      const prompt = String(b.prompt ?? '').trim();
+      if (!prompt) return void (send(res, 400, { error: 'Type a short prompt first; the chat model makes it longer.' }));
+      return void (send(res, 200, { prompt: await this.enhance(prompt) }));
+    },
+    '/api/images/alt': async ({ res, b }) => {
+      const no = this.needChat();
+      if (no) return void (send(res, 409, { error: no }));
+      const p = await this.altText(String(b.id ?? ''));
+      return p ? (send(res, 200, p), true) : (send(res, 404, { error: 'That picture is not in the gallery any more.' }), true);
+    },
+    '/api/images/from-chat': async ({ res, b }) => {
+      const no = this.needChat();
+      if (no) return void (send(res, 409, { error: no }));
+      return void (send(res, 200, { prompt: await this.promptFromChat(String(b.question ?? ''), String(b.answer ?? '')) }));
+    },
+    '/api/downloads/start': async ({ res, b }) => {
+      try {
+        return void (send(res, 202, await this.registry.start(String(b.id ?? ''))));
+      } catch (error) {
+        const room = (error as { room?: unknown }).room;
+        return void (send(res, 400, { error: (error as Error).message, ...(room ? { room } : {}) }));
+      }
+    },
+    '/api/downloads/stop': async ({ res, b }) => {
+      this.registry.stop(String(b.id ?? ''));
+      return void (send(res, 200, { ok: true }));
+    },
+  };
+
   async post(req: IncomingMessage, res: ServerResponse, url: URL, b: Record<string, unknown>): Promise<boolean> {
-    switch (url.pathname) {
-      case '/api/images/finalise':
-      case '/api/images/again': {
-        const id = String(b.id ?? '');
-        const r = await this.generate({ prompt: '', source: 'page', ...(url.pathname.endsWith('finalise') ? { finalOf: id } : { again: id }), ico: b.ico === true });
-        if (!('id' in r)) return send(res, r.status, { error: r.error }), true;
-        return send(res, 202, { id: r.id, job: this.jobView() }), true;
-      }
-      case '/api/images/keep': {
-        const r = await this.gallery.keep(String(b.id ?? ''), b.kept !== false);
-        if (!r) return send(res, 404, { error: 'That picture is not in the gallery any more.' }), true;
-        // Where the hand-in went is said under the picture; a fault in it never stops the keep. Every keep asks: a picture
-        // kept again after its copy was taken away is copied once more, one whose copy is there is not (handInPicture).
-        const saved = b.kept !== false && this.onKept ? await this.onKept(r.picture, await this.gallery.file(r.picture.output)).catch((e: Error) => ({ error: e.message })) : null;
-        const picture = (await this.gallery.get(r.picture.id)) ?? r.picture;
-        return send(res, 200, saved ? { ...picture, saved } : picture), true;
-      }
-      case '/api/images/delete': {
-        // {ids}: the pictures picked; or {chat, which: 'recent' | 'all'}: a chat's pictures from today, or all of them.
-        // Deleted for good (files and entry).
-        const live = (await this.gallery.all()).filter(p => !p.removed && !p.private);
-        let pick: typeof live = [];
-        if (Array.isArray(b.ids)) {
-          const want = new Set(b.ids.filter((x): x is string => typeof x === 'string').slice(0, 500));
-          pick = live.filter(p => want.has(p.id));
-        } else if (typeof b.chat === 'string' && (b.which === 'recent' || b.which === 'all')) {
-          const since = new Date();
-          since.setHours(0, 0, 0, 0);
-          pick = live.filter(p => (p.chat ?? '') === b.chat && (b.which === 'all' || new Date(p.at) >= since));
-        } else return send(res, 400, { error: 'Say which pictures to delete.' }), true;
-        let left = 0;
-        let started = 0;
-        for (const p of pick) {
-          if (await this.gallery.isNeeded(p)) started++;
-          left += (await this.gallery.remove(p.id)).length;
-        }
-        // A deleted picture also leaves the latest results, or a reload draws it again with its files gone.
-        const gone = new Set(pick.map(p => p.id));
-        for (const j of [this.current, this.lastJob, ...this.jobs]) if (j) j.results = j.results.filter(p => !gone.has(p.id));
-        // Out of the gallery either way; a file another program holds open stays on the disk, which is said.
-        const notes = [
-          left ? `${left === 1 ? 'One file' : `${left} files`} could not be deleted from the disk (another program may have ${left === 1 ? 'it' : 'them'} open): the picture is out of the gallery.` : '',
-          started ? `${started === 1 ? 'One picture is' : `${started} pictures are`} the start of a clip on the Videos shelf, so ${started === 1 ? 'its file stays' : 'their files stay'} on this PC for that clip's Make again.` : '',
-        ].filter(Boolean);
-        const note = notes.length ? notes.join(' ') : undefined;
-        return send(res, 200, { deleted: pick.length, ids: [...gone], ...(note ? { note } : {}) }), true;
-      }
-      case '/api/images/cancel':
-        // {id}: only that picture, drawing or waiting; the pictures waiting behind it keep their place.
-        return send(res, 200, await this.cancel(typeof b.id === 'string' && b.id ? b.id : undefined)), true;
-      case '/api/images/enhance': {
-        const no = this.needChat();
-        if (no) return send(res, 409, { error: no }), true;
-        const prompt = String(b.prompt ?? '').trim();
-        if (!prompt) return send(res, 400, { error: 'Type a short prompt first; the chat model makes it longer.' }), true;
-        return send(res, 200, { prompt: await this.enhance(prompt) }), true;
-      }
-      case '/api/images/alt': {
-        const no = this.needChat();
-        if (no) return send(res, 409, { error: no }), true;
-        const p = await this.altText(String(b.id ?? ''));
-        return p ? (send(res, 200, p), true) : (send(res, 404, { error: 'That picture is not in the gallery any more.' }), true);
-      }
-      case '/api/images/from-chat': {
-        const no = this.needChat();
-        if (no) return send(res, 409, { error: no }), true;
-        return send(res, 200, { prompt: await this.promptFromChat(String(b.question ?? ''), String(b.answer ?? '')) }), true;
-      }
-      case '/api/downloads/start': {
-        try {
-          return send(res, 202, await this.registry.start(String(b.id ?? ''))), true;
-        } catch (error) {
-          const room = (error as { room?: unknown }).room;
-          return send(res, 400, { error: (error as Error).message, ...(room ? { room } : {}) }), true;
-        }
-      }
-      case '/api/downloads/stop':
-        this.registry.stop(String(b.id ?? ''));
-        return send(res, 200, { ok: true }), true;
-      default:
-        return false;
-    }
+    const route = Object.hasOwn(this.postRoutes, url.pathname) ? this.postRoutes[url.pathname] : undefined;
+    if (!route) return false;
+    await route({ req, res, url, b });
+    return true;
   }
 
   /** POST /v1/images/generations (OpenAI-style): waits for the pictures and returns them. */
@@ -1341,6 +1349,9 @@ async function isPicture(data: Buffer): Promise<boolean> {
 function clean(text: string): string {
   return text.split('\n').map(s => s.trim()).filter(Boolean)[0]?.replace(/^(prompt|alt text|alt)\s*:\s*/i, '').replace(/^["'“]|["'”]$/g, '').trim() ?? '';
 }
+
+/** A request as an image route sees it (src/server.ts hands it the whole Ask). */
+type ImageAsk = { req: IncomingMessage; res: ServerResponse; url: URL; b: Record<string, unknown> };
 
 function send(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });

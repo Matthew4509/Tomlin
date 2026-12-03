@@ -1,3 +1,4 @@
+// @ts-check
 // The crash notice (src/faults.ts, src/server/faults.ts): shown under an answer whose runner crashed, here or on a linked
 // PC, and after a failed Test now in a model's gear. It names the PC and the fault in plain words, suggests the next
 // runner to try (that PC's own pinned list, in the order src/faults.ts orderTries gives: failed with this model there
@@ -229,7 +230,7 @@ app.crashActions = (f, pick, said, report) => {
       const words = 'TOMLIN loads the model on that runner only, asks a short question, has it write a short answer, then gives it a long prompt (about 3,000 tokens, the kind that crashed runners before). It passes when every answer comes back and the runner is still running. Chats there wait meanwhile. A model loaded there is let go for the test, and the models that were loaded are loaded again afterwards. Nothing is changed: you choose afterwards whether to keep it.';
       if (!confirm(`Test ${model} on ${t.name}, ${where}?\n\n${words}`)) return;
       await ask({ here: '/api/runner-test', network: '/api/network/tune' }, { action: 'runner-test-start', model: f.model, runner: t.pin });
-      let s = null;
+      let s = /** @type {any} */ (null);
       for (;;) {
         await wait(2000);
         s = (await state()).test;

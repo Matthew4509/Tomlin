@@ -52,6 +52,8 @@ export function replayOf(k: Kept): [string, unknown][] {
 export interface Follower {
   send: (event: string, data: unknown) => void;
   end: () => void;
+  /** Whether its connection is still open (unset: taken as open while it is followed). */
+  live?: () => boolean;
 }
 
 /** Seals what is kept on the disk with the link's keys (src/link.ts), and opens it again. */
@@ -129,6 +131,10 @@ export class Outbox {
       if (last) return;
       const d = (data ?? {}) as Record<string, unknown>;
       if (LATEST.has(event)) r.said.set(event, data);
+      // An open loop question (src/jobrun/loopask.ts) is kept until it ends, so a PC that comes back after its
+      // connection was lost is asked it again (2 Dec 2026); its end is not kept (nothing to show).
+      if (event === 'loopask') r.said.set(event, data);
+      if (event === 'loopend') r.said.delete('loopask');
       if (event === 'text') r.text = String(d.text ?? '');
       if (event === 'done') kept = { state: 'done', text: r.text, done: d, at: new Date().toISOString() };
       if (event === 'picture') kept = { state: 'done', text: '', done: d, event: 'picture', at: new Date().toISOString() };
@@ -162,9 +168,17 @@ export class Outbox {
     const r = this.running.get(this.key(owner, rid));
     if (!r) return false;
     // A status from before the words began ("loaded in 5 s") is old news once they have.
-    for (const [event, data] of r.said) if (!(event === 'status' && r.said.has('text'))) f.send(event, data);
+    for (const [event, data] of r.said) if (event !== 'loopask' && !(event === 'status' && r.said.has('text'))) f.send(event, data);
+    // The open question last, after the working it is about.
+    if (r.said.has('loopask')) f.send('loopask', r.said.get('loopask'));
     r.followers.add(f);
     return true;
+  }
+
+  /** Whether anyone (the PC that asked) still follows an answer running here: an open connection to it. */
+  followed(owner: string, rid: string): boolean {
+    const r = this.running.get(this.key(owner, rid));
+    return !!r && [...r.followers].some(f => f.live?.() ?? true);
   }
 
   /** Where an answer is: still running (with its words so far), finished (kept), or not here at all. */

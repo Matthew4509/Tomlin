@@ -1,5 +1,7 @@
+// @ts-check
 // "What can this PC run?": pick or type a PC, see which models fit and how fast they go (src/calc.ts works it out).
-const calcUi = { view: null, busy: false, timer: 0 };
+/** `view` is the /api/calc answer (this PC, the known cards, the last speed test). */
+const calcUi = { view: /** @type {any} */ (null), busy: false, timer: 0 };
 const CALC_PRESETS = {
   old: { ram: 8, card: 'builtin', vram: 0, cores: 2 },
   laptop: { ram: 16, card: 'builtin', vram: 0, cores: 2 },
@@ -55,7 +57,7 @@ function fillCalc(which) {
 function calcInput() {
   const pick = $('#calc-card').value;
   const known = pick.startsWith('card:') ? calcUi.view.cards.find(c => `card:${c.id}` === pick) : null;
-  if (known) $('#calc-vram').value = Math.round(known.vram / GB);
+  if (known) $('#calc-vram').value = String(Math.round(known.vram / GB));
   const card = known ? known.card : pick;
   $('#calc-vram-row').hidden = !(card === 'nvidia' || card === 'amd');
   return {
@@ -132,17 +134,16 @@ $('#calc-test').addEventListener('click', async () => {
   }
 });
 
-$('#calc-preset').addEventListener('change', e => fillCalc(e.target.value));
+$('#calc-preset').addEventListener('change', e => fillCalc(/** @type {HTMLSelectElement} */ (e.target).value));
 // Typing a number makes it "Other"; the table follows a moment after the last key.
 $('#calc-hw').addEventListener('input', e => {
-  if (e.target.id !== 'calc-preset') $('#calc-preset').value = 'custom';
+  if (/** @type {Element} */ (e.target).id !== 'calc-preset') $('#calc-preset').value = 'custom';
   clearTimeout(calcUi.timer);
   calcUi.timer = setTimeout(drawCalc, 250);
 });
 $('#calc-hw').addEventListener('submit', e => e.preventDefault());
 document.addEventListener('click', e => {
-  if (!e.target.closest?.('[data-calc]')) return;
-  $('#help')?.open && $('#help').close();
+  if (!/** @type {Element} */ (e.target).closest?.('[data-calc]')) return;
   openCalc();
 });
 app.openCalc = openCalc;

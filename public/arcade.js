@@ -1,3 +1,4 @@
+// @ts-check
 // The arcade machine's games, once it is bought for the lounge (public/office.js): click the machine in the office, or
 // Play on its card under Look after the team, and pick one. Three small games on one screen: Tetris, Lunar Lander and
 // Moon Rover. They run only while their screen has the keyboard (click it), and each game's best score is kept in this
@@ -61,11 +62,13 @@
     const X0 = 160;
     const Y0 = 20;
     const g = {
-      id: 'tetris', score: 0, lines: 0, level: 1, over: false, well: [], bag: [], piece: null, next: 0, fall: 0, slide: {},
+      id: 'tetris', score: 0, lines: 0, level: 1, over: false, well: /** @type {number[][]} */ ([]), bag: /** @type {number[]} */ ([]),
+      // The falling piece ({ k, cells, x, y }): there is always one once the game has started.
+      piece: /** @type {any} */ (null), next: 0, fall: 0, slide: {},
     };
     const take = () => {
       if (!g.bag.length) g.bag = [0, 1, 2, 3, 4, 5, 6].sort(() => Math.random() - 0.5);
-      return g.bag.pop();
+      return /** @type {number} */ (g.bag.pop());
     };
     const cells = (p) => p.cells.map(([x, y]) => [x + p.x, y + p.y]);
     const fits = (p) => cells(p).every(([x, y]) => x >= 0 && x < 10 && y < 20 && (y < 0 || !g.well[y][x]));
@@ -179,7 +182,8 @@
   function lander() {
     const GRAVITY = 16;
     const THRUST = 42;
-    const g = { score: 0, round: 1, ship: null, ground: [], pads: [], state: 'flying', bits: [], fuel: 100 };
+    // The ship ({ x, y, vx, vy, a, burn }) is made at the start of each round.
+    const g = { score: 0, round: 1, ship: /** @type {any} */ (null), ground: /** @type {number[][]} */ ([]), pads: /** @type {{ x0: number, x1: number, y: number, worth: number }[]} */ ([]), state: 'flying', bits: /** @type {any[]} */ ([]), fuel: 100 };
     function makeGround() {
       const pts = [];
       let y = H - 60;
@@ -583,7 +587,8 @@
   ];
   const KEY = { ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right', ArrowUp: 'up', w: 'up', W: 'up', ArrowDown: 'down', s: 'down', S: 'down', ' ': 'space', Enter: 'enter' };
   const held = new Set();
-  let running = null;
+  /** The game on screen: its canvas, what it draws with and the game itself (see GAMES). */
+  let running = /** @type {{ canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, game: any } | null} */ (null);
   /** One drawing loop at a time, whichever game is on. */
   let looping = false;
   let last = 0;
@@ -625,7 +630,7 @@
   /** A small picture of each game for the menu (64 x 48, drawn twice as sharp). */
   function icon(id) {
     const cv = el('canvas', { class: 'cab-icon', width: 128, height: 96, 'aria-hidden': 'true' });
-    const c = cv.getContext('2d');
+    const c = /** @type {CanvasRenderingContext2D} */ (cv.getContext('2d'));
     c.scale(2, 2);
     c.fillStyle = '#070b16';
     c.fillRect(0, 0, 64, 48);
@@ -682,7 +687,7 @@
     chosen = GAMES.indexOf(g);
     const canvas = el('canvas', { width: W * 2, height: H * 2, tabindex: '0', role: 'img', 'aria-label': `${g.name}. ${g.keys}.`, onblur: () => held.clear() });
     showCabinet(`Arcade: ${g.name}`, g.name, canvas, [panelButton('Games', 'back', pick), panelButton('Close', 'exit', closeWindow)], g.keys);
-    running = { canvas, ctx: canvas.getContext('2d'), game: g.make() };
+    running = { canvas, ctx: /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d')), game: g.make() };
     last = 0;
     canvas.focus();
     if (!looping) { looping = true; requestAnimationFrame(frame); }
@@ -698,7 +703,7 @@
       const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
       if (!d) return;
       e.preventDefault();
-      picks[(picks.indexOf(document.activeElement) + d + picks.length) % picks.length].focus();
+      picks[(picks.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement)) + d + picks.length) % picks.length].focus();
     } }, ...picks.map((b) => el('li', {}, b)));
     const menu = el('div', { class: 'cab-menu' }, el('p', { class: 'cab-title', text: 'SELECT GAME' }), list, el('p', { class: 'cab-hint', text: '↑ ↓ choose · Enter plays' }));
     showCabinet('Arcade', 'Tetris · Lunar Lander · Moon Rover', menu, [panelButton('Play', 'go', () => play(GAMES[chosen])), panelButton('Close', 'exit', closeWindow)],

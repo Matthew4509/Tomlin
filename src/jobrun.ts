@@ -314,6 +314,8 @@ export interface Hello {
   modelsDrive: string;
   /** The room in the memory folder it keeps streamed models in (src/memmodels.ts); null: it has none, or an older TOMLIN. */
   memModels?: { total: number; free: number } | null;
+  /** A chat model it is loading now, with how long so far and how long expected (src/loadline.ts); null: none, or an older TOMLIN. */
+  loading?: import('./loadline.ts').Loading | null;
   /** Its processor: name, physical cores and threads; null from an older TOMLIN (or to a guest). */
   cpu?: { name: string; cores: number; threads: number } | null;
   /** A Backups only PC lends no model (`models` is empty); what it said it holds is kept here, for "where else is this model" only. */
@@ -409,107 +411,107 @@ export function createJobs(deps: JobDeps) {
   startPassSync();
   startPeerSync();
   startProjectBackups();
-  return { get, post, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, goAway, askHost, pcAsks, applyShare, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, freeStreamLeft };
+  return { getRoutes, postRoutes, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, goAway, askHost, pcAsks, applyShare, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, freeStreamLeft };
 }
 
 // ---- Routes ----
 
-async function get(p: string, url: URL, res: ServerResponse): Promise<boolean> {
+/** A request as a jobs route sees it (src/server.ts hands it the whole Ask). */
+type JobAsk = { res: ServerResponse; url: URL; b: Record<string, unknown> };
+
+/** GET routes by path. src/server.ts joins them with every other area's, and a path two areas answer stops the start. */
+const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   // The projects saved on Home and not planned yet come too: a chat can be put in one (Chats, Tools).
-  if (p === '/api/jobs') return d.json(res, 200, { jobs: await listJobs(), unplanned: await unplanned() }), true;
-  if (p === '/api/jobs/get') {
+  '/api/jobs': async ({ res }) => void (d.json(res, 200, { jobs: await listJobs(), unplanned: await unplanned() })),
+  '/api/jobs/get': async ({ res, url }) => {
     const job = await loadJob(url.searchParams.get('id'));
-    return job ? d.json(res, 200, { ...(await jobView(job)), waiting: await loadWaiting(job.id) }) : d.json(res, 404, { error: 'There is no such job in this workspace.' }), true;
-  }
-  if (p === '/api/jobs/setup') return d.json(res, 200, await setup()), true;
-  if (p === '/api/remotes') return d.json(res, 200, { remotes: await remoteStatus() }), true;
+    return void (job ? d.json(res, 200, { ...(await jobView(job)), waiting: await loadWaiting(job.id) }) : d.json(res, 404, { error: 'There is no such job in this workspace.' }));
+  },
+  '/api/jobs/setup': async ({ res }) => void (d.json(res, 200, await setup())),
+  '/api/remotes': async ({ res }) => void (d.json(res, 200, { remotes: await remoteStatus() })),
   // known=1: the linked PCs as each said last, at once (Hire staff draws that first, then asks for the full list).
-  if (p === '/api/network') return d.json(res, 200, await network(url.searchParams.get('known') === '1')), true;
+  '/api/network': async ({ res, url }) => void (d.json(res, 200, await network(url.searchParams.get('known') === '1'))),
   // Every PC's drives with their jobs, and the Model store and Backups pools (src/jobrun/storage.ts).
-  if (p === '/api/network/storage') return d.json(res, 200, await storageView()), true;
+  '/api/network/storage': async ({ res }) => void (d.json(res, 200, await storageView())),
   // Every PC's downloads list (src/jobrun/downloads.ts).
-  if (p === '/api/network/downloads') return d.json(res, 200, await downloadsView()), true;
-  if (p === '/api/network/transfers') return d.json(res, 200, { transfers: transfers.view() }), true;
-  if (p === '/api/network/backups') return reply(res, await keptOn(url.searchParams.get('pc'))), true;
-  if (p === '/api/network/projects') return reply(res, await projectsOn(url.searchParams.get('pc'))), true;
-  if (p === '/api/network/owner') return reply(res, await ownerOn(url.searchParams.get('pc'))), true;
-  if (p === '/api/network/claim') return reply(res, await claimStateOn(url.searchParams.get('pc'))), true;
+  '/api/network/downloads': async ({ res }) => void (d.json(res, 200, await downloadsView())),
+  '/api/network/transfers': async ({ res }) => void (d.json(res, 200, { transfers: transfers.view() })),
+  '/api/network/backups': async ({ res, url }) => void (reply(res, await keptOn(url.searchParams.get('pc')))),
+  '/api/network/projects': async ({ res, url }) => void (reply(res, await projectsOn(url.searchParams.get('pc')))),
+  '/api/network/owner': async ({ res, url }) => void (reply(res, await ownerOn(url.searchParams.get('pc')))),
+  '/api/network/claim': async ({ res, url }) => void (reply(res, await claimStateOn(url.searchParams.get('pc')))),
   // The node's own checklist (the link helper, 2.0.64): its connection, how its address was set, its router, network
   // type, firewall, other security programs, VPNs; and which address to type on the main PC.
-  if (p === '/api/share/reach') {
+  '/api/share/reach': async ({ res }) => {
     const [adapters, facts] = await Promise.all([netfacts.readAdapters(), firewall.read(shareState.port, process.execPath)]);
     const judged = facts ? firewall.judge(facts, shareState.port, process.execPath) : null;
     const known = adapters ?? lanList().map(n => ({ alias: n.via, address: n.address, prefix: 24, dhcp: null, gateway: null, gatewayAnswers: null }));
     const report = linkhelp.nodeChecklist({ on: shareState.on, listening: shareListening(), port: shareState.port, adapters: known, firewall: judged, others: facts?.others ?? [] });
-    return d.json(res, 200, { ...report, fix: judged && !judged.ok ? judged.fix : '', run: judged && !judged.ok ? judged.run : '', port: shareState.port }), true;
-  }
-  if (p === '/api/share/firewall') {
+    return void (d.json(res, 200, { ...report, fix: judged && !judged.ok ? judged.fix : '', run: judged && !judged.ok ? judged.run : '', port: shareState.port }));
+  },
+  '/api/share/firewall': async ({ res }) => {
     const facts = await firewall.read(shareState.port, process.execPath);
-    return d.json(res, 200, facts ? { ...firewall.judge(facts, shareState.port, process.execPath), port: shareState.port } : { unknown: true, port: shareState.port }), true;
-  }
-  if (p === '/api/home/pcs') return d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...pcComputer(r) })) }), true;
-  return false;
-}
+    return void (d.json(res, 200, facts ? { ...firewall.judge(facts, shareState.port, process.execPath), port: shareState.port } : { unknown: true, port: shareState.port }));
+  },
+  '/api/home/pcs': async ({ res, url }) => void (d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...(r.ok && r.loadWord ? { word: r.loadWord } : {}), ...pcComputer(r) })) })),
+};
 
-async function post(p: string, b: Record<string, unknown>, res: ServerResponse): Promise<boolean> {
-  const reply = (r: { status: number; body: unknown }) => d.json(res, r.status, r.body);
-  switch (p) {
-    // Every model answer under these counts for the project (src/meter.ts).
-    case '/api/jobs/plan': await inScope({ project: jobs.validId(b.project) ? b.project : '' }, () => plan(res, b)); return true;
-    case '/api/jobs/step': await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => step(res, b)); return true;
-    case '/api/jobs/run': await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => runRest(res, b)); return true;
-    case '/api/jobs/review': await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => review(res, b)); return true;
-    case '/api/jobs/final': await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => finalReview(res, b)); return true;
-    case '/api/jobs/change': reply(await change(b)); return true;
-    case '/api/jobs/test': reply(await tests(b)); return true;
-    case '/api/remotes': reply(await remotes(b)); return true;
-    case '/api/share': reply(await setShare(b)); return true;
-    case '/api/share/projects-out': reply(await projectsCopy(b)); return true;
-    case '/api/network/projects': reply(await projectsTo(b)); return true;
-    case '/api/network/projects-back': reply(await projectsBack(b)); return true;
-    case '/api/network/copy': reply(await copyFrom(b)); return true;
-    case '/api/network/send': reply(await sendTo(b)); return true;
-    // { pc, kind, model }: sent to a linked PC, checked there byte for byte, and only then removed from this PC.
-    case '/api/network/move': reply(await moveTo(b)); return true;
-    // { pc?: 'here' | a linked PC's id, models: [{ kind, id }] }: where else each model is held.
-    case '/api/network/copies': reply(await copiesOn(b)); return true;
-    case '/api/network/fetch': reply(await fetchOn(b)); return true;
-    // { pc, model, only?: 'state' }: that PC loads one of its chat models now, or says how the load stands.
-    case '/api/network/load': reply(await loadOn(b)); return true;
-    case '/api/network/backup': reply(await backupTo(b)); return true;
-    case '/api/network/bring': reply(await bringBack(b)); return true;
-    case '/api/network/owner': reply(await ownerSetOn(b)); return true;
-    case '/api/network/claim': reply(await claimOn(b)); return true;
-    case '/api/network/update': reply(await updatePc(b)); return true;
-    case '/api/network/pull': reply(await pullFrom(b)); return true;
-    case '/api/network/runner': reply(await runnerTo(b)); return true;
-    case '/api/network/runner-remove': reply(await runnerOff(b)); return true;
-    case '/api/network/run-set': reply(await runSetOn(b)); return true;
-    case '/api/network/tune': reply(await tuneOn(b)); return true;
-    case '/api/network/model-remove': reply(await removeModelOn(b)); return true;
-    case '/api/network/power-off': reply(await powerOffOn(b)); return true;
-    // {pc, action: 'check' | 'install'}: Linux updates for a Bootable USB stick, through this PC (src/linuxupdate.ts).
-    case '/api/network/linux': reply(await linuxOn(b)); return true;
-    case '/api/network/perm-set': reply(await permSetOn(b)); return true;
-    // { action: view | set | check | give | off }: the host PIN, one PIN for the linked PCs (src/jobrun/hostpins.ts).
-    case '/api/network/host-pin': reply(await hostPinOn(b)); return true;
-    case '/api/network/free': reply(await freeOn(b)); return true;
-    // { pc, drive, jobs }: a drive's jobs here or on a linked PC; { pool, mode }: Spread or Mirror (src/jobrun/storage.ts).
-    case '/api/network/drive-jobs': reply(await driveJobsOn(b)); return true;
-    case '/api/network/models-where': reply(await modelsWhereOn(b)); return true;
-    case '/api/network/pool': reply(await poolModeOn(b)); return true;
-    // Network, Scan for hardware changes: this PC's processor, RAM and cards read again, then each linked PC's (src/jobrun/hwscan.ts).
-    // { pc }: only that linked PC (its own window's Scan).
-    case '/api/network/hardware-scan': reply(await hardwareScan(typeof b.pc === 'string' ? b.pc : '')); return true;
-    // { pc, id, act }: Cancel, Download again or Clear on a PC's downloads list; { repo, rev, name, bytes }: into the Model store.
-    case '/api/network/download-line': reply(await downloadLineOn(b)); return true;
-    case '/api/network/store-get': reply(await storeGetOn(b)); return true;
-    // { pc, model? }: a larger context for a linked PC's model, for the web (src/webctx.ts); what happened, in words.
-    case '/api/network/web-context': reply({ status: 200, body: (await widenFar(brains.remoteRef(String(b.pc ?? ''), typeof b.model === 'string' ? b.model : null))) ?? { note: 'Nothing to change: the context there is large enough, or that PC or model is not there.' } }); return true;
-    case '/api/network/stop': d.json(res, 200, { stopped: transfers.stop(String(b.id ?? '')) }); return true;
-    default: return false;
-  }
-}
+/** POST routes by path, joined the same way. */
+const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
+  // Every model answer under these counts for the project (src/meter.ts).
+  '/api/jobs/plan': async ({ res, b }) => { await inScope({ project: jobs.validId(b.project) ? b.project : '' }, () => plan(res, b)); },
+  '/api/jobs/step': async ({ res, b }) => { await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => step(res, b)); },
+  '/api/jobs/run': async ({ res, b }) => { await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => runRest(res, b)); },
+  '/api/jobs/review': async ({ res, b }) => { await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => review(res, b)); },
+  '/api/jobs/final': async ({ res, b }) => { await inScope({ project: jobs.validId(b.id) ? b.id : '' }, () => finalReview(res, b)); },
+  '/api/jobs/change': async ({ res, b }) => { reply(res, await change(b)); },
+  '/api/jobs/test': async ({ res, b }) => { reply(res, await tests(b)); },
+  '/api/remotes': async ({ res, b }) => { reply(res, await remotes(b)); },
+  '/api/share': async ({ res, b }) => { reply(res, await setShare(b)); },
+  '/api/share/projects-out': async ({ res, b }) => { reply(res, await projectsCopy(b)); },
+  '/api/network/projects': async ({ res, b }) => { reply(res, await projectsTo(b)); },
+  '/api/network/projects-back': async ({ res, b }) => { reply(res, await projectsBack(b)); },
+  '/api/network/copy': async ({ res, b }) => { reply(res, await copyFrom(b)); },
+  '/api/network/send': async ({ res, b }) => { reply(res, await sendTo(b)); },
+  // { pc, kind, model }: sent to a linked PC, checked there byte for byte, and only then removed from this PC.
+  '/api/network/move': async ({ res, b }) => { reply(res, await moveTo(b)); },
+  // { pc?: 'here' | a linked PC's id, models: [{ kind, id }] }: where else each model is held.
+  '/api/network/copies': async ({ res, b }) => { reply(res, await copiesOn(b)); },
+  '/api/network/fetch': async ({ res, b }) => { reply(res, await fetchOn(b)); },
+  // { pc, model, only?: 'state' }: that PC loads one of its chat models now, or says how the load stands.
+  '/api/network/load': async ({ res, b }) => { reply(res, await loadOn(b)); },
+  '/api/network/backup': async ({ res, b }) => { reply(res, await backupTo(b)); },
+  '/api/network/bring': async ({ res, b }) => { reply(res, await bringBack(b)); },
+  '/api/network/owner': async ({ res, b }) => { reply(res, await ownerSetOn(b)); },
+  '/api/network/claim': async ({ res, b }) => { reply(res, await claimOn(b)); },
+  '/api/network/update': async ({ res, b }) => { reply(res, await updatePc(b)); },
+  '/api/network/pull': async ({ res, b }) => { reply(res, await pullFrom(b)); },
+  '/api/network/runner': async ({ res, b }) => { reply(res, await runnerTo(b)); },
+  '/api/network/runner-remove': async ({ res, b }) => { reply(res, await runnerOff(b)); },
+  '/api/network/run-set': async ({ res, b }) => { reply(res, await runSetOn(b)); },
+  '/api/network/tune': async ({ res, b }) => { reply(res, await tuneOn(b)); },
+  '/api/network/model-remove': async ({ res, b }) => { reply(res, await removeModelOn(b)); },
+  '/api/network/power-off': async ({ res, b }) => { reply(res, await powerOffOn(b)); },
+  // {pc, action: 'check' | 'install'}: Linux updates for a Bootable USB stick, through this PC (src/linuxupdate.ts).
+  '/api/network/linux': async ({ res, b }) => { reply(res, await linuxOn(b)); },
+  '/api/network/perm-set': async ({ res, b }) => { reply(res, await permSetOn(b)); },
+  // { action: view | set | check | give | off }: the host PIN, one PIN for the linked PCs (src/jobrun/hostpins.ts).
+  '/api/network/host-pin': async ({ res, b }) => { reply(res, await hostPinOn(b)); },
+  '/api/network/free': async ({ res, b }) => { reply(res, await freeOn(b)); },
+  // { pc, drive, jobs }: a drive's jobs here or on a linked PC; { pool, mode }: Spread or Mirror (src/jobrun/storage.ts).
+  '/api/network/drive-jobs': async ({ res, b }) => { reply(res, await driveJobsOn(b)); },
+  '/api/network/models-where': async ({ res, b }) => { reply(res, await modelsWhereOn(b)); },
+  '/api/network/pool': async ({ res, b }) => { reply(res, await poolModeOn(b)); },
+  // Network, Scan for hardware changes: this PC's processor, RAM and cards read again, then each linked PC's (src/jobrun/hwscan.ts).
+  // { pc }: only that linked PC (its own window's Scan).
+  '/api/network/hardware-scan': async ({ res, b }) => { reply(res, await hardwareScan(typeof b.pc === 'string' ? b.pc : '')); },
+  // { pc, id, act }: Cancel, Download again or Clear on a PC's downloads list; { repo, rev, name, bytes }: into the Model store.
+  '/api/network/download-line': async ({ res, b }) => { reply(res, await downloadLineOn(b)); },
+  '/api/network/store-get': async ({ res, b }) => { reply(res, await storeGetOn(b)); },
+  // { pc, model? }: a larger context for a linked PC's model, for the web (src/webctx.ts); what happened, in words.
+  '/api/network/web-context': async ({ res, b }) => { reply(res, { status: 200, body: (await widenFar(brains.remoteRef(String(b.pc ?? ''), typeof b.model === 'string' ? b.model : null))) ?? { note: 'Nothing to change: the context there is large enough, or that PC or model is not there.' } }); },
+  '/api/network/stop': async ({ res, b }) => { d.json(res, 200, { stopped: transfers.stop(String(b.id ?? '')) }); },
+};
 
 const reply = (res: ServerResponse, r: { status: number; body: unknown }) => d.json(res, r.status, r.body);
 

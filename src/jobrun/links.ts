@@ -5,6 +5,7 @@ import * as link from '../link.ts';
 import * as guestpass from '../guestpass.ts';
 import { cleanReading, type AskOpts, type ToolBox } from '../engine.ts';
 import { GUEST_SIDE_TOOLS, hostHandler, onlyTools, toWire } from './tooltalk.ts';
+import { LOOP_DOOR, linkAsks, loopRelay } from './loopask.ts';
 import * as brains from '../brains.ts';
 import * as nodestaff from '../nodestaff.ts';
 import * as carry from '../carry.ts';
@@ -27,6 +28,7 @@ import { d, sleep } from './shared.ts';
 import { plainNow } from './plainlinks.ts';
 import { DRAW_REFS_CAN } from '../drawrefs.ts';
 import type { Brain, Hello } from '../jobrun.ts';
+import { cleanLoading, loadingWords } from '../loadline.ts';
 
 /** A node's "running since" and how long that PC has been on, as it said (2.0.39 on). */
 function upOf(raw: unknown): Hello['up'] {
@@ -253,6 +255,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     drives: carry.cleanDrives(data.drives),
     modelsDrive: carry.cleanDriveLetter(data.modelsDrive),
     memModels: carry.cleanDisk(data.memModels),
+    // A chat model it is loading now (src/loadline.ts): null from an older TOMLIN, which does not say.
+    loading: cleanLoading(data.loading),
     // Its processor: null from an older TOMLIN, which the Cluster page shows as "not known".
     cpu: cleanCpu(data.cpu),
     runner: runnerpush.cleanRunner(data.runner),
@@ -420,7 +424,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
       if (signal.aborted) throw new Error('Stopped.');
     }
   };
-  const run = async (payload: Record<string, unknown>, onText: (t: string) => void, signal: AbortSignal, onThought?: AskOpts['onThought'], askedRid?: string, onReading?: AskOpts['onReading'], allTools?: ToolBox) => {
+  const run = async (payload: Record<string, unknown>, onText: (t: string) => void, signal: AbortSignal, onThought?: AskOpts['onThought'], askedRid?: string, onReading?: AskOpts['onReading'], allTools?: ToolBox, loopAsk?: AskOpts['loopAsk']) => {
     // This PC is only a guest there: that PC's owner is not this one's, so its model gets none of this PC's file tools.
     // A link kept as a guest stays one, whatever a later hello says (guest audit P0: a node that stopped saying "guest"
     // got this PC's file, screen and command tools).
@@ -443,6 +447,10 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     if (rid) signal.addEventListener('abort', stop, { once: true });
     // Each call the model there makes is run here once, whichever connection brings it, and its result posted back.
     const onTool = tools && body.tools && rid ? hostHandler(tools, signal, (id, result) => workerPost(r, '/worker/tool-result', { rid, id, result }, AbortSignal.timeout(60_000))) : null;
+    // Someone watching the chat here (2 Dec 2026): a suspected loop in that PC's working is put to them, and their answer
+    // goes back through its door (src/jobrun/loopask.ts). Only a node that says it can, never on a guest's link.
+    if (linkAsks(h.can, rid, !!h.guest || r.role === 'guest', loopAsk)) body.loopAsk = true;
+    const loop = body.loopAsk === true && loopAsk && rid ? loopRelay(loopAsk, answer => workerPost(r, LOOP_DOOR, { rid, answer }, AbortSignal.timeout(10_000))) : null;
     // How long that PC has said nothing: told in the chat after a minute, and named when the link then closes.
     let lastWord = Date.now();
     /** Until when that PC is loading a model, by its own words (0: it is not). */
@@ -479,6 +487,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
             // Only heartbeats for a minute or more: said plainly, not left as a silent chat.
             if (ev === 'quiet') stage?.(`"${r.name}" has sent nothing for ${Number(data.seconds) || 60} s: it is loading the model, reading a long prompt, or not answering. Still waiting (or press Stop).`);
             if (ev === 'tool') onTool?.(data);
+            if (ev === 'loopask' || ev === 'loopend') loop?.on(ev, data);
             if (ev === 'thinking') onThought?.(String(data.text ?? ''), Number(data.seconds) || 0);
             // How far that PC's model is through reading the chat (2.0.49 on).
             if (ev === 'reading') {
@@ -506,6 +515,8 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
           if (rid) void workerPost(r, '/worker/taken', { rids: [rid] }, AbortSignal.timeout(5000)).catch(() => undefined);
           return text;
         } catch (cut) {
+          // The question goes with the stream: that PC stops the working itself when no answer comes (loopask.ts LOOP_WAIT_MS).
+          loop?.close();
           const e = cutBy(cut);
           if (signal.aborted) throw new Error('Stopped.');
           // What that PC said went wrong (a fault there) is not a lost connection. It has been read, so that PC need
@@ -535,6 +546,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
       }
     } finally {
       clearInterval(watch);
+      loop?.close();
       signal.removeEventListener('abort', stop);
     }
   };
@@ -544,7 +556,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     ask: (system, user, maxTokens, onText, signal, opts) => run({ system, user, maxTokens, ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}) }, onText, signal),
     // An older worker takes one message: the conversation is written into it.
     // `plain` and `think` go with it; an older PC does not read them and asks with its own settings.
-    chat: (turns, maxTokens, onText, signal, opts) => run(h.can.includes('turns') ? { turns, maxTokens, ...(opts?.plain ? { plain: true } : {}), ...(opts?.think ? { think: true } : {}), ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}) } : { ...brains.flatten(turns), maxTokens }, onText, signal, opts?.onThought, opts?.rid, opts?.onReading, opts?.tools),
+    chat: (turns, maxTokens, onText, signal, opts) => run(h.can.includes('turns') ? { turns, maxTokens, ...(opts?.plain ? { plain: true } : {}), ...(opts?.think ? { think: true } : {}), ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}) } : { ...brains.flatten(turns), maxTokens }, onText, signal, opts?.onThought, opts?.rid, opts?.onReading, opts?.tools, h.can.includes('turns') ? opts?.loopAsk : undefined),
     last: null,
   };
   return brain;
@@ -818,7 +830,7 @@ export async function remoteStatus(o: { known?: boolean } = {}) {
       const behind = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
       // build: the 7 characters shown beside its version ('' from an older TOMLIN); update.other: the same version with
       // different files, and update.build this PC's, for "Runs 2.0.48 but different files from this PC (build x there, y here)".
-      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, cpu: h.cpu ?? null, memModels: h.memModels ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name) };
+      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, cpu: h.cpu ?? null, memModels: h.memModels ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading) };
     } catch (e) {
       return { id: r.id, name: r.name, url: r.url, ok: false, role: r.role, expires: r.expires ?? null, passEnd: r.passEnd ?? null, canAsk: r.passEnd?.canAsk === true && !r.askOut, ask: r.askOut ? { state: 'waiting', at: r.askOut.at, reason: '', held: true } : r.passEnd?.ask ?? null, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), seenAt: seen.get(r.id)?.at ?? null, error: (e as Error).message, relink: relink(e), answered: (e as { answered?: boolean }).answered === true, asking: (e as { asking?: boolean }).asking === true };
     }

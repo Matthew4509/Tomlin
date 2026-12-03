@@ -70,6 +70,10 @@ export function judge(h: Holder, info: { name: string; started: string } | null)
   return 'running';
 }
 
+/** When Windows cannot say what holds the home: asked again this many times, this far apart, before refusing. */
+export const UNSURE_TRIES = 2;
+export const UNSURE_GAP_MS = 2000;
+
 export type Taken = { ok: true; repaired?: string } | { other: number; unsure?: boolean };
 
 /**
@@ -118,11 +122,19 @@ export function takeHome(home: string, pid = process.pid, alive = isAlive, check
  * At the start: takes the home folder, repairing a lock left behind (see the top of this file). `answers` says whether
  * something answers on TOMLIN's own port now. A start that gets the lock removes the attempt note.
  */
-export async function takeHomeOrRepair(home: string, answers: () => Promise<boolean>, o: { pid?: number; alive?: typeof isAlive; check?: (h: Holder) => ReturnType<typeof judge>; now?: number } = {}): Promise<Taken> {
+export async function takeHomeOrRepair(home: string, answers: () => Promise<boolean>, o: { pid?: number; alive?: typeof isAlive; check?: (h: Holder) => ReturnType<typeof judge>; now?: number; wait?: (ms: number) => Promise<void> } = {}): Promise<Taken> {
   const pid = o.pid ?? process.pid;
   const now = o.now ?? Date.now();
   const note = join(home, ATTEMPT_FILE);
   let took = takeHome(home, pid, o.alive, o.check);
+  // Windows could not say what the holder is (its process query ran out of time on a busy PC): asked again twice, 2 s
+  // apart, before refusing. A copy that has just ended is then seen as gone (3 Dec 2026: a test restarting TOMLIN on
+  // the same home was refused this way with the full suite running; a slow start with Windows is the same case).
+  const wait = o.wait ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  for (let i = 0; i < UNSURE_TRIES && 'other' in took && took.unsure; i++) {
+    await wait(UNSURE_GAP_MS);
+    took = takeHome(home, pid, o.alive, o.check);
+  }
   if ('other' in took && took.unsure) {
     let before: { at?: unknown; pid?: unknown } | null = null;
     try {

@@ -1,3 +1,4 @@
+// @ts-check
 // The chat's right panel, under Subjects: a scratch pad (kept as you type) and a snippet library, Snippets (global):
 // prompts or notes to copy or put into the message box again, listed in the Browse window. The same in every chat; no model reads them (src/notes.ts keeps data/notes.json).
 // Everything here sits in one block: page scripts share one global scope, so no name of this file can clash.
@@ -7,11 +8,13 @@
   const padState = $('#scratch-state');
   const newBox = $('#snippet-new');
   const note = $('#snippet-note');
-  const notes = { data: null, loading: false };
+  /** `data` is the /api/notes answer: { scratch, snippets }. */
+  const notes = { data: /** @type {any} */ (null), loading: false };
   let padDirty = false;
   let padTimer = 0;
   // The words this window's pad started from (as last loaded or saved): sent with each save, so a save never goes
   // over words another window saved meanwhile. Null when not loaded.
+  /** @type {string | null} */
   let padBase = null;
   const clash = $('#scratch-clash');
 
@@ -237,7 +240,7 @@
       if (!bySubject.has(k)) bySubject.set(k, []);
       bySubject.get(k).push(s);
     }
-    const keys = [...bySubject.keys()].sort((a, b) => (a === '') - (b === ''));
+    const keys = [...bySubject.keys()].sort((a, b) => Number(a === '') - Number(b === ''));
     const named = keys.some(k => k);
     groups.replaceChildren(...keys.map(k => el('section', {},
       named ? el('h3', { text: k || 'No subject' }) : null,

@@ -3,10 +3,11 @@ import { usedFromTimings } from '../meter.ts';
 import { cardFit, pictureFactsOf, pictureFit, picturePcOf, withMeasured } from '../calc.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
-import { freemem } from 'node:os';
+import { freemem, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { programFor, type RpcProgram } from '../maxlend.ts';
-import { builtInListed, cardsOf, listDevices, listSdDevices, pickSdDevice, startCards, type Card } from '../devices.ts';
+import { builtInListed, cardLabels, cardsOf, listDevices, listSdDevices, mixedIds, mixedWords, pickSdDevice, startCards, type Card } from '../devices.ts';
+import { mixedExe } from '../mixedrunner.ts';
 import { runnerEnv } from '../worker.ts';
 import { fileTime, oldRunnerNote, type StartedWith } from '../oldrunner.ts';
 import { log } from '../log.ts';
@@ -48,7 +49,8 @@ import { writeAtomic } from '../atomic.ts';
 import { maxPlaced, maxSplit } from '../jobrun/maxplaced.ts';
 import { maxExperts } from '../jobrun/epload.ts';
 import { CONTEXT_SIZES } from '../webctx.ts';
-import { LoadSpeeds, estimateSeconds, learned, lentShare, planLoad } from '../loadeta.ts';
+import { LoadSpeeds, estimateSeconds, learned, lentShare, planLoad, START_SECONDS } from '../loadeta.ts';
+import { COLD, expectFor, keepLoad, warmNow, WARM } from '../loadwarm.ts';
 import { driveKinds, driveOf, driveReadSpeeds, kindsKnown } from '../modelhome.ts';
 import { probeRead } from '../diskprobe.ts';
 import * as slotsLib from '../slots.ts';
@@ -70,16 +72,20 @@ const runnerWant = new Map<Pane, Want | undefined>();
 /** The program each runner's model was started from (src/oldrunner.ts), once it connected. */
 const runnerStart = new Map<Pane, StartedWith & { model: string }>();
 export const runnerUsed = new Map<Pane, number>();
+/** Whether each runner's load now is warm (its model loaded since the PC started: src/loadwarm.ts). */
+const runnerWarm = new Map<Pane, boolean>();
 function addRunner(): Pane {
   const p = new Pane('chat');
   p.onChange = view => {
     sampler.watch(watchedPids());
     if (view.state === 'connected') {
       runnerUsed.set(p, Date.now());
-      if (view.model && view.loadSeconds) void store.saveSettings({ loadSeconds: { [`chat:${view.model}`]: view.loadSeconds } }).catch(e => console.error('Could not save the load time:', e));
+      // Kept as a cold or a warm load (src/loadwarm.ts), with when it ended, so the next estimate takes the right kind.
+      const warm = runnerWarm.get(p) ?? false;
+      if (view.model && view.loadSeconds) void store.saveSettings({ loadSeconds: keepLoad(`chat:${view.model}`, view.loadSeconds, warm) }).catch(e => console.error('Could not save the load time:', e));
       // The speeds this load measured, kept for the next estimate (once: the track is let go).
       const t = p.worker.track;
-      if (t && view.loadSeconds) loadSpeeds.keep(t.plan, learned(t.plan, view.loadSeconds, t.measuredRate(), t.driveBytes()));
+      if (t && view.loadSeconds) loadSpeeds.keep(t.plan, learned(t.plan, view.loadSeconds, t.measuredRate(), t.driveBytes(), warm));
       p.worker.track = null;
     } else {
       // A load that read at least half the weights and then failed, was stopped, or started again still measured its drive.
@@ -757,7 +763,10 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   await store.saveSettings({ chat: main || !s.chat.model ? { model: id, asked, threads } : { asked, threads } });
   const runner = runners[at.index] ?? addRunner();
   if (at.already) return { ok: true, runner };
-  const expected = s.loadSeconds[`chat:${id}`] ?? Math.round(entry.bytes / (150 * 2 ** 20)) + 4;
+  // Cold (from the drive) or warm (loaded since the PC started, so mostly in memory): each kind's own time (L1).
+  const warm = warmNow(s.loadSeconds, `chat:${id}`, entry.bytes, totalmem());
+  runnerWarm.set(runner, warm);
+  const expected = expectFor(s.loadSeconds, `chat:${id}`, warm, Math.round(entry.bytes / (150 * 2 ** 20)) + 4);
   const ready = async (port: number) => (await fetch(`http://127.0.0.1:${port}/health`)).ok;
   // The speed finder's try is used as it is; a normal load gets q8_0 when an f16 cache would crowd the card (autoCache).
   const saved = tryRun ?? roomyWithLenders(runOf(s, id), id, s.run[id], maxLent());
@@ -774,8 +783,9 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const alone = aloneOf(id, run, asked)!;
   // The chat's Max switch (src/maxmode.ts), for a model that fits this PC alone: expert parallel with the lenders when
   // nothing measured says this PC alone is faster (maxRoute 'experts'), never the layer split. Everything else goes the
-  // automatic way below (borrowRule), switch or not: a model that does not fit (Cluster), and a model Max mode does not
-  // take (dense, no CUDA card, measured slower, no lender ready), so Max on never loads it worse than Max off.
+  // automatic way below (borrowRule) with the switch on: a model Max mode does not take (dense, no CUDA card, measured
+  // slower, no lender ready), so Max on never loads it worse than Max off. With the switch off nothing is borrowed unless
+  // a Cluster is saved (src/jobrun/maxhost.ts maxLoad maxOff).
   const asksMax = !!o.max && !forced && fitsOnePc(alone);
   // The expert-parallel runner crashed with this model before (data/max-crashes.json): expert parallel is not used for it
   // until Max is switched on again in a chat or another build of that runner is installed (then the crash is forgotten
@@ -804,7 +814,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     max = await maxLoad(name, undefined, gateRemotes(gate!), undefined, runnerOptions(held));
     // Asked, and no PC lent after all (refused, not answering, a build to install): this PC alone, said so.
     if (!max?.refuse && !max?.endpoints.length) maxWords = `Max mode: not used for ${name}: no linked PC lent for this load, so it runs on this PC alone.`;
-  } else max = forced?.pin ? null : await maxLoad(name, undefined, undefined, undefined, runnerOptions(held), { alone });
+  } else max = forced?.pin ? null : await maxLoad(name, undefined, undefined, undefined, runnerOptions(held), { alone, maxOff: !o.max });
   if (asksMax) log.info('max', `${name}: the chat's Max switch asked for this load. ${maxWords}`);
   if (max?.refuse) return { error: max.refuse };
   const want: Want | undefined = forced ?? (max?.build && max.endpoints.length ? { build: max.build } : undefined);
@@ -822,6 +832,14 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // The CUDA build this load would start, for the words about the card: a Pascal card compiles its code at the first
   // start; a card in compute-only mode (TCC) is out of the Vulkan runner's sight.
   const cudaPin = devices.includes('cuda') ? chatExe('cuda', held, run, want).id : '';
+  // An NVIDIA card and another card (AMD, Intel Arc): one start over both, each card through its faster engine
+  // (src/devices.ts mixedIds, src/mixedrunner.ts). Not with lenders, whose layers Max mode places itself.
+  const mixIds = devices.includes('cuda') && !max?.endpoints.length ? mixedIds(await readCards(), run.cards) : [];
+  const vulkanExe = mixIds.length ? runtimes.exe('llama', 'vulkan') : null;
+  const cudaExe = vulkanExe ? chatExe('cuda', held, run, want).exe : '';
+  const mixed = vulkanExe ? await mixedExe({ cudaExe, cudaBuild: runtimes.buildOfExe(cudaExe), vulkanExe, vulkanBuild: runtimes.buildOfExe(vulkanExe) }) : null;
+  if (mixed && 'why' in mixed) log.info('chat', `${name}: not started over ${cardLabels(cardList, mixIds).join(' and ')} with each card's own engine: ${mixed.why}.`);
+  const mixExe = mixed && 'exe' in mixed ? mixed.exe : null;
   // Max mode "all" with a mixture-of-experts model: experts in the lenders' RAM, the rest on cards (src/maxplace.ts).
   const cardDevice = devices.find((x): x is 'cuda' | 'vulkan' => x !== 'cpu');
   // Expert parallel first (cluster part 2, phase 6): on the patched runner, each PC works through its own run of every
@@ -897,9 +915,11 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const drive = driveOf(path);
   void driveKinds().catch(() => undefined);
   const timed = s.loadSeconds ?? {};
+  // Only loads from the drive say its speed: a cold one, or one kept before cold and warm were told apart.
+  const coldOf = (k: string) => timed[k + COLD] ?? (timed[k + WARM] ? 0 : timed[k]);
   const earlier = driveReadSpeeds(chatModels.list().flatMap(m => {
-    const mp = timed[`chat:${m.id}`] > 0 ? chatModels.path(m.id) : null;
-    return mp ? [{ drive: driveOf(mp), bytes: m.bytes, seconds: timed[`chat:${m.id}`] }] : [];
+    const mp = coldOf(`chat:${m.id}`) > 0 ? chatModels.path(m.id) : null;
+    return mp ? [{ drive: driveOf(mp), bytes: m.bytes, seconds: coldOf(`chat:${m.id}`) }] : [];
   }));
   // No measured speed for this drive yet (and none from an earlier timed load): a short read of the file measures it now,
   // so the first estimate is the drive's own, not a fixed figure for its kind (src/diskprobe.ts).
@@ -908,7 +928,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     if (probed) earlier[drive] = probed;
   }
   const lenders = max?.lent.length ? max.lent : [];
-  const plan = planLoad({
+  const planned = planLoad({
     bytes: entry.bytes + draftBytes(run),
     drive,
     kind: kindsKnown()[drive] ?? 'unknown',
@@ -920,6 +940,8 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     mapped: !started.rpc?.length,
     card: !!devices.length && devices[0] !== 'cpu',
   });
+  // Warm, on this PC alone: read at the speed its last warm load came in at, not the drive's (src/loadwarm.ts).
+  const plan = warm && !lenders.length && expected > START_SECONDS + 1 ? { ...planned, read: Math.max(planned.read, planned.bytes / (expected - START_SECONDS)) } : planned;
   // At once (src/slots.ts): as many slots as the node asks for, that fit in memory with the whole context each, on a
   // runner build that takes them, and not with Max mode or expert parallel. 1: started exactly as before.
   const wantSlots = slotsLib.slotWant.want(id);
@@ -944,7 +966,10 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   if (entry.memory) for (const device of devices as Device[]) repackOff.set(device, slotsLib.hasNoRepack(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)));
   const inMemory = (device: Device, r: ChatRun): ChatRun => (entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r);
   const ubFor = (device: Device, r0: ChatRun): ChatRun => { const r = inMemory(device, r0); return (runnerSees.set(runner, !!r.mmproj), runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r); };
-  const build = (device: Device) => ({ ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit });
+  // The mixed runner (above) for a CUDA start, unless expert parallel runs its own program.
+  const mixHere = (device: Device) => !ep && device === 'cuda' && !!mixExe;
+  if (mixExe && !ep) log.info('chat', `${name}: started over ${mixedWords(cardList, run.cards)}, in one runner.`);
+  const build = (device: Device) => ({ ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : mixHere(device) ? { ...chatExe(device, held, run, want), exe: mixExe! } : chatExe(device, held, run, want)), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, mixHere(device) ? { ...ubFor(device, started), mixedCards: mixIds } : ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit });
   const loading = runner.connect({
     model: id,
     modelName: name,
@@ -1216,7 +1241,7 @@ export const panesGet: Routes = {
     await loadShapes();
     const cards = cardMem();
     const tookHere = await images.gallery.secondsHere().catch(() => new Map<string, number>());
-    return json(res, 200, { cards, cardList: cardsNow(), chat: chatList().map(m => ({ ...m, hidden: hidden.has(m.id), card: cardFit(m.bytes, cards) })), image: images.list().map(m => ({ ...m, hidden: hidden.has(m.id), cardFit: withMeasured(((f) => (f ? pictureFit(f, picturePcOf(hardware)) : null))(pictureFactsOf(images.registry.get(m.id), m.bytes)), tookHere.get(m.id)) })), runtimes: runtimeList(), folder: chatModels.other(), folderMissing: chatModels.otherMissing(), ownFolder: chatModels.own, copies: cachedCopies(), hardware, settings: publicSettings(await store.settings()), who: whoList(), tones: TONES.map(({ id, name }) => ({ id, name })), contexts: CONTEXTS });
+    return json(res, 200, { cards, cardList: cardsNow(), cardMix: mixedWords(cardList), chat: chatList().map(m => ({ ...m, hidden: hidden.has(m.id), card: cardFit(m.bytes, cards) })), image: images.list().map(m => ({ ...m, hidden: hidden.has(m.id), cardFit: withMeasured(((f) => (f ? pictureFit(f, picturePcOf(hardware)) : null))(pictureFactsOf(images.registry.get(m.id), m.bytes)), tookHere.get(m.id)) })), runtimes: runtimeList(), folder: chatModels.other(), folderMissing: chatModels.otherMissing(), ownFolder: chatModels.own, copies: cachedCopies(), hardware, settings: publicSettings(await store.settings()), who: whoList(), tones: TONES.map(({ id, name }) => ({ id, name })), contexts: CONTEXTS });
   },
   '/api/place/try': async ({ res }) => json(res, 200, { job: tryView() }),
   '/v1/models': async ({ res }) => json(res, 200, { object: 'list', data: [chat, images.pane].filter(x => x.view.state === 'connected').map(x => ({ id: x.view.model, object: 'model', owned_by: 'tomlin' })) }),

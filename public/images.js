@@ -416,17 +416,6 @@ function stateText(j) {
   }
 }
 
-/**
- * Whether the picture being drawn shows as "Picture in progress" in the chat open now: in the chat it was asked from,
- * else (a queued one, asked from no chat) in its own artist's chats, never in another artist's. This PC's own pictures
- * pane (no chat open) and a picture drawn for a linked PC show it everywhere. The top bar's chip shows it either way.
- */
-function progressHere(j, chatId, who) {
-  if (!chatId || j.forPc) return true;
-  if (j.chat) return j.chat === chatId;
-  return !!j.as && who === `staff:${j.as}`;
-}
-
 function drawJob(j) {
   const running = j && RUNNING.includes(j.state);
   // Draw stays pressable: pressed before Connect, it asks to load the picture model first.

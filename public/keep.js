@@ -1,3 +1,4 @@
+// @ts-check
 // Your data and updates (src/keep.ts): the one-time "Import" question when this copy's home folder is empty and an
 // older copy has data, the note after an import, restore or update, and the "Your data and updates" part of the bell
 // window (the folder, Back up now, the backups with Put back).
@@ -169,7 +170,7 @@ app.keepBox = () => {
       el('p', { class: 'set-note', text: 'Keeps the newest 5, then daily, weekly and quarterly. Models are not included.' }),
       // A4: a new PC links to the PC that kept the backups, then asks for them there by backup name and PIN.
       app.setButton('Get my backups from a linked PC', () => {
-        document.querySelector('dialog.mute-dlg[open], #settings[open]')?.close();
+        /** @type {HTMLDialogElement | null} */ (document.querySelector('dialog.mute-dlg[open], #settings[open]'))?.close();
         app.openNet?.();
       }, { title: 'On a new PC: link it to the PC that kept your backups first (Network), then use Get my backups under its name' })),
     ask,

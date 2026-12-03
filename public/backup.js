@@ -1,3 +1,4 @@
+// @ts-check
 // Backup when a PC is off (PLAN phases 4+5): when neither of a hire's brains can answer, the chat asks what to do
 // instead. Send the last message to someone else who is online (the Send to window, to read it first), or pick another
 // model for them: PC | Model rows (same model first; a smaller one answers as an intern, drafts only), filtered by All,
@@ -53,7 +54,7 @@ app.openBackup = (data, message) => {
   function draw() {
     chips.hidden = !wide;
     widen.hidden = wide;
-    for (const b of chips.querySelectorAll('[data-show]')) b.setAttribute('aria-pressed', String(b.dataset.show === show));
+    for (const b of /** @type {NodeListOf<HTMLElement>} */ (chips.querySelectorAll('[data-show]'))) b.setAttribute('aria-pressed', String(b.dataset.show === show));
     const rows = shown();
     if (!rows.some(c => c.ref === pick)) pick = rows[0]?.ref ?? '';
     list.replaceChildren(el('div', { class: 'backup-head', 'aria-hidden': 'true' }, el('span', {}), el('span', { text: 'PC' }), el('span', { text: 'Model' })),

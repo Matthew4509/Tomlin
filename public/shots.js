@@ -1,3 +1,4 @@
+// @ts-check
 // A Videographer's shot list, in the right panel of their chat (in place of the tools): shots in order as small cards
 // (start, prompt, length, state with the progress line or a small player), Add to the shot list beside Make clip, edit
 // a waiting shot, drag or Move up / Move down, Skip, Redo, Delete, Make 3 and Keep this one; on top, the shots, the
@@ -17,7 +18,7 @@ const shotStartWords = { none: 'Starts from nothing', last: 'Starts from the las
 const shotPicUrl = f => `/api/shots/picture?f=${encodeURIComponent(f)}`;
 
 let shotChat = '';
-let shotList = null;
+let shotList = /** @type {any} */ (null);
 let shotTimer = 0;
 /** Cards being edited (their forms stay while the list is drawn again). */
 const shotEditing = new Set();
@@ -97,7 +98,7 @@ async function shotStartOf(pick, name = '') {
 const shotChoices = () => ({
   seconds: Number($('#clip-seconds').value) || 3,
   size: $('#clip-size').value || 'wide',
-  quality: $('#clip-quality').querySelector('input:checked')?.value ?? 'normal',
+  quality: /** @type {HTMLInputElement | null} */ ($('#clip-quality').querySelector('input:checked'))?.value ?? 'normal',
 });
 
 shotAddBtn.addEventListener('click', async () => {
@@ -237,30 +238,30 @@ function shotDraw(l) {
   const shots = l?.shots ?? [];
   $('#shot-empty').hidden = shots.length > 0;
   // Each card is drawn again only when it changed, so a player keeps playing while the list is followed.
-  const have = new Map([...shotCards.children].map(c => [c.dataset.shot, c]));
+  const have = new Map(/** @type {HTMLElement[]} */ ([...shotCards.children]).map(c => [c.dataset.shot, c]));
   const want = shots.map(s => {
     const sig = JSON.stringify([s, shots.length, shotEditing.has(s.id)]);
     let card = have.get(s.id);
     if (card && card.dataset.sig === sig) return card;
     if (card && s.state === 'making' && card.dataset.state === 'making' && !shotEditing.has(s.id)) {
       // Only the progress moved.
-      const fill = card.querySelector('.p-fill');
+      const fill = $('.p-fill', card);
       if (fill) fill.style.width = `${Math.round(s.frac * 100)}%`;
       card.querySelector('.p-track')?.setAttribute('aria-valuenow', String(Math.round(s.frac * 100)));
       const line = card.querySelector('.shot-line');
       if (line) line.textContent = s.line || 'Starting the clip…';
-      card.querySelector('.shot-n').textContent = String(s.n);
+      $('.shot-n', card).textContent = String(s.n);
       return card;
     }
     card = shotCard(s, shots.length);
     card.dataset.sig = sig;
     return card;
   });
-  const focusId = document.activeElement?.closest?.('[data-shot]')?.dataset.shot;
-  const focusAct = document.activeElement?.dataset?.act;
+  const focusId = /** @type {HTMLElement | null | undefined} */ (document.activeElement?.closest?.('[data-shot]'))?.dataset.shot;
+  const focusAct = /** @type {HTMLElement | null} */ (document.activeElement)?.dataset?.act;
   shotCards.replaceChildren(...want);
   // A card drawn again keeps the keyboard where it was (Move up and Move down pressed again and again).
-  if (focusId && focusAct) shotCards.querySelector(`[data-shot="${focusId}"] [data-act="${focusAct}"]:not([disabled])`)?.focus();
+  if (focusId && focusAct) $(`[data-shot="${focusId}"] [data-act="${focusAct}"]:not([disabled])`, shotCards)?.focus();
 }
 
 function shotPlayer(t) {
@@ -310,7 +311,7 @@ function shotCard(s, count) {
   li.append(el('div', { class: 'shot-btns' },
     b('Move up', 'up', 'Moves this shot one place earlier', () => shotDo('/api/shots/move', { id: s.id, to: s.n - 2 }), s.n === 1),
     b('Move down', 'down', 'Moves this shot one place later', () => shotDo('/api/shots/move', { id: s.id, to: s.n }), s.n === count),
-    b('Edit', 'edit', 'Change the words, length, size, quality or start', () => { shotEditing.add(s.id); shotDraw(shotList); shotCards.querySelector(`[data-shot="${s.id}"] textarea`)?.focus(); }, !canEdit),
+    b('Edit', 'edit', 'Change the words, length, size, quality or start', () => { shotEditing.add(s.id); shotDraw(shotList); $(`[data-shot="${s.id}"] textarea`, shotCards)?.focus(); }, !canEdit),
     b('Make 3', 'three', 'Makes three takes with new seeds: then press "Keep this one" on the best', () => shotDo('/api/shots/redo', { id: s.id, takes: 3 }), busy),
     b(s.state === 'skipped' ? 'Put back' : 'Skip', 'skip', s.state === 'skipped' ? 'Puts this shot back in the list' : 'Leaves this shot out when the list is made', () => shotDo('/api/shots/skip', { id: s.id }), busy),
     b('Redo', 'redo', 'Makes this shot again with a new seed (its clips stay on the Videos shelf)', () => shotDo('/api/shots/redo', { id: s.id }), busy || s.state === 'waiting'),
@@ -367,12 +368,13 @@ function shotEditForm(s) {
 
 let shotDragged = '';
 shotCards.addEventListener('dragstart', e => {
-  const card = e.target.closest?.('[data-shot]');
+  const card = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest?.('[data-shot]'));
   if (!card || card.getAttribute('draggable') !== 'true') return;
-  shotDragged = card.dataset.shot;
+  shotDragged = card.dataset.shot ?? '';
   card.classList.add('dragging');
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('text/plain', shotDragged);
+  const data = /** @type {DataTransfer} */ (e.dataTransfer);
+  data.effectAllowed = 'move';
+  data.setData('text/plain', shotDragged);
 });
 shotCards.addEventListener('dragend', () => {
   shotDragged = '';

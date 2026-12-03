@@ -1,3 +1,4 @@
+// @ts-check
 // Before a model is deleted: where else it is held (other linked PCs, a Backups only PC), and Move as the other choice
 // (copied to a linked PC, checked byte for byte, then removed here). The sums and the check are the server's
 // (src/modelcopies.ts, POST /api/network/copies; src/jobrun/copies.ts moveTo, POST /api/network/move). Used by the Models
@@ -24,7 +25,7 @@
   /** Follows a started move until it ends: calls `done(transfer)` (the transfer as the server last said it). */
   app.followMove = (transfer, done) => {
     const tick = async () => {
-      let t = null;
+      let t = /** @type {any} */ (null);
       try {
         t = (await api('/api/network/transfers')).transfers.find(x => x.id === transfer.id) ?? null;
       } catch {
@@ -108,7 +109,7 @@
    * take it. `m`: { kind, id, name, bytes }; `pc`: 'here' or the linked PC's id; `text`: the question without the copies lines.
    * Returns 'delete', { transfer, to } or { said } for a move, or null when the person kept it.
    */
-  app.deleteAsk = async (box, m, { pc = 'here', text, yes, info = null }) => {
+  app.deleteAsk = async (box, m, { pc = 'here', text, yes, info = /** @type {any} */ (null) }) => {
     info ??= await app.copiesFor(pc, [m]);
     const moves = pc === 'here' && info ? info.targets : [];
     const choice = await askPick(box, `${text} ${app.copiesAsk(info, m)}${moves.length ? ' Or move it: it is copied to another PC, checked byte for byte, and only then removed from this PC.' : ''}`, [{ label: yes, value: 'delete', danger: true }, ...moves.map(t => ({ label: `Move to ${t.name}`, value: t.id, danger: false }))], 'Keep it');

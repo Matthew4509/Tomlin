@@ -5,8 +5,7 @@
 import { readdir, readFile, statfs } from 'node:fs/promises';
 import { platform } from 'node:os';
 
-const GB = 2 ** 30;
-const gb = (n: number) => `${(n / GB).toFixed(1)} GB`;
+import { GB, gbText as gb } from './bytes.ts';
 
 /** The lines of /proc/meminfo TOMLIN reads, in bytes (0 when a line is missing). */
 export interface MemFacts {
@@ -106,7 +105,7 @@ export const KEPT_AS = '/run/tomlin-node/persistence';
 export function keptWords(said: string | null): string | null {
   const s = (said ?? '').trim();
   if (s === 'live') return 'Persistence: on. Everything written to this stick is kept over a power-off (its persistent partition).';
-  if (s === 'file') return 'Persistence: TOMLIN\'s own folder is kept in the stick\'s persistence file (links, updates, its data, models copied to the stick up to about 4 GB). Linux itself and NVIDIA\'s driver are not kept; a stick made in Rufus with a persistent partition keeps those too.';
+  if (s === 'file') return 'Persistence: TOMLIN\'s own folder is kept in the stick\'s persistence file (links, updates, its data, models copied to the stick up to about 4 GB, and copies of the packages and NVIDIA\'s driver it put in, put back at each start). Linux updates are not kept; a stick made in Rufus with a persistent partition keeps those too.';
   if (s === 'none') return 'Persistence: none. Everything written to this stick, models copied to it among it, is held in its RAM and lost at power-off. Mint the stick again, or make it in Rufus with a persistent partition.';
   return null;
 }

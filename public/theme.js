@@ -1,3 +1,4 @@
+// @ts-check
 // Day or night colours: kept in this browser as 'day', 'night' or 'auto' (day from sunrise to sunset, night after), or
 // 'silly' (hot pink, picked in Settings, Theme); nothing kept = follow the Windows light/dark setting. Loaded in <head>,
 // before the page is drawn, so it never flashes the other colours. The colours are in style.css (:root,
@@ -47,7 +48,7 @@
     try {
       z = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
     } catch {}
-    const city = z.split('/').pop().replace(/_/g, ' ') || 'this PC';
+    const city = (z.split('/').pop() ?? '').replace(/_/g, ' ') || 'this PC';
     if (PLACES[z]) return { zone: z, city, lat: PLACES[z][0], lon: PLACES[z][1], rough: false };
     // The offset without summer time (the larger of January's and July's, in minutes behind UTC) gives the longitude.
     const y = new Date(now).getFullYear();
@@ -75,7 +76,7 @@
   function sunUp(now = Date.now()) {
     const at = place(now);
     const t = times(now, at.lat, at.lon);
-    return t.polar ? t.polar === 'day' : now >= t.rise && now < t.set;
+    return t.polar ? t.polar === 'day' : now >= /** @type {number} */ (t.rise) && now < /** @type {number} */ (t.set);
   }
   /** Today's sunrise and sunset in words, and where they are reckoned from. */
   function today() {
@@ -128,7 +129,7 @@
   function draw() {
     const v = picked();
     const now = shown();
-    for (const b of document.querySelectorAll('[data-colours-set]')) {
+    for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-colours-set]'))) {
       const id = b.dataset.coloursSet;
       b.setAttribute('aria-checked', String(id === v));
       b.title = id === 'auto'
@@ -136,14 +137,14 @@
         : `${WORD[id]}${id === v ? ' (picked)' : ''}${v ? '' : `. Now as Windows is set (${now === 'day' ? 'Day' : 'Night'}): Settings, Theme`}`;
     }
     for (const box of document.querySelectorAll('[data-colours-pick]')) {
-      for (const r of box.querySelectorAll('input[type="radio"]')) r.checked = r.value === v;
+      for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (box.querySelectorAll('input[type="radio"]'))) r.checked = r.value === v;
     }
     for (const p of document.querySelectorAll('[data-colours-today]')) p.textContent = today();
   }
 
   // Listened for on the whole page, so a picker drawn later works too.
   document.addEventListener('click', e => {
-    const b = e.target instanceof Element && e.target.closest('[data-colours-set]');
+    const b = e.target instanceof Element && /** @type {HTMLElement | null} */ (e.target.closest('[data-colours-set]'));
     if (b) pick(b.dataset.coloursSet);
   });
   document.addEventListener('change', e => {

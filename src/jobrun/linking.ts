@@ -1,5 +1,6 @@
 // This PC linking other PCs to it (they are its nodes): add one with its setup code, find TOMLIN on the home network,
 // answer a node's "I need to use the pc", start it again, Backups only, remove. This PC's own node side is node.ts.
+import * as installkey from '../installkey.ts';
 import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import * as share from '../share.ts';
@@ -196,7 +197,7 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // "Worker PC" are not read as one PC that is both off and on.
     const twin = others.find(r => r.name.toLowerCase() === name.toLowerCase());
     // The page asks what to call it now (its own name, and the computer's, are offered): a name given here shows in
-    // every list in place of the one it gives itself, so two PCs never share one again (public/home.js linkPc).
+    // every list in place of the one it gives itself, so two PCs never share one again (public/linking.js linkPc).
     const computer = brains.cleanComputer((seen.get(id)?.memory as { computer?: unknown } | null | undefined)?.computer) || same?.computer || '';
     // The node told which it was: a setup code links as its admin, a pass code as a guest (its hello says so).
     const h = seen.get(id);
@@ -506,12 +507,13 @@ export function findPorts(url: string): number[] {
  * sharing on. Each answers only its name and whether it asks for a PIN; linking still needs its setup code. A PC
  * linked before is "broken" when its saved link cannot work (made before links were encrypted): it needs linking again.
  */
-async function scan(port: number): Promise<{ url: string; name: string; pin: boolean; linked: boolean; broken: boolean; version: string; id: string | null; state: string; stateText: string; canAsk: boolean; ask: unknown; usb: boolean; mine: boolean; heals?: { id: string; name: string; byCard: boolean; text: string } }[]> {
+async function scan(port: number): Promise<{ url: string; name: string; pin: boolean; linked: boolean; broken: boolean; version: string; id: string | null; state: string; stateText: string; canAsk: boolean; ask: unknown; usb: boolean; mine: boolean; heals?: { id: string; name: string; byCard: boolean; text: string }; install?: { waiting?: string; why?: string } }[]> {
   // This PC's admin key's tag (Bootable USB): a node minted here says so, names its stick, and is added with no setup
   // code when that stick is on this PC's list and not marked lost. A scan that finds one notes when it was last seen.
   const usb = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
   const ownTag = usb.key ? adminkey.keyTag(usb.key.pub) : '';
   const seenSticks: string[] = [];
+  const vouchers: { url: string; voucher: unknown }[] = [];
   const own = new Set(lanAddresses().map(a => `http://${a}:${shareState.port}`));
   const saved = new Map((await d.store.settings()).remotes.map(r => [r.url, r]));
   const linked = new Set(saved.keys());
@@ -542,11 +544,27 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
         // A stick minted again (a new identity at the same address): the link saved for that address is the old stick's,
         // which it no longer holds, so it is offered as new (Add, with the admin key), not as "already connected".
         const remint = mine && linked.has(url) && usb.sticks.find(x => x.id === stick)?.pc !== saved.get(url)?.id;
+        // Installed on its own Debian from one of this PC's install sticks (src/installkey.ts): checked after the scan.
+        if (!mine && j.voucher && !!ownTag && Array.isArray(j.admin) && j.admin.includes(ownTag)) vouchers.push({ url, voucher: j.voucher });
         found.push({ url, name: String(j.name ?? 'Worker PC').replace(/[^\w .'-]/g, '').slice(0, 40), pin: j.pin === true, linked: linked.has(url) && !remint, broken: broken(url), version: String(j.version ?? '').slice(0, 20), ...standing(remint ? '' : url), usb: j.usb === true, mine });
       } catch {
         // Nothing there.
       }
     }));
+  }
+  // Each installed PC that showed a voucher: on the waiting list (one save, after the scan), or why not.
+  if (vouchers.length) {
+    let st = installkey.cleanInstalls(await d.store.readJson<unknown>(installkey.INSTALLS_FILE, {}).catch(() => ({})));
+    for (const v of vouchers) {
+      const f = found.find(x => x.url === v.url)!;
+      const why = installkey.voucherWhy(st, v.voucher);
+      if (why) f.install = { why };
+      else {
+        st = installkey.seen(st, v.voucher, v.url.replace('http://', ''));
+        f.install = { waiting: installkey.cleanVoucher(v.voucher)!.pc };
+      }
+    }
+    await d.store.writeJson(installkey.INSTALLS_FILE, st).catch(() => undefined);
   }
   // A stick of this admin's not linked yet, on a box this PC knows (src/stickheal.ts): the same address, or the same
   // network card (the ARP table, read once now that every PC has answered).

@@ -438,9 +438,30 @@ async function talk(url, body, out, message, from = '') {
   // stops the working and asks for the answer with what it has worked out so far.
   let thought = null;
   let hurry = null;
+  // "possible loop detected - end now?": shown under the working while the model may be going round in circles; the
+  // model keeps working until a button is pressed (src/server/chat.ts loopAsk).
+  let loopLine = null;
   // The words written so far (the last 'text'), kept on screen under a status.
   let said = null;
-  const withThought = (...rest) => out.replaceChildren(...(thought ? [thought] : []), ...(hurry ? [hurry] : []), ...rest);
+  const withThought = (...rest) => out.replaceChildren(...(thought ? [thought] : []), ...(loopLine ? [loopLine] : []), ...(hurry ? [hurry] : []), ...rest);
+  const loopAsk = text => {
+    const words = el('span', { class: 'hint' });
+    const line = el('div', { class: 'loop-ask', role: 'alert' });
+    const answered = async a => {
+      for (const b of line.querySelectorAll('button')) b.disabled = true;
+      try {
+        await api('/api/chat/loop', { chatId: streams.get(key)?.liveId ?? chatId, answer: a });
+        if (a === 'end') words.textContent = 'Ending now: asking for the answer with the working so far…';
+      } catch (e) {
+        words.textContent = e.message;
+        for (const b of line.querySelectorAll('button')) b.disabled = false;
+      }
+    };
+    line.append(el('p', { text }), el('div', { class: 'row' },
+      el('button', { class: 'btn primary', type: 'button', text: 'end now', onclick: () => answered('end') }),
+      el('button', { class: 'btn quiet', type: 'button', text: 'continue for longer', onclick: () => answered('more') })), words);
+    return line;
+  };
   const hurryButton = () => {
     const b = el('button', { class: 'btn quiet answer-now', type: 'button', text: 'Answer now', title: 'Stop working it out and answer with what it has worked out so far' });
     b.addEventListener('click', async () => {
@@ -487,6 +508,7 @@ async function talk(url, body, out, message, from = '') {
           if (!first) first = performance.now();
           if (thought) thought.querySelector('summary').textContent = 'Thought first: the answer follows';
           hurry = null;
+          loopLine = null;
           // Kept, so a status while it searches shows under the words already written, not instead of them.
           said = el('div', { class: 'msg-words' }, formatted(data.text));
           withThought(said);
@@ -503,15 +525,27 @@ async function talk(url, body, out, message, from = '') {
             }
           }
           if (ev === 'brain' && here()) app.onBrain?.(data.ran);
+        } else if (ev === 'loopask') {
+          // The working may be going round in circles: the person decides (end now, or continue for longer).
+          loopLine = loopAsk(data.text);
+          if (thought) withThought();
+          else out.replaceChildren(loopLine);
+          scroll();
+        } else if (ev === 'loopend') {
+          // Answered (here or in another window), or the working ended: the line goes.
+          loopLine?.remove();
+          loopLine = null;
         } else if (ev === 'status') {
           hurry = null;
-          // What it is doing now (a search, a page) goes under what it has written so far, which stays.
+          // What it is doing now (a search, a page) goes under what it has written so far, which stays. An open loop
+          // question stays too (only its answer, the words or the end take it away), so it can still be answered.
           if (said) withThought(said, el('span', { class: 'hint status-now', text: data.text }));
+          else if (loopLine) withThought(el('span', { class: 'hint status-now', text: data.text }));
           else out.replaceChildren(data.text);
         } else if (ev === 'permit' && PERMIT_WORDS[data.kind]) {
           // A newer kind (the screen, the laptop helper, git, notes, a click, a key, a command): its own card.
           hurry = null;
-          out.replaceChildren(tierCard(data, a => api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a })));
+          out.replaceChildren(tierCard(data, a => api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a, id: data.id })));
           scroll();
         } else if (ev === 'permit') {
           // "May this chat use your files / the web?" (src/permits.ts): the answer waits for it. Allow once lasts this
@@ -522,9 +556,10 @@ async function talk(url, body, out, message, from = '') {
           const said = el('span', { class: 'hint' });
           const card = el('div', { class: 'permit' });
           const answered = async (a) => {
+            card.dataset.answered = '1';
             for (const b of card.querySelectorAll('.permit-answers button')) b.disabled = true;
             try {
-              await api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a });
+              await api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a, id: data.id });
               said.textContent = a === 'no' ? `Not allowed: answering without ${kind === 'web' ? 'the web' : 'your files'}…` : 'Allowed. Working…';
             } catch (err) {
               said.textContent = err.message;
@@ -545,6 +580,8 @@ async function talk(url, body, out, message, from = '') {
           // Held (the answer read text that looked like orders for an AI): this one use only, nothing kept.
           card.append(
             el('p', { text: doing }),
+            // A change by edit_file: the lines taken out and put in.
+            data.detail ? el('pre', { class: 'permit-detail', text: String(data.detail) }) : '',
             data.held ? heldLine(data.held) : '',
             el('div', { class: 'row permit-answers' },
               answer('once', data.held ? 'Allow this once' : 'Allow once', true),
@@ -555,7 +592,7 @@ async function talk(url, body, out, message, from = '') {
             el('details', { class: 'permit-now', open: true },
               el('summary', { text: `Your permissions now${threadOn.length ? ` (Auto in this chat: ${threadOn.join(', ')})` : ''}` }),
               rows ?? ''));
-          out.replaceChildren(card);
+          out.replaceChildren(readFirst(card));
           scroll();
         } else if (ev === 'progress') {
           out.replaceChildren(el('span', { class: 'hint', text: progressText(data) }));
@@ -584,7 +621,11 @@ async function talk(url, body, out, message, from = '') {
         } else if (ev === 'done') {
           thought = data.thought?.text ? thoughtFold(data.thought.text, data.thought.seconds, true, thought) : null;
           hurry = null;
+          loopLine = null;
           withThought(data.text ? formatted(data.text) : '(no answer)');
+          // Only its working came back after it filled its room: the bigger sizes, as when nothing came (roomCard).
+          // The working stays in the chat as this answer, so asking again sends the message anew (no retry).
+          if (data.room?.sizes?.length && message && here()) out.append(roomCard(data.room, message, from, null));
           if (data.perSecond > 0 && here()) {
             chatSpeeds.push(data.perSecond);
             drawAverage();
@@ -600,6 +641,7 @@ async function talk(url, body, out, message, from = '') {
           if (stats) out.append(stats);
           if (data.unsaved) out.append(saveAnswerAgain(chatId, message, data.text));
           if (data.findings?.length) out.append(findingsCard(streams.get(key)?.liveId ?? chatId, data.findings));
+          if (data.undo?.length) out.append(undoCard(streams.get(key)?.liveId ?? chatId, data.undo));
           if (data.text && !data.saved && !data.continued) {
             // A chat made by this first message is not open in the list yet: the person picked for it is.
             const acts = msgActs(data.text, true, who);
@@ -889,6 +931,18 @@ const PERMIT_WORDS = {
   download: 'wants to download a file',
 };
 
+/**
+ * A new card's buttons wait a moment before they take a click (TL-17): a double-click on one card, or a click just as a
+ * second card takes its place, does not answer a card nobody has read.
+ */
+const CARD_READ_MS = 700;
+function readFirst(card) {
+  const buttons = [...card.querySelectorAll('.permit-answers button')];
+  for (const b of buttons) b.disabled = true;
+  setTimeout(() => { for (const b of buttons) if (!card.dataset.answered) b.disabled = false; }, CARD_READ_MS);
+  return card;
+}
+
 /** Why a card is shown although the kind is allowed: the answer read text that looked like orders for an AI. */
 const heldLine = why => el('p', { class: 'permit-held', text: `Asked again: ${why}. Allow it only if you asked for this yourself.` });
 
@@ -901,6 +955,7 @@ function tierCard(data, answerWith) {
   const said = el('span', { class: 'hint', role: 'status' });
   const card = el('div', { class: 'permit' });
   const answered = async (a) => {
+    card.dataset.answered = '1';
     for (const b of card.querySelectorAll('.permit-answers button')) b.disabled = true;
     try {
       await answerWith(a);
@@ -927,6 +982,25 @@ function tierCard(data, answerWith) {
       answer('no', 'Don\'t allow')),
     said,
     el('p', { class: 'hint', text: data.each ? 'Asked for every action of this kind. Change it in Settings, Chat permissions.' : 'Asked once in each answer. Change it in Settings, Chat permissions.' }));
+  return readFirst(card);
+}
+
+/** The files the answer changed: Undo puts one back as it was (the model's version is kept as its .bak). */
+function undoCard(chatId, paths) {
+  const card = el('div', { class: 'permit undo' }, el('p', { text: 'Files this answer changed:' }));
+  for (const path of paths) {
+    const said = el('span', { class: 'hint', role: 'status' });
+    const btn = el('button', { class: 'btn quiet', type: 'button', text: 'Undo', title: `Puts ${path} back as it was before this answer`, onclick: async () => {
+      btn.disabled = true;
+      try {
+        said.textContent = (await api('/api/chat/undo', { chatId, path })).said;
+      } catch (err) {
+        said.textContent = err.message;
+        btn.disabled = false;
+      }
+    } });
+    card.append(el('div', { class: 'row' }, el('span', { text: path }), btn, said));
+  }
   return card;
 }
 

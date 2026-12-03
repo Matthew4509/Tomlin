@@ -1,3 +1,4 @@
+// @ts-check
 // A hire's look (src/look.ts): the little person drawn for them. Two drawings from one look: the portrait (head and
 // shoulders, front on) used as their round picture when they have no photo, and the person seen from above that walks
 // around the office game, facing south, east, north or west. The parts and their colours come from /api/faces
@@ -7,7 +8,8 @@
 
 (() => {
   const INK = '#27364e';
-  let options = null;
+  /** The parts a look is made of and their choices (/api/look/options), read once. */
+  let options = /** @type {any} */ (null);
   const pictures = new Map();
 
   const colourOf = (kind, id) => options?.[kind]?.find(o => o.id === id)?.colour ?? '#999';
@@ -20,14 +22,14 @@
     return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
   }
 
-  function oval(c, x, y, rx, ry, fill, stroke = INK, width = 2) {
+  function oval(c, x, y, rx, ry, fill, stroke = /** @type {string | null} */ (INK), width = 2) {
     c.beginPath();
     c.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
     c.fillStyle = fill;
     c.fill();
     if (stroke) { c.strokeStyle = stroke; c.lineWidth = width; c.stroke(); }
   }
-  function box(c, x, y, w, h, r, fill, stroke = INK, width = 2) {
+  function box(c, x, y, w, h, r, fill, stroke = /** @type {string | null} */ (INK), width = 2) {
     c.beginPath();
     c.roundRect(x, y, w, h, r);
     c.fillStyle = fill;
@@ -44,7 +46,7 @@
     c.stroke();
   }
   /** The top half of an ellipse, closed along its middle: the hair cap and the cap's dome. */
-  function dome(c, x, y, rx, ry, fill, stroke = INK, width = 2) {
+  function dome(c, x, y, rx, ry, fill, stroke = /** @type {string | null} */ (INK), width = 2) {
     c.beginPath();
     c.ellipse(x, y, rx, ry, 0, Math.PI, Math.PI * 2);
     c.closePath();
@@ -509,7 +511,7 @@
     const cv = el('canvas', { class: cls, width: Math.round(css * ratio), height: Math.round(css * ratio), 'aria-hidden': 'true' });
     cv.style.width = `${css}px`;
     cv.style.height = `${css}px`;
-    return { cv, c: cv.getContext('2d'), ratio };
+    return { cv, c: /** @type {CanvasRenderingContext2D} */ (cv.getContext('2d')), ratio };
   }
 
   // ---- The editor ----
@@ -589,7 +591,7 @@
     }
 
     function drawRows(focusKey) {
-      const p = PARTS.find(x => x.id === part);
+      const p = /** @type {typeof PARTS[number]} */ (PARTS.find(x => x.id === part));
       tabs.replaceChildren(...PARTS.map(x => {
         const b = el('button', { class: 'look-tab', type: 'button', 'aria-pressed': x.id === part ? 'true' : 'false', 'data-key': `tab:${x.id}`, text: x.label, title: `${x.label}: ${nameOf(x.shape ?? x.colour, now[x.shape ?? x.colour])}` });
         b.addEventListener('click', () => {
@@ -606,17 +608,17 @@
         el('span', { class: 'look-colour-k' }, 'Colour', p.colour ? el('strong', { text: `: ${nameOf(p.colour, now[p.colour])}` }) : null),
         p.colour ? el('div', { class: 'look-choices' }, ...options[p.colour].map(o => choice(p.colour, colourLabel, 'swatch', o)))
           : el('span', { class: 'hint', text: `${p.label} has no colour to pick: Skin, Hair and Top do.` }));
-      if (focusKey) wrap.querySelector(`[data-key="${focusKey}"]`)?.focus();
+      if (focusKey) $(`[data-key="${focusKey}"]`, wrap)?.focus();
       big.c.setTransform(1, 0, 0, 1, 0, 0);
       big.c.clearRect(0, 0, big.cv.width, big.cv.height);
       portrait(big.c, now, big.cv.width);
-      wrap.querySelector('.look-said').textContent = said();
+      $('.look-said', wrap).textContent = said();
       drawSave();
     }
 
     /** Save and Undo (a profile): offered while what is shown is not the look last saved. */
     function drawSave() {
-      if (!onSave) return;
+      if (!onSave || !saveBtn || !undo || !state) return;
       const changed = !kept || JSON.stringify(kept) !== JSON.stringify(now);
       saveBtn.disabled = !changed;
       undo.hidden = !changed || !kept;
@@ -632,7 +634,7 @@
       if (now[kind] !== id) changedTo({ ...now, [kind]: id }, `${kind}:${id}`);
     }
     shuffle.addEventListener('click', () => changedTo(random(role) ?? now));
-    if (onSave) {
+    if (onSave && saveBtn && undo) {
       saveBtn.addEventListener('click', async () => {
         saveBtn.disabled = true;
         const look = { ...now };

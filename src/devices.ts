@@ -108,6 +108,30 @@ export function cleanCardIds(v: unknown): string[] {
   return Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && CARD_ID.test(x)))].slice(0, 16) : [];
 }
 
+/** The Vulkan engine as its own file: a CUDA runner given it beside its own engine lists the cards CUDA cannot use. */
+export const VULKAN_ENGINE = 'ggml-vulkan.dll';
+
+/**
+ * One start over an NVIDIA card through CUDA and another card (AMD, Intel Arc) through Vulkan: each card once, by its
+ * faster engine. llama.cpp loads each engine from its own file, so a CUDA build with VULKAN_ENGINE beside it lists both
+ * kinds (3 Dec 2026, b11284 here: "CUDA0" and "Vulkan0" from one llama-server). A report on a 5070 Ti with an RX 6800
+ * measured 49 tok/s this way against 40 with both cards on Vulkan. `chosen`: the model's own cards (every card when
+ * none). Empty when it would not mix (no card for one of the two), so a CUDA start is as before.
+ */
+export function mixedIds(cards: Card[], chosen?: string[]): string[] {
+  const use = chosen?.length ? cards.filter(c => c.ids.some(id => chosen.includes(id))) : cards;
+  const ids = use.map(c => c.ids.find(id => /^CUDA\d+$/.test(id)) ?? c.ids.find(id => /^Vulkan\d+$/.test(id)) ?? '').filter(Boolean);
+  return ids.some(id => id.startsWith('CUDA')) && ids.some(id => id.startsWith('Vulkan')) ? ids : [];
+}
+
+/** In words, for the card choice: which card goes through which engine ('' when it would not mix). */
+export function mixedWords(cards: Card[], chosen?: string[]): string {
+  const ids = mixedIds(cards, chosen);
+  if (!ids.length) return '';
+  const by = (prefix: string) => cards.filter(c => c.ids.some(id => ids.includes(id) && id.startsWith(prefix))).map(c => c.label);
+  return `${by('CUDA').join(' and ')} through CUDA, ${by('Vulkan').join(' and ')} through Vulkan`;
+}
+
 /** The cards `ids` name, by label (for plain words); an id no card has is left out. */
 export const cardLabels = (cards: Card[], ids: string[]) => cards.filter(c => c.ids.some(id => ids.includes(id))).map(c => c.label);
 

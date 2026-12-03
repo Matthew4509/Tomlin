@@ -1,3 +1,4 @@
+// @ts-check
 // A project's page (index.html #pp-dlg), opened from Home's Recent projects tiles and the Project tab: the project's
 // name, its mini description and its folder, then its chats by kind of work and person on the left (projecttab.js
 // projectGroups), and its work on the right, read from its folder (/api/project/work, src/projectwork.ts): the code
@@ -8,7 +9,8 @@
 'use strict';
 {
   const dlg = $('#pp-dlg');
-  const ui = { id: '', work: null, preview: null, cards: [] };
+  /** `work` is the /api/project/work answer, `preview` the /api/preview one, `cards` the project's cast cards. */
+  const ui = { id: '', work: /** @type {any} */ (null), preview: /** @type {any} */ (null), cards: /** @type {any[]} */ ([]) };
 
   const ago = iso => {
     const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
@@ -100,11 +102,12 @@
     $('#pp-title').textContent = p.name;
     $('#pp-about').textContent = [p.about || p.goal, ui.work && !ui.work.top ? `Folder: ${ui.work.folder}` : ''].filter(Boolean).join(' · ');
     const planned = p.plan !== false;
-    $('#pp-acts').replaceChildren(
+    // A project at the top has no Production board: its place is left out (a null given to replaceChildren is written as the word "null").
+    $('#pp-acts').replaceChildren(...[
       el('button', { class: 'btn', type: 'button', text: '+ New chat', title: `New chat, with ${p.name} picked as its project`, onclick: () => { dlg.close(); app.newChatIn?.(p.id); } }),
       ui.work && !ui.work.top ? el('button', { class: 'btn quiet', type: 'button', text: 'Production board', title: `${p.name}'s cast, the PCs drawing for it and its line of pictures, with Share out`, onclick: () => { dlg.close(); app.openBoard?.(p.id); } }) : null,
       el('button', { class: 'btn quiet', type: 'button', text: planned ? 'Plan and steps' : 'Make the plan', title: planned ? `Open ${p.name} in Jobs` : `${p.name} has no plan yet: the planner makes one from its Scope card`,
-        onclick: () => { dlg.close(); planned ? app.openJob(p.id) : app.planProject(p.id, p.goal || p.name); } }));
+        onclick: () => { dlg.close(); planned ? app.openJob(p.id) : app.planProject(p.id, p.goal || p.name); } })].filter(Boolean));
     $('#pp-chats').replaceChildren(...chatsPart(p));
     $('#pp-work').replaceChildren(...(ui.work ? workPart(ui.work) : [el('p', { class: 'hint', text: 'Reading the project folder…' })]));
   }

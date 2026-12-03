@@ -1,3 +1,4 @@
+// @ts-check
 // The office chat's lines (window.officeBanter), for Thoughts beside the office (public/office.js). First a plain line
 // for each real change in what a hire does: an answer starting, a model loading, a PC going off (`changes`, from Home's
 // staff rows), and what the server measured: a step started, finished or failed, the tests failing, a job done, an

@@ -1,3 +1,4 @@
+// @ts-check
 // The Home view (what is waiting for you, what is working now, set-up links, "Lets create a project", hire from Home)
 // and keeping Home fresh. Moved out of home.js, whose rail, desks and Network page it uses; loaded right after it.
 'use strict';
@@ -316,7 +317,7 @@ app.onStatus.push(() => {
 
 // ---- The Settings menu, its tiles and the job box ----
 
-for (const b of document.querySelectorAll('[data-setup]')) {
+for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-setup]'))) {
   b.addEventListener('click', () => {
     // Staff, Jobs and Files opened from here close back to Settings (home.js showAsPage).
     asPage.fromMenu = true;
@@ -377,7 +378,7 @@ const settingsTile = b => {
   return el('button', { class: 'settings-tile', type: 'button', disabled: b.disabled, title: b.title || null, onclick: () => b.click() }, icon, name, about);
 };
 const settingsGroups = [];
-for (const li of document.querySelectorAll('#rail-settings-sub > li')) {
+for (const li of /** @type {NodeListOf<HTMLLIElement>} */ (document.querySelectorAll('#rail-settings-sub > li'))) {
   // Hidden lines (Work: Jobs, Files and blog writer) are not tiles either.
   if (li.hidden) continue;
   const h = li.querySelector('.rail-group-head');
@@ -398,27 +399,6 @@ for (const id of ['#team', '#jobs']) $(id)?.addEventListener('close', () => {
 
 const homeAsk = { pm: '', drawn: '' };
 
-/** The name a project gets when none is typed: "Project " and the date and time now, as its folder is then named. */
-function folderNow() {
-  const n = new Date();
-  const p = x => String(x).padStart(2, '0');
-  return `${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}-${p(n.getHours())}${p(n.getMinutes())}`;
-}
-
-/**
- * The folder a typed name gives the project, as the server makes it (src/jobs.ts projectFolderFrom, folders.ts
- * firstWords): its plain words, at most 40 characters; none: the date and time. One already there gets " 2" and so on.
- */
-function folderFromName(name) {
-  const words = name.replace(/[^\p{L}\p{N}\s-]+/gu, ' ').replace(/\s+/g, ' ').trim().split(' ');
-  let out = '';
-  for (const w of words) {
-    if ((out ? `${out} ${w}` : w).length > 40) break;
-    out = out ? `${out} ${w}` : w;
-  }
-  out = (out || words[0]?.slice(0, 40) || '').replace(/[-\s]+$/, '');
-  return /[\p{L}\p{N}]/u.test(out) && !/^(jobs|chats|notes|node_modules|con|prn|aux|nul|com\d|lpt\d)$/i.test(out) ? out : folderNow();
-}
 /** Hovering Project name shows the folder it will make, as it is typed. */
 function nameHover() {
   const typed = $('#home-name').value.trim();
@@ -457,7 +437,7 @@ function drawHomeAsk() {
 }
 drawHomeAsk();
 $('#home-staff').addEventListener('change', e => {
-  homeAsk.pm = e.target.value;
+  homeAsk.pm = /** @type {HTMLSelectElement} */ (e.target).value;
   drawHomeAsk();
 });
 
@@ -501,7 +481,7 @@ $('#home-ask').addEventListener('submit', async e => {
       return;
     }
     sayHere(say, r.picture ? `${r.name} is in the queue: the artist draws it as one picture.` : `${r.name} is in the queue: it is planned into steps first, then each step goes to its hire.`);
-    for (const id of ['#home-name', '#home-about', '#home-goal']) $(id).value = '';
+    for (const id of ['#home-name', '#home-about', '#home-goal']) /** @type {HTMLInputElement} */ ($(id)).value = '';
     drawHomeAsk();
   } catch (err) {
     sayHere(say, err.message);

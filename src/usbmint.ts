@@ -230,6 +230,11 @@ export interface MintOptions {
   adminPub: string;
   /** This stick's own identity, made for it alone (src/adminkey.ts newStick). */
   stick: adminkey.StickIdentity;
+  /**
+   * An install stick (src/installkey.ts): the install key written beside the config, with which the stick vouches for
+   * each PC it installs on its own Debian (src/installnode.ts). Unset: a live stick only, as before.
+   */
+  install?: adminkey.StickIdentity;
   admin: string;
   name?: string;
   allow?: Allow;
@@ -319,9 +324,9 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     renameSync(appPart, join(t, 'app'));
     mkdirSync(join(t, 'stick'), { recursive: true });
     // The scripts in Linux line ends (a Windows checkout may hold them with CRLF, which sh cannot run).
-    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service']) writeWhole(join(t, 'stick', f), readFileSync(join(usb, f), 'utf8').replace(/\r\n/g, '\n'));
+    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh']) writeWhole(join(t, 'stick', f), readFileSync(join(usb, f), 'utf8').replace(/\r\n/g, '\n'));
     writeWhole(join(t, 'hook.sh'), readFileSync(join(usb, 'hook.sh'), 'utf8').replace(/\r\n/g, '\n'));
-    writeWhole(join(t, 'tomlin-node.json'), JSON.stringify(config, null, 2));
+    writeWhole(join(t, 'tomlin-node.json'), JSON.stringify(o.install ? { ...config, install: o.install } : config, null, 2));
     say(`This stick is ${adminkey.showId(config.stick.id)}, for the admin with tag ${adminkey.keyTag(config.adminPub)} only. No admin secret is on it.`);
 
     // Downloads: copied when missing or a different size; old versions of the same part removed.

@@ -1,9 +1,10 @@
+// @ts-check
 // Profile photos, one per person (/api/faces, src/faces.ts): TOMLIN, each hire and you.
 // "Set as profile photo" asks whose it is; the chat list, the chat head, "+ New chat", the staff rows and the chat
 // lines show each person's own photo, or their initials. Uses app.js's helpers (el, api, store) and chats.js's chatUi.
 'use strict';
 
-const faceUi = { faces: {}, looks: {}, madeUp: {}, pcs: {}, people: [], picture: null, button: null };
+const faceUi = { faces: {}, looks: {}, madeUp: {}, pcs: {}, people: /** @type {any[]} */ ([]), picture: /** @type {any} */ (null), button: /** @type {HTMLElement | null} */ (null) };
 
 async function loadFaces() {
   try {
@@ -63,7 +64,7 @@ function drawChatFaces() {
   // No photo: their drawn look (Edit staff: the pencil on their picture), when they have one.
   const drawn = face ? null : pictureOf(who);
   const avatar = $('#chat-avatar');
-  const img = $('.avatar-img', avatar);
+  const img = /** @type {HTMLImageElement} */ ($('.avatar-img', avatar));
   avatar.classList.toggle('has-photo', !!(face || drawn));
   img.hidden = !(face || drawn);
   if (face) {
@@ -84,7 +85,7 @@ function drawChatFaces() {
   if (imgAvatar) {
     const shown = person?.kind === 'image' ? face?.url ?? drawn : null;
     imgAvatar.hidden = !shown;
-    if (shown) $('.avatar-img', imgAvatar).src = shown;
+    if (shown) /** @type {HTMLImageElement} */ ($('.avatar-img', imgAvatar)).src = shown;
     imgAvatar.title = shown ? `${name}${face ? "'s profile photo" : "'s look"}` : '';
   }
   $('#avatar-line').hidden = !face;
@@ -122,7 +123,7 @@ app.pickFace = (p, button) => {
   $('#face-pick-fault').hidden = true;
   const open = chatWho();
   // The open chat's person first, then you, then everyone else.
-  const order = [...faceUi.people].sort((a, b) => (b.who === open) - (a.who === open) || (b.who === 'me') - (a.who === 'me'));
+  const order = [...faceUi.people].sort((a, b) => Number(b.who === open) - Number(a.who === open) || Number(b.who === 'me') - Number(a.who === 'me'));
   $('#face-pick-people').replaceChildren(...order.map(person => {
     const has = app.faceOf(person.who);
     const sub = [person.who === open ? 'In this chat' : '', person.role, has ? 'has a photo: this replaces it' : ''].filter(Boolean).join(' · ');
@@ -160,7 +161,7 @@ async function setFace(person, b) {
 // Before 2.0.18 one photo was kept in this browser and shown for everyone. It moves in once, as TOMLIN's
 // (where it was shown), unless TOMLIN already has one; the browser's copy is then forgotten.
 async function moveOldPhoto() {
-  let old = null;
+  let old = /** @type {any} */ (null);
   try { old = JSON.parse(store('profile-photo') || 'null'); } catch { old = null; }
   if (!old?.url) return;
   const m = /^\/api\/images\/file\/(.+)$/.exec(old.url);

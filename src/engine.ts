@@ -4,6 +4,7 @@ import { usedFromPieces, usedFromTimings, type Used } from './meter.ts';
 import { runnerHeaders } from './runnerkeys.ts';
 import { withRules } from './rules.ts';
 import { withPictures, type PicTurn } from './askpics.ts';
+import { takesThinkSwitch } from './capabilities.ts';
 
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant';
@@ -179,6 +180,53 @@ export const THINK_SIZES = [THINK_ROOM, 12288, 24576, 49152] as const;
 export const thinkRoomOf = (n: unknown): number => THINK_SIZES.find(s => s === n) ?? THINK_ROOM;
 
 /**
+ * The default room for a model that reasons whatever the Think switch says (2 Dec 2026): at 6k, a coding model that always
+ * reasons (Xing4.0-29B-A4B) filled its room on 3 of 8 coding tasks with no answer. A size the person picked still wins.
+ */
+export const ALWAYS_ROOM = 12288;
+
+/** The room asked for: the size the person picked (one of THINK_SIZES), else 12k for a model that always reasons, else the default. */
+export const thinkRoomFor = (n: unknown, always: boolean): number => THINK_SIZES.find(s => s === n) ?? (always ? ALWAYS_ROOM : THINK_ROOM);
+
+/**
+ * Models seen reasoning when they were not asked to (Think off, or a model filed as 'never' by its name, such as a
+ * fine-tune whose name says nothing): they reason whatever is asked, so they are given the bigger room from then on.
+ * Kept in the data folder (keepReasoned), so the first answer after a restart gets that room too (3 Dec 2026: kept only
+ * while TOMLIN ran, a linked PC's Xing got 6k after a restart and filled it).
+ */
+const reasonedUnasked = new Set<string>();
+/** At most this many are kept: the oldest goes first. */
+export const REASONED_MAX = 200;
+/** Where the list is kept in the data folder. */
+export const REASONED_FILE = 'reasoned.json';
+let reasonedSave: ((models: string[]) => void) | null = null;
+
+/** Started once: the models kept from before (a damaged list is none), and how to keep the list each time it grows. */
+export function keepReasoned(kept: unknown, save: (models: string[]) => void): void {
+  if (Array.isArray(kept)) for (const m of kept.slice(-REASONED_MAX)) if (typeof m === 'string' && m.trim() && m.length <= 400) reasonedUnasked.add(m);
+  reasonedSave = save;
+}
+
+/** Whether `model` reasons before every answer: filed so by its name (thinksOf), or seen doing it here when not asked. */
+export const alwaysReasons = (model: string): boolean => thinksOf(model) === 'always' || [...reasonedUnasked].some(m => model === m || model.includes(m));
+
+/** Noted when a model sent working it was not asked for (see reasonedUnasked). */
+export function sawReasoning(model: string): void {
+  if (!model || reasonedUnasked.has(model)) return;
+  reasonedUnasked.add(model);
+  while (reasonedUnasked.size > REASONED_MAX) reasonedUnasked.delete(reasonedUnasked.values().next().value!);
+  reasonedSave?.([...reasonedUnasked]);
+}
+
+/** What each runner's chat template said about enable_thinking (llama-server /props), by its address. */
+const switchAt = new Map<string, boolean>();
+
+/** Kept when a runner's /props is read (src/server/chat.ts propsOf, src/jobrun/node.ts): used by the final ask (finalStyle). */
+export function noteTemplate(base: string, template: unknown): void {
+  switchAt.set(base, takesThinkSwitch(template));
+}
+
+/**
  * The working's room once the context is counted: `asked` (one of THINK_SIZES) cut to what the context leaves after the
  * prompt (`usedChars`, about 3 characters a word-piece) and the answer's own allowance, and never under 512. `free` is that
  * leftover itself: the bigger sizes on the card must fit in it, or the context fills before the answer starts.
@@ -194,28 +242,94 @@ export const thinkSizeWords = (room: number): string => `${Math.round(room / 102
 /**
  * How the answer is asked for once the working was stopped (the `final` ask). A model that reasons before every answer
  * (gpt-oss) cannot be told to stop; it is told to reason as little as it takes (reasoning_effort low), or it worked a
- * second time with no one watching, up to the whole room again, and the answer asked for never came.
+ * second time with no one watching, up to the whole room again, and the answer asked for never came (GLM 5 the same).
+ * Every other model (2 Dec 2026): asked again as it was, it reasoned again in the final ask and often wrote nothing
+ * (Xing4.0-29B-A4B, GLM-4.7-Flash). One whose chat template takes enable_thinking (`takesSwitch`, or the switch is in its
+ * style already) is told not to reason; any other is told to reason little (reasoning_effort low, as gpt-oss).
  */
-export function finalStyle(model: string, style: ChatStyle): ChatStyle {
-  if (!/gpt-oss/i.test(model) && !isGlm5(model)) return style;
-  return { ...style, sampling: { ...style.sampling, chat_template_kwargs: { ...(style.sampling.chat_template_kwargs as object | undefined), reasoning_effort: 'low' } } };
+export function finalStyle(model: string, style: ChatStyle, takesSwitch = false): ChatStyle {
+  const kw = style.sampling.chat_template_kwargs as Record<string, unknown> | undefined;
+  const withKw = (more: Record<string, unknown>): ChatStyle => ({ ...style, sampling: { ...style.sampling, chat_template_kwargs: { ...kw, ...more } } });
+  if (/gpt-oss/i.test(model) || isGlm5(model)) return withKw({ reasoning_effort: 'low' });
+  if (takesSwitch || (kw && 'enable_thinking' in kw)) return withKw({ enable_thinking: false, ...(kw && 'thinking' in kw ? { thinking: false } : {}) });
+  return withKw({ reasoning_effort: 'low' });
+}
+
+/** A line of working that sits on its own and does not read as code (see codeLine). */
+const CODE_START = /^(?:function|def|class|return|const|let|var|public|private|protected|static|import|export|from|async|await|fn|pub|impl|struct|enum|interface|type|using|namespace|package|#include|elif|else|if|for|while|switch|case|try|catch|except|finally|throw|raise|yield|with|lambda|assert|void|int|string|bool|double|float|val|fun|print|console\.|self\.|this\.)\b/;
+
+/**
+ * A line of working that is code, not words (2 Dec 2026): a model drafting code in its working writes the same lines from
+ * draft to draft, and those repeats are not a loop. Code: ends with { } or ;, opens with a closing bracket, has => or
+ * === or !==, a // comment, an indented line that opens with a keyword (function, def, class, return, const, public,
+ * import ...) or a # comment, a keyword at the start with code marks after it, or mostly brackets and operators.
+ * Keywords count only in lower case: "If the user asks..." is a sentence.
+ */
+export function codeLine(line: string): boolean {
+  const t = line.trim();
+  if (!t) return false;
+  if (/[{};]$/.test(t) || /^[}\])]/.test(t) || /=>|===|!==|::/.test(t) || t.startsWith('//') || t.startsWith('/*')) return true;
+  const indented = /^(?: {2,}|\t)/.test(line);
+  if (indented && (CODE_START.test(t) || t.startsWith('#'))) return true;
+  if (CODE_START.test(t) && /[(){}=:[\]]/.test(t)) return true;
+  const marks = (t.match(/[{}()[\];=<>+*/&|!]/g) ?? []).length;
+  return marks >= 3 && marks / t.replace(/\s/g, '').length >= 0.15;
 }
 
 /**
+ * The working with its code taken out: fenced blocks and lines that read as code are left out (not made empty lines, which
+ * would part the words around a draft into paragraphs of their own, and a paragraph that comes twice is a loop).
+ */
+export function proseOf(text: string): string {
+  let fenced = false;
+  return text.split('\n').filter(line => {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      return false;
+    }
+    return !fenced && !codeLine(line);
+  }).join('\n');
+}
+
+/** How many times the same line of working may come before it counts as going round in circles (it was 3 to 2 Dec 2026). */
+export const LINE_REPEATS = 5;
+
+/**
  * Working that goes round in circles: a paragraph or sentence again (repeatCut), or the same line of 40 characters or
- * more a third time (small models write their working as lists, each "Wait, looking at..." line again).
+ * more a fifth time (small models write their working as lists, each "Wait, looking at..." line again). Code is not
+ * counted (2 Dec 2026): a coding model drafting a function in its working repeats its lines from draft to draft, and
+ * the old check (any line a third time) stopped Xing4.0-29B-A4B at about 100 s on every coding task.
  */
 export function thinkingLoops(text: string): boolean {
-  if (repeatCut(text) !== null) return true;
+  const prose = proseOf(text);
+  if (repeatCut(prose) !== null) return true;
   const seen = new Map<string, number>();
-  for (const line of text.split('\n')) {
+  for (const line of prose.split('\n')) {
     const l = line.replace(/^[\s*\-\d.)]+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
     if (l.length < 40) continue;
     const n = (seen.get(l) ?? 0) + 1;
-    if (n >= 3) return true;
+    if (n >= LINE_REPEATS) return true;
     seen.set(l, n);
   }
   return false;
+}
+
+/** The most of the working shown in place of an answer that never came (characters). */
+export const WORKING_SHOWN = 4000;
+
+/** Said above the working's last part when the answer asked for after a stop came back empty (2 Dec 2026). */
+export const WORKING_ONLY = 'No answer came after its working was stopped, so this is the last part of its working. It may hold the answer, or part of it:';
+
+/** The answer in place of an empty one: WORKING_ONLY, then the working's last WORKING_SHOWN characters, from a line start. */
+export function workingInstead(thought: string): string {
+  const t = thought.trim();
+  if (!t) return '';
+  let tail = t.length > WORKING_SHOWN ? t.slice(-WORKING_SHOWN) : t;
+  if (tail.length < t.length) {
+    const nl = tail.indexOf('\n');
+    tail = `…${nl >= 0 && nl < 400 ? tail.slice(nl + 1) : tail}`;
+  }
+  return `${WORKING_ONLY}\n\n${tail}`;
 }
 
 /**
@@ -408,10 +522,12 @@ export interface Streamed {
   thoughtSeconds: number;
   /**
    * Why the working was stopped before the answer: it went round in circles ('loop'), ran past its room ('long'), or
-   * Answer now was pressed ('hurry'). The answer was then asked for with the working so far, when the model can be
-   * asked not to think; a model that always thinks ends with no answer.
+   * Answer now was pressed ('hurry'). The answer was then asked for with the working so far (finalStyle); when that too
+   * came back empty, the working's last part stands in for it (fromWorking).
    */
   thoughtStopped?: ThoughtStop;
+  /** The answer asked for after the stop came back empty, so `text` is the working's last part (workingInstead). */
+  fromWorking?: boolean;
   /** Seconds from the ask to the first word-piece (reading the prompt, loading, thinking); 0 when none came. */
   firstWord?: number;
   /** The longest quiet between two word-pieces, in seconds (0 when under one). */
@@ -440,6 +556,22 @@ export interface AskOpts {
   hurry?: AbortSignal;
   /** Asked again after its working was stopped: not asked a third time. */
   final?: boolean;
+  /**
+   * Someone is watching the chat (2 Dec 2026): when the loop check fires, the working is not stopped; this is called
+   * with the seconds of working so far, and the person decides. It resolves true for "end now" (stopped as before) or
+   * false for "continue for longer"; the model keeps working while it waits. `over` aborts once the working has ended
+   * (the answer began, the stream ended, Stop), so the question can be taken away. Unset (the queue, agents, a guest's
+   * or an older PC's ask over a link): the loop check stops the working at once. A linked PC that serves a watched chat
+   * sends the question back to the PC that asked (src/jobrun/loopask.ts).
+   */
+  loopAsk?: (seconds: number, over: AbortSignal) => Promise<boolean>;
+  /** Whether this model's chat template takes enable_thinking, for the final ask (unset: as noteTemplate last saw it). */
+  thinkSwitch?: boolean;
+  /**
+   * Shows the working's last part standing in for an empty answer (workingInstead). Given, it is used instead of onText:
+   * that text repeats by nature after a loop stop, so it must not go through the caller's repeat watch. Unset: onText.
+   */
+  onStandIn?: (text: string) => void;
   /** On a linked PC: the request id the answer is kept under there if the connection is lost (src/outbox.ts). */
   rid?: string;
   /** How far the model is through reading the prompt, before the first word (a long chat takes minutes on a slow PC). */
@@ -593,7 +725,12 @@ export function plainReply(body: string): string {
 
 export async function streamChat(base: string, model: string, turns: ChatTurn[], onText: (text: string) => void, signal: AbortSignal, maxTokens = MAX_ANSWER, opts: AskOpts = {}): Promise<Streamed> {
   const chosen = opts.plain ? plainStyle(model, opts.think) : chatStyle(model, opts.think);
-  const style = opts.final ? finalStyle(model, chosen) : chosen;
+  const style = opts.final ? finalStyle(model, chosen, opts.thinkSwitch ?? switchAt.get(base) ?? false) : chosen;
+  // The working's room: as asked, else 12k for a model that always reasons (ALWAYS_ROOM), else the default.
+  const room = opts.thinkRoom ?? (alwaysReasons(model) ? ALWAYS_ROOM : THINK_ROOM);
+  // Working from a model filed as never thinking (its name says nothing of it): it reasons whatever is asked. A model with
+  // a Think switch is trusted to keep to it.
+  const unasked = !opts.think && !opts.final && thinksOf(model) === 'never';
   // Its own stop as well as the caller's: working that goes round in circles is stopped here (below).
   const ac = new AbortController();
   const stop = () => ac.abort();
@@ -641,11 +778,34 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
     hurry = () => halt('hurry');
     opts.hurry?.addEventListener('abort', hurry);
     let checkedAt = 0;
+    // Someone watching (opts.loopAsk): a suspected loop is put to them, and the working goes on while they decide. After
+    // "continue for longer", only the working written since counts, and it is not asked again until at least as long
+    // again has passed as it had worked when last asked (2 Dec 2026).
+    const loopOver = new AbortController();
+    let asking = false;
+    let loopFrom = 0;
+    let quietUntil = 0;
+    let latest = '';
     const watch = (thought: string) => {
+      latest = thought;
       if (thoughtEnd || thought.length - checkedAt < 200) return;
       checkedAt = thought.length;
-      if (thought.length > (opts.thinkRoom ?? THINK_ROOM) * 3) halt('long');
-      else if (thinkingLoops(thought)) halt('loop');
+      if (thought.length > room * 3) halt('long');
+      else if (!asking && clock() >= quietUntil && thinkingLoops(thought.slice(loopFrom))) {
+        if (!opts.loopAsk) return halt('loop');
+        asking = true;
+        const ranFor = clock() - t0;
+        opts.loopAsk(Math.round(ranFor / 1000), loopOver.signal).then(end => {
+          asking = false;
+          if (loopOver.signal.aborted) return;
+          if (end) return halt('loop');
+          loopFrom = latest.length;
+          quietUntil = clock() + ranFor;
+        }, () => {
+          asking = false;
+          if (!loopOver.signal.aborted) halt('loop');
+        });
+      }
     };
     let tokens = 0;
     let perSecond = 0;
@@ -724,6 +884,8 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
             firstAt ||= lastAt;
           }
           if (thinking) {
+            // Working that was not asked for: this model reasons whatever is asked (alwaysReasons, 2 Dec 2026).
+            if (!reasoning && unasked) sawReasoning(model);
             reasoning += thinking;
             const so = thoughtSoFar();
             opts.onThought?.(so, Math.round((clock() - t0) / 1000));
@@ -735,11 +897,15 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
             const shown = visibleText(raw);
             // Still inside <think> tags: the working grows, nothing of the answer yet.
             if (!shown && /<think>/.test(raw)) {
+              if (unasked) sawReasoning(model);
               const so = thoughtSoFar();
               opts.onThought?.(so, Math.round((clock() - t0) / 1000));
               watch(so);
             }
-            if (shown && !thoughtEnd) thoughtEnd = clock();
+            if (shown && !thoughtEnd) {
+              thoughtEnd = clock();
+              loopOver.abort();
+            }
             onText(shown);
           }
           if (msg.choices?.[0]?.finish_reason === 'length') cut = true;
@@ -758,6 +924,7 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
       if (!(stopped || stalled) || signal.aborted) throw error;
     } finally {
       clearInterval(watchdog);
+      loopOver.abort();
     }
     if (silent && !signal.aborted) {
       const m = Math.round(stalled / 60);
@@ -775,9 +942,8 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
     const all = thoughtSoFar();
     const thought = all.length > THOUGHT_KEPT ? `…${all.slice(-THOUGHT_KEPT)}` : all;
     const thoughtSeconds = all ? Math.round(((thoughtEnd || clock()) - t0) / 1000) : 0;
-    // The working was stopped: the answer is asked for once more, without thinking (a model that always thinks thinks
-    // anyway, so it is asked only when he pressed Answer now), with the working so far, which is kept with the answer.
-    // (Set inside the stream's callbacks, which the type checker does not follow.)
+    // The working was stopped: the answer is asked for once more, with as little reasoning as the model can be asked for
+    // (finalStyle), with the working so far, which is kept with the answer. (Set inside the stream's callbacks, which the type checker does not follow.)
     const why = stopped as ThoughtStop | null;
     // The model asked for tools: each one is run, and it is asked again with what they gave (the answer so far is
     // written afresh), until it answers in words or the rounds are used up.
@@ -808,10 +974,20 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
       const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : [...(opts.toolTurns ?? []), ...said], round: round + 1 });
       return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds };
     }
-    if (why && !signal.aborted && !opts.final && (thinksOf(model) === 'switch' || why === 'hurry')) {
+    // Every model is asked (2 Dec 2026; before, only a model with a Think switch, or after Answer now): finalStyle tells it
+    // not to reason, or to reason little. When even that comes back with no words, the working's last part is shown in
+    // place of an empty answer, with a plain note (workingInstead).
+    if (why && !signal.aborted && !opts.final) {
       // What the tools gave goes with it (Answer now in a later round must not lose the pages read), calls off.
       const web = opts.tools && opts.toolTurns?.length ? { tools: opts.tools, toolTurns: opts.toolTurns, round: opts.tools.rounds } : {};
-      const again = await streamChat(base, model, withWorking(turns, all), onText, signal, Math.max(512, maxTokens - (opts.thinkRoom ?? THINK_ROOM)), { plain: opts.plain, final: true, ...web, ...(opts.pictures ? { pictures: opts.pictures } : {}) });
+      const again = await streamChat(base, model, withWorking(turns, all), onText, signal, Math.max(512, maxTokens - room), { plain: opts.plain, final: true, ...(opts.thinkSwitch !== undefined ? { thinkSwitch: opts.thinkSwitch } : {}), ...web, ...(opts.pictures ? { pictures: opts.pictures } : {}) });
+      if (!again.text.trim() && !signal.aborted) {
+        const instead = workingInstead(all);
+        if (instead) {
+          (opts.onStandIn ?? onText)(instead);
+          return { ...again, text: instead, cut: false, thought, thoughtSeconds, thoughtStopped: why, fromWorking: true };
+        }
+      }
       return { ...again, thought, thoughtSeconds, thoughtStopped: why };
     }
     // The rounds used up and the model still calling a tool, written as text (Qwen3-Coder's <tool_call><function=…>, with

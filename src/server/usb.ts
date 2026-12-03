@@ -2,6 +2,7 @@
 // checked), the Debian ISO, the sticks plugged in, Mint and Remove, and the kinds of hardware the linked PCs have with
 // the best run settings found for each (src/usbadmin.ts). Long steps (downloads, Mint) run here in the background; the
 // page asks for their lines.
+import * as installkey from '../installkey.ts';
 import { execFile } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -29,6 +30,39 @@ async function records(): Promise<usbadmin.UsbRecords> {
 }
 async function saveRecords(r: usbadmin.UsbRecords): Promise<void> {
   await store.writeJson(usbadmin.FILE, r);
+}
+/** Install sticks and the PCs they installed (src/installkey.ts). */
+async function installs(): Promise<installkey.InstallState> {
+  return installkey.cleanInstalls(await store.readJson<unknown>(installkey.INSTALLS_FILE, {}).catch(() => ({})));
+}
+
+/**
+ * The owner's word on a PC installed from an install stick: approve (one PC: it goes on this PC's list of sticks by its
+ * own key, so Add links it with no code), turn away, or remove; or deactivate an install stick.
+ */
+export async function installAction(b: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  const s = await installs();
+  const pc = typeof b.pc === 'string' ? b.pc : '';
+  if (b.action === 'install-approve') {
+    const got = installkey.approve(s, pc);
+    if ('error' in got) return { status: 409, body: { error: `${got.error.charAt(0).toUpperCase()}${got.error.slice(1)}.` } };
+    const a = got.approved.find(x => x.pc === pc)!;
+    const r = await records();
+    await saveRecords({ ...r, sticks: [...r.sticks.filter(k => k.id !== a.id), installkey.approvedRecord(a)] });
+    await store.writeJson(installkey.INSTALLS_FILE, got);
+    return { status: 200, body: { said: `"${a.name}" is approved: press Add beside it to link it (no code).`, installs: got } };
+  }
+  if (b.action === 'install-away') {
+    await store.writeJson(installkey.INSTALLS_FILE, installkey.turnAway(s, pc));
+    return { status: 200, body: { said: 'Turned away. It is listed again if it shows its voucher again.' } };
+  }
+  if (b.action === 'install-stick-off') {
+    const id = typeof b.stick === 'string' ? b.stick : '';
+    if (!s.sticks.some(k => k.id === id)) return { status: 404, body: { error: 'That install stick is not on this PC\'s list.' } };
+    await store.writeJson(installkey.INSTALLS_FILE, installkey.deactivate(s, id));
+    return { status: 200, body: { said: 'Deactivated: no new PC from that stick is listed. The PCs it installed and you approved keep working.' } };
+  }
+  return { status: 400, body: { error: 'That is not something this PC does with installed PCs.' } };
 }
 
 /** This PC's name as the stick's screen shows it ("Waiting for ..."). */
@@ -196,7 +230,7 @@ async function view() {
   const iso = join(ISO_DIR, pins.debianIso.file);
   const drives: StickLook[] = (await removable()).map(d => inspect(d));
   return {
-    key: !!r.key, tag: r.key ? adminkey.keyTag(r.key.pub) : '', made: r.made, pcsPerKey: adminkey.KEY_PCS,
+    key: !!r.key, tag: r.key ? adminkey.keyTag(r.key.pub) : '', made: r.made, pcsPerKey: adminkey.KEY_PCS, installReady: installkey.INSTALL_STICKS_READY, installNotReady: installkey.NOT_READY_WORDS,
     admin: adminName(), version: VERSION,
     parts: partsHere(PARTS_DIR, false, pins), cudaParts: partsHere(PARTS_DIR, true, pins).filter(p => p.optional),
     iso: { file: pins.debianIso.file, url: pins.debianIso.url, bytes: pins.debianIso.bytes, sha256: pins.debianIso.sha256, path: iso, here: existsSync(iso) && statSync(iso).size === pins.debianIso.bytes },
@@ -214,7 +248,7 @@ export const usbGet: Routes = {
 
 export const usbPost: Routes = {
   '/api/usb': async ({ res, b }) => {
-    const out = await usbAction(b);
+    const out = typeof b.action === 'string' && b.action.startsWith('install-') ? await installAction(b) : await usbAction(b);
     return json(res, out.status, out.body);
   },
 };
@@ -288,6 +322,7 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     });
   }
   if (b.action === 'mint') {
+    if (b.install === true && !installkey.INSTALL_STICKS_READY) return { status: 409, body: { error: `An install stick is ${installkey.NOT_READY_WORDS}. Mint it as a live stick (untick Also an install stick).` } };
     if (!r.key) return { status: 409, body: { error: 'Make the admin key first (above Mint).' } };
     const root = await stickRoot(b.drive);
     if (!root) return { status: 400, body: { error: 'Pick a stick from the list: only a drive Windows shows as removable now can be minted.' } };
@@ -302,10 +337,18 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     const allow = cleanAllow({ ...STICK_ALLOW });
     // Every Mint gives the stick a new identity of its own, even minting the same stick again.
     const stick = adminkey.newStick();
+    // An install stick (src/installkey.ts): an install key beside the config, on this PC's list of install sticks
+    // until deactivated; each PC it installs on its own Debian then waits here for the owner's approval.
+    const install = b.install === true ? installkey.newInstallStick(String(b.installLabel ?? '') || `Install stick ${name}`) : null;
     return begin('mint', async t => {
-      await mintStick(root, { adminPub: key.pub, stick, admin: adminName(), name, allow, plainLinks: true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l) });
+      await mintStick(root, { adminPub: key.pub, stick, ...(install ? { install: install.identity } : {}), admin: adminName(), name, allow, plainLinks: true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l) });
       const now = await records();
       await saveRecords({ ...now, sticks: [...now.sticks, { id: stick.id, pub: stick.pub, at: new Date().toISOString(), drive: root, name }] });
+      if (install) {
+        const s = await installs();
+        await store.writeJson(installkey.INSTALLS_FILE, { ...s, sticks: [...s.sticks, install.record] });
+        t.lines.push(`It is also an install stick ("${install.record.label}"): plugged into a PC with Debian installed, it installs TOMLIN there. Each such PC waits for your approval under Network, Find PCs on my network.`);
+      }
     });
   }
   if (b.action === 'remove') {

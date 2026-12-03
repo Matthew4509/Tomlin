@@ -1,3 +1,4 @@
+// @ts-check
 // The Network page's map: how this PC's network connects, drawn as the same PC boxes as Cluster. The PCs this one is a
 // node for (its admins) sit above it, this PC in the middle, the PCs it connects to (its nodes) below, then "Add a node".
 // Each box's buttons open the part of the page that does the work (the role tabs and their sections stay as they were),
@@ -10,7 +11,10 @@ function netMapSpecs(m) {
   return [m.ram ? `${clusterGb(m.ram)} RAM` : '', m.vram ? `${clusterGb(m.vram)} card memory${m.card ? ` (${m.card})` : ''}` : m.ram ? 'no card' : '', m.cores ? `${m.cores} cores` : ''].filter(Boolean).join(' · ');
 }
 
-/** One PC box: icon, name with its tags, the specs line, how it is now, and its buttons. */
+/**
+ * One PC box: icon, name with its tags, the specs line, how it is now, and its buttons.
+ * @param {{ name: string, tags?: (string | null)[], specs?: string, state?: string, off?: boolean, quiet?: boolean, here?: boolean, actions?: HTMLElement[] }} box
+ */
 function netMapBox({ name, tags = [], specs = '', state = '', off = false, quiet = false, here = false, actions = [] }) {
   return el('div', { class: `net-pc${off ? ' is-off' : ''}${here ? ' is-here' : ''}` },
     el('span', { class: 'cluster-mark' }, clusterIcon(ICON_PC, 20)),
@@ -96,7 +100,7 @@ function drawNetMap() {
 // ---- Where the files are kept: the two storages as two half tiles (read from src/jobrun/storage.ts) ----
 
 /** The storages as last read, read again every 30 s at most (it asks every linked PC, so not each redraw). */
-const netStores = { at: 0, pools: null, asking: false };
+const netStores = { at: 0, pools: /** @type {any[] | null} */ (null), asking: false };
 function netStoresFresh() {
   if (netStores.asking || Date.now() - netStores.at < 30_000) return;
   netStores.asking = true;

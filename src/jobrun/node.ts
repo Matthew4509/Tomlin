@@ -18,8 +18,9 @@ import { peerPing } from './peercall.ts';
 import { peerCopy } from './peercopy.ts';
 import * as nodeline from '../nodeline.ts';
 import * as slotsLib from '../slots.ts';
-import { everyFew, paced, runnerFetch, type AskOpts, type ChatTurn, type ToolBox } from '../engine.ts';
+import { everyFew, noteTemplate, paced, runnerFetch, type AskOpts, type ChatTurn, type ToolBox } from '../engine.ts';
 import * as tooltalk from './tooltalk.ts';
+import { LOOP_CAN, LOOP_DOOR, LOOP_WAIT_MS, LoopWaits, nodeAsks } from './loopask.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import * as brains from '../brains.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
@@ -72,6 +73,7 @@ import { startDiskLog } from '../disklog.ts';
 import { keptNow as stickKeeps, memBreakdown } from '../memlog.ts';
 import { startReadings } from '../worklog.ts';
 import { MEMORY_CAN } from '../memmodels.ts';
+import { loadingOf } from '../loadline.ts';
 
 /** A change a linked PC made here, or one made for it, that the owner may want to read later: in the window and the log. */
 const noted = (line: string) => {
@@ -261,7 +263,9 @@ function nodePairKey(): Promise<Buffer> {
 export function whoamiExtra(): Record<string, unknown> {
   // The stick's id is not a secret: it names the stick on its admin's list, and only the stick's own key proves it.
   if (!usbStick && !shareState.usbNode) return {};
-  return { admin: usbStick ? [adminkey.keyTag(usbStick.adminPub)] : [], ...(usbStick ? { stick: usbStick.stick.id } : {}), usb: true, os: process.platform };
+  // Installed on its own Debian (src/installkey.ts): its voucher, for the admin's waiting list (it proves nothing alone:
+  // linking still needs this PC's own key).
+  return { admin: usbStick ? [adminkey.keyTag(usbStick.adminPub)] : [], ...(usbStick ? { stick: usbStick.stick.id } : {}), ...(usbStick?.voucher ? { voucher: usbStick.voucher } : {}), usb: true, os: process.platform };
 }
 
 /**
@@ -700,7 +704,7 @@ function followerOf(res: ServerResponse): Follower {
   const send = streamTo(res);
   const beat = setInterval(() => { if (!res.destroyed) res.write(': still working\n\n'); }, 20_000);
   res.on('close', () => clearInterval(beat));
-  return { send, end: () => { clearInterval(beat); if (!res.writableEnded) res.end(); } };
+  return { send, end: () => { clearInterval(beat); if (!res.writableEnded) res.end(); }, live: () => !res.destroyed && !res.writableEnded };
 }
 
 /** A finished answer or picture from the outbox, sent again as if it were being made (its words, then its last line or the fault). */
@@ -807,6 +811,8 @@ class Counts implements Iterable<string> {
 const lending = new Counts();
 /** Tool calls this PC's model made for an asking PC, waiting for that PC to run them (src/jobrun/tooltalk.ts). */
 const toolWaits = new tooltalk.ToolWaits();
+/** Suspected loops put to the PC that asked, waiting for its answer through LOOP_DOOR (src/jobrun/loopask.ts, 2 Dec 2026). */
+const loopWaits = new LoopWaits();
 
 /**
  * Models this PC loaded because a linked PC asked for them (not loaded here by its owner), with the PCs using each and
@@ -1142,8 +1148,12 @@ async function freeHere(by: string): Promise<{ status: number; json: Record<stri
  * fit, else in place of the least recently used one not answering) and answers. Busy: refused with busy, so it asks again.
  */
 /** How a linked PC asked for its chat: plain (a Default hire), Think; the working streams back once a second. */
-function askOpts(b: Record<string, unknown>, send: Send): AskOpts {
-  return { plain: b.plain === true, think: b.think === true, onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)) };
+function askOpts(b: Record<string, unknown>, send: Send, link = '', rid: string | null | undefined = null, guest = true): AskOpts {
+  // The PC that asked has someone watching the chat (it said loopAsk, 2 Dec 2026): a suspected loop is put to them up
+  // this answer's stream and answered through LOOP_DOOR; with no answer in time it is stopped as before (loopask.ts).
+  // Never a guest's answer: guests stay unattended.
+  const loopAsk = nodeAsks(b, rid, guest) ? (seconds: number, over: AbortSignal) => loopWaits.ask(`${link}|${rid}`, seconds, over, send, LOOP_WAIT_MS, () => box.followed(link, rid!)) : null;
+  return { plain: b.plain === true, think: b.think === true, ...(loopAsk ? { loopAsk } : {}), onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)) };
 }
 
 /**
@@ -1165,7 +1175,11 @@ async function callsTools(base: string | null | undefined): Promise<boolean> {
   if (!base) return false;
   try {
     const r = await runnerFetch(`${base}/props`, { headers: runnerHeaders(base), signal: AbortSignal.timeout(5000) });
-    return r.ok && ((await r.json()) as { chat_template_caps?: { supports_tools?: boolean } }).chat_template_caps?.supports_tools === true;
+    if (!r.ok) return false;
+    const p = (await r.json()) as { chat_template?: unknown; chat_template_caps?: { supports_tools?: boolean } };
+    // Whether its template takes enable_thinking, for the answer asked for after its working is stopped (2 Dec 2026).
+    noteTemplate(base, p.chat_template);
+    return p.chat_template_caps?.supports_tools === true;
   } catch {
     return false;
   }
@@ -1280,7 +1294,7 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
       const offered = got.here ? hostToolsFor(b, send, link, keep?.rid, isGuest) : null;
       const hostTools = offered && (await callsTools(got.pane?.worker.base ?? d.runnerFor(id)?.worker.base ?? d.chat.worker.base)) ? offered : null;
       const box = boxFor(hostTools ?? web?.box, guestRoom);
-      if (turns) await got.brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send), ...(box ? { tools: box } : {}) });
+      if (turns) await got.brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send, link, keep?.rid, isGuest), ...(box ? { tools: box } : {}) });
       else await got.brain.ask(ask.system, ask.user, maxTokens, words.push, signal, box ? { tools: box } : undefined);
       words.flush();
       send('done', { model: name, speed: got.brain.last ?? null, thought: got.brain.thought ?? null, usage: usedHere(), ...(got.brain.cut ? { cut: true } : {}), ...(web?.turn.uses.length ? { tools: web.turn.uses } : {}), ...(offered && !hostTools ? { toolsOff: `${name} cannot call tools` } : {}) });
@@ -1701,7 +1715,15 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     const raw = putDoor ? await rawBody(req, carry.PIECE + 1024) : null;
     sealers.set(res, { keys, id: opened.id, n: 0 });
     const piece = raw ? link.openBytes(link.toNode(keys), raw, `piece|${opened.id}`) : undefined;
-    if (raw && !piece) return workerJson(res, 400, { error: 'a piece of a file could not be opened (changed on the way), so it was refused.' });
+    if (raw && !piece) {
+      // Said in the log and to the sender with why (2 Dec 2026): on 1 Dec every piece from one host was refused here
+      // with no line on either PC. The host's check (link.PIECE_SUM) tells a cut, a change on the network and a piece
+      // sealed wrongly apart; a host from before it sends none, and is answered as before.
+      const sent = link.openPieceSum(keys, req.headers[link.PIECE_SUM], opened.id);
+      const { why, got } = link.pieceWhy(raw, sent);
+      log.warn('link', `A piece from "${who.name}" for ${p} did not open (${why ?? 'no check sent'}): ${got.len} bytes came${sent ? ` of ${sent.len} sent` : ''}, content-length ${String(req.headers['content-length'] ?? 'none')}, crc ${got.crc}${sent ? ` (sent ${sent.crc})` : ''}, from ${String(opened.body.from ?? '?')}.`);
+      return workerJson(res, 400, { error: link.pieceRefusedWords(why), ...(why ? { why, got } : {}) });
+    }
     const body = opened.body;
     // F7 E5: someone at this PC pressed "I need to use the pc": no new work until the main PC starts it again.
     const away = shareState.away;
@@ -1715,7 +1737,8 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       // long it has been up, or when its owner is at it: only whether it is busy. Its own tally is at /worker/usage.
       const asGuest = <T extends Record<string, unknown>>(h: T) => {
         // A host's link may give this PC a host PIN (src/hostpin.ts): it is told so, and whether it holds one here now.
-        if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, ...(usbStick && stickApps ? [stickupdate.CAN] : []), ...(usbStick && existsSync(LINUX_DOOR) ? [LINUX_CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(usbStick ? { usb: true } : {}) };
+        // LOOP_CAN (2 Dec 2026): a suspected loop in an answer for that PC can be put to it; never said to a guest.
+        if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, LOOP_CAN, ...(usbStick && stickApps ? [stickupdate.CAN] : []), ...(usbStick && existsSync(LINUX_DOOR) ? [LINUX_CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(usbStick ? { usb: true } : {}) };
         const pass = guestpass.passOf(shareState, who);
         const busy = !!away || line.running().length > 0 || line.waiting().length > 0;
         // Each pass model without what it says of the owner (guest audit P2-1): when it was last used here, the hires on
@@ -1724,7 +1747,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
           const { usedAt: _u, assigned: _a, guessers: _g, draft: _d, ...rest } = m;
           return rest;
         });
-        return { ...h, models: bare, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', cpu: null, memModels: null, passAsks: [], guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(shareState.guestCaps) } };
+        return { ...h, models: bare, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', cpu: null, memModels: null, passAsks: [], loading: null, guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(shareState.guestCaps) } };
       };
       const up = { since: d.startedAt, pc: Math.round(uptime()) };
       const installed = installedAt();
@@ -1750,7 +1773,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       // The connected models are named (every model here is lent; to a guest, only its pass's).
       const lent = (id: string | null | undefined) => !!id && onThisPc().includes(id) && may(id);
       const img = imageHello();
-      return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), ask: share.askPending(shareState.ask), model: v.state === 'connected' && lent(v.model) ? v.modelName : null, ctx: d.runNow().ctx, state: v.state, memory: d.memory(), can: ['turns', 'draw', 'draw-outbox', 'stats', 'models', 'draw-models', 'think', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'web', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: lent(img.model) ? img : { ...img, model: null, name: null, styles: [] }, models, videos: guest ? [] : videosNow(), away: null, allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length }, cluster: guest ? null : clusterHello(req.socket.localAddress), addrs: guest ? [] : lanList().map(n => n.address) }));
+      return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), ask: share.askPending(shareState.ask), model: v.state === 'connected' && lent(v.model) ? v.modelName : null, ctx: d.runNow().ctx, state: v.state, memory: d.memory(), can: ['turns', 'draw', 'draw-outbox', 'stats', 'models', 'draw-models', 'think', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'web', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: lent(img.model) ? img : { ...img, model: null, name: null, styles: [] }, models, videos: guest ? [] : videosNow(), away: null, loading: lent(v.model) ? loadingOf(v) : null, allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length }, cluster: guest ? null : clusterHello(req.socket.localAddress), addrs: guest ? [] : lanList().map(n => n.address) }));
     }
     // An expired guest asks its host for more (src/guestpass.ts): only a guest link whose pass expired gets here (the
     // check above), one request waiting at a time, 10 minutes apart, 5 a day, plain text of 200 characters at most.
@@ -2107,7 +2130,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
           const offered = hostToolsFor(b, send, keepOf(who), keep?.rid, guest);
           const hostTools = offered && (await callsTools(d.chat.worker.base)) ? offered : null;
           const box = boxFor(hostTools ?? web?.box, guestRoom);
-          if (turns) await brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send), ...(box ? { tools: box } : {}) });
+          if (turns) await brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send, keepOf(who), keep?.rid, guest), ...(box ? { tools: box } : {}) });
           else await brain.ask(system, user, maxTokens, words.push, signal, box ? { tools: box } : undefined);
           words.flush();
           send('done', { model: d.chat.view.modelName ?? '', speed: brain.last ?? null, thought: brain.thought ?? null, usage: usedHere(), ...(brain.cut ? { cut: true } : {}), ...(web?.turn.uses.length ? { tools: web.turn.uses } : {}), ...(offered && !hostTools ? { toolsOff: `${d.chat.view.modelName ?? 'This model'} cannot call tools` } : {}) });
@@ -2129,6 +2152,17 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       return toolWaits.give(`${keepOf(who)}|${rid}|${id}`, typeof body.result === 'string' ? body.result : '')
         ? workerJson(res, 200, { ok: true })
         : workerJson(res, 404, { error: 'No call is waiting for that result any more.' });
+    }
+    // The person's answer at the PC that asked, to "possible loop detected - end now?" on an answer running here for it
+    // (src/jobrun/loopask.ts, 2 Dec 2026): found by that link and the request id, so no other link can answer it. A guest
+    // never gets here (not one of GUEST_DOORS).
+    if (p === LOOP_DOOR) {
+      const rid = cleanRid(body.rid);
+      if (!rid) return workerJson(res, 400, { error: 'no request id was sent.' });
+      if (body.answer !== 'end' && body.answer !== 'more') return workerJson(res, 400, { error: 'answer end or more.' });
+      return loopWaits.give(`${keepOf(who)}|${rid}`, body.answer === 'end')
+        ? workerJson(res, 200, { ok: true })
+        : workerJson(res, 404, { error: 'That question has been answered or has ended.' });
     }
     // The outbox (src/outbox.ts): where an answer asked with a request id is (still working, finished, or not here),
     // "taken" once that PC has it, and Stop pressed there. Open while this PC's owner uses it ("away"): only collecting.
@@ -2551,6 +2585,8 @@ export function startNode(): void {
     videoDest: d.carry.videoDest,
     // Read each time: the folder other PCs' backups are kept in can be changed while TOMLIN runs (src/server/backuphome.ts).
     get keptRoot() { return d.carry.keptRoot; },
+    // A stick's own folder is a persistence file of about 4 GB: less is kept free there (src/carry.ts STICK_SPARE).
+    get spare() { return usbStick ? carry.STICK_SPARE : carry.SPARE; },
     onProjects: () => void readKept(),
     onInstalled: (name, model) => {
       noted(`A linked PC installed ${name} on this PC.`);

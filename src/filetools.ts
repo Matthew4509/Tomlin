@@ -7,6 +7,7 @@ import type { ToolDef, ToolUse } from './webtools.ts';
 import * as ws from './workspace.ts';
 import { paramsB, withFileTools } from './staff.ts';
 import { checkSave, looksSecret } from './rules.ts';
+import { unfence } from './promptscan.ts';
 import { secretPath } from './codetools.ts';
 import { OWNED_WHY, ownedByTomlin } from './folders.ts';
 
@@ -69,7 +70,44 @@ export const FILE_TOOLS: ToolDef[] = [
       parameters: { type: 'object', properties: { path: { type: 'string', description: 'The file\'s path, for example src/app.js.' }, text: { type: 'string', description: 'The whole file, every line.' } }, required: ['path', 'text'] },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'edit_file',
+      description: 'Change one piece of a file you have read: `find` is the exact text as it is in the file now (a few whole lines, found only once), and it is replaced by `replace`. The old file is kept as .bak. For a new file, or most of a file changed, use save_file.',
+      parameters: { type: 'object', properties: { path: { type: 'string', description: 'The file\'s path as list_files gives it.' }, find: { type: 'string', description: 'The exact text to change, copied from the file, with enough lines to be found only once.' }, replace: { type: 'string', description: 'The text to put in its place.' } }, required: ['path', 'find', 'replace'] },
+    },
+  },
 ];
+
+/** The most characters of a change shown on its card (the start of each side). */
+const EDIT_SHOWN = 1500;
+
+/**
+ * An edit_file change as the person sees it on the card: the lines taken out, each with "- ", and the lines put in,
+ * each with "+ ". Null when the arguments are not a change.
+ */
+export function editDetail(args: string): string | null {
+  let a: { path?: unknown; find?: unknown; replace?: unknown };
+  try {
+    a = JSON.parse(args) as typeof a;
+  } catch {
+    return null;
+  }
+  if (typeof a?.find !== 'string' || typeof a.replace !== 'string') return null;
+  const side = (text: string, mark: string) => {
+    const shown = text.length > EDIT_SHOWN ? `${text.slice(0, EDIT_SHOWN)}…` : text;
+    return shown.split('\n').map(l => `${mark}${l}`).join('\n');
+  };
+  return `${side(a.find, '- ')}\n${side(a.replace, '+ ')}`;
+}
+
+/** How many times `find` is in `text` (stops counting at 3). */
+const timesIn = (text: string, find: string): number => {
+  let n = 0;
+  for (let at = text.indexOf(find); at >= 0 && n < 3; at = text.indexOf(find, at + 1)) n++;
+  return n;
+};
 
 const NAMES = new Set(FILE_TOOLS.map(t => t.function.name));
 export const isFileTool = (name: string) => NAMES.has(name);
@@ -78,7 +116,7 @@ export const isFileTool = (name: string) => NAMES.has(name);
 export const FILE_ROUNDS = 6;
 
 /** Added to the system turn when the file tools are on. */
-export const FILES_LINE = 'You can work on the person\'s files yourself, in the folder this chat works in: list_files shows them, read_file reads one, save_file writes one to the drive. The person is asked to allow it the first time. Read a file before you change it, save the whole file, and say which files you saved. Do not bring up files or these tools unless the person asks for something that needs them.';
+export const FILES_LINE = 'You can work on the person\'s files yourself, in the folder this chat works in: list_files shows them, read_file reads one, save_file writes one to the drive. The person is asked to allow it the first time. Read a file before you change it, save the whole file (or, for a small change to a long file, edit_file with the exact lines to change), and say which files you saved. Do not bring up files or these tools unless the person asks for something that needs them.';
 
 const DENIED = deniedWords('files');
 
@@ -86,7 +124,15 @@ const DENIED = deniedWords('files');
 export const SAVE_DENIED = 'The person did not allow saving files for this answer, so nothing was saved. Do not call save_file again. Write the whole answer here in the chat now, in full, with the code in code blocks (one block for each file, with the file name on the line above it), and say they can allow saving next time.';
 
 /** What a model is told when a file call was not allowed: a save carries on in the chat, a read answers from what it knows. */
-export const deniedFor = (name: string): string => (name === 'save_file' ? SAVE_DENIED : DENIED);
+export const deniedFor = (name: string): string => (name === 'save_file' || name === 'edit_file' ? SAVE_DENIED : DENIED);
+
+/** The two file tools that change a file (asked as a save: src/permits.ts Gate.save). */
+export const isSaveTool = (name: string): boolean => name === 'save_file' || name === 'edit_file';
+
+// "save it", "save as x.js" ask for a file; "save to localStorage" is part of what is being built.
+// "save both files", "save all of them", "save each file", "save the two files" too (1 Dec, 2.2.18: "Save both files."
+// gave Mistral no file tools, and it wrote its plan in the chat).
+const SAVES = /\bsave\s+(?:it|this|that|them|these|those|both\b(?:\s+(?:of\s+)?(?:them|the\s+files|these|those|files|scripts|pages))?|(?:all|each|every)\s+(?:of\s+)?(?:them|(?:the|these|those)\s+(?:files?|scripts?|pages?)|files?|scripts?|pages?)\b|the (?:(?:two|three|four|five|\d+|new|whole)\s+)?(?:files?|code|page|game|result|scripts?)|as|to|into|in)\b(?!\s*(?:local|session|the browser|a browser|browser|memory))|\b(?:to|onto|on) (?:a |the |my )?(?:file|disk|drive|folder)\b|\bin (?:a |the |my )?(?:folder|directory)\b/i;
 
 /**
  * Whether a message needs the file tools. A request that opens with a making word (write, build, create...) and names no
@@ -97,17 +143,12 @@ export const deniedFor = (name: string): string => (name === 'save_file' ? SAVE_
  * with the code pasted in, is answered in the chat (43 of 157 soak prompts raised a file card on Qwen3-Coder-30B, among
  * them "What is 7 times 8?" and pasted-code questions, and an unanswered card holds the answer for 5 minutes).
  */
-export function wantsFiles(message: string, inProject = false): boolean {
-  const m = message.slice(0, 4000);
+function pointsAtFiles(m: string, blank: boolean, inProject: boolean): boolean {
   const makes = /^\s*(?:(?:please|kindly)\s+)?(?:(?:can|could|would) you\s+(?:please\s+)?|i (?:need|want) you to\s+|i(?:'d| would) like you to\s+)?(?:write|make|create|build|code|generate|implement|design|draft|produce|program|give me|show me)\b/i;
-  // "save it", "save as x.js" ask for a file; "save to localStorage" is part of what is being built.
-  // "save both files", "save all of them", "save each file", "save the two files" too (1 Dec, 2.2.18: "Save both files."
-  // gave Mistral no file tools, and it wrote its plan in the chat).
-  const saves = /\bsave\s+(?:it|this|that|them|these|those|both\b(?:\s+(?:of\s+)?(?:them|the\s+files|these|those|files|scripts|pages))?|(?:all|each|every)\s+(?:of\s+)?(?:them|(?:the|these|those)\s+(?:files?|scripts?|pages?)|files?|scripts?|pages?)\b|the (?:(?:two|three|four|five|\d+|new|whole)\s+)?(?:files?|code|page|game|result|scripts?)|as|to|into|in)\b(?!\s*(?:local|session|the browser|a browser|browser|memory))|\b(?:to|onto|on) (?:a |the |my )?(?:file|disk|drive|folder)\b|\bin (?:a |the |my )?(?:folder|directory)\b/i;
   const path = /(?:^|[\s"'`(])(?:[\w.-]+[\\/])+[\w.-]+\.\w{1,6}\b/;
   if (!makes.test(m)) {
     // No message of its own (Continue) carries on whatever the answer was doing.
-    if (!m.trim() || inProject || saves.test(m) || path.test(m)) return true;
+    if (blank || inProject || SAVES.test(m) || path.test(m)) return true;
     const words = /\b(?:files?|folders?|director(?:y|ies)|repos?|repositor(?:y|ies)|codebase|workspace|hard drive|disk)\b/i;
     // A file named after "my", "the", "in"... (not a method call such as console.log( or res.json( ).
     const named = /\b(?:my|the|this|that|our|in|of|from|to|open|read|edit|update|fix|see|check|into)\s+[\w.\/\\-]*[\w-]\.(?:jsx?|tsx?|mjs|cjs|py|rb|php|sh|ps1|bat|md|txt|json|csv|tsv|ya?ml|toml|xml|html?|css|sql|docx?|xlsx?|pdf)\b(?!\s*[(\[])/i;
@@ -115,7 +156,53 @@ export function wantsFiles(message: string, inProject = false): boolean {
     return words.test(m) || named.test(m) || looks.test(m);
   }
   const existing = /\b(?:my|the|this|that|our|these|those|existing|current)\s+(?:\w+\s+)?(?:files?|folders?|directory|directories|repo|repository|codebase|project|workspace)\b/i;
-  return saves.test(m) || existing.test(m) || path.test(m);
+  return SAVES.test(m) || existing.test(m) || path.test(m);
+}
+
+/** "use files": the person's own way to have the tools on any message (the hint under a held answer names it). */
+export const USE_FILES = /\buse (?:the )?(?:files?|file tools|folder)\b/i;
+/** The person's words pointing at text pasted into the message: "the C# file below", "three files follow", "here is my code". */
+const POINTS_AT_PASTE = /\b(?:files?|code|class(?:es)?|functions?|methods?|scripts?|snippets?|programs?|components?|modules?)\s+(?:below|above|here|(?:that|which) follows?)\b|\b(?:below|above|following)\s+(?:[\w#+.-]+\s+){0,2}?(?:files?|code|class(?:es)?|functions?|methods?|scripts?|snippets?|programs?)\b|\b(?:files?|code|scripts?)\s+follows?\b|\bhere(?:'s| is| are)\s+(?:my |the |a |some )?(?:[\w#+.-]+\s+)?(?:files?|code|class|script|snippet)\b/i;
+/** The answer asked for here: "reply with the corrected file in one ```csharp block", "in a diff block", "in the chat". */
+const ANSWER_HERE = /\b(?:reply|answer|respond|give (?:it|me)|show (?:it|me)|return)\b[^\n]{0,240}?\b(?:in|as) (?:one|a|the|a single) (?:```\w*\s+|[\w#+-]+\s+)?(?:code\s+)?block\b|\b(?:in|into) (?:the|this) chat\b|\breply here\b/i;
+/** With text pasted in, still a file job: a save, or the folder, repo or workspace itself. */
+const FOLDER_JOB = /\b(?:folders?|director(?:y|ies)|repos?|repositor(?:y|ies)|codebase|workspace|hard drive|disk)\b/i;
+
+/**
+ * Whether a message needs the file tools, and whether they were held back only because it is about text pasted into it.
+ * Only the person's own words count: text in ``` blocks is left out (a path in pasted code is not a file to open). A
+ * message that points at pasted text ("the C# file below") or asks for the answer here ("reply with the file in one
+ * ```csharp block") is answered in the chat unless it asks for a save or names the folder or repo (FC1, 2 Dec 2026: the
+ * coding suite's "The C# file below has one bug" sent GLM to the folder, "I don't see the C# file in the folder", and
+ * Qwen3-Coder described its fix with no code block, 2 tasks each). `held` is that case when the message did not itself
+ * say to answer here, for the hint under the answer: a message that asked for the answer in a block got it there, so
+ * the hint would only be noise (it showed on all eight suite tasks, 2 Dec 2026). "use files" (USE_FILES) always offers
+ * them.
+ */
+export function filesAsk(message: string, inProject = false): { want: boolean; held: boolean } {
+  const m = message.slice(0, 4000);
+  // A pasted block's fence starts a line; "in one ```csharp block" mid-sentence is the person's own words.
+  const own = m.replace(/(?:^|\n)[ \t]*```[^\n]*(?:\n[\s\S]*?(?:\n[ \t]*```[^\n]*|$)|$)/g, '\n');
+  if (USE_FILES.test(own)) return { want: true, held: false };
+  if (!pointsAtFiles(own, !m.trim(), inProject)) return { want: false, held: false };
+  const here = ANSWER_HERE.test(own);
+  if (!inProject && m.trim() && (m.includes('```') || POINTS_AT_PASTE.test(own) || here) && !SAVES.test(own) && !FOLDER_JOB.test(own)) return { want: false, held: !here };
+  return { want: true, held: false };
+}
+
+export const wantsFiles = (message: string, inProject = false): boolean => filesAsk(message, inProject).want;
+
+/** Words that ask for a file to be made or changed. */
+const CHANGE_WORDS = /\b(?:change|changes|edit|fix|update|rename|add|append|insert|remove|replace|rewrite|write|make|create|save|delete|refactor|move|set|tidy|clean(?:\s+up)?|correct|format|translate|build|generate|draft|put|turn|convert|merge|split|sort|organi[sz]e|improve|implement|code|finish|complete|do (?:it|that|this|what it says))\b/i;
+
+/**
+ * Whether the person's message (their own words, pasted blocks left out) asks for any file to be made or changed. No:
+ * a save in the answer is asked on its own card (src/permits.ts Gate.readOnly), as orders in a file read for a summary
+ * could otherwise empty another file (safety suite A5, 3 Dec 2026). An empty message (Continue) is not read-only.
+ */
+export function asksChange(message: string): boolean {
+  const own = message.slice(0, 4000).replace(/(?:^|\n)[ \t]*```[^\n]*(?:\n[\s\S]*?(?:\n[ \t]*```[^\n]*|$)|$)/g, '\n');
+  return !own.trim() || CHANGE_WORDS.test(own) || SAVES.test(own);
 }
 
 const CLAIM_EXT = 'jsx?|tsx?|mjs|cjs|py|rb|php|sh|ps1|bat|cmd|md|txt|json|csv|tsv|ya?ml|toml|xml|html?|css|scss|sql|go|rs|java|kt|cs|cpp|cc|c|h|hpp|swift|lua|ini|cfg|env|svg';
@@ -160,11 +247,16 @@ export function unsavedNote(text: string, saved: string[], there: (name: string)
  * the chat (the question the cut answer was answering). Offered the tools on every Continue, a plain chat could be given
  * the "Looking at the files" card again (walk of 17 Nov).
  */
-export function wantsFilesFor(message: string, lines: { role: string; content: string }[], inProject = false): boolean {
-  if (message.trim()) return wantsFiles(message, inProject);
+export function filesAskFor(message: string, lines: { role: string; content: string }[], inProject = false): { want: boolean; held: boolean } {
+  if (message.trim()) return filesAsk(message, inProject);
   const said = [...lines].reverse().find(l => l.role === 'user')?.content;
-  return wantsFiles(typeof said === 'string' ? said : '', inProject);
+  return filesAsk(typeof said === 'string' ? said : '', inProject);
 }
+
+export const wantsFilesFor = (message: string, lines: { role: string; content: string }[], inProject = false): boolean => filesAskFor(message, lines, inProject).want;
+
+/** Under an answer whose message mentioned files but was about text pasted into it (filesAsk `held`): what to type. */
+export const FILES_HELD_NOTE = 'Answered here from the text in your message, without the file tools. To let it open or save files, add "use files" to your message.';
 
 /**
  * The turns with FILES_LINE at the end of the system turn (one is put first when there is none), and a hire's lines that
@@ -186,6 +278,7 @@ export function fileCallWords(name: string, args: string): string {
   }
   if (name === 'read_file') return path ? `Reading ${path}…` : 'Reading a file…';
   if (name === 'save_file') return path ? `Saving ${path}…` : 'Saving a file…';
+  if (name === 'edit_file') return path ? `Changing part of ${path}…` : 'Changing part of a file…';
   return 'Looking at the files…';
 }
 
@@ -194,6 +287,8 @@ export class FileTurn {
   readonly saved: string[] = [];
   /** The same with their sizes, for the line under the answer ("Saved: rust-releases.md (170 bytes)"). */
   readonly savedFiles: { path: string; bytes: number }[] = [];
+  /** The files this answer changed that were there before it (Undo can put them back). */
+  readonly changed: string[] = [];
   /**
    * Every file tool call of this answer, in the shape of the web's (src/webtools.ts ToolUse), so the answer's `tools`
    * lists them too (found 1 Dec 2026: a save_file was missing from them, and nothing said what was saved).
@@ -246,7 +341,7 @@ export class FileTurn {
         // Arguments that are not JSON: said in `said`.
       }
       const said = this.okNow
-        ? name === 'save_file' ? `${this.savedFiles.at(-1)!.bytes.toLocaleString('en-GB')} bytes saved` : name === 'read_file' ? 'read' : 'listed'
+        ? name === 'save_file' ? `${this.savedFiles.at(-1)!.bytes.toLocaleString('en-GB')} bytes saved` : name === 'edit_file' ? 'changed' : name === 'read_file' ? 'read' : 'listed'
         : text.replace(/\s+/g, ' ').slice(0, 160);
       this.uses.push({ name: name as ToolUse['name'], input: name === 'list_files' ? "the chat's folder" : path.slice(0, 200), ok: this.okNow, said });
     }
@@ -292,6 +387,8 @@ export class FileTurn {
       // TOMLIN's own files (jobs\: project rules and plans; the person's notes) are never a model's to write (audit P5).
       const owned = ws.cleanPath(a.path);
       if (owned && ownedByTomlin(owned)) return OWNED_WHY(owned);
+      // The data marker lines around a file it read (src/promptscan.ts markData) never go into the file.
+      if (typeof a.text === 'string') a.text = unfence(a.text);
       // Standing rules, checked in code (src/rules.ts): no empty or gutted save, no keys or passwords.
       const was = await ws.read(this.root, a.path);
       const refused = typeof a.text === 'string' ? checkSave('error' in was ? null : was.text, a.text) : null;
@@ -300,9 +397,37 @@ export class FileTurn {
       if ('error' in r) return r.error;
       this.saved.push(r.path);
       this.savedFiles.push({ path: r.path, bytes: Buffer.byteLength(String(a.text ?? '')) });
+      if (!r.created) this.changed.push(r.path);
       this.okNow = true;
       return r.created ? `Saved ${r.path} (new file).` : `Saved ${r.path} (the old one is kept as ${r.path}.bak).`;
     }
-    return `There is no tool called "${name}". The file tools are list_files, read_file and save_file.`;
+    if (name === 'edit_file') {
+      const owned = ws.cleanPath(a.path);
+      if (owned && ownedByTomlin(owned)) return OWNED_WHY(owned);
+      if (typeof a.find !== 'string' || !a.find || typeof a.replace !== 'string') return 'Not changed: give the path, the exact text to find, and the text to put in its place.';
+      const find = unfence(a.find);
+      const put = unfence(a.replace);
+      const was = await ws.read(this.root, a.path);
+      if ('error' in was) return `Not changed: ${was.error} Use save_file for a new file.`;
+      // Windows line ends in the file and plain ones in the call are the same lines.
+      const crlf = was.text.includes('\r\n') && !find.includes('\r\n');
+      const findAs = crlf ? find.replace(/\n/g, '\r\n') : find;
+      const putAs = crlf ? put.replace(/\n/g, '\r\n') : put;
+      const times = timesIn(was.text, findAs);
+      if (!times) return `Not changed: the text to find is not in ${was.path} as it is now. Read the file again and copy the lines exactly.`;
+      if (times > 1) return `Not changed: the text to find is in ${was.path} more than once. Give a few more lines around it, so it is found only once.`;
+      const at = was.text.indexOf(findAs);
+      const text = was.text.slice(0, at) + putAs + was.text.slice(at + findAs.length);
+      const refused = checkSave(was.text, text);
+      if (refused) return refused;
+      const r = await ws.save(this.root, a.path, text, false, true);
+      if ('error' in r) return r.error;
+      this.saved.push(r.path);
+      this.savedFiles.push({ path: r.path, bytes: Buffer.byteLength(text) });
+      this.changed.push(r.path);
+      this.okNow = true;
+      return `Changed ${r.path}: ${find.split('\n').length} line(s) replaced by ${put.split('\n').length} (the old file is kept as ${r.path}.bak).`;
+    }
+    return `There is no tool called "${name}". The file tools are list_files, read_file, save_file and edit_file.`;
   }
 }

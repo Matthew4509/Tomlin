@@ -531,21 +531,7 @@
     here.wasMoving = moving;
   }
 
-  /** The short names of what linked PCs may do here (the ticks on This PC), in the order they are shown there. */
-  const PERM_WORDS = [['pull', 'share models'], ['receive', 'accept models'], ['backup', 'backups'], ['update', 'remote updates'], ['tune', 'run settings'], ['off', 'turn this PC off'], ['peer', 'direct links'], ['give', 'give updates'], ['lend', 'cluster']];
-  /** My PC's Permissions row: on or off, and which are on ("3 of 9 on: share models, backups, turn this PC off"). */
-  function permsWords(sh) {
-    if (!sh?.on) return 'Off: this PC is not a node, so linked PCs may do nothing here.';
-    const allow = sh.allow ?? {};
-    const on = PERM_WORDS.filter(([k]) => allow[k] === true).map(([, w]) => w);
-    return on.length ? `On: ${on.length} of ${PERM_WORDS.length} (${on.join(', ')}).` : `On as a node, but every permission is off.`;
-  }
   app.permsWords = permsWords;
-  /** My PC's role line: "Admin PC; not a node", "Admin PC; a node", "Admin PC; a node and a network backup". */
-  function roleWords(sh) {
-    if (!sh?.on) return 'Admin PC; not a node';
-    return sh.allow?.backup === true ? 'Admin PC; a node and a network backup' : 'Admin PC; a node';
-  }
   app.roleWords = roleWords;
 
   function paintThis() {
@@ -751,12 +737,15 @@
   /** Its name in the title: this PC's, or a linked PC's as the left panel names it (with the words telling twins apart). */
   const pcTitle = v => (v.here ? v.name : app.pcLabel?.(v.id) ?? v.name);
 
+  /** A stick's NVIDIA driver, short, for the line under its name (src/nvstate.ts; its window says what to do). */
+  const NV_SHORT = { building: 'NVIDIA card, its driver being built', secureboot: 'NVIDIA card, not used: Secure Boot is on', failed: 'NVIDIA card, its driver build failed', offline: 'NVIDIA card, its driver not fetched yet' };
+
   /** What it is, in one line: processor, memory, graphics card. */
   const specLine = v => {
     const m = v.memory;
     // The card TOMLIN uses there (the strongest: src/hardware.ts strongestFirst); "and N more" when it has others.
     const more = Math.max(0, (m?.cards?.list?.length ?? 0) - 1);
-    const card = m?.gpu && !m.gpu.shared && m.gpu.total ? `${(m.gpu.name ?? 'graphics card').replace(/^(NVIDIA|AMD)\s+(?!card\b)/i, '')} with ${GBs(m.gpu.total)}${more ? ` and ${more} more card${more === 1 ? '' : 's'}` : ''}` : m?.noDriver ? 'NVIDIA card without its driver' : m?.ram?.total ? 'no graphics card' : '';
+    const card = m?.gpu && !m.gpu.shared && m.gpu.total ? `${(m.gpu.name ?? 'graphics card').replace(/^(NVIDIA|AMD)\s+(?!card\b)/i, '')} with ${GBs(m.gpu.total)}${more ? ` and ${more} more card${more === 1 ? '' : 's'}` : ''}` : NV_SHORT[m?.nvidia] ?? (m?.noDriver ? 'NVIDIA card without its driver' : m?.ram?.total ? 'no graphics card' : '');
     const cpu = v.cpu?.name?.replace(/\(R\)|\(TM\)|\bCPU\b|@.*$/g, '').replace(/^Intel\s+Core\s+/i, '').replace(/\s+/g, ' ').trim();
     return [cpu, m?.ram?.total ? `${GBs(m.ram.total)} of RAM` : '', card].filter(Boolean).join(', ');
   };
@@ -770,7 +759,7 @@
     const rows = [];
     if (v.cpu) rows.push(['Processor', `${v.cpu.name} (${v.cpu.cores} cores, ${v.cpu.threads} threads)`]);
     rows.push(['RAM', m?.ram?.total ? GBs(m.ram.total) : 'Not known yet']);
-    rows.push(['Graphics memory', m?.gpu && !m.gpu.shared && m.gpu.total ? `${GBs(m.gpu.total)}${m.gpu.name ? ` (${m.gpu.name})` : ''}${m.gpu.guessed ? ', worked out from its cards together: it runs an older TOMLIN' : ''}` : m?.noDriver ? 'None it can use: an NVIDIA card is in it, but NVIDIA\'s driver is not installed. On a Bootable USB stick, start it once from the boot entry "TOMLIN node (install NVIDIA driver once, needs a network)", with Secure Boot off.' : m?.ram?.total ? 'None of its own' : 'Not known yet']);
+    rows.push(['Graphics memory', m?.gpu && !m.gpu.shared && m.gpu.total ? `${GBs(m.gpu.total)}${m.gpu.name ? ` (${m.gpu.name})` : ''}${m.gpu.guessed ? ', worked out from its cards together: it runs an older TOMLIN' : ''}` : m?.nvidiaSays && m.nvidia !== 'loaded' ? `None it can use yet. ${m.nvidiaSays}` : m?.noDriver ? 'None it can use: an NVIDIA card is in it, but NVIDIA\'s driver is not installed. On a Bootable USB stick it is put in by itself: start the PC once with a network cable and Secure Boot off; the stick\'s screen says how far it is.' : m?.ram?.total ? 'None of its own' : 'Not known yet']);
     // Two or more cards: each one, the one TOMLIN uses first at the top (src/pccards.ts).
     const cards = m?.cards?.list ?? [];
     if (cards.length > 1) rows.push(['Graphics cards', cards.map((c, i) => `${c.name}, ${GBs(c.total)}${i ? '' : ' (used first)'}`).join('; ')]);
@@ -891,7 +880,7 @@
       go.addEventListener('click', async () => {
         go.disabled = true;
         try {
-          // That PC's own PIN, asked when it asks one (audit X2; home.js updatePcWithPin).
+          // That PC's own PIN, asked when it asks one (audit X2; nodes.js updatePcWithPin).
           const r = typeof updatePcWithPin === 'function' ? await updatePcWithPin({ id: v.id, name: v.name }) : await api('/api/network/update', { pc: v.id });
           if (!r) {
             go.disabled = false;

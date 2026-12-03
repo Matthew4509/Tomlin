@@ -122,6 +122,21 @@ export function urlsIn(text: string): string[] {
   return out;
 }
 
+/** A site's name in an address, without "www.", lower case ('' when it is not an address). */
+const hostOf = (u: string): string => {
+  try {
+    return new URL(u).hostname.toLowerCase().replace(/^www[.]/, '');
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * The links kept from a page, which open_page may then take (W2: a link past the first 40 was refused). The model is
+ * shown the first 25 under the page; the rest it finds in the page's text.
+ */
+const LINKS_KEPT = 300;
+
 /** The same page with and without a final slash (the model often drops or adds one). */
 const variants = (u: string) => [u, u.endsWith('/') ? u.slice(0, -1) : `${u}/`];
 
@@ -230,11 +245,16 @@ function getOnce(url: URL, o: { signal: AbortSignal; maxBytes: number; publicOnl
 export const fetchPublic: Fetcher = async (url, o) => {
   let at = new URL(url);
   const until = Date.now() + fetchMostMs(o.maxBytes);
+  // The headers asked for (a search key) go only to the address asked for: a redirect to another site, or from https
+  // to http, goes on without them (TL-12: the Brave key was sent on to wherever the search address redirected).
+  let asked = o;
   for (let hop = 0; hop <= 5; hop++) {
     if (at.protocol !== 'http:' && at.protocol !== 'https:') throw new Error(`it led to a ${at.protocol.replace(':', '')} address, which the web tools do not open`);
-    const r = await getOnce(at, o, until);
+    const r = await getOnce(at, asked, until);
     if (r.status >= 300 && r.status < 400 && r.location) {
-      at = new URL(r.location, at);
+      const next = new URL(r.location, at);
+      if (asked.headers && next.origin !== at.origin) asked = { ...asked, headers: undefined };
+      at = next;
       continue;
     }
     return { status: r.status, type: r.type, body: r.body, url: r.url, ...(r.retryAfter ? { retryAfter: r.retryAfter } : {}), ...(r.etag ? { etag: r.etag } : {}), ...(r.lastModified ? { lastModified: r.lastModified } : {}) };
@@ -357,7 +377,7 @@ function blockIn(s: string, names: string[]): string | null {
 
 /**
  * A web page's words, the way a person reads it: scripts, styles, menus and footers left out, the main part (<main> or
- * <article>) when it has one, headings and list items on lines of their own; its links (http and https only, at most 40).
+ * <article>) when it has one, headings and list items on lines of their own; its links (http and https only, at most LINKS_KEPT).
  */
 export function pageText(html: string, base: string): PageText {
   if (html.length > HTML_MOST) html = html.slice(0, HTML_MOST);
@@ -369,7 +389,7 @@ export function pageText(html: string, base: string): PageText {
   const links: PageText['links'] = [];
   const lower = s.toLowerCase();
   const open = /<a(?=[\s/>])/g;
-  for (let m = open.exec(lower); m && links.length < 40; m = open.exec(lower)) {
+  for (let m = open.exec(lower); m && links.length < LINKS_KEPT; m = open.exec(lower)) {
     const gt = s.indexOf('>', m.index);
     const close = gt < 0 ? -1 : closeOf(lower, 'a', gt);
     // No </a> after this one: none after any later one either.
@@ -641,7 +661,7 @@ export function cleanWebAsk(raw: unknown): WebAsk | null {
 /** One tool call, as the chat shows and keeps it under the answer. */
 export interface ToolUse {
   /** The web's two; the newer tools' uses (src/toolkit.ts) are kept in the same list under their own names. */
-  name: 'web_search' | 'open_page' | 'window_list' | 'screen_look' | 'window_focus' | 'click' | 'press_key' | 'cam_menus' | 'cam_window_state' | 'git_read' | 'run_command' | 'save_note' | 'suggest_finding' | 'list_files' | 'read_file' | 'save_file';
+  name: 'web_search' | 'open_page' | 'window_list' | 'screen_look' | 'window_focus' | 'click' | 'press_key' | 'cam_menus' | 'cam_window_state' | 'git_read' | 'run_command' | 'save_note' | 'suggest_finding' | 'list_files' | 'read_file' | 'save_file' | 'edit_file';
   /** The query, or the address. */
   input: string;
   ok: boolean;
@@ -709,9 +729,16 @@ export class WebTurn {
   private readonly slowed = new Set<string>();
   private readonly o: WebTurnOpts;
 
+  /** The sites of the addresses the person wrote: any page on one may be opened (W-pages). */
+  private readonly ownSites = new Set<string>();
+
   constructor(seed: string[], o: WebTurnOpts) {
     this.o = o;
-    for (const t of seed) for (const u of urlsIn(t)) this.allow(u);
+    for (const t of seed) for (const u of urlsIn(t)) {
+      this.allow(u);
+      const host = hostOf(u);
+      if (host) this.ownSites.add(host);
+    }
   }
 
   private allow(u: string): void {
@@ -788,7 +815,8 @@ export class WebTurn {
       return 'That is not a web address. Give the full address, starting https:// or http://.';
     }
     // Opened as it was given (the model may add or drop a final slash, which can be another page).
-    const url = this.allowed.get(asked);
+    // W-pages: a page on a site the person wrote (nodejs.org, then nodejs.org/en/about/releases) is theirs to open too.
+    const url = this.allowed.get(asked) ?? (this.ownSites.has(hostOf(asked)) ? asked : undefined);
     if (!url) {
       this.use({ name: 'open_page', input: asked, ok: false, said: 'not opened: not an address given in this chat' });
       return 'Not opened: that address was not given in this chat. A page can be opened only at an address from a search result, a link on a page you read, or one the person wrote. Search for it first with web_search.';

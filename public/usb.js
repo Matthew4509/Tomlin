@@ -1,10 +1,12 @@
+// @ts-check
 // Settings, Bootable USB: run TOMLIN on a diskless node. Four yellow steps (get Rufus; get the ISO and the parts; image
 // the stick with Rufus; pick it and Mint), the admin key above them, the list of sticks minted here with when each was last seen, and the kinds of hardware the linked PCs have
 // with the best run settings found for each. The server does the work (src/server/usb.ts); this page draws what it
 // says and asks again every second while a download or Mint runs. Uses app.js's helpers (el, api, $) and mute.js's
 // showSettingsPage.
 
-const usbUi = { view: null, timer: 0, drive: '', said: '', kinds: null, kindsSaid: '', rate: {}, minting: false };
+/** `view` is the /api/usb answer and `kinds` the PC kinds read from a stick (server shapes). */
+const usbUi = { view: /** @type {any} */ (null), timer: 0, drive: '', said: '', kinds: /** @type {any[] | null} */ (null), kindsSaid: '', rate: {}, minting: false };
 
 const usbMb = n => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 const usbStep = (n, title, ...body) => el('section', { class: 'set-part usb-step', 'aria-label': `Step ${n}: ${title}` },
@@ -180,10 +182,10 @@ function usbDraw() {
   pick.addEventListener('change', () => { usbUi.drive = pick.value; usbDraw(); });
   const chosen = drives.find(d => d.root === usbUi.drive);
   const name = el('input', { type: 'text', id: 'usb-name', maxlength: '40', autocomplete: 'off', value: $('#usb-name')?.value || 'USB node' });
-  const tick = (id, text, on) => {
-    const t = el('input', { type: 'checkbox', id });
-    t.checked = $(`#${id}`) ? $(`#${id}`).checked : on;
-    return el('label', { class: 'check' }, t, text);
+  const tick = (id, text, on, off = false) => {
+    const t = el('input', { type: 'checkbox', id, ...(off ? { disabled: true } : {}) });
+    t.checked = off ? false : $(`#${id}`) ? $(`#${id}`).checked : on;
+    return el('label', { class: off ? 'check muted' : 'check' }, t, text);
   };
   const three = usbStep(3, 'Use Rufus to image the USB drive',
     el('ol', { class: 'usb-howto' },
@@ -198,15 +200,19 @@ function usbDraw() {
     chosen?.why ? el('p', { class: 'hint', text: chosen.why }) : null,
     el('label', { class: 'field' }, el('span', { text: 'Name the PCs started from it take at first (you can rename each one later)' }), name),
     chosen?.minted && chosen.tag && chosen.tag !== v.tag ? tick('usb-take', 'Mint over another admin\'s stick (the PCs started from it become yours)', false) : null,
+    // An install stick (src/installkey.ts): also installs TOMLIN on a PC with Debian installed; each such PC waits for
+    // your approval under Network, Find PCs on my network. Deactivate the stick to stop new ones.
+    // Greyed until installing on a real Debian PC has been tested (src/installkey.ts INSTALL_STICKS_READY).
+    tick('usb-install', `Also an install stick: it can install TOMLIN on PCs with Debian installed (each waits for your approval)${v.installReady ? '' : ` (${v.installNotReady || 'not available yet'})`}`, false, !v.installReady),
     el('div', { class: 'usb-row' },
-      el('button', { class: 'btn primary', type: 'button', text: 'Mint', disabled: on('stick') || on('parts') || !v.key || !chosen || !!chosen.why || partsMissing.length > 0, title: 'Writes TOMLIN and a new identity for this stick onto it (never the admin key), and puts "TOMLIN node" first in its boot menu', onclick: () => usbDo({ action: 'mint', drive: usbUi.drive, name: $('#usb-name').value, cuda: $('#usb-cuda').checked, takeOver: $('#usb-take')?.checked === true }) }),
+      el('button', { class: 'btn primary', type: 'button', text: 'Mint', disabled: on('stick') || on('parts') || !v.key || !chosen || !!chosen.why || partsMissing.length > 0, title: 'Writes TOMLIN and a new identity for this stick onto it (never the admin key), and puts "TOMLIN node" first in its boot menu', onclick: () => usbDo({ action: 'mint', drive: usbUi.drive, name: $('#usb-name').value, cuda: $('#usb-cuda').checked, takeOver: $('#usb-take')?.checked === true, install: $('#usb-install')?.checked === true }) }),
       chosen?.minted ? el('button', { class: 'btn', type: 'button', text: 'Take TOMLIN off the stick', title: 'Takes TOMLIN and its boot menu entry off this stick. The stick stays plugged in, and the rest of what is on it is left alone.', disabled: on('stick'), onclick: () => usbDo({ action: 'remove', drive: usbUi.drive }) }) : null),
     !v.key ? el('p', { class: 'hint', text: 'Make the admin key first (above).' }) : partsMissing.length ? el('p', { class: 'hint', text: 'Download the extra parts first (step 2, B).' }) : null,
     tk.stick ? usbTaskBox(tk.stick) : null,
     el('h4', { text: 'Then' }),
     el('ol', { class: 'usb-howto' },
       el('li', {}, 'Take the stick out, put it in the PC that is to be a node, with a network cable, and start that PC from it (F9, F12 or Esc for its boot menu; "TOMLIN node" starts by itself after 5 seconds). The first start takes a few minutes. Its screen shows its address.'),
-      el('li', {}, 'NVIDIA card: start the entry "TOMLIN node (install NVIDIA driver once, needs a network)" once, with Secure Boot off. Without it the card is not used and the PC lends its processor and memory.'),
+      el('li', {}, 'An NVIDIA card is found by itself at each start: the first start with a network cable builds its driver in the background (10 to 20 minutes, Secure Boot off) and keeps a copy on the stick, so later starts load it in seconds with no network. Until then the card is not used and the PC lends its processor and memory.'),
       el('li', {}, 'Here: Add another PC finds it on your network. A PC started from a stick minted here says "Made with your admin key": press Add.')),
     el('div', { class: 'usb-row' }, el('button', { class: 'btn primary', type: 'button', text: 'Add another PC', title: 'Opens Add another PC and scans your network', onclick: () => { app.openAddPc?.(); $('#node-scan')?.click(); } })),
     // What a minted stick takes later, and what it never does by itself: said before it is minted.
@@ -214,7 +220,7 @@ function usbDraw() {
     el('ul', { class: 'usb-howto' },
       el('li', {}, 'TOMLIN: this PC sends each new version to the stick when you press Update all (Settings, Manage). The stick keeps it on its persistent part, with its start script.'),
       el('li', {}, 'Linux (Debian): the stick never updates its Linux by itself. When you press Check Linux updates (Settings, Manage), this PC downloads Debian\'s updates once for all your sticks, keeps them in its backup folder and sends them; each stick checks Debian\'s signature before it installs anything. The kernel and NVIDIA\'s driver are held.'),
-      el('li', {}, 'Still from the internet, by the stick itself: at its first start a few packages from Debian (for reading its hardware, and Vulkan), NVIDIA\'s driver when you pick that entry, and the time from Debian\'s web server at each start.'),
+      el('li', {}, 'Still from the internet, by the stick itself: at its first start a few packages from Debian (for reading its hardware, and Vulkan), NVIDIA\'s driver once when it finds an NVIDIA card, and the time from Debian\'s web server at each start.'),
       el('li', {}, 'A newer Linux kernel, a newer Node.js or a change to the boot menu needs a new Mint.')));
 
   const minted = usbSticksPart(v);

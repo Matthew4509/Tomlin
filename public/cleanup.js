@@ -7,17 +7,7 @@
 // and used for each ticked model; only a real block (off, its tick not set, a wrong PIN) is said, in one line.
 'use strict';
 {
-  const GB = 2 ** 30;
-  // --- math (the same as tally() and tallyWords() in src/cleanup.ts; test/cleanup.test.ts runs both and compares) ---
-  const gbWords = n => (n <= 0 ? '0 GB' : n >= GB ? `${(n / GB).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
-  const tally = (ticked, free, wanted, spare = 2 * GB) => {
-    const freed = ticked.reduce((n, r) => n + r.bytes, 0);
-    const need = wanted === null ? 0 : wanted + spare;
-    const left = Math.max(0, need - free - freed);
-    return { need, free, freed, left, enough: wanted === null ? freed > 0 : left === 0 };
-  };
-  const tallyWords = t => `${t.need ? `Needs ${gbWords(t.need)}, ` : ''}free ${gbWords(t.free)}, freed so far ${gbWords(t.freed)}`;
-  // --- end math ---
+  // The sums (gbWords, tally, tallyWords) are in lib/cleanupmath.js.
   app.cleanupMath = { tally, tallyWords, gbWords };
 
   const CAT_WORDS = { chat: 'Chat', code: 'Code', pictures: 'Pictures' };

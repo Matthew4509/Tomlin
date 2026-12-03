@@ -1,8 +1,9 @@
+// @ts-check
 // Files (open, edit and save plain text files in one workspace folder) and the blog writer. Uses app.js's helpers ($, el, api, app).
 'use strict';
 
 const filesDlg = $('#files');
-const fileState = { folder: '', files: [], path: '', saved: '' };
+const fileState = { folder: '', files: /** @type {{ path: string, bytes: number, at: number }[]} */ ([]), path: '', saved: '' };
 const fileEditor = $('#file-text');
 const fileNote = $('#file-note');
 
@@ -96,7 +97,7 @@ $('#file-add-answer').addEventListener('click', () => {
   if (!fileState.path) return fileFault('Open a file first.');
   const last = [...document.querySelectorAll('#chat-log .msg.assistant')].filter(m => !m.querySelector('.chat-pic')).at(-1);
   if (!last) return fileFault('There is no chat answer yet.');
-  const text = [...last.childNodes].filter(n => !(n.classList && n.classList.contains('speed'))).map(n => n.textContent).join('').trim();
+  const text = [...last.childNodes].filter(n => !(n instanceof Element && n.classList.contains('speed'))).map(n => n.textContent).join('').trim();
   fileEditor.value += `${fileEditor.value && !fileEditor.value.endsWith('\n') ? '\n\n' : ''}${text}\n`;
   fileEditor.dispatchEvent(new Event('input'));
   fileNote.textContent = 'Added the last chat answer at the end. Save to keep it.';

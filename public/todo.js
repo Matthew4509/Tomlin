@@ -1,3 +1,4 @@
+// @ts-check
 // The To Do (Home's right panel, its third tab; the server's part is src/todo.ts): Today, This week and This month,
 // each row a project, a size and an optional note, put there by hand. + Add (or a project folder's ⋯ › Add to To Do… on
 // the Projects page) puts one in; a recent project's card on Home drags onto a part (over the To Do tab, it opens).
@@ -7,7 +8,8 @@
 // Uses app.js's helpers ($, el, api, store, app, sayHere).
 'use strict';
 
-const todoUi = { data: null, at: 0, day: '' };
+/** `data` is the /api/todo answer. */
+const todoUi = { data: /** @type {any} */ (null), at: 0, day: '' };
 const TODO_ITEM = 'application/x-tomlin-todo';
 const TODO_PROJECT = 'application/x-tomlin-project';
 const todoDlg = $('#todo-dlg');
@@ -165,8 +167,8 @@ function drawTodo() {
   count.textContent = d?.open ? String(d.open) : '';
   if (!d) return;
   // Not drawn again under the pointer while a ⋯ menu is open or a size is being picked; the next read draws it.
-  if (box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
-  const open = new Set([...box.querySelectorAll('details.todo-menu[open]')].map(m => m.closest('[data-item]')?.dataset.item));
+  if (box.contains(document.activeElement) && document.activeElement?.tagName === 'SELECT') return;
+  const open = new Set([...box.querySelectorAll('details.todo-menu[open]')].map(m => /** @type {HTMLElement | null} */ (m.closest('[data-item]'))?.dataset.item));
   const t = d.total;
   const meter = el('div', { class: 'todo-meter', role: 'img', 'aria-label': t.text });
   const done = el('i', { class: 'todo-meter-done' });
@@ -188,7 +190,7 @@ function drawTodo() {
   const e = d.doneEarlier;
   const show = todoSelect('Show rows done before today', [['week', 'This week'], ['month', 'This month'], ['hide', 'Hide']], e.show);
   show.addEventListener('change', () => todoCall('/api/todo/settings', { doneShow: show.value }));
-  const earlier = e.items.length ? el('details', { class: 'todo-earlier-list', open: box.querySelector('details.todo-earlier-list')?.open ?? false },
+  const earlier = e.items.length ? el('details', { class: 'todo-earlier-list', open: /** @type {HTMLDetailsElement | null} */ (box.querySelector('details.todo-earlier-list'))?.open ?? false },
     el('summary', { text: `${e.name} (${e.items.length})` }), el('ul', { class: 'todo-list' }, ...e.items.map(it => todoRow(it, null, open))))
     : el('span', { class: 'hint', text: e.show === 'hide' ? `Earlier done rows are hidden${e.hidden ? ` (${e.hidden} this week)` : ''}.` : `${e.name}: none.` });
   box.replaceChildren(head, meter, ...zones, doneToday ?? '', el('div', { class: 'todo-earlier' }, earlier, el('label', { class: 'hint todo-show' }, 'Show earlier ', show)),
@@ -197,16 +199,18 @@ function drawTodo() {
 
 // ---- Dragging: a recent project's card (Home) or a row, onto a part. Over the To Do tab, it opens. ----
 document.addEventListener('dragstart', e => {
-  const p = e.target.closest?.('[data-todo-project]');
-  const r = e.target.closest?.('.todo-row[data-item]');
+  const at = /** @type {HTMLElement} */ (e.target);
+  const data = /** @type {DataTransfer} */ (e.dataTransfer);
+  const p = /** @type {HTMLElement | null} */ (at.closest?.('[data-todo-project]'));
+  const r = /** @type {HTMLElement | null} */ (at.closest?.('.todo-row[data-item]'));
   if (r) {
-    e.dataTransfer.setData(TODO_ITEM, r.dataset.item);
-    e.dataTransfer.effectAllowed = 'move';
+    data.setData(TODO_ITEM, r.dataset.item ?? '');
+    data.effectAllowed = 'move';
     r.classList.add('is-dragging');
   } else if (p) {
-    e.dataTransfer.setData(TODO_PROJECT, p.dataset.todoProject);
-    e.dataTransfer.setData('text/plain', p.dataset.todoName ?? '');
-    e.dataTransfer.effectAllowed = 'copy';
+    data.setData(TODO_PROJECT, p.dataset.todoProject ?? '');
+    data.setData('text/plain', p.dataset.todoName ?? '');
+    data.effectAllowed = 'copy';
   }
 });
 document.addEventListener('dragend', () => {
@@ -218,22 +222,23 @@ $('#tab-home-todo').addEventListener('dragover', e => { if (todoOurs(e)) e.preve
 {
   const pane = $('#home-panel-todo');
   pane.addEventListener('dragover', e => {
-    const z = e.target.closest('.todo-zone[data-zone]');
-    if (!z || !todoOurs(e)) return;
+    const z = /** @type {Element} */ (e.target).closest('.todo-zone[data-zone]');
+    if (!z || !e.dataTransfer || !todoOurs(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = e.dataTransfer.types.includes(TODO_ITEM) ? 'move' : 'copy';
     for (const o of pane.querySelectorAll('.todo-zone.is-over')) if (o !== z) o.classList.remove('is-over');
     z.classList.add('is-over');
   });
   pane.addEventListener('drop', e => {
-    const z = e.target.closest('.todo-zone[data-zone]');
-    if (!z || !todoOurs(e)) return;
+    const at = /** @type {Element} */ (e.target);
+    const z = /** @type {HTMLElement | null} */ (at.closest('.todo-zone[data-zone]'));
+    if (!z || !e.dataTransfer || !todoOurs(e)) return;
     e.preventDefault();
     z.classList.remove('is-over');
     const item = e.dataTransfer.getData(TODO_ITEM);
     const project = e.dataTransfer.getData(TODO_PROJECT);
     if (item) {
-      const before = e.target.closest('.todo-row[data-item]')?.dataset.item;
+      const before = /** @type {HTMLElement | null} */ (at.closest('.todo-row[data-item]'))?.dataset.item;
       todoCall('/api/todo/move', { item, zone: z.dataset.zone, ...(before && before !== item ? { before } : {}) });
     } else if (project) {
       todoCall('/api/todo/add', { project, zone: z.dataset.zone, size: 60 });

@@ -15,6 +15,7 @@ import * as memory from '../memory.ts';
 import { hereKey, pcKey, quantOf, TEST_PROMPT, TEST_TOKENS, type ModelInfo, type Sample, type Snap, type Summary as SpeedSummary } from '../speed.ts';
 import { onShow, sameFiles } from '../models.ts';
 import { HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, staff, staffId, store } from './core.ts';
+import { gbShort as gb } from '../bytes.ts';
 import { shownName } from '../pcprofile.ts';
 import { toolGroupOf, chat, chatList, chatPlace, connectChat, images, lastUsed, main, runnerFor, runners } from './panes.ts';
 import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats, stopOn, takeChat } from './answering.ts';
@@ -235,7 +236,6 @@ interface Live { who: string; model: string; node: string; startedAt: number; lo
 let speedLive: Live | null = null;
 /** About how many tokens a streamed text holds (a word is about 1.3 tokens). */
 const guessTokens = (t: string) => Math.round(t.trim().split(/\s+/).filter(Boolean).length * 1.3);
-const gb = (bytes: number) => `${Math.round((bytes / 2 ** 30) * 10) / 10} GB`;
 
 /** The PC and the model as a test ran: this PC's own hardware, or what a linked PC's meters and hello say (a field it does not tell is left out). */
 async function snapshotOf(rb: ReturnType<typeof brains.parseRef>, node: string, modelName: string, view: { device?: unknown; modelName?: string | null } | null): Promise<{ snap: Snap; model: ModelInfo }> {

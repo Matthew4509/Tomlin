@@ -1,8 +1,8 @@
 // Max mode, the chat's switch (beside Web in the chat box): for a model that FITS on this PC alone, it borrows from the
 // linked PCs to try to raise the tokens a second. Cluster is for a model that will NOT fit on one PC: it borrows so the
 // model can run at all, and it is not changed by this switch. src/cluster/engine.ts fitsOnePc says which of the two a
-// model is; the automatic borrowing (borrowRule, switch off) also lends a card to a dense model that fits this PC's RAM but
-// not its card, and Max mode never takes that away (maxRoute below: a load Max mode does not take goes that way).
+// model is; the automatic borrowing (borrowRule, switch on) also lends a card to a dense model that fits this PC's RAM but
+// not its card, and Max mode never takes that away. With the switch off nothing is borrowed unless a Cluster is saved (maxRoute below: a load Max mode does not take goes that way).
 //
 // What was measured (docs/PLAN-2026-11-16-MAX-MODE-CHAT-OPTION.md): every layer split of a mixture-of-experts model, or of
 // one that fits the PC's card, was slower than that PC alone (the PCs take turns), so Max mode never uses the layer split

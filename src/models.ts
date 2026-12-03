@@ -4,10 +4,12 @@
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { writeAtomicSync } from './atomic.ts';
-import { listModels } from './llama.ts';
+import { listModels, listModelsAsync, type ModelFile } from './llama.ts';
 import { listOllama, ollamaDir } from './ollama.ts';
 
 const OTHER = '*/';
+/** A walk of the models folders the caller waited this long for is said in the log (the disk was slow to answer). */
+export const SLOW_WALK_MS = 1000;
 // Ollama's models are named by Ollama (qwen3:4b); "ollama:" cannot start a path in either folder.
 const OLLAMA = 'ollama:';
 
@@ -109,10 +111,14 @@ export class Models {
    */
   cacheMs = 0;
   private listed: { at: number; list: ModelEntry[] } | null = null;
+  /** A walk in the background (one at a time), and which forget() it started after: one from before is thrown away. */
+  private walking: Promise<void> | null = null;
+  private forgotten = 0;
 
   /** The next listing walks the folders again (a download finished, the other folder changed). */
   forget(): void {
     this.listed = null;
+    this.forgotten++;
   }
 
   /** `envOther`: a folder given by TOMLIN_MODELS; models-folder.txt, when there is one, wins (the page can change it). */
@@ -180,25 +186,62 @@ export class Models {
     writeAtomicSync(this.settingFile, `${dir}\r\n`);
   }
 
+  /**
+   * The models, as last walked. Once kept (cacheMs), a listing older than that is given as it is and walked again in the
+   * background (listModelsAsync), so no call waits on the disk: walked here every 2 seconds, a PC loading 144 GB from the
+   * same disk answered nobody for 40 minutes (3 Dec 2026). Only the first listing, and the one after forget() (a model
+   * came, went or moved: the caller wants it seen at once), is walked while the caller waits.
+   */
   list(): ModelEntry[] {
-    if (this.cacheMs > 0 && this.listed && Date.now() - this.listed.at < this.cacheMs) return [...this.listed.list];
-    const all = this.walk();
+    if (this.cacheMs > 0 && this.listed) {
+      if (Date.now() - this.listed.at >= this.cacheMs) this.walkLater();
+      return [...this.listed.list];
+    }
+    const t0 = Date.now();
+    const all = this.walk(listModels);
+    const took = Date.now() - t0;
+    if (took >= SLOW_WALK_MS) this.slow?.(took);
     if (this.cacheMs > 0) this.listed = { at: Date.now(), list: all };
     return [...all];
   }
 
-  private walk(): ModelEntry[] {
+  /** Told when a walk the caller waited on took SLOW_WALK_MS or more (for the log). */
+  slow?: (ms: number) => void;
+
+  /** Walks the folders again in the background; a forget() meanwhile wins (its own walk is newer). */
+  private walkLater(): void {
+    if (this.walking) return;
+    const since = this.forgotten;
+    this.walking = (async () => {
+      const found = new Map<string, ModelFile[]>();
+      for (const dir of this.folders()) found.set(dir, await listModelsAsync(dir));
+      const all = this.walk(dir => found.get(dir) ?? []);
+      if (since === this.forgotten) this.listed = { at: Date.now(), list: all };
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        this.walking = null;
+      });
+  }
+
+  /** Every folder a walk reads. */
+  private folders(): string[] {
+    const other = this.other();
+    return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : []), ...(other ? [other] : [])];
+  }
+
+  private walk(read: (dir: string) => ModelFile[]): ModelEntry[] {
     // A split model's part count and missing parts go with it (src/llama.ts listModels).
     const split = (m: { parts?: number; missing?: number[] }) => ({ ...(m.parts ? { parts: m.parts } : {}), ...(m.missing?.length ? { missing: m.missing } : {}) });
-    const own: ModelEntry[] = listModels(this.own).map(m => ({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
+    const own: ModelEntry[] = read(this.own).map(m => ({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
     // An older copy's models keep the same id, so a hire given one before the new version still finds it.
     for (const dir of this.copies()) {
-      for (const m of listModels(dir)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) });
+      for (const m of read(dir)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) });
     }
     // A model streamed into memory: listed with the others, marked. One also on a drive is the drive's.
-    if (this.memory) for (const m of listModels(this.memory)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m), memory: true as const });
+    if (this.memory) for (const m of read(this.memory)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m), memory: true as const });
     const dir = this.other();
-    const other: ModelEntry[] = dir ? listModels(dir).map(m => ({ id: OTHER + m.file, file: m.file, bytes: m.bytes, where: 'other' as const, ...split(m) })) : [];
+    const other: ModelEntry[] = dir ? read(dir).map(m => ({ id: OTHER + m.file, file: m.file, bytes: m.bytes, where: 'other' as const, ...split(m) })) : [];
     const ollama = this.ollama ? listOllama(this.ollama).map(m => ({ id: OLLAMA + m.name, file: m.name, bytes: m.bytes, where: 'ollama' as const })) : [];
     return [...own, ...other, ...ollama].sort((a, b) => a.bytes - b.bytes);
   }

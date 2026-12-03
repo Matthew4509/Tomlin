@@ -279,22 +279,11 @@ function fillRolePick(sel, visible, now) {
   sel.value = values.includes(now) ? now : '*';
   return sel.value;
 }
-/** Whether chat `c` is in the Role pick `pick` ('*', 'kind:image', 'role:writer'). */
-function roleMatches(c, pick) {
-  if (pick === '*') return true;
-  return pick.startsWith('kind:') ? c.roleKind === pick.slice(5) : c.roleId === pick.slice(5);
-}
 function fillPick(sel, options, now) {
   const want = options.some(o => o[0] === now) ? now : '*';
   sel.replaceChildren(...options.map(([value, text]) => el('option', { value, text })));
   sel.value = want;
   return want;
-}
-/** A chat tile's small line: its first message; an artist's chat with pictures and no message says how many it has. */
-function chatMini(c) {
-  if (c.preview) return c.preview;
-  const n = c.pictures ?? 0;
-  return n ? `${n} picture${n === 1 ? '' : 's'}, no message` : 'No message yet';
 }
 
 function drawAllChats() {

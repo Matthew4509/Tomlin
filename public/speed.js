@@ -1,3 +1,4 @@
+// @ts-check
 // How fast a model answers (src/speed.ts): the expected speed of a person, a linked PC or a model on this PC, the last
 // speed test (the baseline), the average of real answers, and a small chart of the recent ones. Test speed runs one
 // fixed example prompt (about 150 words) and times it. Uses app.js's helpers ($, el, api, app).
@@ -8,7 +9,7 @@ const speedRuns = new Set();
 
 /** Locks (or unlocks) every Test speed button on the page: one test runs at a time, on the whole server. */
 function speedLock() {
-  for (const b of document.querySelectorAll('[data-speed-go]')) b.disabled = speedRuns.size > 0;
+  for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('[data-speed-go]'))) b.disabled = speedRuns.size > 0;
 }
 
 const speedSecs = n => (n >= 60 ? `${Math.floor(n / 60)} min ${Math.round(n % 60)} s` : `${Math.round(n * 10) / 10} s`);

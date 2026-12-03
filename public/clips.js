@@ -1,3 +1,4 @@
+// @ts-check
 // A Videographer's chat: the length, size and quality under the box, Make clip, a progress line with the time left and
 // Stop while it is made, then the clip with a player in the chat. The Videos shelf (in a window from the chat, and as
 // a shelf of the pictures pane's gallery) lists every clip. Uses app.js's helpers ($, el, api, app) and chatview.js's
@@ -7,7 +8,8 @@
 const clipRow = $('#clip-row');
 const clipSeconds = $('#clip-seconds');
 const clipSize = $('#clip-size');
-const clipQuality = $('#clip-quality');
+/** The quality choices: a group of radio buttons, so an `input...` looked for in it is one of them. */
+const clipQuality = /** @type {{ querySelector(sel: `input${string}`): HTMLInputElement | null } & HTMLElement} */ ($('#clip-quality'));
 const clipLow = $('#clip-lowdisk');
 const clipKeep = (k, v) => {
   try {
@@ -21,7 +23,7 @@ const clipKeep = (k, v) => {
 const clipSecs = n => (n < 60 ? `${Math.max(1, Math.round(n))} s` : `${Math.floor(n / 60)} min${Math.round(n % 60) ? ` ${Math.round(n % 60)} s` : ''}`);
 
 /** Lengths, sizes and qualities from the server, once; the low-disk line each time a Videographer's chat opens. */
-let clipOptions = null;
+let clipOptions = /** @type {any} */ (null);
 async function loadClipOptions() {
   const o = await api('/api/clips/options').catch(() => null);
   if (!o) return;
@@ -33,7 +35,7 @@ async function loadClipOptions() {
     if (o.maxSteps) clipSteps.max = String(o.maxSteps);
     const q0 = clipKeep('quality') ?? 'normal';
     clipQuality.replaceChildren(...o.qualities.map(q => el('label', { title: q.hint }, el('input', { type: 'radio', name: 'clip-quality', value: q.id, checked: q.id === q0 }), el('span', { text: q.name }))));
-    if (!clipQuality.querySelector('input:checked')) clipQuality.querySelector('input').checked = true;
+    if (!clipQuality.querySelector('input:checked')) $('input', clipQuality).checked = true;
   }
   drawClipSizes();
   clipLow.textContent = o.lowDisk ?? '';
@@ -197,7 +199,7 @@ app.makeClip = async message => {
 // ---- The start picture: a clip can start from a picture (Wan 2.2 5B), or carry on from a clip's last frame ----
 
 /** The picture the next clip in this chat starts from: { png (a data URL), chat, who }, or null. */
-let clipStart = null;
+let clipStart = /** @type {any} */ (null);
 const startSlot = el('div', { class: 'clip-start', id: 'clip-start', hidden: '' });
 $('#chat-input').before(startSlot);
 const startFile = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: '' });
@@ -214,8 +216,8 @@ async function pngOf(src) {
   if (!w0 || !h0) throw new Error('That picture could not be read.');
   const k = Math.min(1, START_SIDE / Math.max(w0, h0));
   const c = el('canvas', { width: String(Math.round(w0 * k)), height: String(Math.round(h0 * k)) });
-  c.getContext('2d').drawImage(pic, 0, 0, c.width, c.height);
-  pic.close?.();
+  /** @type {CanvasRenderingContext2D} */ (c.getContext('2d')).drawImage(pic, 0, 0, c.width, c.height);
+  if ('close' in pic) pic.close();
   return c.toDataURL('image/png');
 }
 const pngOfUrl = async url => {
@@ -224,11 +226,11 @@ const pngOfUrl = async url => {
   return pngOf(await r.blob());
 };
 
-const waitFor = (target, event, ms = 10000) => new Promise((resolve, reject) => {
+const waitFor = (target, event, ms = 10000) => /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
   const t = setTimeout(() => reject(new Error('The clip did not load in time.')), ms);
   target.addEventListener(event, () => { clearTimeout(t); resolve(); }, { once: true });
   target.addEventListener('error', () => { clearTimeout(t); reject(new Error('The clip could not be read.')); }, { once: true });
-});
+}));
 
 /** The last frame of the clip at `url`, read here in the browser: a hidden player seeks to its end and draws it. */
 async function lastFrameOf(url) {
@@ -344,8 +346,8 @@ async function pickStart(onPick = setClipStart) {
   openPick('Start from a picture', 'The clip starts from the picture you pick. It is cropped to the clip’s size.', tabs, box);
   const proj = await api(`/api/clips/project-pictures?chat=${encodeURIComponent(app.chatId ?? '')}`).catch(() => ({ project: null, pictures: [] }));
   const show = async tab => {
-    for (const b of tabs.children) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
-    for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
+    for (const b of /** @type {HTMLCollectionOf<HTMLElement>} */ (tabs.children)) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+    for (const b of /** @type {HTMLCollectionOf<HTMLElement>} */ (tabs.children)) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
     if (tab === 'file') {
       return box.replaceChildren(el('p', { class: 'hint', text: 'A PNG, JPEG or WebP picture from this PC.' }),
         el('button', { class: 'btn', type: 'button', text: 'Choose a file…', onclick: () => startFile.click() }));
@@ -371,7 +373,7 @@ async function pickStart(onPick = setClipStart) {
     const shelves = el('div', { class: 'g-shelves', role: 'group', 'aria-label': 'Shelf' });
     const tilesBox = el('div', { class: 'gallery clip-picker-tiles' }, el('p', { class: 'hint', text: 'Loading the gallery…' }));
     const shelf = async s => {
-      for (const b of shelves.children) b.setAttribute('aria-pressed', String(b.dataset.shelf === s));
+      for (const b of /** @type {HTMLCollectionOf<HTMLElement>} */ (shelves.children)) b.setAttribute('aria-pressed', String(b.dataset.shelf === s));
       try {
         const g = await api(`/api/images/gallery?shelf=${s}&offset=0&limit=60`);
         tilesBox.replaceChildren(...g.pictures.map(p => pickTile(galleryUrl(p.output), p.prompt, { from: { gallery: p.id }, src: galleryUrl(p.output) }, p.prompt)));
@@ -469,7 +471,7 @@ function carryButtons(clip, video, chat, say) {
     try {
       await work();
       // From the Videos window or the clip viewer: the chat it goes to is behind them.
-      for (const d of ['#clip-viewer', '#clips-dlg']) if ($(d)?.open) $(d).close();
+      for (const d of /** @type {const} */ (['#clip-viewer', '#clips-dlg'])) if ($(d)?.open) $(d).close();
     } catch (error) {
       say(error.message);
     } finally {
@@ -586,6 +588,7 @@ function clipTools(st) {
 /** Draws what is kept of a shelf's list again, without asking the server (ticking, Edit, Done). */
 function drawClipBox(box, st) {
   const shown = st.list;
+  /** @type {HTMLElement[]} */
   const kids = [clipTools(st)];
   if (st.said) kids.push(el('p', { class: 'hint span-all g-done-line', text: st.said }));
   kids.push(...shown.map(c => clipTile(c, st)));
@@ -598,7 +601,7 @@ function drawClipBox(box, st) {
  * Draws the Videos shelf into `box`: every clip, newest first, a page at a time, with a search on the prompts (`q`),
  * This chat only, and Edit to tick several and delete them. `low`: the line saying when under 2 GB is free.
  */
-app.drawClipShelf = async (box, { q = '', low } = {}) => {
+app.drawClipShelf = async (box, { q = '', low } = /** @type {{ q?: string, low?: HTMLElement }} */ ({})) => {
   const st = box.clipShelf ??= { chatOnly: false, picking: false, asking: false, ids: new Set(), list: [], total: 0, turn: 0, said: '', q: '' };
   if (st.q !== q) {
     st.said = '';
@@ -773,7 +776,7 @@ app.openClip = async id => {
     el('a', { class: 'btn', href: app.clipUrl(c.file), download: clipFileName(c), text: 'Save a copy', title: 'Download the clip file' }),
     del,
   ].filter(Boolean));
-  actions.parentElement.querySelector('.g-ask')?.remove();
+  actions.parentElement?.querySelector('.g-ask')?.remove();
   if (!clipViewer.open) clipViewer.showModal();
 };
 

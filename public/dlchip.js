@@ -71,14 +71,6 @@ function dlLine(x) {
 const DL_HERE = ['copy', 'pull', 'bring', 'restore'];
 const DL_WHY = { backup: 'backup in progress', projects: 'backup in progress', restore: 'backup in progress', update: 'update in progress', pull: 'update in progress', bring: 'update in progress' };
 const dlWhy = t => DL_WHY[t.kind] ?? 'copy in progress';
-/** "about 25 min left", from the copy's own speed so far; '' until it has moved enough to tell. */
-function dlLeft(t) {
-  const secs = (Date.now() - (t.started ?? Date.now())) / 1000;
-  if (!t.bytes || !t.done || secs < 10) return '';
-  const left = (t.bytes - t.done) / (t.done / secs);
-  if (!Number.isFinite(left) || left <= 0) return '';
-  return left < 90 ? 'about a minute left' : left < 5400 ? `about ${Math.round(left / 60)} min left` : `about ${(left / 3600).toFixed(1)} h left`;
-}
 /** One copy between PCs: "Downloading to Worker PC · Qwen3-8B · 34% of 12.0 GB · about 6 min left", with Stop. */
 function dlCopyLine(t) {
   const here = DL_HERE.includes(t.kind);

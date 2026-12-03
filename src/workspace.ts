@@ -2,7 +2,7 @@
 // touched, nothing is run, nothing is deleted. The plain functions are tested in test/workspace.test.ts.
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, realpathSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { writeAtomic } from './atomic.ts';
 import { trimBaks } from './bakcopies.ts';
@@ -132,12 +132,51 @@ export function overlaps(folder: string, kept: string[]): boolean {
   return kept.map(norm).some(k => f === k || f.startsWith(k + sep) || k.startsWith(f + sep));
 }
 
+/** `p` with forward slashes only. */
+const slashes = (p: string) => p.split(String.fromCharCode(92)).join('/');
+
+/**
+ * `rel` with each part that is a Windows short (8.3) name of something there, such as PRIVAT~1 or MY-PAS~1.TXT, given
+ * as that thing's own long name (TL-01 to TL-03: a short name got past every rule that goes by a name: dot folders,
+ * password files, a PowerShell profile, and a save left the file under its short name). Links are left as they are
+ * (inside() follows them); a part not there yet is kept as typed. Anything that is not a string comes back unchanged.
+ */
+export async function longRel(root: string, rel: unknown): Promise<unknown> {
+  if (typeof rel !== 'string' || !rel.includes('~')) return rel;
+  const parts = slashes(rel).split('/');
+  let at = root;
+  const out: string[] = [];
+  for (const [i, part] of parts.entries()) {
+    let name = part;
+    if (/~\d/.test(part)) {
+      const here = join(at, part);
+      const look = await lstat(here).catch(() => null);
+      if (!look) return [...out, ...parts.slice(i)].join('/');
+      if (!look.isSymbolicLink()) {
+        let real: string | null = null;
+        try {
+          real = realpathSync.native(here);
+        } catch {
+          // Gone between the two looks: kept as typed.
+        }
+        if (real) name = slashes(real).split('/').pop() || part;
+      }
+    }
+    out.push(name);
+    at = join(at, name);
+  }
+  return out.join('/');
+}
+
 /**
  * The full path of a workspace file, checked to stay inside the folder (also through links). Null when it would not.
  * Nor may it lead into a folder Windows runs files from (systemFolderWhy) that the workspace itself is not in: a home
  * folder as the workspace holds AppData, and its "Start Menu" link leads to the Startup folder four names down.
  */
 export async function inside(root: string, rel: unknown, mustBeText = true, env: Record<string, string | undefined> = process.env): Promise<string | null> {
+  // A short (8.3) name of something there is refused here: read and save give it its long name first (longRel), so the
+  // rules that go by a name see the real one; any other caller gets no way past them.
+  if (typeof rel === 'string' && /~\d/.test(rel) && (await longRel(root, rel)) !== slashes(rel)) return null;
   const clean = cleanPath(rel, mustBeText);
   if (!clean) return null;
   const base = await realpath(root).catch(() => null);
@@ -226,7 +265,8 @@ export async function listAll(root: string): Promise<{ files: Entry[]; more: boo
   return { files: out.sort((a, b) => b.at.localeCompare(a.at)), more };
 }
 
-export async function read(root: string, rel: unknown): Promise<{ path: string; text: string } | { error: string }> {
+export async function read(root: string, given: unknown): Promise<{ path: string; text: string } | { error: string }> {
+  const rel = await longRel(root, given);
   const full = await inside(root, rel);
   if (!full) return { error: 'That is not a text file in the workspace.' };
   const s = await stat(full).catch(() => null);
@@ -274,8 +314,22 @@ async function keepOriginal(full: string): Promise<void> {
   await copyFile(full, copy).catch(() => undefined);
 }
 
+/**
+ * Undo, pressed under an answer for a file a model changed: the file as it was (its .bak) is put back. Nothing is lost:
+ * the model's version becomes the .bak, and the .bak before it is kept under a time stamp (save with keepOlder).
+ */
+export async function undoSave(root: string, rel: unknown): Promise<{ path: string } | { error: string }> {
+  const full = await inside(root, rel);
+  if (!full) return { error: 'That is not a file in this chat\'s folder.' };
+  const bak = await readFile(`${full}.bak`, 'utf8').catch(() => null);
+  if (bak === null) return { error: 'There is no earlier copy of that file to put back.' };
+  const r = await save(root, rel, bak, false, true, true);
+  return 'error' in r ? r : { path: r.path };
+}
+
 /** Saves a file (new or changed). The file as it was is kept once as "name.ext.bak" next to it. */
-export async function save(root: string, rel: unknown, text: unknown, mayCreate = true, keepOlder = false, person = false): Promise<{ path: string; created: boolean } | { error: string }> {
+export async function save(root: string, given: unknown, text: unknown, mayCreate = true, keepOlder = false, person = false): Promise<{ path: string; created: boolean } | { error: string }> {
+  const rel = await longRel(root, given);
   const full = await inside(root, rel);
   if (!full) return { error: 'Use a plain file name with a text or code ending (.md, .txt, .html, .css, .js, .ts, .py, .php, .sql, .json, .java, .cs, .go and the like), inside the workspace.' };
   if (isProfileScript(cleanPath(rel)!)) return { error: 'A PowerShell profile is not saved here: PowerShell runs it by itself each time it opens. Save the script under another name.' };

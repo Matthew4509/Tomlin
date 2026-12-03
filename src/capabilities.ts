@@ -44,6 +44,9 @@ export function templateHasTools(template: unknown): boolean {
   return /\btools\b|\btool_calls?\b|\[AVAILABLE_TOOLS\]|<tool_call>|<\|python_tag\|>|\bfunction_call\b|role\s*==\s*['"]tool['"]/i.test(template);
 }
 
+/** Whether a chat template takes enable_thinking (Qwen 3's form, also GLM 4.5 and DeepSeek V3.1): it can be told not to reason. */
+export const takesThinkSwitch = (template: unknown): boolean => typeof template === 'string' && /\benable_thinking\b/.test(template);
+
 /** Hugging Face's task for a model that takes pictures with text. */
 export const VISION_TASK = 'image-text-to-text';
 
@@ -103,6 +106,20 @@ export function visionPathFor(modelPath: string): string | null {
   }
   const found = visionFileOf(modelPath, folder);
   return found ? join(dirname(modelPath), found) : null;
+}
+
+const switches = new Map<string, Promise<boolean | null>>();
+
+/**
+ * Whether a model file's chat template takes enable_thinking (engine.ts takesThinkSwitch), read from its header once per
+ * file: the answer asked for after its working is stopped tells it not to reason (2 Dec 2026). Null when it cannot be read.
+ */
+export async function modelThinkSwitch(path: string): Promise<boolean | null> {
+  const s = await stat(path).catch(() => null);
+  if (!s) return null;
+  const key = `${path}|${s.size}|${s.mtimeMs}`;
+  if (!switches.has(key)) switches.set(key, readHeader(path, k => k === 'tokenizer.chat_template').then(h => takesThinkSwitch(h.get('tokenizer.chat_template'))).catch(() => null));
+  return switches.get(key)!;
 }
 
 const cache = new Map<string, Promise<Caps | null>>();

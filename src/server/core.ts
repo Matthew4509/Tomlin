@@ -171,6 +171,8 @@ export const backupsHome = new ModelsHome(join(HOME.home, 'backups-home.txt'), j
 driveJobs.useFiles(join(HOME.home, 'drive-jobs.json'), join(HOME.home, 'drive-pools.json'));
 export const chatModels = new Models(join(modelsHome.dir(), 'chat'), HOME.modelsFile, process.env.TOMLIN_MODELS);
 chatModels.cacheMs = 2000;
+// A walk the caller waited on that was slow (the models disk busy, or asleep) is said, with how long TOMLIN was held up.
+chatModels.slow = ms => log.warn('models', `Listing the models folders took ${(ms / 1000).toFixed(1)} s, and TOMLIN answered nobody meanwhile (the disk was slow to answer).`);
 // Models streamed here from a linked PC are held in RAM (a Linux node; src/memmodels.ts): listed with the rest.
 chatModels.memory = memoryDir();
 // Models still in this app folder (versions before the home kept them here) and in the copies beside it are lent in place.
@@ -356,10 +358,11 @@ const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.j
 export async function staticFile(res: ServerResponse, path: string): Promise<void> {
   // The second look (/alt/) was dropped and its files deleted: an old bookmark to it opens the app.
   if (/^\/alt(\/|$)/.test(path)) return void res.writeHead(302, { location: '/', ...SECURITY_HEADERS }).end();
-  // Help is a folder of pages (public/help/); /help goes to its index so the pages' own relative links work.
+  // Help is a folder of pages (public/help/); /help goes to its index so the pages' own relative links work. The page's
+  // helper scripts are in public/lib/.
   if (path === '/help') return void res.writeHead(302, { location: '/help/', ...SECURITY_HEADERS }).end();
   const name = path === '/' || path === '' ? 'index.html' : path === '/help/' ? 'help/index.html' : path.replace(/^\/+/, '');
-  if (!/^(help\/)?[\w.-]+$/.test(name)) return json(res, 404, { error: 'Not found.' });
+  if (!/^((help|lib)\/)?[\w.-]+$/.test(name)) return json(res, 404, { error: 'Not found.' });
   try {
     const data = await readFile(join(ROOT, 'public', name));
     // The app shows Help in a frame of its own page, so Help's pages (and only they) may be framed by the same origin.

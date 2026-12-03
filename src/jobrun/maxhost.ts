@@ -2,8 +2,8 @@
 // connection becomes a sealed stream (src/linkstream.ts) to the linked PC that lends its card (src/jobrun/maxnode.ts).
 // The PCs borrowed from: with a saved cluster (src/cluster/members.ts) its members while it is switched on, none while it
 // is off; with none saved, every linked PC whose owner ticked "Allow to be used as part of a cluster" there (its hello says
-// so), unless "Don't borrow from it" is ticked for it here (Network, Linked PCs; saved on each). Either way only for a model
-// that does not fit this PC well alone (src/cluster/engine.ts borrowRule). TOMLIN_MAX, when it names PCs (their names or
+// so), unless "Don't borrow from it" is ticked for it here (Network, Linked PCs; saved on each). With no Cluster saved, only while
+// the chat's Max switch is on (Max off borrows nothing), and either way only for a model that does not fit this PC well alone (src/cluster/engine.ts borrowRule). TOMLIN_MAX, when it names PCs (their names or
 // ids, comma-separated), overrides all of it.
 import { request } from 'node:http';
 import { createServer, type Server, type Socket } from 'node:net';
@@ -466,7 +466,13 @@ export const LEND_CARD_ROOM = 2 * 2 ** 30;
  * borrowRule: a split of a model that fits one PC was slower, 3 and 14 Nov 2026); the log says which way it went and why.
  * TOMLIN_MAX naming PCs skips that rule (the speed tests force a split with it).
  */
-export async function maxLoad(model: string, said = process.env.TOMLIN_MAX ?? '', pcs = maxPcs(said), ask: (pcs: Remote[], host?: Option[]) => Promise<MaxLoad> = rpcFor, host?: Option[], o: { alone?: AloneFacts; hello?: (id: string) => HelloLook } = {}): Promise<MaxLoad | null> {
+export async function maxLoad(model: string, said = process.env.TOMLIN_MAX ?? '', pcs = maxPcs(said), ask: (pcs: Remote[], host?: Option[]) => Promise<MaxLoad> = rpcFor, host?: Option[], o: { alone?: AloneFacts; hello?: (id: string) => HelloLook; maxOff?: boolean; cluster?: ClusterSet } = {}): Promise<MaxLoad | null> {
+  // Max off borrows nothing (L34: Mistral split over two linked PCs with the chat's Max switch off). Only a saved
+  // Cluster, its own switch, or TOMLIN_MAX naming PCs borrows for a load the Max switch did not ask for.
+  if (o.maxOff && namesNone(said) && !hasCluster('cluster' in o ? o.cluster : d?.store?.peek()?.cluster)) {
+    if (pcs.length) log.info('max', `${model}: not borrowed, runs on this PC alone: Max mode is off for this load.`);
+    return null;
+  }
   // "1", "on", "true" or "yes" only switches Max mode on (a lending PC): it names no PC to borrow from (3 Nov, the
   // Worker PC noted "no linked PC here is called "1"" on every load).
   // A switched-on cluster whose members cannot lend now: said by name, never a silent load on this PC alone.

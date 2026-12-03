@@ -3,6 +3,7 @@
 // by the engines' estimate(), and by the expert planner (src/cluster/experts.ts) to pick each PC's share. One word
 // (batch 1, writing, not reading a prompt). Pure functions; tested in test/clusterestimate.test.ts.
 import type { Estimate, Member, ModelFacts } from './engine.ts';
+import { GB, gbText as gb } from '../bytes.ts';
 
 /** How fast a PC works through weights while writing (bytes a second, effective: what a measured run gives, not the RAM's rated speed). */
 export interface Speeds {
@@ -25,7 +26,6 @@ export const GIGABIT = 117e6;
 
 const ms = (bytes: number, perSec: number) => (perSec > 0 ? (bytes / perSec) * 1000 : Infinity);
 const f1 = (n: number) => (Number.isFinite(n) ? n.toFixed(1) : 'n/a');
-const gb = (n: number) => `${(n / 1e9).toFixed(2)} GB`;
 
 /** The bytes outside the experts read for each word. */
 export const restActive = (m: ModelFacts): number => (m.moe ? (m.moe.restActive ?? m.moe.rest) : m.bytes);
@@ -143,7 +143,6 @@ export function estimateLayers(model: ModelFacts, members: Member[], net: NetFac
   if (members.some(m => !m.speeds) || !(model.bytes > 0)) return null;
   const perByte = (restActive(model) + expertActive(model)) / model.bytes;
   const host = members.find(m => m.loader) ?? members[0];
-  const GB = 2 ** 30;
   const ramRoom = (m: Member) => Math.max(0, m.ramFree - 4.5 * GB);
   const cardRoom = (m: Member) => (m.card ? Math.max(0, m.card.free - (m.loader ? 1.5 : 0.5) * GB) : 0);
   let left = model.bytes + model.kv;

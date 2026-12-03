@@ -16,7 +16,7 @@ import { createReadStream } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { moveSure } from './keep.ts';
-import { addPiece, afterStop, freeBytes, partOf, readPiece, roomWhy, sizeOf, type Progress, type Wire } from './carry.ts';
+import { addPiece, afterStop, freeBytes, partOf, readPiece, roomWhy, sizeOf, SPARE, STICK_SPARE, type Progress, type Wire } from './carry.ts';
 
 /** Exit code Start TOMLIN.cmd reads as "start the copy named in next-copy.txt (in this folder) instead". */
 export const RESTART_INTO = 76;
@@ -424,7 +424,8 @@ export function updateSide(d: UpdateNodeDeps) {
           at.push(got);
         }
         const total = files.reduce((n, f) => n + f.bytes, 0);
-        const full = roomWhy(total, await room(parent), `"${d.pcName()}"`);
+        // A stick keeps only STICK_SPARE free: its folder is a persistence file of about 4 GB.
+        const full = roomWhy(total, await room(parent), `"${d.pcName()}"`, d.stick ? STICK_SPARE : SPARE);
         if (full) return no(507, full);
         current = { version, build, files, staging, from: who.key, fromName: who.name, at: Date.now() };
         return { status: 200, json: { need, at, bytes: need.reduce((n, k) => n + files[k].bytes, 0) } };

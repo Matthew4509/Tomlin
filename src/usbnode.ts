@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import * as adminkey from './adminkey.ts';
 import { cleanAllow, type Allow } from './carry.ts';
 import type { ShareState } from './share.ts';
+import { cleanVoucher, type Voucher } from './installkey.ts';
 
 /** What Mint writes onto a stick (tomlin\tomlin-node.json). */
 export interface StickConfig {
@@ -29,6 +30,11 @@ export interface StickConfig {
   /** When it was minted, and by which TOMLIN. */
   minted: string;
   version: string;
+  /**
+   * A PC installed on its own Debian from an install stick (src/installkey.ts): the stick's voucher for this PC's own
+   * identity. Shown in its whoami, so the admin lists it as waiting until its owner approves it there.
+   */
+  voucher?: Voucher;
 }
 
 /**
@@ -57,6 +63,7 @@ export function cleanStick(raw: unknown): StickConfig | null {
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 8741,
     minted: text(o.minted, 40, ''),
     version: text(o.version, 20, ''),
+    ...(cleanVoucher(o.voucher) ? { voucher: cleanVoucher(o.voucher)! } : {}),
   };
 }
 

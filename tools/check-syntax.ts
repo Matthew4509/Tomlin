@@ -1,5 +1,5 @@
 // A real syntax check of TOMLIN's own files: every .ts, .js and .json under src/, tools/ and test/ (sub-folders too:
-// src/server, src/jobrun, the Bridge part in src/bridge, ...), and the pages' scripts (public/*.js, public/bridge/js/*.js).
+// src/server, src/jobrun, the Bridge part in src/bridge, ...), and the pages' scripts (public/*.js, public/lib/*.js, public/bridge/js/*.js).
 // Use this instead of `node --check src/x.ts`, which checks nothing for TypeScript modules (it exits 0 on broken code).
 // Run: node tools/check-syntax.ts
 import { readdir, readFile } from 'node:fs/promises';
@@ -18,6 +18,7 @@ async function walk(dir: string, deep: boolean): Promise<void> {
 }
 for (const dir of ['src', 'tools', 'test']) await walk(dir, true);
 await walk('public', false);
+await walk('public/lib', false);
 await walk('public/bridge/js', false);
 const results = await syntaxCheck(files);
 const bad = results.filter(r => !r.ok);
@@ -25,9 +26,9 @@ for (const r of bad) console.log(`FAIL ${r.path} (${r.tool})\n${r.message}\n`);
 console.log(`${results.length - bad.length} of ${results.length} files pass the syntax check.`);
 // A page's scripts are plain scripts sharing one page: a name declared at the top of two of them stops the second
 // from loading at all ("Identifier has already been declared"), which no single-file check sees. TOMLIN's page
-// (public/*.js) and the Bridge's page (public/bridge/js/*.js) are two pages, each checked on its own.
+// (public/*.js with its helpers in public/lib/*.js) and the Bridge's page (public/bridge/js/*.js) are two pages, each checked on its own.
 let twice: [string, string[]][] = [];
-for (const page of [/^public\/[^/]+\.js$/, /^public\/bridge\/js\/[^/]+\.js$/]) {
+for (const page of [/^public\/(lib\/)?[^/]+\.js$/, /^public\/bridge\/js\/[^/]+\.js$/]) {
   const tops = new Map<string, string[]>();
   for (const f of files.filter(x => page.test(x.path))) {
     for (const m of f.text.matchAll(/^(?:const|let|var|function|async function|class)\s+([A-Za-z_$][\w$]*)/gm)) tops.set(m[1], [...(tops.get(m[1]) ?? []), f.path]);

@@ -1,15 +1,16 @@
+// @ts-check
 // The Cluster page's extras (public/home.js draws the page): the "Choose an LLM" list of the chat models already on your PCs
 // (this PC and the linked PCs; one on a linked PC is copied here when picked; new models are added under Models), and the "See real examples from clusters" fold,
 // which shows only runs that were really measured (public/cluster-examples.json).
 
 (() => {
   const GB = n => (n ? `${(n / 1e9).toFixed(1)} GB` : '');
-  const keyOf = id => String(id).replace(/\\/g, '/').split('/').pop().toLowerCase();
+  const keyOf = id => (String(id).replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
   const flat = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   const wait = ms => new Promise(r => setTimeout(r, ms));
 
   /** What the list is made from: the linked PCs' models (asked of the server) and the progress of a pull in hand. */
-  const st = { net: null, asking: false, busy: false, said: '', open: new Set() };
+  const st = { net: /** @type {any} */ (null), asking: false, busy: false, said: '', open: new Set() };
 
   /** The linked PCs' shared chat models, asked now and then; `then` runs when the answer is in. */
   async function ask(then) {
@@ -58,7 +59,7 @@
 
   const say = text => {
     st.said = text;
-    for (const p of document.querySelectorAll('.cluster-llm-said')) { p.textContent = text; p.hidden = !text; }
+    for (const p of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.cluster-llm-said'))) { p.textContent = text; p.hidden = !text; }
   };
 
   /** Follows a copy that is running until it ends, saying how far it is. */

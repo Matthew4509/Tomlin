@@ -1,4 +1,5 @@
 // Copies between linked PCs (src/carry.ts), this PC's side: models both ways, restore points, and updates pushed.
+import { createHash } from 'node:crypto';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import * as git from '../gitstore.ts';
@@ -43,6 +44,8 @@ export function wireFor(r: Remote): carry.Wire {
     const v = (typeof data.box === 'string' ? link.openAnswer(keys, id, 0, data.box) : data) as Record<string, unknown>;
     return v && typeof v === 'object' ? v : {};
   };
+  // The last request ids of this wire, for the log when a piece is refused as sealed wrongly (2 Dec 2026).
+  const ids: string[] = [];
   const call = async (path: string, body: Record<string, unknown>, piece?: Buffer) => {
     const headers: Record<string, string> = { authorization: `Link ${share.hashToken(r.token)}` };
     // A piece is 16 MB: 5 minutes is 55 KB a second, slower than any home network that works.
@@ -55,14 +58,19 @@ export function wireFor(r: Remote): carry.Wire {
       // Sealed afresh for each try: the node takes each sealed request once, so a resend of the same one is refused.
       const req = link.sealRequest(keys, path, body, link.nodeNow(r.url));
       const id = link.requestId(req.box);
-      // A piece sent: the request rides in a header and the piece, sealed, is the body.
-      const init: RequestInit = piece
-        ? { method: 'POST', headers: { ...headers, 'x-link': req.box, 'content-type': 'application/octet-stream' }, body: new Uint8Array(link.sealBytes(link.toNode(keys), piece, `piece|${id}`)) }
+      ids.push(id);
+      if (ids.length > 8) ids.shift();
+      // A piece sent: the request rides in a header and the piece, sealed, is the body, with its length and CRC
+      // sealed beside it (link.PIECE_SUM) so the node can say why a piece that does not open failed.
+      const sealed = piece ? link.sealBytes(link.toNode(keys), piece, `piece|${id}`) : null;
+      const sum = sealed ? link.pieceSum(sealed) : null;
+      const init: RequestInit = sealed && sum
+        ? { method: 'POST', headers: { ...headers, 'x-link': req.box, [link.PIECE_SUM]: link.sealPieceSum(keys, id, sum), 'content-type': 'application/octet-stream' }, body: new Uint8Array(sealed) }
         : { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(req) };
       try {
         const res = await fetch(`${r.url}${path}`, { ...init, signal: stop ? AbortSignal.any([stop, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000) });
         link.noteClock(r.url, res.headers.get('date'));
-        return { res, id };
+        return { res, id, sealed, sum };
       } catch (e) {
         if (stop?.aborted) throw new Error('Stopped.');
         // The network dropped for a moment: twice more, a few seconds apart, before it counts.
@@ -88,15 +96,57 @@ export function wireFor(r: Remote): carry.Wire {
       return piece;
     },
     async putPiece(path, body, piece) {
-      const { res, id } = await call(path, body, piece);
-      const v = await said(res, id);
-      // Out of place (a piece that crossed twice after a dropped answer): it says where it is, and the copy carries on from there.
-      if (res.status === 409 && typeof v.at === 'number') return v;
-      if (!res.ok) throw fault(v, res.status);
-      return v;
+      // A piece the node says came cut short or changed between the PCs is sealed afresh and sent again, twice at most
+      // (2 Dec 2026). A node from before it says no why: refused at once, as before.
+      for (let again = 0; ; again++) {
+        const { res, id, sealed, sum } = await call(path, body, piece);
+        const v = await said(res, id);
+        // Out of place (a piece that crossed twice after a dropped answer): it says where it is, and the copy carries on from there.
+        if (res.status === 409 && typeof v.at === 'number') {
+          sealRefusedInRow.delete(r.id);
+          return v;
+        }
+        if (res.ok) {
+          sealRefusedInRow.delete(r.id);
+          return v;
+        }
+        const why = res.status === 400 && (v.why === 'short' || v.why === 'wire' || v.why === 'seal') ? v.why : null;
+        if (why) pieceRefused(r, keys, { why, said: v, sum, sealed, id, ids, again });
+        if ((why === 'short' || why === 'wire') && again < 2) continue;
+        throw fault(v, res.status);
+      }
     },
   };
 }
+
+/** Pieces refused as sealed wrongly in a row, by linked PC (across presses: the 1 Dec fault lasted press after press). */
+const sealRefusedInRow = new Map<string, number>();
+
+/**
+ * A piece the node refused, said in the log with what was sent and what it read (2 Dec 2026: on 1 Dec neither PC said
+ * anything). Refused as sealed wrongly twice in a row, this PC's own state is said too, so the next time shows what
+ * differs: the fetch dispatcher, the clock offset to that PC, a short fingerprint of the link's keys (never the keys),
+ * whether the piece opens here with the same key, and the last request ids.
+ */
+function pieceRefused(r: Remote, keys: Buffer, o: { why: link.PieceWhy; said: Record<string, unknown>; sum: link.PieceSum | null; sealed: Buffer | null; id: string; ids: string[]; again: number }): void {
+  const got = (o.said.got && typeof o.said.got === 'object' ? o.said.got : {}) as { len?: unknown; crc?: unknown };
+  log.warn('link', `A piece sent to "${r.name}" was refused as ${o.why} (try ${o.again + 1}): sent ${o.sum?.len ?? '?'} bytes, crc ${o.sum?.crc ?? '?'}; it read ${String(got.len ?? '?')} bytes, crc ${String(got.crc ?? '?')}; request ${o.id}.`);
+  if (o.why !== 'seal') {
+    sealRefusedInRow.delete(r.id);
+    return;
+  }
+  const n = (sealRefusedInRow.get(r.id) ?? 0) + 1;
+  sealRefusedInRow.set(r.id, n);
+  if (n < 2) return;
+  const dispatcher = (globalThis as unknown as Record<symbol, { constructor?: { name?: string } } | undefined>)[Symbol.for('undici.globalDispatcher.1')];
+  const opensHere = o.sealed ? (link.openBytes(link.toNode(keys), o.sealed, `piece|${o.id}`) ? 'yes' : 'no') : 'not kept';
+  const crcNow = o.sealed ? link.pieceSum(o.sealed).crc : '?';
+  const fingerprint = createHash('sha256').update(keys).digest('hex').slice(0, 12);
+  log.warn('link', `Pieces to "${r.name}" were refused as sealed wrongly ${n} times in a row. This PC's state: fetch dispatcher ${dispatcher?.constructor?.name ?? 'none'}, fetch ${globalThis.fetch.name || 'unnamed'}, clock offset to it ${link.nodeNow(r.url) - Date.now()} ms, keys fingerprint ${fingerprint} (${keys.length} bytes, sending key ${link.toNode(keys).length} bytes), the piece opens here with the same key: ${opensHere}, its crc now ${crcNow} (sent ${o.sum?.crc ?? '?'}), last request ids ${o.ids.join(' ')}.`);
+}
+
+/** Forgets the pieces refused in a row (tests). */
+export const forgetSealRefused = () => sealRefusedInRow.clear();
 
 export const transfers = new carry.Transfers();
 
@@ -116,7 +166,7 @@ async function netPcs(known = false): Promise<carry.NetPc[]> {
   // Each PC by the name that tells it apart, in every reason said about it ("Worker PC (192.168.1.21)" is off).
   const labels = brains.pcLabels(s.remotes);
   return (await remoteStatus({ known })).map(r => ('allow' in r && r.ok
-    ? { id: r.id, name: labels[r.id] ?? r.name, ok: true, away: r.away ?? null, can: r.can ?? [], allow: r.allow ?? null, models: r.models ?? [], held: r.held ?? null, backupsOnly: r.backupsOnly, disk: r.disk ?? null, drives: r.drives ?? [], modelsDrive: r.modelsDrive ?? '', memModels: r.memModels ?? null, memory: r.memory, runner: r.runner ?? null }
+    ? { id: r.id, name: labels[r.id] ?? r.name, ok: true, away: r.away ?? null, can: r.can ?? [], allow: r.allow ?? null, models: r.models ?? [], held: r.held ?? null, backupsOnly: r.backupsOnly, disk: r.disk ?? null, drives: r.drives ?? [], modelsDrive: r.modelsDrive ?? '', memModels: r.memModels ?? null, memory: r.memory, runner: r.runner ?? null, usb: r.usb === true }
     : { id: r.id, name: labels[r.id] ?? r.name, ok: false, away: null, can: [], allow: null, models: s.remotes.find(x => x.id === r.id)?.models ?? [], backupsOnly: r.backupsOnly, disk: null, memory: null, runner: null }));
 }
 
@@ -129,7 +179,7 @@ function specsOf(memory: unknown): { ram: number | null; gpu: string | null; vra
 
 /** Why a backup of `bytes` would not fit on that PC's backup disk now ('' when it fits, or its disk is not known). */
 function roomOn(pc: carry.NetPc, bytes: number): string {
-  return pc.disk ? carry.roomWhy(bytes, pc.disk.free, `"${pc.name}"`) ?? '' : '';
+  return pc.disk ? carry.roomWhy(bytes, pc.disk.free, `"${pc.name}"`, carry.spareOf(pc)) ?? '' : '';
 }
 
 /** "Models on my other PCs": every model the linked PCs share, and what this PC can send them. */
@@ -145,6 +195,8 @@ export async function network(known = false) {
     pcs: await Promise.all(pcs.map(async pc => ({ id: pc.id, name: pc.name, ok: pc.ok, send: carry.sendWhy(pc), sendVideo: carry.sendVideoWhy(pc), fetch: carry.fetchWhy(pc), fetchCode: carry.fetchCode(pc), backup: carry.backupWhy(pc), projects: carry.projectsWhy(pc), projectsDone: (await projectsDone())[pc.id] ?? null, shares: pc.models.length,
       // Free space on the drive its models go to, as its hello said it (null: not known), for "Insufficient space" on a copy.
       free: carry.modelRoom(pc)?.free ?? null,
+      // What is kept free on that drive after a copy: less on a stick (src/carry.ts spareOf).
+      spare: carry.spareOf(pc),
       // "Stream on demand": why a model cannot be held in its memory ('' when it can), and the room there (null: not known).
       stream: streamWhy(pc), memFree: pc.memModels?.free ?? null,
       // Its video models, as its hello says (null: a TOMLIN before 2.1.34 does not say), each marked when this PC has it too.

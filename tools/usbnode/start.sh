@@ -1,8 +1,8 @@
 #!/bin/sh
 # TOMLIN node (Bootable USB): run by tomlin-node.service at every start. Unpacks what the stick carries (Node.js, the
 # llama.cpp builds, TOMLIN itself) into /opt/tomlin when the stick has something new, gets a wired network, opens the
-# node's ports to the home network only, installs the few packages the hardware reading and the Vulkan runner need
-# (once, with a network), installs NVIDIA's driver when the "install NVIDIA driver" entry was picked, sets the clock,
+# node's ports to the home network only, installs the few packages the hardware reading and the Vulkan runner need,
+# finds an NVIDIA card by itself and puts its driver in (built once, then loaded from a kept copy), sets the clock,
 # then starts TOMLIN as a node. Everything it does is logged to /var/log/tomlin-node-setup.log.
 #   start.sh setup   as root (the service's ExecStartPre=+): all of the above but TOMLIN itself
 #   start.sh run     as the plain user tomlin-node (the service's ExecStart): TOMLIN, the minted copy or the newest
@@ -235,7 +235,7 @@ elif ! grep -qw persistence /proc/cmdline; then
   : # Not a TOMLIN node entry: the stick's own entries are left as they are.
 elif [ -e "$ROOT/persistence" ]; then
   if [ "$(cat "$KEPT_AS" 2>/dev/null)" = file ]; then
-    say "Persistence: TOMLIN's own folder is kept in the stick's persistence file (links, updates, its data, models copied to the stick up to about 4 GB). Linux itself and NVIDIA's driver are not kept: for those, make the stick in Rufus with a persistent partition."
+    say "Persistence: TOMLIN's own folder is kept in the stick's persistence file (links, updates, its data, models copied to the stick up to about 4 GB, and copies of the packages and NVIDIA's driver it put in, put back at each start). Linux updates are not kept: for those, make the stick in Rufus with a persistent partition."
   else
     say "Persistence: this stick has a persistence file, but it could not be opened at this start (see $LOG). The node forgets what was copied to it at power-off."
   fi
@@ -273,7 +273,60 @@ if ! have_ip; then
 fi
 have_ip && say "Network: $(ip -4 -o addr show scope global | awk '{print $4}' | tr '\n' ' ')" || say "No network yet: plug in a cable. TOMLIN starts anyway."
 
-# ---- The firewall: the node's ports answer the home network only ----
+# ---- The clock ----
+# Linked PCs refuse sealed requests when the two clocks differ by over 10 minutes, and a PC that also runs Windows
+# keeps its hardware clock in local time. So the clock is set once from the network (from a web server's Date line;
+# the hardware clock is not written, so Windows' own time stays as it was). Without the internet, the admin PC follows
+# this node's clock (src/link.ts learnClock).
+if have_ip && getent hosts deb.debian.org >/dev/null 2>&1; then
+  d=$("$OPT/node/bin/node" -e "fetch('http://deb.debian.org/', { method: 'HEAD', signal: AbortSignal.timeout(8000) }).then(r => console.log(r.headers.get('date') ?? '')).catch(() => undefined)" 2>/dev/null)
+  if [ -n "$d" ] && date -u -s "$d" >/dev/null 2>&1; then say "Clock set from the network: $(date -u '+%Y-%m-%d %H:%M') UTC"
+  else say "  the clock could not be set from the network: the admin PC follows this node's clock."; fi
+fi
+
+# ---- Packages: the hardware reading, Vulkan and the firewall ----
+# Marked done in the system itself (/var/lib), not in TOMLIN's folder: a stick with only a persistence file keeps
+# TOMLIN's folder but loses the packages at power-off, and a mark kept there said "done" at every start after the first
+# (2 Dec 2026: no firewall, no Vulkan and no pciutils from the second start on). The packages fetched are kept in
+# TOMLIN's folder, so a later start puts them back in seconds, with no network.
+online() { have_ip && getent hosts deb.debian.org >/dev/null 2>&1; }
+# This stick's image: its kernel and a sum of the live image's package list (a newer Debian point release can keep the
+# kernel's name but carry newer libraries). Copies kept for another image are not used.
+IMAGE=$(uname -r)-$(cksum < "$ROOT/live/filesystem.packages" 2>/dev/null | cut -d' ' -f1)
+[ "$IMAGE" = "$(uname -r)-" ] && IMAGE=$(uname -r)-$(tr -c 'a-z0-9.' '_' < /etc/debian_version 2>/dev/null)
+PKG_MARK=/var/lib/tomlin-packages-1
+# Kept per image: a stick minted again from a newer Debian image fetches its own (the old ones are removed then).
+PKG_KEPT=$STATE/debs/packages-1-$IMAGE
+PKGS="pciutils dmidecode libgomp1 libvulkan1 mesa-vulkan-drivers vulkan-tools nftables"
+if [ ! -f "$PKG_MARK" ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  put_back=no
+  if ls "$PKG_KEPT"/*.deb >/dev/null 2>&1; then
+    if dpkg -i "$PKG_KEPT"/*.deb >> "$LOG" 2>&1; then put_back=yes
+    else
+      # They no longer fit this system: dropped, and whatever dpkg left half-done is mended below with a network.
+      say "  the kept packages did not fit this system (see $LOG): fetched again."
+      rm -rf "$PKG_KEPT"
+    fi
+  fi
+  if [ "$put_back" = yes ]; then
+    touch "$PKG_MARK"
+    say "Hardware reading, Vulkan and firewall packages put back from the stick's kept copy."
+  elif online; then
+    say "Installing the hardware reading, Vulkan and firewall packages (a minute or two)..."
+    apt-get clean >> "$LOG" 2>&1
+    apt-get -y -f install >> "$LOG" 2>&1
+    if apt-get update >> "$LOG" 2>&1 && apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=true $PKGS >> "$LOG" 2>&1; then
+      touch "$PKG_MARK"
+      if ls /var/cache/apt/archives/*.deb >/dev/null 2>&1; then
+        rm -rf "$PKG_KEPT.part"; mkdir -p "$PKG_KEPT.part"
+        if cp /var/cache/apt/archives/*.deb "$PKG_KEPT.part/" 2>> "$LOG"; then for o in "$STATE"/debs/packages-1*; do case "$o" in *.part) ;; *) rm -rf "$o" ;; esac; done; mv "$PKG_KEPT.part" "$PKG_KEPT"; else rm -rf "$PKG_KEPT.part"; fi
+      fi
+    else say "  the packages did not install (see $LOG): TOMLIN runs on the CPU until they do."; fi
+  else say "No network for the hardware reading, Vulkan and firewall packages: TOMLIN runs on the CPU, and only TOMLIN itself guards its ports, until a start with a cable."; fi
+fi
+
+# ---- The firewall: the node's ports answer the home network only (after the packages: nftables comes with them) ----
 # Debian's live system has no firewall rules of its own (everything is let in). TOMLIN's link port and a cluster's RPC
 # servers are let in from home-network addresses only; everything else stays as Debian has it. TOMLIN itself also
 # refuses any address that is not on the home network (src/share.ts isPrivateAddress).
@@ -293,50 +346,169 @@ EOF
   else say "  the firewall rules did not load (see $LOG): TOMLIN still refuses addresses outside the home network."; fi
 fi
 
-# ---- The clock ----
-# Linked PCs refuse sealed requests when the two clocks differ by over 10 minutes, and a PC that also runs Windows
-# keeps its hardware clock in local time. So the clock is set once from the network (from a web server's Date line;
-# the hardware clock is not written, so Windows' own time stays as it was). Without the internet, the admin PC follows
-# this node's clock (src/link.ts learnClock).
-if have_ip && getent hosts deb.debian.org >/dev/null 2>&1; then
-  d=$("$OPT/node/bin/node" -e "fetch('http://deb.debian.org/', { method: 'HEAD', signal: AbortSignal.timeout(8000) }).then(r => console.log(r.headers.get('date') ?? '')).catch(() => undefined)" 2>/dev/null)
-  if [ -n "$d" ] && date -u -s "$d" >/dev/null 2>&1; then say "Clock set from the network: $(date -u '+%Y-%m-%d %H:%M') UTC"
-  else say "  the clock could not be set from the network: the admin PC follows this node's clock."; fi
+# ---- An NVIDIA card: found at every start, its driver built once and then loaded from a kept copy ----
+# One boot entry for every PC (2 Dec 2026; before, a second entry had to be picked by hand, and the driver built there
+# was lost at power-off on a stick with only a persistence file). A card is looked for on the PCI bus (vendor 10de, a
+# display device: no package needed). With no driver loaded:
+#  - a kept copy for this kernel (TOMLIN's folder, or one put on the stick in nvidia/) is unpacked and loaded: seconds;
+#  - else, with a network, Debian's driver is built once in the background (below, 10-20 minutes) while
+#    TOMLIN starts on the CPU and Vulkan; what the build added to the system is kept as that copy, and TOMLIN restarts
+#    to use the card;
+#  - Secure Boot on: the driver built here is unsigned and would not load, so nothing is tried.
+# Sticks minted from one Debian image share its kernel (held, never updated), so one copy fits them all.
+NV_KERNEL=$(uname -r)
+NV_NAME=nvidia-driver-$IMAGE.tar.gz
+NV_KEPT=$STATE/nvidia/$NV_NAME
+# A build that failed for this image is not tried again at every start (10-20 minutes each): only after 7 days, or on a
+# stick minted again. Deleting the file tries again at the next start.
+NV_FAILED=$STATE/nvidia/failed-$IMAGE
+NV_RUN=/run/tomlin-node/nvidia
+nvidia_card() {
+  for d in "${TOMLIN_PCI:-/sys/bus/pci/devices}"/*; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = 0x10de ] || continue
+    case "$(cat "$d/class" 2>/dev/null)" in 0x03*) return 0 ;; esac
+  done
+  return 1
+}
+nvidia_nodes() {
+  modprobe nvidia_uvm >> "$LOG" 2>&1
+  modprobe nvidia_modeset >> "$LOG" 2>&1
+  # The device files CUDA and Vulkan open (/dev/nvidia0, nvidiactl, nvidia-uvm): made as root here.
+  command -v nvidia-modprobe >/dev/null 2>&1 && nvidia-modprobe -u -c=0 >> "$LOG" 2>&1
+  command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >> "$LOG" 2>&1
+  return 0
+}
+nvidia_restore() { # $1 the kept copy
+  t0=$(date +%s)
+  tar -xzpf "$1" -C / >> "$LOG" 2>&1 || return 1
+  depmod -a "$NV_KERNEL" >> "$LOG" 2>&1
+  ldconfig >> "$LOG" 2>&1
+  modprobe nvidia >> "$LOG" 2>&1 || return 1
+  nvidia_nodes
+  say "NVIDIA's driver loaded from the kept copy in $(( $(date +%s) - t0 )) s."
+}
+# The background build (systemd-run, as root): Debian's driver from contrib and non-free, then what it added to the
+# system (/etc and /usr, found by the live system's overlay: files made since the build began) kept as one copy in
+# TOMLIN's folder, so later starts unpack it in seconds with no network. Kernel headers, compilers, docs and apt's and
+# dpkg's own state are left out (the copy is a few hundred MB of the persistence file's 4 GB).
+cat > /run/tomlin-nvidia-build.sh <<'NVBUILD'
+#!/bin/sh
+OUT=$1
+# How the stick keeps things (KEPT_AS): file (the copy goes in TOMLIN's folder), live (a persistent partition keeps the
+# driver itself), none (nothing is kept).
+KEPT=$2
+# Where a failure is remembered (with KEPT file only: elsewhere it would be in RAM, gone at power-off anyway).
+FAILED=$3
+K=$(uname -r)
+LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
+R=/run/tomlin-node/nvidia
+say() { echo "$(date -Is) NVIDIA: $*" >> "$LOG"; [ -w /dev/tty1 ] && echo "NVIDIA: $*" > /dev/tty1; return 0; }
+fail() {
+  echo failed > "$R/state"
+  say "$*"
+  [ "$KEPT" = file ] && [ -n "$FAILED" ] && { mkdir -p "$(dirname "$FAILED")"; echo "$*" > "$FAILED"; }
+  exit 0
+}
+# Debian's live tools can make update-initramfs write the stick's own /live/initrd.img (the medium is writable while
+# the persistence file is open): a power cut then, or a bad initrd, and the stick would not start. The driver needs no
+# new initrd (nouveau is kept off on the boot line), so it is a no-op while the build runs, and put back after.
+UI=/usr/sbin/update-initramfs
+if [ -f "$UI" ] && [ ! -f "$UI.tomlin-real" ]; then
+  mv "$UI" "$UI.tomlin-real" && printf '#!/bin/sh\nexit 0\n' > "$UI" && chmod 0755 "$UI"
 fi
-
-# ---- Packages, once (kept with persistence; without it, at every start) ----
-online() { have_ip && getent hosts deb.debian.org >/dev/null 2>&1; }
-if [ ! -f "$STATE/.packages-1" ] && online; then
-  say "Installing the hardware reading and Vulkan packages (once, a minute or two)..."
-  export DEBIAN_FRONTEND=noninteractive
-  if apt-get update >> "$LOG" 2>&1 && apt-get install -y --no-install-recommends pciutils dmidecode libgomp1 libvulkan1 mesa-vulkan-drivers vulkan-tools nftables >> "$LOG" 2>&1; then
-    touch "$STATE/.packages-1"
-  else say "  the packages did not install (see $LOG): TOMLIN runs on the CPU until they do."; fi
+put_ui_back() { [ -f "$UI.tomlin-real" ] && mv -f "$UI.tomlin-real" "$UI"; }
+trap put_ui_back EXIT
+export DEBIAN_FRONTEND=noninteractive
+stamp=$R/build-began
+: > "$stamp"
+sleep 1
+for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do
+  [ -f "$f" ] && sed -i -E '/^(Components:|deb )/ { / contrib( |$)/! s/ main( |$)/ main contrib\1/; / non-free( |$)/! s/ main contrib( |$)/ main contrib non-free\1/; / non-free-firmware( |$)/! s/ non-free( |$)/ non-free non-free-firmware\1/ }' "$f"
+done
+apt-get update >> "$LOG" 2>&1
+apt-cache show "linux-headers-$K" >/dev/null 2>&1 || fail "Debian has moved past this stick's kernel ($K), so the driver cannot be built for it. Write the newest Debian live image to the stick with Rufus and mint it again."
+say "building Debian's driver for kernel $K (10-20 minutes)..."
+base="linux-headers-$K nvidia-driver nvidia-vulkan-icd nvidia-smi firmware-misc-nonfree"
+# libcuda1 (CUDA), nvidia-modprobe (the device files) and the GSP firmware (newer cards) by name; no recommended extras
+# (nvidia-settings, a desktop's parts). A Debian without some of these names gets the rest.
+NR="--no-install-recommends"
+apt-get install -y $NR $base libcuda1 nvidia-modprobe firmware-nvidia-gsp >> "$LOG" 2>&1 \
+  || apt-get install -y $NR $base libcuda1 nvidia-modprobe >> "$LOG" 2>&1 \
+  || apt-get install -y $base >> "$LOG" 2>&1 \
+  || fail "the driver did not install (see $LOG)."
+apt-get clean >> "$LOG" 2>&1
+put_ui_back
+modprobe -r nouveau >> "$LOG" 2>&1
+modprobe nvidia >> "$LOG" 2>&1 || fail "the driver installed but did not load (see $LOG): Secure Boot on, or a card Debian's driver no longer supports"
+modprobe nvidia_uvm >> "$LOG" 2>&1
+command -v nvidia-modprobe >/dev/null 2>&1 && nvidia-modprobe -u -c=0 >> "$LOG" 2>&1
+nvidia-smi -L >> "$LOG" 2>&1
+echo loaded > "$R/state"
+upper=$(awk '$2 == "/" && $3 == "overlay" { print $4 }' /proc/mounts | tr ',' '\n' | sed -n 's/^upperdir=//p' | head -n1)
+if [ "$KEPT" = live ]; then
+  say "the driver is in, and the stick's persistent partition keeps it."
+elif [ "$KEPT" != file ] || [ -z "$OUT" ] || [ -z "$upper" ] || [ ! -d "$upper" ]; then
+  say "the driver is in for this start; no copy could be kept (no persistence file here), so it is built again at the next start."
+else
+  (cd "$upper" && find ./etc ./usr ./lib -cnewer "$stamp" \( -type f -o -type l \) 2>/dev/null) \
+    | grep -Ev '^\./(etc/apt|usr/src|usr/include|usr/lib/gcc|usr/libexec/gcc|usr/share/doc|usr/share/man|usr/share/locale|usr/share/info)/' \
+    | grep -Ev '^\./etc/((passwd|group|shadow|gshadow|subuid|subgid)-?|resolv\.conf|ld\.so\.cache|machine-id|adjtime)$|^\./usr/sbin/update-initramfs' > "$R/files"
+  mkdir -p "$(dirname "$OUT")"
+  # Written whole, and only while a quarter of a GB stays free for TOMLIN's own folder (its models share the file).
+  if [ -s "$R/files" ] && tar -czf "$OUT.part" -C / -T "$R/files" >> "$LOG" 2>&1 \
+    && [ "$(df -B1M --output=avail "$(dirname "$OUT")" 2>/dev/null | tail -n1 | tr -d ' ')" -ge 256 ] 2>/dev/null \
+    && mv -f "$OUT.part" "$OUT"; then
+    # A copy for an older kernel (the stick minted again since) is no use any more.
+    find "$(dirname "$OUT")" -maxdepth 1 \( -name 'nvidia-driver-*.tar.gz' ! -name "$(basename "$OUT")" -o -name 'failed-*' \) -delete 2>/dev/null
+    say "kept a copy of the driver ($(( $(stat -c %s "$OUT") / 1048576 )) MB, $(grep -c . "$R/files") files): later starts load it in seconds, with no network."
+  else
+    rm -f "$OUT.part"
+    say "the driver is in for this start, but its copy could not be kept (see $LOG; the persistence file may be full): it is built again at the next start."
+  fi
 fi
-
-# ---- NVIDIA's driver, when that entry was picked and an NVIDIA card has no driver yet ----
-if grep -qw 'tomlin.nvidia=1' /proc/cmdline && lspci -n 2>/dev/null | grep -q ' 10de:' && [ ! -e /proc/driver/nvidia/version ]; then
+say "restarting TOMLIN to use the card."
+systemctl restart tomlin-node >> "$LOG" 2>&1
+NVBUILD
+chmod 0700 /run/tomlin-nvidia-build.sh
+mkdir -p "$NV_RUN"
+if nvidia_card && [ ! -e /proc/driver/nvidia/version ]; then
   sb=$(od -An -t u1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | awk '{print $NF}')
+  found=""
+  for f in "$NV_KEPT" "$MEDIUM/nvidia/$NV_NAME"; do [ -f "$f" ] && { found=$f; break; }; done
   if [ "$sb" = "1" ]; then
-    say "Secure Boot is on: NVIDIA's driver built here is not signed and would not load, so it is not installed. Turn Secure Boot off in this PC's firmware and start this entry again, or use the plain TOMLIN node entry (Vulkan/CPU)."
-  elif online; then
-    say "Installing NVIDIA's driver (Debian's 550; 10-20 minutes, it is built for this kernel)..."
-    export DEBIAN_FRONTEND=noninteractive
-    for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do
-      [ -f "$f" ] && sed -i -E '/^(Components:|deb )/ { / contrib( |$)/! s/ main( |$)/ main contrib\1/; / non-free( |$)/! s/ main contrib( |$)/ main contrib non-free\1/; / non-free-firmware( |$)/! s/ non-free( |$)/ non-free non-free-firmware\1/ }' "$f"
-    done
-    apt-get update >> "$LOG" 2>&1
-    if ! apt-cache show "linux-headers-$(uname -r)" >/dev/null 2>&1; then
-      say "  Debian has moved past this stick's kernel ($(uname -r)), so the driver cannot be built for it. Write the newest Debian live image to the stick with Rufus and mint it again."
-    elif apt-get install -y "linux-headers-$(uname -r)" nvidia-driver nvidia-vulkan-icd nvidia-smi firmware-misc-nonfree >> "$LOG" 2>&1; then
-      if grep -q '/run/live/persistence/' /proc/mounts; then
-        say "NVIDIA's driver is in. Restarting in 10 seconds into the plain TOMLIN node entry..."
-        sleep 10; systemctl reboot; exit 0
+    echo secureboot > "$NV_RUN/state"
+    say "An NVIDIA card is in this PC, but Secure Boot is on: NVIDIA's driver built here is not signed and would not load. Turn Secure Boot off in this PC's firmware once; until then the card is not used (its processor and memory are lent)."
+  elif [ -n "$found" ]; then
+    if nvidia_restore "$found"; then echo loaded > "$NV_RUN/state"
+    else
+      say "  the kept copy of NVIDIA's driver did not load (see $LOG): it is built again."
+      [ "$found" = "$NV_KEPT" ] && rm -f "$NV_KEPT"
+      found=""
+    fi
+  fi
+  if [ "$sb" != "1" ] && [ -z "$found" ]; then
+    if systemctl is-active --quiet tomlin-nvidia-build 2>/dev/null; then
+      echo building > "$NV_RUN/state"
+      say "NVIDIA's driver is still being built in the background."
+    elif [ -f "$NV_FAILED" ] && [ -n "$(find "$NV_FAILED" -mtime -7 2>/dev/null)" ]; then
+      echo failed > "$NV_RUN/state"
+      say "An NVIDIA card is in this PC, but building its driver failed at an earlier start ($(head -c 300 "$NV_FAILED")). It is tried again after 7 days, or on a stick minted again."
+    elif online; then
+      if systemd-run --unit=tomlin-nvidia-build --collect --no-block --property=Nice=10 /bin/sh /run/tomlin-nvidia-build.sh "$NV_KEPT" "$(cat "$KEPT_AS" 2>/dev/null)" "$NV_FAILED" >> "$LOG" 2>&1; then
+        echo building > "$NV_RUN/state"
+        say "An NVIDIA card is in this PC: its driver is being built once in the background (10-20 minutes). TOMLIN starts now on the CPU and restarts by itself to use the card when the driver is in."
       else
-        say "NVIDIA's driver is in, but this stick has no persistence, so it is lost at power-off. Make the stick again in Rufus with a persistent partition."
+        echo failed > "$NV_RUN/state"
+        say "  the build of NVIDIA's driver could not be started (see $LOG)."
       fi
-    else say "  NVIDIA's driver did not install (see $LOG)."; fi
-  else say "No network to fetch NVIDIA's driver: plug in a cable and start this entry again."; fi
+    else
+      echo offline > "$NV_RUN/state"
+      say "An NVIDIA card is in this PC, but its driver is not here yet and there is no network to fetch it: plug in a cable and start again (once). Until then the card is not used."
+    fi
+  fi
+elif [ -e /proc/driver/nvidia/version ]; then
+  echo loaded > "$NV_RUN/state"
+  nvidia_nodes
 fi
 
 # ---- The plain user TOMLIN runs as, its folders, and what only root can read ----

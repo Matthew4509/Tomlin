@@ -1,10 +1,13 @@
+// @ts-check
 // The Style picker's tiles (Images window, Character sets) and the Image styles strips (Hire staff, Edit staff: Move):
 // each style's sample picture for a picture model, drawn from one prompt and seed (src/styles.ts), with the line of how
 // it was drawn as its record says. A model with no sample for a style says so; another model's sample is shown only
 // named as that model's. Uses app.js's helpers ($, el, api).
 'use strict';
 const stylePick = (() => {
-  let data = null;
+  /** The /api/stylesamples answer. */
+  let data = /** @type {any} */ (null);
+  /** @type {Promise<any> | null} */
   let asking = null;
   /** The styles, samples and picture hires (GET /api/stylesamples); asked again when `fresh`. */
   async function load(fresh = false) {
@@ -73,20 +76,6 @@ const stylePick = (() => {
       hoverable(b, got?.r ?? null, fit ? `${words} For video: ${fit.hover}` : words);
       return b;
     });
-  }
-
-  /**
-   * The one line above the tiles for the styles with no sample at all for this model: '' when every style has one (its
-   * own or another model's). `data`: what GET /api/stylesamples gave.
-   */
-  function missingLine(data, model, modelName) {
-    const styles = (data?.styles ?? []).filter(s => s.mode !== 'auto');
-    const own = model ? data?.samples?.[model] ?? {} : {};
-    const any = id => !!own[id] || Object.values(data?.samples ?? {}).some(x => x?.[id]);
-    const none = styles.filter(s => !any(s.id));
-    if (!none.length) return '';
-    const name = modelName || 'this model';
-    return none.length === styles.length ? `No style samples yet for ${name}: the tiles show a ? until Make the style samples draws them.` : `No sample yet for ${name} in ${none.map(s => s.name).join(', ')} (the tiles with a ?).`;
   }
 
   /** A model's samples as a small strip, with the seconds each took; null when it has none. */

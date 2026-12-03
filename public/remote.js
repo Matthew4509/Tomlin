@@ -1,3 +1,4 @@
+// @ts-check
 // Settings, Allow remote connections: a remote connection is using this PC's models from outside the home. The page
 // shows the switch, the three ways to connect (Mobile and Web / tunnel are not available; TOMLIN OS is), what is needed
 // and how to connect (with how to install TOMLIN OS for someone who does not have it yet), and the link to the person's
@@ -8,7 +9,7 @@
 // mute.js's showSettingsPage.
 
 const remoteBlank = () => ({ address: '', code: '', guard: 'pin', secret: '', secret2: '' });
-const remoteUi = { view: null, timer: 0, said: '', busy: false, drawn: '', form: remoteBlank(), changing: false, lost: null, open: {} };
+const remoteUi = { view: /** @type {any} */ (null), timer: 0, said: '', busy: false, drawn: '', form: remoteBlank(), changing: false, lost: /** @type {any} */ (null), open: {} };
 
 const remoteWhen = at => (at ? new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never');
 const remoteClock = at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -219,7 +220,7 @@ function remoteDraw(force = false) {
   remoteUi.drawn = now;
   // Where the keyboard is, so it is there again after the redraw. Focus that was on a control greyed out while the
   // server was asked (remoteUi.lost) goes back to it once it can be pressed; focus moved off this page is left alone.
-  const at = document.activeElement;
+  const at = /** @type {HTMLInputElement | null} */ (document.activeElement);
   const active = at?.closest?.('#remote-page') ? at : null;
   if (at && at !== document.body && !active) remoteUi.lost = null;
   const keep = active?.id ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : remoteUi.lost;
@@ -246,13 +247,13 @@ function remoteDraw(force = false) {
 
 /** Puts the keyboard back where it was before a redraw (`keep`: the control's id, and the selection in a text box). */
 function remoteFocus(keep) {
-  const again = document.getElementById(keep.id);
+  const again = /** @type {HTMLInputElement | null} */ (document.getElementById(keep.id));
   // Greyed out while the server is asked: it is tried again at the next draw.
   if (again?.disabled) return void (remoteUi.lost = keep);
   remoteUi.lost = null;
   // Gone from the page (a form opened or closed, the link made or removed): the nearest control takes the focus.
   const near = remoteUi.changing ? [`remote-guard-${remoteUi.form.guard}`] : ['remote-change', 'remote-address', 'remote-on'];
-  const to = again ?? near.map(id => document.getElementById(id)).find(n => n && !n.disabled);
+  const to = again ?? near.map(id => /** @type {HTMLInputElement | null} */ (document.getElementById(id))).find(n => n && !n.disabled);
   if (!to) return;
   to.focus();
   if (to === again && keep.start != null) try { to.setSelectionRange(keep.start, keep.end); } catch { /* a box with no selection */ }

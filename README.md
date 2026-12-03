@@ -22,8 +22,9 @@
 
 ## Before you use it
 
-- **Free for personal and non-profit use.** PolyForm Noncommercial License 1.0.0 (see `LICENSE` for exactly who may use
-  it). A business needs the copyright holder's permission first. Keep the licence text and the `Required Notice:` line
+- **Free to use, change and share, at home or at work.** MIT licence with the Commons Clause (see `LICENSE`). You may use
+  TOMLIN commercially, modify it and pass on copies or clones. You may not sell it: repackaging TOMLIN, or a product or
+  service built mainly on it, and charging for that is not allowed. Keep the licence text and the `Required Notice:` line
   with any copy you pass on. Source-available, not open source.
 - **As is, no warranty.** You use it at your own risk. Nobody is responsible for lost data, a PC that is slowed down, or what
   a model writes or draws.
@@ -130,6 +131,41 @@ on the CPU) and Qwen-Image 2.1 did not finish in 3; the two fast models drew 17 
 Qwen-Image 2.1 draws the most natural animal and light, and takes about thirteen times as long as RealVisXL. It is for
 non-commercial use only: see its licence in Models. High's sharpener is made for drawings, so photographs look slightly
 painted up close. TOMLIN 2.1.24, 25 November 2026.
+
+**Eleven picture models, one prompt** (Big PC: HP Z820, 2 x Xeon E5-2670, 256 GB RAM, GeForce RTX 3060 12 GB; 27 November
+2026; the same seed for each; times as TOMLIN recorded each picture):
+
+> a red fox sitting in a snowy pine forest at dusk
+
+<table>
+<tr><th>Model</th><th>Picture</th><th>Size, steps, time</th></tr>
+<tr><td><b>DreamShaper 8 LCM</b></td><td><img src="public/samples/fox-sit-dreamshaper.webp" width="300" alt="A red fox at dusk, DreamShaper 8 LCM"></td><td>832×448, 4 steps<br>4 s</td></tr>
+<tr><td><b>Realistic Vision 6 + LCM</b></td><td><img src="public/samples/fox-sit-realistic-vision.webp" width="300" alt="A red fox at dusk, Realistic Vision 6 + LCM"></td><td>832×448, 4 steps<br>6 s</td></tr>
+<tr><td><b>RealVisXL V5 Lightning</b></td><td><img src="public/samples/fox-sit-realvisxl.webp" width="300" alt="A red fox at dusk, RealVisXL V5 Lightning"></td><td>1344×768, 5 steps<br>17 s</td></tr>
+<tr><td><b>FLUX.2 Klein 4B</b></td><td><img src="public/samples/fox-sit-flux2-klein.webp" width="300" alt="A red fox at dusk, FLUX.2 Klein 4B"></td><td>1344×768, 4 steps<br>19 s</td></tr>
+<tr><td><b>Z-Image Turbo</b></td><td><img src="public/samples/fox-sit-z-image-turbo.webp" width="300" alt="A red fox at dusk, Z-Image Turbo"></td><td>1344×768, 8 steps<br>41 s</td></tr>
+<tr><td><b>Qwen-Image 2.1 Turbo</b></td><td><img src="public/samples/fox-sit-qwen-image-21-turbo.webp" width="300" alt="A red fox at dusk, Qwen-Image 2.1 Turbo"></td><td>1344×768, 8 steps<br>56 s</td></tr>
+<tr><td><b>Qwen-Image 2.1</b></td><td><img src="public/samples/fox-sit-qwen-image-21.webp" width="300" alt="A red fox at dusk, Qwen-Image 2.1"></td><td>1344×768, 20 steps<br>3.8 min</td></tr>
+<tr><td><b>FLUX.1 Krea dev</b></td><td><img src="public/samples/fox-sit-flux1-krea.webp" width="300" alt="A red fox at dusk, FLUX.1 Krea dev"></td><td>1344×768, 28 steps<br>5.4 min</td></tr>
+<tr><td><b>Qwen-Image</b></td><td><img src="public/samples/fox-sit-qwen-image.webp" width="300" alt="A red fox at dusk, Qwen-Image"></td><td>1344×768, 30 steps<br>12.6 min</td></tr>
+<tr><td><b>Qwen-Image-Edit 2511</b></td><td><img src="public/samples/fox-sit-qwen-image-edit.webp" width="300" alt="A red fox at dusk, Qwen-Image-Edit 2511"></td><td>1344×768, 28 steps<br>12.9 min</td></tr>
+<tr><td><b>FLUX.2 dev</b></td><td><img src="public/samples/fox-sit-flux2-dev.webp" width="300" alt="A red fox at dusk, FLUX.2 dev"></td><td>1344×768, 28 steps<br>19.9 min</td></tr>
+</table>
+
+DreamShaper and Realistic Vision draw at their own smaller size. Each model has its own licence: read it in Models
+before you use a picture.
+
+**The same model on two PCs**, the snow fox prompt above at 1024×1024 (25 and 26 November 2026):
+
+| Model | Main PC (Quadro P2000, 5 GB) | Big PC (RTX 3060, 12 GB) |
+|---|---:|---:|
+| Z-Image Turbo, 8 steps | 6.7 min | 1.2 min |
+| Qwen-Image 2.1 Turbo, 8 steps | 7.9 min | 1.7 min |
+| Qwen-Image 2.1, 20 steps | 18.5 min | 3.9 min |
+
+The Main PC ran test builds of these models (Q8 for the two Turbos, Q4 for Qwen-Image 2.1); the Big PC's files may be
+other builds of the same models. No fox was drawn on the Small PC (HP 800, 4 GB Quadro K1200); its results are the
+waterfall table above.
 
 ## Speed: what we measured
 

@@ -8,6 +8,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { capsFromHf, type Caps } from './capabilities.ts';
+import { log } from './log.ts';
 
 export async function sha256(path: string): Promise<string> {
   const h = createHash('sha256');
@@ -69,6 +70,14 @@ export async function fetchChecked(url: string, dest: string, bytes: number, has
   writers.set(key, mine);
   try {
     return await done;
+  } catch (e) {
+    // Every failed download is said in the log with its cause (2 Dec 2026): fetch says only "terminated" or "fetch
+    // failed", and its cause (the other side closed, a TLS fault, a timeout) is what tells one from another.
+    if (!signal?.aborted) {
+      const cause = (e as { cause?: { code?: unknown; message?: unknown } })?.cause;
+      log.warn('download', `${basename(dest)} failed: ${(e as Error)?.message ?? String(e)}${cause ? ` (cause: ${String(cause.code ?? 'no code')}, ${String(cause.message ?? '')})` : ''}`);
+    }
+    throw e;
   } finally {
     if (writers.get(key) === mine) writers.delete(key);
   }

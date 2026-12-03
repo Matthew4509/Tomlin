@@ -11,6 +11,7 @@ import { Worker } from 'node:worker_threads';
 import { builtIn } from './devices.ts';
 import { ccFromName, ccNumber } from './runtimes.ts';
 import { onExit } from './exithook.ts';
+import { gbShort } from './bytes.ts';
 
 const run = promisify(execFile);
 
@@ -62,7 +63,7 @@ export interface HardwareInfo {
   nvidiaDriver?: string | null;
   /**
    * Linux: an NVIDIA card is in the PC, but NVIDIA's driver is not installed (nvidia-smi lists nothing), so no runner can
-   * use it. On a Bootable USB stick its "install NVIDIA driver" boot entry puts the driver in (public/usb.js).
+   * use it. On a Bootable USB stick the start script puts the driver in by itself (tools/usbnode/start.sh).
    */
   nvidiaNoDriver?: boolean;
   /** Processors in the PC (2 on a Z820), when read (Linux: /proc/cpuinfo). */
@@ -309,7 +310,7 @@ export function coresRead(): number | null {
  * the RAM, the graphics chips and the NVIDIA driver. For "Scan for hardware changes" on the Network page.
  */
 export function hardwareChanges(was: HardwareInfo, now: HardwareInfo): string[] {
-  const gb = (n: number | null) => (n ? `${Math.round(n / 2 ** 30)} GB` : 'no memory of its own');
+  const gb = (n: number | null) => (n ? gbShort(n) : 'no memory of its own');
   const cards = (h: HardwareInfo) => h.gpus.map(g => `${g.name} (${gb(g.total)})`).sort().join(', ') || 'none';
   const out: string[] = [];
   if (was.cpuName !== now.cpuName) out.push(`processor ${was.cpuName} → ${now.cpuName}`);

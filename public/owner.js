@@ -1,3 +1,4 @@
+// @ts-check
 // A3 + A4 (src/owner.ts): this PC's backup name and backup PIN on a linked PC that keeps its backups, and on a new PC
 // "Get my backups" from one (the name with the backup PIN or a recovery code). On the backup PC: the owner's pop-up
 // and the Network page's list, each with Allow / Don't allow.
@@ -78,6 +79,7 @@ app.ownerRows = (p, bring) => {
   const gName = el('input', { type: 'text', maxlength: '40', autocomplete: 'off', 'aria-label': 'Your backup name' });
   const gSecret = el('input', { type: 'password', maxlength: '16', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Backup PIN or recovery code' });
   const state = el('div', { class: 'owner-state', role: 'status' });
+  /** @type {number | null} */
   let timer = null;
   const stopWatch = () => {
     clearInterval(timer);
@@ -86,6 +88,7 @@ app.ownerRows = (p, bring) => {
   /** Draws where the request stands; while it waits, asks again every 10 seconds (while the window is open). */
   function drawState(v) {
     if (!v?.state) return state.replaceChildren();
+    /** @type {HTMLElement[]} */
     const items = [el('p', { class: v.state === 'denied' || v.state === 'expired' ? 'fault' : 'hint', text: v.said })];
     if (v.state === 'allowed') {
       items.push(el('p', { class: 'hint', text: 'Then set your backup name and PIN from this PC (Set… above), so your new recovery codes go there too.' }));
@@ -149,7 +152,7 @@ app.ownerRows = (p, bring) => {
 // ---- On the backup PC: the pop-up for each new request, once per page; the Network page lists them too (home.js) ----
 
 const claimShown = new Set();
-/** Allow / Don't allow: a node's change, so the app lock PIN is asked as for any other (home.js nodeShare). */
+/** Allow / Don't allow: a node's change, so the app lock PIN is asked as for any other (nodes.js nodeShare). */
 app.answerClaim = (id, allow) => nodeShare({ claimId: id, claimAllow: allow });
 
 function showClaim(c) {

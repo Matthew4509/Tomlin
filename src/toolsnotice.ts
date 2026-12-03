@@ -75,6 +75,9 @@ export function webUnusedWords(message: string): string {
 /** How long a permit card waits for an answer before the answer goes on without it. */
 export const PERMIT_WAIT_MS = 5 * 60_000;
 
+/** A card answered with no id this soon after the last answer is taken as the same click again (TL-17). */
+export const PERMIT_DOUBLE_MS = 1000;
+
 const KIND_WORDS: Record<string, string> = { files: 'your files', web: 'the web', screen: 'the screen', machine: 'the laptop helper', git: 'git', notes: 'notes', subagent: 'a subagent', focus: 'bringing a window to the front', input: 'clicking or typing', run: 'running a command', edit: 'editing a file', download: 'downloading a file' };
 
 /** Said on the card and under the answer when nobody answered the card in time. */

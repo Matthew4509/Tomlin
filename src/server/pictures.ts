@@ -434,7 +434,7 @@ export const picturesPost: Routes = {
     if (!('id' in r)) return json(res, r.status, { error: r.error });
     return json(res, 202, { id: r.id, job: images.jobView() });
   },
-  '/api/images/cancel': async ({ req, res, url, b }) => {
+  '/api/images/cancel': async ({ res, b }) => {
     // {id}: that picture (one of the others drawing); none named: the one the Images window shows. Only that one is
     // stopped: a picture that has just ended is never swapped for another one still going (on this PC or another).
     const want = typeof b.id === 'string' && b.id ? b.id : paneJob()?.id ?? null;
@@ -447,7 +447,6 @@ export const picturesPost: Routes = {
     const here = images.jobView();
     if (want && here?.id !== want) return json(res, 200, { ok: true, ended: true });
     // Named, so the pictures waiting behind it (another chat's, the queue's) are never cancelled with it.
-    if (await images.post(req, res, url, want ? { ...b, id: want } : b)) return;
-    return json(res, 404, { error: 'Not found.' });
+    return json(res, 200, await images.cancel(want ?? undefined));
   },
 };

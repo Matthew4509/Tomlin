@@ -9,6 +9,8 @@ import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { log } from './log.ts';
+import { keepReasoned, REASONED_FILE } from './engine.ts';
+import { watchLoop } from './loopwatch.ts';
 import { takeWaitDoor } from './waitdoor.ts';
 import { followStarted } from './installer.ts';
 import { roleOf } from './staff.ts';
@@ -92,6 +94,10 @@ images.recipe = id => {
 const TEST_START = process.env.TOMLIN_TEST_START === '1';
 
 await store.settings();
+// A stop of TOMLIN's one thread (3 s or more) is said in the log (src/loopwatch.ts).
+watchLoop();
+// Models seen reasoning when not asked (src/engine.ts): kept, so the first answer after a restart gets the 12k room.
+keepReasoned(await store.readJson<unknown>(REASONED_FILE, []).catch(() => []), list => void store.writeJson(REASONED_FILE, list).catch(e => log.warn('start', `The list of models that always reason could not be kept: ${(e as Error).message}`)));
 // The host is off: a host still chosen in old settings hands over to the first hire who chats, once, here (a window
 // reading its chat changes nothing).
 await offHost();
@@ -134,8 +140,8 @@ function routesOf(...tables: Routes[]): Map<string, Route> {
   }
   return all;
 }
-const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet);
-const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost);
+const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, jobRoutes.getRoutes, images.getRoutes);
+const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, jobRoutes.postRoutes, images.postRoutes);
 
 // The holding page's socket (src/waitdoor.ts) when it is listening, so the port never goes quiet; else a new one.
 // Runner faults and whole answers go to the run history (the crash notice reads it).
@@ -177,7 +183,6 @@ server.on('request', async (req, res) => {
     if (req.method === 'GET') {
       const route = GET.get(p);
       if (route) return void (await route({ req, res, url, p, b: {} }));
-      if (await jobRoutes.get(p, url, res)) return;
       const face = /^\/api\/faces\/file\/([^/]+)$/.exec(p);
       if (face) return await faceFile(face, res);
       const pcPhoto = /^\/api\/pc\/photo\/([^/]+)$/.exec(p);
@@ -186,6 +191,7 @@ server.on('request', async (req, res) => {
       if (pcPhoto) return pcKey === null ? json(res, 404, { error: 'Not found.' }) : await pcPhotoFile(pcKey, res);
       if (await clipFile(req, res, p)) return;
       if (await voiceFile(req, res, p)) return;
+      // A gallery picture's file (src/images.ts); the image area's exact paths are in GET above.
       if (await images.get(req, res, url)) return;
       if (!p.startsWith('/api/') && !p.startsWith('/v1/')) return void (await staticFile(res, p));
       return json(res, 404, { error: 'Not found.' });
@@ -207,8 +213,6 @@ server.on('request', async (req, res) => {
     const route = POST.get(p);
     if (route) return void (await route({ req, res, url, p, b }));
     if (await projectPost(p, b, res)) return;
-    if (await jobRoutes.post(p, b, res)) return;
-    if (await images.post(req, res, url, b)) return;
     return json(res, 404, { error: 'Not found.' });
   } catch (error) {
     // A request the asker got wrong (not JSON, too large) is answered with its own status and words, not logged as a fault.

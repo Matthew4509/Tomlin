@@ -411,8 +411,11 @@
 
   /** "Insufficient space" when the PC's models drive (as it last said) has not room for the file and the spare kept free. */
   function roomWhy(e, target) {
-    const free = target ? hs.net?.pcs.find(p => p.id === target)?.free : hs.net?.free;
-    if (typeof free !== 'number' || !e.bytes || e.bytes + (hs.net?.spare ?? 0) <= free) return '';
+    const pc = target ? hs.net?.pcs.find(p => p.id === target) : null;
+    const free = target ? pc?.free : hs.net?.free;
+    // A stick keeps less free than a PC's drive (its own spare, src/carry.ts spareOf).
+    const spare = pc?.spare ?? hs.net?.spare ?? 0;
+    if (typeof free !== 'number' || !e.bytes || e.bytes + spare <= free) return '';
     return `insufficient space on ${pcName(target)}: needs ${GBs(e.bytes)}, ${GBs(free)} free`;
   }
 
@@ -472,7 +475,7 @@
     const sr = streamRoute(e, target);
     const streamBtn = sr ? el('button', { class: 'btn', type: 'button', 'data-key': `stream:${e.key}`, text: 'Stream', title: sr.why ? cap(sr.why) : `Stream into the memory of ${pcName(target)}`, disabled: !!sr.why || !!moving, onclick: () => pull(e, true) }) : null;
     const noteOpen = whereOpen.has(`stream:${e.key}`);
-    // The context that PC leaves room for with this model streamed (home.js ctxRoomWords, from the file's own layout).
+    // The context that PC leaves room for with this model streamed (lib/ctxroom.js ctxRoomWords, from the file's own layout).
     const kvOf = (hs.net?.mine ?? []).find(m => m.kind === 'chat' && keyOf('chat', m.id) === e.key);
     const ctx = sr && !sr.why && kvOf && typeof ctxRoomWords === 'function' ? ctxRoomWords(kvOf.bytes, kvOf.kv, kvOf.trained, d()?.pcs.find(p => p.id === target)?.ram) : '';
     const streamBang = sr ? el('button', { class: 'hs-where', type: 'button', 'data-key': `stream-note:${e.key}`, text: '!', title: STREAM_NOTE, 'aria-label': 'What Stream does', 'aria-expanded': String(noteOpen), onclick: () => {

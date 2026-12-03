@@ -1,3 +1,4 @@
+// @ts-check
 // Memory (notebooks in the code) and "What they read for the next answer" (src/memory.ts on the server). The team's and one per hire: each line can be
 // seen, changed and deleted here. Lines are written by him (Add, "remember: ..." in the chat, Pin on a message) or
 // saved from a model's suggestion when he presses Save; a model never writes one by itself.

@@ -1,0 +1,29 @@
+{
+  "// note": "The page type check (npm run typecheck:page): the page's plain scripts (public/*.js), one file at a time. Only the files listed are checked; each also starts with // @ts-check. Names shared with files not listed yet are declared in types/page-globals.d.ts, and the page's ids in types/page-ids.d.ts (written by tools/page-ids.ts). Nothing is built. To turn a file on: add // @ts-check to it, list it here, fix what the check finds, and take its names out of page-globals.d.ts.",
+  "// loose": "noImplicitAny is off (the scripts have no types on their arguments yet) and a caught error is taken as an Error with a message, as the page's own api() throws.",
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "noImplicitAny": false,
+    "useUnknownInCatchVariables": false,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "files": [
+    "types/page-ids.d.ts", "types/page-globals.d.ts",
+    "public/arcade.js", "public/backup.js", "public/banter.js", "public/board.js", "public/calc.js",
+    "public/chatlog.js", "public/claude.js", "public/clips.js", "public/clusterextra.js", "public/crash.js",
+    "public/faces.js", "public/files.js", "public/homeview.js", "public/jobs.js", "public/keep.js",
+    "public/look.js", "public/memory.js", "public/modelmove.js", "public/modelsdone.js", "public/mute.js",
+    "public/netmap.js", "public/network.js", "public/notes.js", "public/notify.js", "public/owner.js",
+    "public/pcgrid.js", "public/project.js", "public/projectpage.js", "public/queue.js", "public/remote.js",
+    "public/runnercheck.js", "public/sendto.js", "public/shots.js", "public/speed.js", "public/storage.js",
+    "public/stylepick.js", "public/theme.js", "public/themewords.js", "public/todo.js", "public/usb.js",
+    "public/voice.js",
+    "public/lib/cast.js", "public/lib/chatwords.js", "public/lib/cleanupmath.js", "public/lib/copyleft.js", "public/lib/ctxroom.js", "public/lib/memoryfull.js", "public/lib/pcwords.js", "public/lib/picturewords.js", "public/lib/projectfolder.js", "public/lib/projectgroups.js", "public/lib/recipefields.js", "public/lib/sayonce.js", "public/lib/setupcode.js", "public/lib/stafforder.js"
+  ]
+}

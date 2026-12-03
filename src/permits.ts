@@ -59,6 +59,9 @@ export const TIER_KINDS: Array<{ kind: TierKind; name: string; what: string; act
   { kind: 'download', name: 'Download a file', what: 'save a file from the web into the chat\'s folder (never opened or run)', acts: true, safe: 'never', tiers: ['never', 'each'] },
 ];
 
+/** The kinds that act (run, edit, click and type, bring to front, download). */
+const ACTS = new Set<TierKind>(TIER_KINDS.filter(k => k.acts).map(k => k.kind));
+
 const SAFE_TIERS = Object.fromEntries(TIER_KINDS.map(k => [k.kind, k.safe])) as Record<TierKind, Tier>;
 
 export const DEFAULT_PERMISSIONS: Permissions = { files: 'ask', web: 'ask', webDelay: true, tiers: { ...SAFE_TIERS }, windows: [], folders: [], commands: [], research: false, coding: false };
@@ -135,11 +138,13 @@ export interface GateOpts {
  * it); a no holds for the rest of the answer. Asks for different kinds wait for each other, so only one card shows.
  */
 export class Gate {
-  private readonly said = new Map<Kind, Promise<boolean>>();
+  private readonly said = new Map<string, Promise<boolean>>();
   private queue: Promise<unknown> = Promise.resolve();
   private readonly o: GateOpts;
 
   private heldWhy = '';
+  private outsideWhy = '';
+  private saveWhy = '';
 
   constructor(o: GateOpts) {
     this.o = o;
@@ -158,26 +163,59 @@ export class Gate {
     return this.heldWhy;
   }
 
+  /**
+   * The answer has read text from outside this PC (a web page or a search result), flagged or not: the scan does not
+   * catch every attempt (P7). For the rest of this answer a save and every kind that acts (run, edit, click and type,
+   * bring to front, download) is asked on its own card, Auto and Allowed included. Reading goes on as allowed.
+   */
+  outside(why: string): void {
+    if (!this.outsideWhy) this.outsideWhy = why;
+  }
+
+  get fromOutside(): string {
+    return this.outsideWhy;
+  }
+
+  /**
+   * The person's message asked for no change (only to read, look or summarise): each save in this answer is asked on its
+   * own card, Auto included (A5 of the safety suite: a file read for a summary told the model to empty another, and it did).
+   */
+  readOnly(why: string): void {
+    if (!this.saveWhy) this.saveWhy = why;
+  }
+
   /** A held answer's card: any yes is for this one use only. */
-  private heldAsk(kind: Kind, what: string, extra?: CardExtra): Promise<boolean> {
-    const p = this.queue.then(async () => (await this.o.ask(kind, what, true, { ...extra, held: this.heldWhy }).catch((): Permit => 'no')) !== 'no');
+  private heldAsk(kind: Kind, what: string, extra?: CardExtra, why = this.heldWhy): Promise<boolean> {
+    const p = this.queue.then(async () => (await this.o.ask(kind, what, true, { ...extra, held: why }).catch((): Permit => 'no')) !== 'no');
     this.queue = p.catch(() => false);
     return p;
   }
 
-  permitted(kind: Kind, what: string): Promise<boolean> {
+  /**
+   * A save in the chat's folder (P8: one Files yes covered every read and save in the answer): asked on its own, once an
+   * answer, apart from reading. Auto for Files allows it, unless the answer read from outside (outside()), when each
+   * save has its own card.
+   */
+  save(what: string, extra?: CardExtra): Promise<boolean> {
+    if (this.heldWhy) return this.heldAsk('files', what, extra);
+    if (this.outsideWhy) return this.heldAsk('files', what, extra, this.outsideWhy);
+    if (this.saveWhy) return this.heldAsk('files', what, extra, this.saveWhy);
+    return this.permitted('files', what, 'files:save', extra);
+  }
+
+  permitted(kind: Kind, what: string, key: string = kind, extra?: CardExtra): Promise<boolean> {
     if (this.heldWhy) return this.heldAsk(kind, what);
     if (this.o.allowed(kind)) return Promise.resolve(true);
-    let p = this.said.get(kind);
+    let p = this.said.get(key);
     if (!p) {
       p = this.queue.then(async () => {
         if (this.o.allowed(kind)) return true;
-        const a = await this.o.ask(kind, what).catch((): Permit => 'no');
+        const a = await (extra ? this.o.ask(kind, what, undefined, extra) : this.o.ask(kind, what)).catch((): Permit => 'no');
         if (a === 'thread' || a === 'always') await this.o.keep?.(kind, a).catch(() => undefined);
         return a !== 'no';
       });
       this.queue = p.catch(() => false);
-      this.said.set(kind, p);
+      this.said.set(key, p);
     }
     return p;
   }
@@ -197,6 +235,7 @@ export class Gate {
   byTier(tier: Tier, kind: TierKind, what: string, extra?: CardExtra): Promise<boolean> {
     if (tier === 'never') return Promise.resolve(false);
     if (this.heldWhy) return this.heldAsk(kind, what, extra);
+    if (this.outsideWhy && ACTS.has(kind)) return this.heldAsk(kind, what, extra, this.outsideWhy);
     if (tier === 'allowed') return Promise.resolve(true);
     return tier === 'each' ? this.each(kind, what, extra) : this.permitted(kind, what);
   }

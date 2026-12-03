@@ -13,6 +13,7 @@ import type { ToolUse } from '../webtools.ts';
 import { DATA_DIR, type Routes, chats, json, modelSaved } from './core.ts';
 import { appLock, appLockOn } from './locks.ts';
 import { chatFilesRoot } from './places.ts';
+import * as ws from '../workspace.ts';
 
 const HELPERS_FILE = join(DATA_DIR, 'helpers.json');
 const ACTION_DIR = join(DATA_DIR, 'action-log');
@@ -53,6 +54,10 @@ export async function kitFor(o: { perms: Permissions; gate: Gate; perCall: numbe
 
 /** The findings each chat's last answer suggested: in memory only, until the person presses Save on one. */
 const suggested = new Map<string, Finding[]>();
+
+/** The files each chat's last answer changed (not made new), which Undo may put back: in memory only. */
+const undoable = new Map<string, string[]>();
+export const holdUndo = (chatId: string, paths: string[]): void => void (paths.length ? undoable.set(chatId, [...new Set(paths)]) : undoable.delete(chatId));
 export function holdFindings(chatId: string, list: Finding[]): void {
   if (list.length) suggested.set(chatId, list);
   else suggested.delete(chatId);
@@ -75,6 +80,19 @@ export const toolsPost: Routes = {
     if ('error' in made) return json(res, 400, { error: made.error });
     await updateData<unknown>(HELPERS_FILE, [], now => [...cleanHelpers(now).filter(h => h.id !== made.id && h.url !== made.url), made]);
     return json(res, 200, { helpers: (await helpers()).map(helperView) });
+  },
+  '/api/chat/undo': async ({ res, b }) => {
+    // {chatId, path}: Undo, pressed under an answer on a file its model changed. Only a file the chat's last answer
+    // changed can be put back, and only once.
+    const chatId = String(b.chatId ?? '');
+    const path = String(b.path ?? '');
+    if (!(undoable.get(chatId) ?? []).includes(path)) return json(res, 404, { error: 'That change can no longer be undone here.' });
+    const info = (await chats.list()).find(c => c.id === chatId);
+    if (!info) return json(res, 404, { error: 'That chat is not there any more.' });
+    const done = await ws.undoSave(await chatFilesRoot(info.project, info.id), path);
+    if ('error' in done) return json(res, 400, { error: done.error });
+    undoable.set(chatId, (undoable.get(chatId) ?? []).filter(p => p !== path));
+    return json(res, 200, { said: `Put back ${done.path} as it was. The model's version is kept as ${done.path}.bak.` });
   },
   '/api/chat/finding': async ({ res, b }) => {
     // {chatId, id}: Save, pressed on a finding the last answer suggested. Only one that was really suggested is kept.

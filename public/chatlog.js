@@ -1,3 +1,4 @@
+// @ts-check
 // A chat's log and Find in this chat (src/layers.ts on the server), for a chat of 16K context or more: "Add to log"
 // under a message, the log in Memory (each line seen, changed, ticked Done or deleted there), the chat's "Short, mid and
 // long memory" tick, and Find, which brings an older message back into the chat word for word. Lines are his: a model
@@ -17,7 +18,8 @@
 
   // ---- Where the log is read: Add to log and Find show only there ----
   /** The open chat's layers (from "What X reads"), null for a chat that keeps no log here. */
-  let layers = null;
+  /** The chat's memory layers as the server last said them ({ can, on, waiting, ... }), or null. */
+  let layers = /** @type {any} */ (null);
   app.chatLayers = l => {
     layers = l ?? null;
     const on = !!(layers && layers.can && layers.on);
@@ -32,6 +34,7 @@
     $('#log-add-fault').hidden = !text;
     $('#log-add-fault').textContent = text ?? '';
   };
+  /** @type {(() => void) | null} */
   let addDone = null;
   app.logButton = text => {
     const who = String(app.chatWho?.() ?? '');

@@ -1,3 +1,4 @@
+// @ts-check
 // Mute: quiet, not stopped. Mute a chat or a staff member (right-click its row in the left panel, or the
 // chat's … menu), or everything (the bell in the top bar), for 1 hour, until
 // tomorrow morning or until unmuted. A muted row shows a bell with a line and "Muted until …"; its number becomes a
@@ -10,7 +11,7 @@ const BELL = 'M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0
 function bellIcon(off, size = 16) {
   const ns = 'http://www.w3.org/2000/svg';
   const s = document.createElementNS(ns, 'svg');
-  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true', focusable: 'false' })) s.setAttribute(k, v);
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true', focusable: 'false' })) s.setAttribute(k, String(v));
   const p = document.createElementNS(ns, 'path');
   p.setAttribute('fill', 'currentColor');
   p.setAttribute('d', BELL);
@@ -110,11 +111,11 @@ app.openMute = openMute;
 
 // Right-click (or the keyboard's menu key) on a row in the left panel: Mute it.
 $('#rail').addEventListener('contextmenu', e => {
-  const row = e.target.closest('.rail-row[data-key]');
+  const row = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('.rail-row[data-key]'));
   const key = row?.dataset.key ?? '';
   if (!/^(manager|staff:|node:|chat:)/.test(key)) return;
   e.preventDefault();
-  const name = row.querySelector('.rail-name')?.textContent ?? 'this';
+  const name = row?.querySelector('.rail-name')?.textContent ?? 'this';
   openMute(key, key.startsWith('chat:') ? `"${name}"` : name);
 });
 
@@ -144,7 +145,7 @@ app.drawMuteBar = drawMuteBar;
 
 /** Opens a Settings page (like Models, a page, not a window), from wherever: a window open over it would cover it. */
 function showSettingsPage(view, page) {
-  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) d.close();
   setView(view);
   $(page).scrollTop = 0;
 }
@@ -178,7 +179,7 @@ $('#settings-open').addEventListener('click', () => openSettings());
  * Breadcrumb on a Settings page ("Settings > Theme"): every section marked data-crumb gets one at its top. Settings is
  * a button that goes up one level, to the tiles; the page's own name is plain text and marked as the current page.
  */
-for (const page of document.querySelectorAll('[data-crumb]')) {
+for (const page of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-crumb]'))) {
   const up = el('button', { class: 'link', type: 'button', text: 'Settings', onclick: () => openSettings() });
   page.prepend(el('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' },
     el('ol', {}, el('li', {}, up), el('li', { 'aria-current': 'page', text: page.dataset.crumb }))));

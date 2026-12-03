@@ -1,3 +1,4 @@
+// @ts-check
 // Start project: who / what / when / where / why / how in two short rounds (the recommended answer already picked; Skip
 // keeps it as Assumed), the idea said back in one line, the look picked from four libraries with a live preview, and
 // who could do each kind of work (only suggested). The server writes the Scope card and the design brief into the job
@@ -6,7 +7,7 @@
 'use strict';
 
 const projectDlg = $('#project');
-const pj = { setup: null, step: 0, answers: {}, assumed: new Set(), statement: '', wish: null, design: {}, saved: null };
+const pj = { setup: /** @type {any} */ (null), step: 0, answers: /** @type {Record<string, any>} */ ({}), assumed: new Set(), statement: '', wish: /** @type {any} */ (null), design: /** @type {Record<string, any>} */ ({}), saved: /** @type {any} */ (null) };
 const STEPS = ['The idea', 'When, where and how', 'The type', 'Colours and layout', 'Who does the work'];
 
 function projectFault(text) {
@@ -225,8 +226,8 @@ function draw() {
   const next = $('#project-next');
   next.textContent = pj.step === STEPS.length - 1 ? 'Save project' : 'Next';
   next.onclick = goNext;
-  $('#project-body').querySelector('input:not([type=radio]), textarea')?.focus();
-  projectDlg.querySelector('.help-body').scrollTop = 0;
+  /** @type {HTMLElement | null} */ ($('#project-body').querySelector('input:not([type=radio]), textarea'))?.focus();
+  $('.help-body', projectDlg).scrollTop = 0;
 }
 
 function answersBody() {

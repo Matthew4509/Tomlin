@@ -1,3 +1,4 @@
+// @ts-check
 // The PC status grid: every linked PC as one small cell, its status mark then its name, in "Models on my other PCs"
 // (network.js) and on Network (home.js, Linked PCs). Green: up to date and well. Yellow: working, an older TOMLIN. Red:
 // a fault (the reason on hover and in the cell's line when pressed; a failed update has See progress and Retry). Grey:
@@ -118,7 +119,7 @@
    * Draws the grid into `host` for `pcs` (as /api/nodes/others gives them) and `transfers`. `name(p)` is the name to show
    * (two PCs of one name are told apart), `computer(p)` the computer's own name, `onChanged` reads again after an action.
    */
-  pcGrid.draw = (host, pcs, transfers, { name = p => p.name, computer = () => '', onChanged = () => undefined, brief = false } = {}) => {
+  pcGrid.draw = (host, pcs, transfers, { name = p => p.name, computer = _p => '', onChanged = () => undefined, brief = false } = {}) => {
     const key = host.id;
     const keep = held.get(key) ?? { filter: '', open: '', said: {} };
     held.set(key, keep);
@@ -154,6 +155,7 @@
     });
     // The cell pressed: its state and reason in a line under the grid, with what can be done about it.
     const open = rows.find(r => r.p.id === keep.open);
+    /** @type {HTMLElement | null} */
     let line = null;
     if (open) {
       const { p, st } = open;
@@ -169,7 +171,7 @@
         el('span', { class: 'pcg-acts' }, ...acts));
     }
     // Focus stays on the cell pressed (the grid is drawn again every few seconds).
-    const had = host.contains(document.activeElement) ? document.activeElement.dataset?.key : null;
+    const had = host.contains(document.activeElement) ? /** @type {HTMLElement | null} */ (document.activeElement)?.dataset?.key : null;
     host.replaceChildren(el('div', { class: 'pcg-top' }, head, all), el('ul', { class: 'pcg-grid', 'aria-label': 'Linked PCs and how each stands' }, ...cells), ...(line ? [line] : []));
     if (had) host.querySelector(`[data-key="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
   };

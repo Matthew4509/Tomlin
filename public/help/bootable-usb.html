@@ -39,7 +39,7 @@
 </ol>
 <h2>Starting a PC from the stick</h2>
 <p>Put the stick in, with a network cable, and pick it in the PC's boot menu (F9, F12 or Esc on most PCs). <b>TOMLIN node</b> starts by itself after 5 seconds. The first start takes a few minutes. The screen then shows the PC's address and its admin.</p>
-<p>With an NVIDIA card, start <b>TOMLIN node (install NVIDIA driver once, needs a network)</b> once, with Secure Boot off in the PC's firmware. Without it, the card is not used and the PC lends its processor and memory. AMD and Intel graphics use Vulkan with no driver to install.</p>
+<p>With an NVIDIA card there is nothing to pick: the stick finds the card itself at each start. The first start with a network cable builds NVIDIA's driver in the background (10 to 20 minutes) while the PC already lends its processor and memory, keeps a copy on the stick, and restarts TOMLIN to use the card; later starts load that copy in seconds, with no network. Turn Secure Boot off in the PC's firmware once (the driver built on the stick is not signed). AMD and Intel graphics use Vulkan with no driver to install.</p>
 <h2>Adding it</h2>
 <p>On this PC: Network, <b>Add another PC</b>, <b>Find PCs on my network</b>. A PC started from a stick minted here says "Made with your admin key": press <b>Add</b>, or <b>Add all</b> for several. It then shows under Linked PCs like any other.</p>
 <p>For many at once: Settings, Manage, <b>Add my new sticks</b>. It finds every PC started from a stick minted here that is not linked yet, a stick minted again included, and adds each with no code. Two with the same name are told apart by a number ("USB node 2"). Then <b>Update all</b> updates the ones that are behind.</p>

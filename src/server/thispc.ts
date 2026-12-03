@@ -26,6 +26,9 @@ import { memoryLow } from '../jobrun/maxnode.ts';
 import { copiesWords, onShow, sameFiles } from '../models.ts';
 import { diskFacts } from './slowdisk.ts';
 import { makeNow, readMake } from '../pcmake.ts';
+import { nvStateNow, nvWords } from '../nvstate.ts';
+/** A stick's NVIDIA driver state ('' on any other PC, and on a stick with no NVIDIA card). */
+const stickNv = () => (process.platform === 'linux' && process.env.TOMLIN_USB_NODE ? nvStateNow() : '');
 
 // Read once in the background, so the first hello after start may not have it yet.
 void readMake().catch(() => undefined);
@@ -59,6 +62,8 @@ export function memoryNow() {
     cards: { count: own.length, total: own.reduce((n, g) => n + (g.total ?? 0), 0), list: own.map(g => ({ name: g.name, total: g.total ?? 0 })) },
     // An NVIDIA card is in it, but not its driver (src/hardware.ts nvidiaNoDriver): the PC window says how to put it in.
     ...(hardware.nvidiaNoDriver ? { noDriver: true } : {}),
+    // On a Bootable USB stick: its NVIDIA driver as its start script left it (src/nvstate.ts), for its window on the admin PC.
+    ...(stickNv() ? { nvidia: stickNv(), nvidiaSays: nvWords(stickNv()) } : {}),
     // The computer's own name (Windows'), sent in the hello: two linked PCs both called "Worker PC" are told apart by it.
     computer: hostname().slice(0, 40),
     // Its maker and model ("HP EliteDesk 800 G1 SFF"), read once at start (src/pcmake.ts): a linked PC's suggested name.

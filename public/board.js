@@ -1,3 +1,4 @@
+// @ts-check
 // The Production board (index.html #board-dlg, src/server/board.ts): one project's cast (each card, its pictures and
 // the model they came from, marked when it differs from the rest of the cast), the PCs drawing for it (each by its own
 // name, its card, Busy or Free as it really is, the time a picture takes there, measured) and its line of waiting
@@ -7,7 +8,8 @@
 'use strict';
 {
   const dlg = $('#board-dlg');
-  const ui = { id: '', data: null, timer: 0, plan: null };
+  /** `data` is the /api/board answer and `plan` the last share plan (server shapes). */
+  const ui = { id: '', data: /** @type {any} */ (null), timer: 0, plan: /** @type {any} */ (null) };
 
   const gb = n => (n ? `${Math.round((n / 2 ** 30) * 10) / 10} GB` : '');
   const span = s => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round((s / 3600) * 10) / 10} h`);
@@ -100,7 +102,7 @@
   /** Share out: the moves first (nothing changed), then Move them makes them. */
   async function share(apply = false) {
     const box = $('#board-share');
-    const oneModel = $('#board-one')?.checked ?? true;
+    const oneModel = /** @type {HTMLInputElement | null} */ ($('#board-one'))?.checked ?? true;
     try {
       const r = await api('/api/board/share', { project: ui.id, oneModel, apply });
       ui.data = r;
@@ -147,16 +149,16 @@
     project: () => { dlg.close(); app.openProjectPage?.(ui.id); },
   };
   dlg.addEventListener('click', e => {
-    const b = e.target.closest('[data-act]');
+    const b = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('[data-act]'));
     if (!b) return;
     b.closest('details')?.removeAttribute('open');
     acts[b.dataset.act]?.();
   });
   // One menu open at a time; a click outside closes it.
-  for (const d of dlg.querySelectorAll('.board-mi')) d.addEventListener('toggle', () => { if (d.open) for (const o of dlg.querySelectorAll('.board-mi')) if (o !== d) o.removeAttribute('open'); });
-  dlg.addEventListener('pointerdown', e => { if (!e.target.closest('.board-mi')) for (const o of dlg.querySelectorAll('.board-mi[open]')) o.removeAttribute('open'); });
+  for (const d of /** @type {NodeListOf<HTMLDetailsElement>} */ (dlg.querySelectorAll('.board-mi'))) d.addEventListener('toggle', () => { if (d.open) for (const o of dlg.querySelectorAll('.board-mi')) if (o !== d) o.removeAttribute('open'); });
+  dlg.addEventListener('pointerdown', e => { if (!/** @type {Element} */ (e.target).closest('.board-mi')) for (const o of dlg.querySelectorAll('.board-mi[open]')) o.removeAttribute('open'); });
   $('#board-places').checked = store('board-places') === '1';
-  $('#board-places').addEventListener('change', e => { store('board-places', e.target.checked ? '1' : '0'); draw(); });
+  $('#board-places').addEventListener('change', e => { store('board-places', /** @type {HTMLInputElement} */ (e.target).checked ? '1' : '0'); draw(); });
   dlg.addEventListener('close', () => { clearInterval(ui.timer); ui.timer = 0; });
 
   /** Opens project `id`'s Production board. */

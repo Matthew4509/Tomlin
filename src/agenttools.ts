@@ -10,7 +10,7 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ToolDef, Fetcher, Pacer, SearchSetting } from './webtools.ts';
 import { WEB_TOOLS, WebTurn, normalUrl } from './webtools.ts';
-import { guardData, WEB_HELD } from './promptscan.ts';
+import { guardData, unfence, WEB_HELD } from './promptscan.ts';
 import { checkSave } from './rules.ts';
 import { withheldWhy } from './filetools.ts';
 import { calculate } from './sums.ts';
@@ -328,7 +328,8 @@ export class AgentKit {
       if (clean.toLowerCase() === 'report.md') return { text: 'report.md is the run\'s own report, written by TOMLIN. Save under another name.', use: use(false, 'refused', want) };
       const full = await ws.inside(this.o.root, rel);
       if (full && (await stat(full).then(s => s.isFile(), () => false))) return { text: this.hold({ what: `write over ${clean}` }), use: use(false, 'held', want) };
-      const text = typeof a.text === 'string' ? a.text : '';
+      // The data marker lines around what it read (src/promptscan.ts markData) never go into a file.
+      const text = typeof a.text === 'string' ? unfence(a.text) : '';
       const no = checkSave(null, text);
       if (no) return { text: no, use: use(false, 'refused', want) };
       const r = await ws.save(this.o.root, rel, text, true, false);

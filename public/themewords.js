@@ -1,3 +1,4 @@
+// @ts-check
 // Words that follow the theme: with Vibe code picked (Settings, Theme; theme.js), a few lines of Home say what an
 // over-agreeable assistant would. Every other theme shows the plain words. Only what is shown changes: a button keeps
 // its own job, and an element with an aria-label keeps it.
@@ -35,12 +36,12 @@
 
   /** Every marked element on the page, for the theme now. */
   function sweep() {
-    for (const el of document.querySelectorAll('[data-words]')) {
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-words]'))) {
       if (el.dataset.wordsPlain === undefined) el.dataset.wordsPlain = el.textContent;
       const want = say(el.dataset.words, el.dataset.wordsPlain);
       if (el.textContent !== want) el.textContent = want;
     }
-    for (const el of document.querySelectorAll('[data-words-ph]')) {
+    for (const el of /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('[data-words-ph]'))) {
       if (el.dataset.wordsPhPlain === undefined) el.dataset.wordsPhPlain = el.placeholder;
       el.placeholder = say(el.dataset.wordsPh, el.dataset.wordsPhPlain);
     }

@@ -1,3 +1,4 @@
+// @ts-check
 // Connect Claude (src/claude.ts): the prompt that makes Claude the project manager of this PC's network, to copy into
 // Claude. It holds no PIN, setup code or key; the server writes it, so it always names this copy's own folder, version,
 // handover and port.

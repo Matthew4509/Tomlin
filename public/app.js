@@ -86,14 +86,6 @@ function askPick(box, text, choices, no = 'Cancel') {
 /** "Sam", "Sam and Ana", "Sam, Ana and Lee". */
 const listNames = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? '');
 
-/**
- * A setup code as it is typed, like a Windows key: capitals, and the dash comes by itself, so the fifth character is in
- * the second group. `deleting`: no dash is added back, or Backspace could never get past it.
- */
-function shapeCode(text, deleting = false) {
-  const c = text.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
-  return c.length > 4 || (c.length === 4 && !deleting) ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
-}
 document.addEventListener('input', e => {
   const box = e.target;
   if (!box.matches?.('[data-setup-code]')) return;
@@ -456,25 +448,6 @@ function paneEls(name) {
 }
 const panes = { chat: paneEls('chat'), image: paneEls('image') };
 
-/**
- * A line said at the end of `box` (the chat's notes): the same words again straight after are not added under it, the
- * line already there counts them ("(said 3 times)"), so a fault pressed or asked again never piles up line on line.
- * `make` builds the line from its words.
- */
-function sayOnce(box, text, make) {
-  const last = box.lastElementChild;
-  if (last && last.dataset.said === text) {
-    const n = (Number(last.dataset.times) || 1) + 1;
-    last.dataset.times = String(n);
-    last.textContent = `${text} (said ${n} times)`;
-    return last;
-  }
-  const line = make(text);
-  line.dataset.said = text;
-  box.append(line);
-  return line;
-}
-
 function showFault(box, text, detail, note) {
   if (!text) {
     box.hidden = true;
@@ -686,7 +659,8 @@ function drawContext() {
   const cards = app.models.cardList ?? [];
   const onCard = ids => cards.findIndex(c => c.ids.some(id => (ids ?? []).includes(id)));
   const cardSel = $('#ctx-cards');
-  cardSel.replaceChildren(el('option', { value: '', text: 'Every card (Auto)' }), ...cards.map((c, i) => el('option', { value: String(i), text: `Only the ${c.label} · ${gb(c.total)}` })));
+  // An NVIDIA card beside another kind: Auto runs each through its faster engine, in one runner (src/devices.ts mixedWords).
+  cardSel.replaceChildren(el('option', { value: '', text: app.models.cardMix ? `Every card (Auto): ${app.models.cardMix}` : 'Every card (Auto)' }), ...cards.map((c, i) => el('option', { value: String(i), text: `Only the ${c.label} · ${gb(c.total)}` })));
   cardSel.value = m.run.cards?.length && onCard(m.run.cards) >= 0 ? String(onCard(m.run.cards)) : '';
   $('#ctx-cards-row').hidden = cards.length < 2;
   const draftCard = $('#ctx-draft-card');

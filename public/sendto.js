@@ -1,3 +1,4 @@
+// @ts-check
 // "Send to…": a prompt to read and change before it is handed on. Copy puts it on the clipboard (to paste anywhere);
 // "Write it as a prompt for…" has the chat model turn the words into what that person works from (the instruction is
 // picked by code from their role); Send opens that person's chat (or the subject named) and sends it at once: an artist
@@ -11,7 +12,7 @@ const sendDlg = $('#send-to');
 const sendWho = $('#send-to-who');
 const sendText = $('#send-to-text');
 /** from: where the words came from ({ chat, label, text }); blog: the post, when the blog writer opened the card. */
-const sendUi = { from: null, blog: null, before: '', last: '' };
+const sendUi = { from: /** @type {any} */ (null), blog: /** @type {any} */ (null), before: '', last: '' };
 
 function sendFault(text) {
   $('#send-to-fault').textContent = text ?? '';
@@ -68,7 +69,7 @@ sendWho.addEventListener('change', () => {
  * Opens the card. text: the words to start from; who: the person to pick first; from: where they came from
  * ({ chat, label, text }); blog: { path } when the blog writer opened it.
  */
-app.openSend = async ({ text, who = null, from = null, blog = null }) => {
+app.openSend = async ({ text, who = null, from = /** @type {any} */ (null), blog = /** @type {any} */ (null) }) => {
   await loadChats();
   Object.assign(sendUi, { from, blog, before: '' });
   sendFault(null);
@@ -227,7 +228,7 @@ app.sendButton = (text, who) => {
   const q = new URLSearchParams(location.search);
   if (q.get('start') === '1') {
     history.replaceState(null, '', location.pathname);
-    let start = null;
+    let start = /** @type {any} */ (null);
     try {
       start = JSON.parse(sessionStorage.getItem('sm-start') ?? 'null');
       sessionStorage.removeItem('sm-start');

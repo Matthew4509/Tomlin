@@ -6,6 +6,7 @@
 
 import type { RunOptions } from './store.ts';
 import { cleanCardIds } from './devices.ts';
+import { gbText as gb } from './bytes.ts';
 import { isHeldRunner, pinOfRunner, type HeldRunner, type RuntimePin } from './runtimes.ts';
 
 export const TUNE_TICK ='Allow host to test and change model run settings';
@@ -209,9 +210,8 @@ export function tuneWhy(pc: { name: string; ok: boolean; away: string | null; ca
 export function autoCache<R extends { cache: 'f16' | 'q8_0' | 'q4_0'; kvRam?: boolean; fa?: 'on' | 'off' }>(run: R, o: { f16Bytes: number; cardBytes: number }): { run: R; why: string } {
   if (run.cache !== 'f16' || run.kvRam || o.cardBytes <= 0 || o.f16Bytes <= o.cardBytes / 2) return { run, why: '' };
   const { fa, ...rest } = run;
-  const gb = (n: number) => (n / 2 ** 30).toFixed(1);
   return {
     run: { ...rest, cache: 'q8_0', ...(fa === 'on' ? { fa } : {}) } as R,
-    why: `the f16 context cache would take ${gb(o.f16Bytes)} GB of the card's ${gb(o.cardBytes)} GB, so it starts with q8_0 (${gb(o.f16Bytes * 17 / 32)} GB, answers as good)`,
+    why: `the f16 context cache would take ${gb(o.f16Bytes)} of the card's ${gb(o.cardBytes)}, so it starts with q8_0 (${gb(o.f16Bytes * 17 / 32)}, answers as good)`,
   };
 }

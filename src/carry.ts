@@ -20,6 +20,7 @@ import { writeAtomic } from './atomic.ts';
 import { cleanJobList, type Job } from './drivejobs.ts';
 import { drives, theirDriveHint } from './modelhome.ts';
 import { copyDone, copyWrote, writerOf } from './download.ts';
+import { log } from './log.ts';
 
 // ---- What linked PCs may do here ----
 
@@ -79,6 +80,14 @@ export const PIECE = 16 * 2 ** 20;
 /** Room left free on a disk after a copy, so a PC is never filled to the brim. */
 export const SPARE = 2 * 2 ** 30;
 /**
+ * The same on a Bootable USB stick: its own folder lives in a persistence file of about 4 GB, so 2 GB kept free there
+ * refused every update once a 1.6 GB model was on it (3 Dec 2026). 100 MB is room for an update's own size besides, and
+ * a model copied there still never fills it to the brim.
+ */
+export const STICK_SPARE = 100 * 2 ** 20;
+/** What is kept free on linked PC `pc`: less on a stick. */
+export const spareOf = (pc: { usb?: boolean }): number => (pc.usb ? STICK_SPARE : SPARE);
+/**
  * Kept free on a node when a linked PC's projects are backed up to it: that backup comes by itself every few minutes
  * and keeps every version of every file, so it stops well before the disk is short for the PC's own work.
  */
@@ -88,7 +97,8 @@ export const KEEP_FOR_PC = 3;
 /** Nothing larger crosses as one file (the biggest chat models on Hugging Face are split well below this). */
 const MAX_FILE = 200 * 2 ** 30;
 
-const GB = (n: number) => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
+// Under 0.1 GB in MB: "needs 0.0 GB" was said of an update of a few MB.
+const GB = (n: number) => (n < 0.1 * 2 ** 30 ? `${Math.max(1, Math.round(n / 2 ** 20))} MB` : `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`);
 
 // ---- Names that may cross ----
 
@@ -151,6 +161,8 @@ export interface NetPc {
   memory?: unknown;
   /** Its NVIDIA card, driver and CUDA runner as its hello said them (null: an older TOMLIN, or off). */
   runner?: RunnerHello | null;
+  /** Started from a Bootable USB stick, as its hello said: less is kept free there (spareOf). */
+  usb?: boolean;
 }
 
 export interface NetPlace {
@@ -541,6 +553,8 @@ export interface NodeDeps {
   videoDest?: (id: string) => { name: string; path: string; bytes: number; have: boolean; sha256?: string }[] | null;
   /** The folder of restore points kept for linked PCs. */
   keptRoot: string;
+  /** Kept free after a copy here (SPARE when unset; STICK_SPARE on a stick). */
+  spare?: number;
   freeBytes?: (dir: string) => Promise<number>;
   /** Told when a linked PC's projects were backed up here (the page's list is read again). */
   onProjects?: () => void;
@@ -643,7 +657,7 @@ export function nodeSide(d: NodeDeps) {
         const at = await Promise.all(got.files.map(async f => ((await sizeOf(f.path)) === f.bytes ? f.bytes : sizeOf(partOf(f.path)))));
         const need = got.files.reduce((n, f, k) => n + f.bytes - Math.min(at[k], f.bytes), 0);
         const dir = dirname(got.files[0].path);
-        const why = roomWhy(need, await room(dir), got.memory ? `"${d.pcName()}" (the memory it holds models in)` : `"${d.pcName()}"`);
+        const why = roomWhy(need, await room(dir), got.memory ? `"${d.pcName()}" (the memory it holds models in)` : `"${d.pcName()}"`, got.memory ? SPARE : d.spare ?? SPARE);
         // A drive of this PC with room is named, for its owner to pick under Storage (never picked from the other PC).
         if (why) return no(507, got.memory ? why : `${why}${theirDriveHint(need, dir, await drives().catch(() => []))}`);
         return { status: 200, json: { have: false, at } };
@@ -737,7 +751,7 @@ export function nodeSide(d: NodeDeps) {
         const dir = keptFolder(d.keptRoot, who.key);
         const dest = join(dir, name);
         if (from === 0) {
-          const why = roomWhy(bytes, await room(dir), `"${d.pcName()}"`);
+          const why = roomWhy(bytes, await room(dir), `"${d.pcName()}"`, d.spare ?? SPARE);
           if (why) return no(507, why);
           // A new one starts: a part left by one that was stopped or cut is thrown away (it would never be finished).
           for (const n of await readdir(dir).catch(() => [] as string[])) if (n.endsWith('.zip.part') && n !== `${name}.part`) await rm(join(dir, n), { force: true });
@@ -1259,6 +1273,8 @@ export class Transfers {
     }, e => {
       job.state = ac.signal.aborted ? 'stopped' : 'failed';
       job.said = ac.signal.aborted ? Transfers.stopped(job.kind, job.pcName) : (e as Error).message;
+      // Every failed transfer is said in the log (2 Dec 2026: a copy refused on 1 Dec left no line on either PC).
+      if (!ac.signal.aborted) log.warn('transfer', `${job.kind} of "${job.what}" with "${job.pcName}" failed at ${job.bytes ? Math.floor((job.done / job.bytes) * 100) : 0}%: ${job.said}`);
     }).finally(() => {
       job.ended = Date.now();
       this.stops.delete(job.id);

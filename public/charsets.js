@@ -119,19 +119,6 @@
     void loadRecent();
   }
 
-  /**
-   * The Add rows: this chat's newest pictures, then the newest of the rest (older pictures kept with no chat, and other
-   * chats'), so a picture from before this chat can always be added too. A row with nothing in it is left out.
-   */
-  function addRows(mine, all, every = true) {
-    const ids = new Set(mine.map(p => p.id));
-    const rest = all.filter(p => !ids.has(p.id));
-    return [
-      mine.length ? { title: 'Add from this chat\'s newest pictures:', pictures: mine } : null,
-      rest.length ? { title: every ? (mine.length ? 'Or from older pictures and other chats:' : 'Add from the newest pictures of every chat:') : (mine.length ? 'Or from this project\'s other chats:' : 'Add from this project\'s newest pictures:'), pictures: rest } : null,
-    ].filter(Boolean);
-  }
-
   /** A picture drawn in a chat of this project, or saved to it (F7: the foxes of another project came in too). */
   function inProject(p) {
     const chats = new Set((chatUi.list ?? []).filter(c => c.project === ui.project).map(c => c.id));
@@ -223,16 +210,6 @@
     }
   }
 
-  /**
-   * G3: a cast from a list, one character a line: "Name: what they look like" (or "Name - ..."). A name already kept is
-   * left as it is; the rest are saved one by one, and what was made is said.
-   */
-  function parseCast(text) {
-    return String(text ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
-      const m = /^([^:]{1,40}?)\s*(?::|\s[-\u2013\u2014]\s)\s*(.*)$/.exec(l);
-      return m ? { name: m[1].trim(), words: m[2].trim().slice(0, 600) } : { name: l.slice(0, 40).trim(), words: '' };
-    });
-  }
   app.parseCast = parseCast;
   async function addCast() {
     const list = parseCast($('#cs-cast').value);
@@ -343,13 +320,6 @@
         ui.fresh ? null : el('button', { class: 'btn quiet', type: 'button', text: 'Stop keeping it', onclick: remove }),
         el('button', { class: 'btn quiet', type: 'button', text: 'Close', onclick: () => { ui.open = null; ui.fresh = false; draw(); } })),
       el('div', { id: 'cs-ask', hidden: true })].filter(Boolean));
-  }
-
-  /** The words above "Make a project for these characters": a chat in no project, or in one kept at the top of the workspace. */
-  function noFolderWords(top, name) {
-    return top
-      ? `${name} is kept at the top of the workspace, so it has no folder of its own for characters and locations. Make a project for these characters: it gets its own folder, and this chat moves into it.`
-      : 'Characters and locations are kept in a project, and this chat is in none. Make a project for these characters, or put this chat in one you have.';
   }
 
   /** A new project with its own folder, and this chat put in it (chats.js putInProject, as New project does). */

@@ -6,6 +6,7 @@
 // refused. Built on node:crypto only. Plain functions, tested in test/link.test.ts.
 import { createCipheriv, createDecipheriv, createHmac, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, scrypt, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
+import { crc32 } from 'node:zlib';
 import { signWith, signedBy } from './adminkey.ts';
 
 /** What a node says in whoami when it speaks this link; an older one says nothing. */
@@ -181,6 +182,52 @@ export function openBytes(key: Buffer, raw: Buffer, aad: string): Buffer | null 
   } catch {
     return null;
   }
+}
+
+// ---- A piece's own check ----
+// 1 Dec 2026: after one refused piece, every piece this PC sent to a linked PC was refused ("could not be opened")
+// until TOMLIN restarted here, while chat on the same link worked, and neither PC said why. Each piece now carries its
+// sealed body's length and CRC-32 in a small sealed header, so the node can tell a piece cut short, a piece changed
+// between the PCs, and a piece that came whole but was sealed wrongly (a fault in the sending TOMLIN) apart.
+
+/** The header that carries a piece's check (a node that does not know it ignores it). */
+export const PIECE_SUM = 'x-link-sum';
+/** A sealed piece body's length and CRC-32. */
+export interface PieceSum {
+  len: number;
+  crc: number;
+}
+export const pieceSum = (sealed: Uint8Array): PieceSum => ({ len: sealed.length, crc: crc32(sealed) });
+/** The check, sealed with the link's key and tied to the piece's request (so it cannot be moved to another piece). */
+export const sealPieceSum = (keys: Buffer, id: string, sum: PieceSum): string => seal(toNode(keys), Buffer.from(JSON.stringify(sum)), `sum|${id}`);
+/** The check sent with request `id`, or null when none came (a TOMLIN before it) or it does not open. */
+export function openPieceSum(keys: Buffer, box: unknown, id: string): PieceSum | null {
+  if (typeof box !== 'string' || !box || box.length > 512) return null;
+  const plain = open(toNode(keys), box, `sum|${id}`);
+  if (!plain) return null;
+  try {
+    const x = JSON.parse(plain.toString()) as Record<string, unknown>;
+    const len = Number(x.len);
+    const crc = Number(x.crc);
+    return Number.isSafeInteger(len) && len >= 0 && Number.isSafeInteger(crc) && crc >= 0 ? { len, crc } : null;
+  } catch {
+    return null;
+  }
+}
+/** Why a piece did not open: 'short' (another length came), 'wire' (the bytes changed between the PCs), 'seal' (they came as sent). */
+export type PieceWhy = 'short' | 'wire' | 'seal';
+/** Why the piece `raw` did not open, against the check sent with it; `why` is null when no check came (as before). */
+export function pieceWhy(raw: Uint8Array, sent: PieceSum | null): { why: PieceWhy | null; got: PieceSum } {
+  const got = pieceSum(raw);
+  if (!sent) return { why: null, got };
+  return { why: got.len !== sent.len ? 'short' : got.crc !== sent.crc ? 'wire' : 'seal', got };
+}
+/** What the node says of a piece that did not open, by why. */
+export function pieceRefusedWords(why: PieceWhy | null): string {
+  if (why === 'short') return 'a piece of a file came in at another length than was sent (cut short on the way), so it was refused.';
+  if (why === 'wire') return 'a piece of a file was changed on the network between the two PCs (its bytes differ from the ones sent), so it was refused.';
+  if (why === 'seal') return 'a piece of a file came in exactly as sent but did not open: the sending PC sealed it wrongly (a fault in TOMLIN there, not the network), so it was refused.';
+  return 'a piece of a file could not be opened (changed on the way), so it was refused.';
 }
 
 /** A request's id: its nonce, which the answer is tied to. */

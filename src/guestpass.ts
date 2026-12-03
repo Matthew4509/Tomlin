@@ -151,7 +151,15 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/agents',
   // Linux updates sent to a Bootable USB stick by its admin PC (src/linuxupdate.ts).
   '/worker/linux-state', '/worker/linux-put', '/worker/linux-plan', '/worker/linux-install', '/worker/linux-drop',
+  // The answer to "possible loop detected - end now?" in a host's watched chat (src/jobrun/loopask.ts); a guest is never asked.
+  '/worker/loop',
 ];
+
+/**
+ * Host-only doors named by a stem: every '/worker/tune-<step>' goes to the speed finder, the runner check and Test now
+ * (src/server/jobs.ts tune), behind the owner's "tune" tick. Listed for the tests, like HOST_ONLY_DOORS.
+ */
+export const HOST_ONLY_FAMILIES: readonly string[] = ['/worker/tune-'];
 
 export interface Refusal {
   status: number;

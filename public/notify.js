@@ -1,10 +1,11 @@
+// @ts-check
 // Notifications in the page: one short sound per kind of event (finished, question, stuck) while the page is open, at
 // the volume he picks; the server raises the silent Windows notification when the page is not in front (src/notify.ts)
 // and its click opens ?chat=<id> or ?room=<job id> (the job) here. Settings sit in the top bar's bell window (mute.js).
 // Uses app.js's helpers (el, api, $) and home.js's (homeUi, openRoom); chats.js's openChat.
 'use strict';
 
-const notifyUi = { seen: null, ctx: null };
+const notifyUi = { seen: /** @type {number | null} */ (null), ctx: /** @type {AudioContext | null} */ (null) };
 
 /** Whether this page is in front (shown and focused): the server only raises a Windows notification when it is not. */
 app.inFront = () => document.visibilityState === 'visible' && document.hasFocus();
@@ -19,8 +20,7 @@ function play(event, volume) {
   const tune = TUNES[event];
   if (!tune || !volume) return;
   try {
-    notifyUi.ctx ??= new AudioContext();
-    const ctx = notifyUi.ctx;
+    const ctx = (notifyUi.ctx ??= new AudioContext());
     if (ctx.state === 'suspended') ctx.resume();
     const t0 = ctx.currentTime + 0.02;
     for (const [freq, start, len] of tune) {
@@ -52,7 +52,8 @@ app.afterHome = () => {
     notifyUi.seen = n.seq;
     return;
   }
-  const fresh = n.told.filter(t => t.seq > notifyUi.seen);
+  const seen = notifyUi.seen;
+  const fresh = n.told.filter(t => t.seq > seen);
   notifyUi.seen = n.seq;
   if (!n.settings.sound) return;
   const reading = homeUi.view === 'chat' && app.inFront() ? `chat:${app.chatId}` : '';

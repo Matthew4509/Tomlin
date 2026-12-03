@@ -279,6 +279,7 @@ button, input, select, textarea { font: inherit; }
 .pane-settings summary::-webkit-details-marker { display: none; }
 .settings-box { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; width: 260px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: grid; gap: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.15); }
 .check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-md); }
+.check.muted { opacity: 0.6; cursor: not-allowed; }
 
 .progress .p-track { height: 10px; border-radius: 5px; background: var(--track); overflow: hidden; }
 .progress .p-fill { height: 100%; width: 0; background: var(--accent); transition: width .5s; }
@@ -2169,6 +2170,11 @@ dialog#send-to::backdrop { background: rgba(0,0,0,.55); }
 .msg .permit p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .msg .permit .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .msg .permit .btn { padding: 4px 12px; font-size: var(--fs-sm); }
+/* "possible loop detected - end now?" under the working (chatview.js loopAsk): the permit card's buttons, a quiet left rule */
+.msg .loop-ask { margin: 0 0 8px; padding: 4px 8px; border-left: 3px solid var(--line); font-size: var(--fs-sm); }
+.msg .loop-ask p { margin: 0 0 6px; }
+.msg .loop-ask .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.msg .loop-ask .btn { padding: 4px 12px; font-size: var(--fs-sm); }
 /* The crash notice (crash.js): the PC and the fault first, then what to try */
 .msg .crash .crash-title { font-weight: 600; }
 .msg .crash select { max-width: 100%; font-size: var(--fs-sm); }

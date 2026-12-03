@@ -1,3 +1,4 @@
+// @ts-check
 // "Models on my other PCs" (src/carry.ts): the models the linked PCs share with others, copied here over the
 // home network; an update going to a linked PC; restore points kept on them. The copies run on the
 // server, so closing this window does not stop them; while it is open it reads how they go once a second.
@@ -6,6 +7,7 @@
 const netDlg = $('#net-dlg');
 const netSize = n => (n >= GB ? gb(n) : n >= 2 ** 20 ? `${Math.round(n / 2 ** 20)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const netUp = w => `${w.charAt(0).toUpperCase()}${w.slice(1)}`;
+/** @type {number | null} */
 let netTimer = null;
 /** Tiles opened by the person stay open while the window is drawn again (a copy ending, a refresh). */
 const netOpen = new Set();
@@ -154,6 +156,7 @@ function drawNet(v) {
     const list = mine.map(r => {
       const o = r.on.find(x => x.pc === p.id);
       const about = [r.kind === 'image' ? 'picture model' : 'chat model', netSize(r.bytes)].join(' · ');
+      /** @type {HTMLElement | null} */
       let action = null;
       if (r.here) action = el('span', { class: 'hint', text: 'On this PC' });
       else if (o.copy && running.has(`copy|${p.id}|${r.name}`)) action = el('span', { class: 'hint', text: 'Copying…' });
@@ -286,6 +289,7 @@ for (const b of document.querySelectorAll('[data-net]')) b.addEventListener('cli
 // window above. ----
 
 const updsDlg = $('#upds-dlg');
+/** @type {number | null} */
 let updsTimer = null;
 /** A read still going: the next tick waits for it (a linked PC that does not answer holds /api/nodes/others up). */
 let updsBusy = false;
@@ -322,6 +326,7 @@ app.openUpdates = async () => {
 
 const updDlg = $('#upd-dlg');
 const UPD_STEPS = ['compare', 'send', 'start', 'check'];
+/** @type {number | null} */
 let updTimer = null;
 
 /** Where each step stands: 0..3 the step under way, 4 all done. A step is never ticked before the PC says it is done. */

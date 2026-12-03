@@ -1,3 +1,4 @@
+// @ts-check
 // Voice: lines typed are read aloud on this PC (Kokoro, src/server/voice.ts) and kept as WAV files on the Voice shelf,
 // each with a player, Save a copy and Delete. Opened from a Videographer's chat (beside Videos) and from the gallery's
 // Voice shelf; a voice-over made from a project's chat is copied into that project too. Uses app.js's helpers ($, el,
@@ -31,7 +32,8 @@ const voiceFileName = v => `${(v.text.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' '
 
 /** The chat the window was opened from: a voice-over made there is copied into its project. */
 let voiceChat = '';
-let voiceOptions = null;
+/** The /api/voice/options answer. */
+let voiceOptions = /** @type {any} */ (null);
 let voiceTimer = 0;
 
 /** The voices and speeds, once; and whether the voice model is here (Get the voice model, or its download). */

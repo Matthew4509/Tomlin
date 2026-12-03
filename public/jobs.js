@@ -1,10 +1,12 @@
+// @ts-check
 // Jobs: the plan, one step at a time or LETS GO!!! (the rest), checks, the auditor, tests, the end-of-job report, and
 // worker PCs. The left column has All jobs, then the open job's Overview, its steps and See all; the Overview holds the
 // Scope card and the design brief, who leads it and the roles. Uses app.js's helpers ($, el, api, gb).
 'use strict';
 
 const jobsDlg = $('#jobs');
-const jobUi = { job: null, view: null, setup: null, running: null, result: null, edited: false, show: 'overview' };
+/** The job on screen. `job`, `view`, `setup` and `result` are the server's own shapes (/api/jobs/...). */
+const jobUi = { job: /** @type {any} */ (null), view: /** @type {any} */ (null), setup: /** @type {any} */ (null), running: /** @type {AbortController | null} */ (null), result: /** @type {any} */ (null), edited: false, show: 'overview' };
 const JOB_ROLES = [['coder', 'Coder'], ['writer', 'Writer'], ['artist', 'Artist (picture)'], ['designer', 'Designer (icon, logo)']];
 const PICTURE_ROLES = new Set(['artist', 'designer']);
 const STATUS_TEXT = { todo: 'to do', done: 'done', skipped: 'skipped' };
@@ -44,7 +46,7 @@ async function jobStream(path, body, on = {}) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
-    let last = null;
+    let last = /** @type {{ ev: string, data: any } | null} */ (null);
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -264,7 +266,7 @@ function showPart(part) {
   $('#job-view').hidden = list;
   $('#job-overview').hidden = list || part !== 'overview';
   $('#job-steps-view').hidden = list || part === 'overview';
-  for (const li of $('#job-steps').children) li.hidden = typeof part === 'number' && Number(li.dataset.n) !== part;
+  for (const li of /** @type {HTMLCollectionOf<HTMLElement>} */ ($('#job-steps').children)) li.hidden = typeof part === 'number' && Number(li.dataset.n) !== part;
   const current = b => b.setAttribute('aria-current', 'page');
   for (const b of $('#job-nav').querySelectorAll('button')) b.removeAttribute('aria-current');
   if (list) current($('#job-nav-list'));
@@ -273,7 +275,7 @@ function showPart(part) {
   else $(`#job-nav-steps button[data-n="${part}"]`)?.setAttribute('aria-current', 'page');
   $('#job-nav-job').hidden = !jobUi.job;
   drawFoot();
-  jobsDlg.querySelector('.help-body').scrollTop = 0;
+  $('.help-body', jobsDlg).scrollTop = 0;
 }
 $('#job-nav-list').addEventListener('click', () => showPart('list'));
 $('#job-nav-overview').addEventListener('click', () => showPart('overview'));
@@ -375,14 +377,15 @@ function drawTeam(view) {
 }
 $('#job-expect').addEventListener('change', () => saveTeam({ expect: $('#job-expect').value }));
 $('#job-web').addEventListener('change', async e => {
+  const box = /** @type {HTMLInputElement} */ (e.target);
   const job = jobUi.job;
   if (!job) return;
   const said = $('#job-team-said');
   try {
-    showJob(await api('/api/jobs/change', { id: job.id, action: 'web', on: e.target.checked }), true);
-    said.textContent = e.target.checked ? 'Web is on for this job: its steps may search the web and read pages.' : 'Web is off for this job.';
+    showJob(await api('/api/jobs/change', { id: job.id, action: 'web', on: box.checked }), true);
+    said.textContent = box.checked ? 'Web is on for this job: its steps may search the web and read pages.' : 'Web is off for this job.';
   } catch (err) {
-    e.target.checked = !e.target.checked;
+    box.checked = !box.checked;
     jobFault(err.message, err.data);
   }
 });
@@ -612,9 +615,10 @@ function pictureStepButton(step, n) {
 
 /** The waiting steps as the person left them. */
 function editedSteps() {
-  return [...$('#job-steps').querySelectorAll('li.todo')].map(li => ({
-    title: $('.job-title', li).value, role: $('.job-role', li).value, files: $('.job-files', li).value, brief: $('.job-brief', li).value, check: $('.job-check', li).value,
-  }));
+  return [...$('#job-steps').querySelectorAll('li.todo')].map(li => {
+    const box = sel => /** @type {HTMLInputElement} */ ($(sel, li)).value;
+    return { title: box('.job-title'), role: box('.job-role'), files: box('.job-files'), brief: box('.job-brief'), check: box('.job-check') };
+  });
 }
 
 // A running job ends with its stream, and edits to a plan live only here: the lock keeps this page rather than restart it.
@@ -650,7 +654,7 @@ $('#job-add').addEventListener('click', () => {
   list.append(stepItem({ title: 'New step', role: 'coder', files: [], brief: '', check: '', status: 'todo' }, n));
   showPart('all');
   markEdited();
-  list.lastElementChild.querySelector('.job-title').select();
+  /** @type {HTMLInputElement} */ ($('.job-title', /** @type {Element} */ (list.lastElementChild))).select();
 });
 
 $('#job-new-form').addEventListener('submit', async e => {
@@ -684,16 +688,16 @@ $('#job-new-form').addEventListener('submit', async e => {
 // ---- One step, and its result ----
 
 function busyButtons(on) {
-  for (const id of ['#job-run', '#job-go', '#job-queue', '#job-retry', '#job-accept', '#job-ask-review', '#job-test-run', '#job-final', '#job-plan-go']) $(id).disabled = on;
+  for (const id of /** @type {const} */ (['#job-run', '#job-go', '#job-queue', '#job-retry', '#job-accept', '#job-ask-review', '#job-test-run', '#job-final', '#job-plan-go'])) $(id).disabled = on;
   // Nothing else changes the job while it runs: the steps, Add a step, Discard, Hide, the team, and opening another job.
-  for (const x of document.querySelectorAll('#job-steps button, #job-steps input, #job-steps select, #job-steps textarea, #job-list button, #job-add, #job-discard, #job-hide, #job-delete, #job-team input, #job-team textarea, #job-team button, #job-nav-list')) x.disabled = on;
+  for (const x of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('#job-steps button, #job-steps input, #job-steps select, #job-steps textarea, #job-list button, #job-add, #job-discard, #job-hide, #job-delete, #job-team input, #job-team textarea, #job-team button, #job-nav-list'))) x.disabled = on;
   if (on) progressAt('job');
 }
 
 /** The live lines (what is happening, the words coming in) go under the buttons that started them, not at the top. */
 function progressAt(where) {
   const parts = [$('#job-stage'), $('#job-stream')];
-  const anchor = where === 'job' && !$('#job-view').hidden ? $('#job-run').closest('.team-actions') : $('#job-new-form');
+  const anchor = where === 'job' && !$('#job-view').hidden ? /** @type {Element} */ ($('#job-run').closest('.team-actions')) : $('#job-new-form');
   if (anchor.nextElementSibling !== parts[0]) anchor.after(...parts);
 }
 
@@ -770,7 +774,7 @@ function showResult(step, n, r, seconds) {
   $('#job-result').scrollIntoView({ block: 'nearest' });
 }
 
-const resultFiles = () => [...$('#job-result-files').querySelectorAll('.job-file-text')].map(t => ({ path: t.dataset.path, text: t.value }));
+const resultFiles = () => /** @type {HTMLTextAreaElement[]} */ ([...$('#job-result-files').querySelectorAll('.job-file-text')]).map(t => ({ path: t.dataset.path, text: t.value }));
 
 $('#job-accept').addEventListener('click', async () => {
   const r = jobUi.result;
@@ -796,7 +800,7 @@ $('#job-ask-review').addEventListener('click', async () => {
   const out = $('#job-review-out');
   out.replaceChildren(el('pre', { class: 'team-answer', text: 'Asking the reviewer…' }));
   try {
-    const v = await jobStream('/api/jobs/review', { id: jobUi.job.id, n: r.n, files: resultFiles() }, { 'review-text': d => (out.firstChild.textContent = d.text) });
+    const v = await jobStream('/api/jobs/review', { id: jobUi.job.id, n: r.n, files: resultFiles() }, { 'review-text': d => (/** @type {Node} */ (out.firstChild).textContent = d.text) });
     showReview(v.data);
   } catch (e) {
     out.replaceChildren();
@@ -824,7 +828,7 @@ function logLine(text, cls = '') {
   const log = $('#job-log');
   log.hidden = false;
   log.append(el('li', { class: cls, text }));
-  return log.lastElementChild;
+  return /** @type {HTMLElement} */ (log.lastElementChild);
 }
 
 $('#job-go').addEventListener('click', async () => {
@@ -837,7 +841,7 @@ $('#job-go').addEventListener('click', async () => {
   $('#job-log').replaceChildren();
   busyButtons(true);
   const out = $('#job-stream');
-  let current = null;
+  let current = /** @type {HTMLElement | null} */ (null);
   try {
     const r = await jobStream('/api/jobs/run', { id: job.id, review: $('#job-review-each').checked, verify: $('#job-verify').checked, keepGoing: $('#job-keep-going').checked }, {
       step: d => {
@@ -849,8 +853,9 @@ $('#job-go').addEventListener('click', async () => {
       },
       text: d => (out.textContent = d.text),
       saved: d => {
-        current.textContent = `✓ Step ${d.n + 1}, ${d.title}: saved ${d.files.join(', ') || '(no files)'}${d.tries > 1 ? ` after ${d.tries} tries` : ''} (${d.worker}).`;
-        current.className = 'ok';
+        const line = /** @type {HTMLElement} */ (current);
+        line.textContent = `✓ Step ${d.n + 1}, ${d.title}: saved ${d.files.join(', ') || '(no files)'}${d.tries > 1 ? ` after ${d.tries} tries` : ''} (${d.worker}).`;
+        line.className = 'ok';
         showJob(d);
         loadJobs().catch(() => undefined);
       },

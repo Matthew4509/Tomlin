@@ -60,10 +60,9 @@
     input.focus();
     input.select();
   });
-  const share = f => Math.max(f.entries / f.maxEntries, f.chars / f.maxChars) * 100;
-  const pct = f => Math.min(100, Math.round(share(f)));
-  /** How full, in words: "under 1%" for a little (1 entry of 200 is not "1% full"), else the rounded per cent. */
-  const fullWords = f => (share(f) > 0 && share(f) < 1 ? 'under 1%' : `${pct(f)}%`);
+  // How full a notebook is, as a number and in words: lib/memoryfull.js.
+  const pct = memPct;
+  const fullWords = memFullWords;
   app.memFullWords = fullWords;
 
   // ---- Opening ----

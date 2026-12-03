@@ -1,3 +1,4 @@
+// @ts-check
 // The first-run runner test (src/server/runnercheck.ts) and the ask to install a runner Max mode needs. One dialog:
 // offered once a session when a card runner and a chat model are here and nothing is recorded for this card (Start the
 // test, or Skip with its warning always in view), then each runner as it is tried, then the result. Models, Model runners
