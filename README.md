@@ -44,6 +44,29 @@ home so they work together. Your chats, projects and models stay on your PCs.
 - **Also:** an app lock, Connect Claude (a prompt for Claude Code to manage your PCs; it holds no PIN), Day / Night / Auto
   look, Start with Windows, an icon by the clock, and a local API (below).
 
+## Screenshots
+
+From a fresh install with made-up staff; the pictures are the samples further down.
+
+<table>
+<tr>
+<td width="50%"><img src="screenshots/hire-artist.webp" alt="Hire staff: picking a picture model, each with how it fits this PC's graphics card"><br><b>Hire staff.</b> Every model says whether it fits this PC's card, and why not.</td>
+<td width="50%"><img src="screenshots/character-set.webp" alt="A character card: name, the words that describe it, words to leave out, and its reference pictures"><br><b>Character sets.</b> A card's words and reference pictures, used by <code>@Ember</code>.</td>
+</tr>
+<tr>
+<td><img src="screenshots/pictures.webp" alt="The Images window: a picture with Save to project and Draw again, and the gallery below"><br><b>Pictures.</b> The gallery, with drafts, videos and voice on their own shelves.</td>
+<td><img src="screenshots/hire-videographer.webp" alt="Hiring a Videographer: the Wan video models, each with the graphics memory it needs"><br><b>Video.</b> The Wan models, and the graphics memory each needs.</td>
+</tr>
+<tr>
+<td><img src="screenshots/network.webp" alt="The Network page: this PC, Add a node, and the drives that keep models and backups"><br><b>Network.</b> This PC, the PCs it links to, and where backups go.</td>
+<td><img src="public/help-linked.webp" alt="Two linked PCs: memory in use, backup disk, and the models one lets others use"><br><b>Linked PCs.</b> What each one has loaded, and what it lets you use.</td>
+</tr>
+<tr>
+<td><img src="screenshots/settings.webp" alt="Settings: staff and models, your network, and this app"><br><b>Settings.</b> Staff and models, your network, and the app.</td>
+<td><img src="public/help-office.webp" alt="The office game: staff drawn at their desks, with treats and furniture to buy"><br><b>The office.</b> A small game on the side.</td>
+</tr>
+</table>
+
 ## Get started
 
 1. Download **TOMLIN-Setup-&lt;version&gt;.exe** from [Releases](https://github.com/Matthew4509/Tomlin/releases/latest)
@@ -126,74 +149,7 @@ Not built yet; plans can change.
 - **Phone access:** reach TOMLIN from your phone through Tailscale.
 - **A stable version** around February 2027.
 
-## Install in more detail
-
-From [Releases](https://github.com/Matthew4509/Tomlin/releases/latest):
-
-1. **TOMLIN-Setup-&lt;version&gt;.exe** (easiest): one file that holds the release zip. Double-click it.
-2. **tomlin-&lt;version&gt;.zip**: unzip it, then double-click **Install TOMLIN.cmd**. Both carry their own Node.js,
-   packages and CPU model runners, so nothing else is needed.
-
-From the source on this page (**Code > Download ZIP**, or `git clone`): install Node.js 22.18 or newer from
-https://nodejs.org, then double-click **Install TOMLIN.cmd**. The source holds no Node.js, packages or model runners: the
-installer says which are missing and asks before it downloads them (each runner checked by SHA-256). To add them yourself
-first, run these in the folder:
-
-```
-npm install --omit=dev --include=optional
-npm run fetch
-```
-
-The installer **needs no administrator**. Windows asks permission only for two optional things: **Microsoft's Visual C++
-Runtime** (the model runners need it; offered from Microsoft, about 19 MB, run only when Microsoft signed it), and **a
-firewall rule** on a PC that other PCs will link to. It copies TOMLIN to `%LOCALAPPDATA%\Programs\TOMLIN`, adds it to the
-Start menu, and lists it in **Settings > Apps**, where Uninstall removes it (your data stays unless you type DELETE).
-
-**Without installing:** double-click **Start TOMLIN.cmd** (it downloads missing packages and runners without asking). TOMLIN
-opens at http://127.0.0.1:8740; closing its black window stops TOMLIN and every model it loaded. Put chat models (`.gguf`)
-in `TOMLIN\models\chat` in your user folder, or write the full path of a folder you already use in
-`TOMLIN\models-folder.txt`. Download picture models under **Models**; Realistic Vision 6 + LCM is the one for a CPU.
-
-## Updating (your chats and models stay)
-
-Everything you keep lives in `TOMLIN` in your Windows user folder: `data` (chats, staff, pictures, memory, settings, links,
-the app lock), `models`, `runtime` and `backups`. The app folder holds only the program.
-
-**Settings, Manage updates** has **Check for updates** (it asks GitHub, and installs only a signed release) and **Update
-via zip**. Or unzip a new version into its own folder and start it. Before a new version first uses your data it zips the
-`data` folder into `backups` (the newest 5 are kept). A copy older than the data it finds says so and stops.
-
-**Bootable USB sticks:** a stick made with a version older than 2.2.5 cannot take an update over the network: make each
-existing stick again by hand, once, from your main PC (Settings, Bootable USB, Mint). Sticks made with 2.2.5 or later get
-their updates pushed over the network (Settings, Manage updates, Update all linked PCs).
-
-## Screenshots
-
-From a fresh install with made-up staff; the pictures are the samples further down.
-
-<table>
-<tr>
-<td width="50%"><img src="screenshots/hire-artist.webp" alt="Hire staff: picking a picture model, each with how it fits this PC's graphics card"><br><b>Hire staff.</b> Every model says whether it fits this PC's card, and why not.</td>
-<td width="50%"><img src="screenshots/character-set.webp" alt="A character card: name, the words that describe it, words to leave out, and its reference pictures"><br><b>Character sets.</b> A card's words and reference pictures, used by <code>@Ember</code>.</td>
-</tr>
-<tr>
-<td><img src="screenshots/pictures.webp" alt="The Images window: a picture with Save to project and Draw again, and the gallery below"><br><b>Pictures.</b> The gallery, with drafts, videos and voice on their own shelves.</td>
-<td><img src="screenshots/hire-videographer.webp" alt="Hiring a Videographer: the Wan video models, each with the graphics memory it needs"><br><b>Video.</b> The Wan models, and the graphics memory each needs.</td>
-</tr>
-<tr>
-<td><img src="screenshots/network.webp" alt="The Network page: this PC, Add a node, and the drives that keep models and backups"><br><b>Network.</b> This PC, the PCs it links to, and where backups go.</td>
-<td><img src="public/help-linked.webp" alt="Two linked PCs: memory in use, backup disk, and the models one lets others use"><br><b>Linked PCs.</b> What each one has loaded, and what it lets you use.</td>
-</tr>
-<tr>
-<td><img src="screenshots/settings.webp" alt="Settings: staff and models, your network, and this app"><br><b>Settings.</b> Staff and models, your network, and the app.</td>
-<td><img src="public/help-office.webp" alt="The office game: staff drawn at their desks, with treats and furniture to buy"><br><b>The office.</b> A small game on the side.</td>
-</tr>
-</table>
-
 ## What pictures to expect
-
-<details>
-<summary>Sample pictures from each model, with the PC and the time each took</summary>
 
 Real results, the same prompt and seed for each, nothing retouched; the files here are only made smaller.
 
@@ -263,8 +219,6 @@ The Main PC ran test builds of these models (Q8 for the two Turbos, Q4 for Qwen-
 other builds of the same models. No fox was drawn on the Small PC (HP 800, 4 GB Quadro K1200); its results are the
 waterfall table above.
 
-</details>
-
 ## Speed: what we measured
 
 In short:
@@ -272,9 +226,6 @@ In short:
 - **A model that fits one PC is fastest on that PC alone.** Splitting it across PCs was slower in nearly every run.
 - **Max mode rarely helps** with writing speed; it can make reading a long prompt faster.
 - **Cluster mode is for a model too big for any one PC**: it runs, but slowly (about 2 to 3 tokens a second).
-
-<details>
-<summary>The measurements: three PCs, the models, and the tokens a second each wrote</summary>
 
 This project's own runs on a few used PCs, not guarantees. Speed is **tokens a second while writing** (a token is about
 three quarters of a word; higher is better). "app" is TOMLIN's own test or a real chat; "llama-bench" is the engine's own
@@ -327,12 +278,7 @@ context needs more memory and can be slower.
   answering, and whether those tokens count is not checked.
 - **Not measured:** the cluster with a model too big for the Big PC at 256 GB, three PCs at stage C, and Max mode at stage C.
 
-</details>
-
 ## What it has built so far (tested 6 November 2026)
-
-<details>
-<summary>Four apps from a one-paragraph prompt each, and how they turned out</summary>
 
 Each goal was a one-paragraph prompt, left to work. One model (Qwen3.6-35B-A3B Q2, 11.4 GB) did the planning and the
 coding on the Main PC (about 7 to 9 tokens a second). Each result was tried in a real browser.
@@ -347,7 +293,46 @@ coding on the Main PC (about 7 to 9 tokens a second). Each result was tried in a
 Nothing ran the whole app then, so faults got through; **Run and check** (2.0.75 and later) now does that. These four
 were built on 2.0; they have not been run again on the current version.
 
-</details>
+## Install in more detail
+
+From [Releases](https://github.com/Matthew4509/Tomlin/releases/latest):
+
+1. **TOMLIN-Setup-&lt;version&gt;.exe** (easiest): one file that holds the release zip. Double-click it.
+2. **tomlin-&lt;version&gt;.zip**: unzip it, then double-click **Install TOMLIN.cmd**. Both carry their own Node.js,
+   packages and CPU model runners, so nothing else is needed.
+
+From the source on this page (**Code > Download ZIP**, or `git clone`): install Node.js 22.18 or newer from
+https://nodejs.org, then double-click **Install TOMLIN.cmd**. The source holds no Node.js, packages or model runners: the
+installer says which are missing and asks before it downloads them (each runner checked by SHA-256). To add them yourself
+first, run these in the folder:
+
+```
+npm install --omit=dev --include=optional
+npm run fetch
+```
+
+The installer **needs no administrator**. Windows asks permission only for two optional things: **Microsoft's Visual C++
+Runtime** (the model runners need it; offered from Microsoft, about 19 MB, run only when Microsoft signed it), and **a
+firewall rule** on a PC that other PCs will link to. It copies TOMLIN to `%LOCALAPPDATA%\Programs\TOMLIN`, adds it to the
+Start menu, and lists it in **Settings > Apps**, where Uninstall removes it (your data stays unless you type DELETE).
+
+**Without installing:** double-click **Start TOMLIN.cmd** (it downloads missing packages and runners without asking). TOMLIN
+opens at http://127.0.0.1:8740; closing its black window stops TOMLIN and every model it loaded. Put chat models (`.gguf`)
+in `TOMLIN\models\chat` in your user folder, or write the full path of a folder you already use in
+`TOMLIN\models-folder.txt`. Download picture models under **Models**; Realistic Vision 6 + LCM is the one for a CPU.
+
+## Updating (your chats and models stay)
+
+Everything you keep lives in `TOMLIN` in your Windows user folder: `data` (chats, staff, pictures, memory, settings, links,
+the app lock), `models`, `runtime` and `backups`. The app folder holds only the program.
+
+**Settings, Manage updates** has **Check for updates** (it asks GitHub, and installs only a signed release) and **Update
+via zip**. Or unzip a new version into its own folder and start it. Before a new version first uses your data it zips the
+`data` folder into `backups` (the newest 5 are kept). A copy older than the data it finds says so and stops.
+
+**Bootable USB sticks:** a stick made with a version older than 2.2.5 cannot take an update over the network: make each
+existing stick again by hand, once, from your main PC (Settings, Bootable USB, Mint). Sticks made with 2.2.5 or later get
+their updates pushed over the network (Settings, Manage updates, Update all linked PCs).
 
 ## Troubleshooting
 
