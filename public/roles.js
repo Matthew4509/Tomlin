@@ -5,6 +5,9 @@
 // Also the role lines of Hire staff and Edit staff (app.roleChoice): a tick "Include coder default", Preview (the exact
 // text sent for the role) and Customise (the hire's own text: after the default, or in its place with the tick off).
 // Uses app.js's helpers (el, api, $), team.js's roleIcon and mute.js's showSettingsPage.
+// Strict, as the other page scripts: the functions in the block below stay in it (in a plain script they became
+// globals, and its tile replaced the gallery's, so no picture showed).
+'use strict';
 {
   /** What the page shows: the server's list, the role being edited, the one asked about Reset, and what was said. */
   const ui = { view: /** @type {any} */ (null), editing: '', resetting: '', said: '', fault: '', busy: false };
@@ -74,7 +77,9 @@
         el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: () => { ui.editing = ''; ui.fault = ''; draw(); } })));
   }
 
-  function tile(r) {
+  // Named roleTile, not tile: a function in a block of a plain page script still becomes a global, and images.js has a
+  // tile of its own (the gallery's pictures), which this one replaced.
+  function roleTile(r) {
     const editing = ui.editing === r.id;
     const asking = ui.resetting === r.id;
     return el('section', { class: 'set-card storage-tile roles-tile', 'aria-labelledby': `roles-tile-${r.id}` },
@@ -99,7 +104,7 @@
       el('p', { class: 'set-lead', text: 'Each tile shows the exact text a hire with that role is given before you say anything. Edit changes it for every hire that uses the default. A hire can also have text of their own: Edit staff, Customise.' }),
       ui.fault ? el('p', { class: 'fault', text: ui.fault }) : '',
       el('p', { class: 'set-said', role: 'status', text: ui.said }),
-      el('div', { class: 'storage-tiles roles-tiles' }, ...ui.view.roles.map(tile)),
+      el('div', { class: 'storage-tiles roles-tiles' }, ...ui.view.roles.map(roleTile)),
       el('p', { class: 'set-about roles-note', text: 'The Default role is the model by itself: no role text is sent, only today\'s date. Hires who draw or make video are given your words, not a role text.' }));
   }
 

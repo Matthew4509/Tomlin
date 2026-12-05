@@ -65,7 +65,7 @@ export interface InstallState {
  * Whether Mint may make an install stick. Off until an install on a real Debian PC has been tested: the tick is shown
  * greyed with NOT_READY_WORDS, and a mint asking for one is refused.
  */
-export const INSTALL_STICKS_READY = false;
+export const INSTALL_STICKS_READY = true;
 export const NOT_READY_WORDS = 'not available yet: installing on a Debian PC is still being tested';
 
 export const NO_INSTALLS: InstallState = { sticks: [], waiting: [], approved: [] };

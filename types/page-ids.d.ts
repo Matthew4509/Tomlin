@@ -407,6 +407,7 @@ interface PageIds {
   'g-picked': HTMLElementTagNameMap['span'];
   'g-picked-n': HTMLElementTagNameMap['span'];
   'g-search': HTMLElementTagNameMap['input'];
+  'g-show': HTMLElementTagNameMap['button'];
   'g-tools': HTMLElementTagNameMap['div'];
   'gallery': HTMLElementTagNameMap['div'];
   'gallery-box': HTMLElementTagNameMap['section'];

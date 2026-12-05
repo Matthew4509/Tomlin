@@ -818,6 +818,17 @@ async function removePictures(body) {
 }
 const deletePictures = (body, what) => askStrip(`Delete ${what} for good? The files are removed from this PC.`, () => removePictures(body));
 $('#g-edit').addEventListener('click', () => setPicking(true));
+// Show all: the gallery grows to show every picture at once; Show less puts back the short box that scrolls. Kept on this PC.
+const GALLERY_SHOWN = 'tomlin-gallery-shown';
+function showGallery(on) {
+  $('#gallery').classList.toggle('shown', on);
+  const b = $('#g-show');
+  b.textContent = on ? 'Show less' : 'Show all';
+  b.setAttribute('aria-expanded', String(on));
+  try { localStorage.setItem(GALLERY_SHOWN, on ? '1' : ''); } catch { /* for this visit only */ }
+}
+showGallery((() => { try { return localStorage.getItem(GALLERY_SHOWN) === '1'; } catch { return false; } })());
+$('#g-show').addEventListener('click', () => showGallery(!$('#gallery').classList.contains('shown')));
 $('#g-done').addEventListener('click', () => setPicking(false));
 $('#g-all').addEventListener('click', () => {
   const tiles = [.../** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#gallery .tile'))];

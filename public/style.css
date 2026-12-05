@@ -542,6 +542,8 @@ dialog#code-save::backdrop { background: rgba(0,0,0,.55); }
 .g-shelf:focus-visible, .g-scope:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .g-search { flex: 1 1 140px; min-width: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--field); color: var(--field-ink); font-size: var(--fs-sm); }
 .gallery { max-height: 340px; overflow-y: auto; }
+/* Show all: the gallery grows to show every picture (Show less folds it back). */
+.gallery.shown { max-height: none; overflow-y: visible; }
 .tile.current { outline: 3px solid var(--accent); outline-offset: -3px; border-radius: 8px; }
 .g-more { margin-top: 8px; }
 .g-more[hidden] { display: none; }
