@@ -1,3 +1,4 @@
+// @ts-check
 // Hire staff: one window for every way in (Home's role icons, the Staff window, Hire staff in the left panel, a PC's
 // window). Left: the profile (their look, name, role, and what they will run on). Right: the PC first, then the
 // models on that PC as cards with the memory each needs, then Hire staff. There is no Level to pick (2.0.75): it
@@ -11,7 +12,8 @@
   const dlg = $('#hire-dlg');
   // fromMenu: opened from the Staff menu's Create, so Cancel and Close go back to that menu.
   // turn: each opening counts one, so a slow answer for an earlier one is not drawn over a later one.
-  const hs = { role: '', pc: '', model: '', look: null, lookPicked: false, q: '', net: null, moving: new Map(), fromMenu: false, tools: 'any', turn: 0, fresh: false, move: null };
+  // look: the look picked; net: what the PCs have and can take; move: the hire being moved (open shapes).
+  const hs = { roleDefault: true, roleText: '', role: '', pc: '', model: '', look: /** @type {any} */ (null), lookPicked: false, q: '', net: /** @type {any} */ (null), moving: new Map(), fromMenu: false, tools: 'any', turn: 0, fresh: false, move: /** @type {any} */ (null) };
 
   /** Names of four or five letters for Random and the name filled in on opening: a woman's, then a man's. */
   const WOMEN = ['Susan', 'June', 'Jane', 'Linda', 'Alice', 'Grace', 'Helen', 'Laura', 'Megan', 'Nancy', 'Ruth', 'Sarah', 'Emma', 'Clara', 'Ella', 'Julia', 'Maria', 'Nora', 'Olive', 'Paula', 'Rose', 'Tessa', 'Vera', 'Wendy', 'Anna', 'Beth', 'Carol', 'Diana', 'Edith', 'Fiona', 'Gwen', 'Holly', 'Irene', 'Joan', 'Kate', 'Lucy', 'Mabel', 'Molly', 'Nell', 'Polly', 'Rita', 'Sally', 'Tina'];
@@ -122,6 +124,18 @@
   /** The line under the role: what it is for. */
   function drawRoleLine() {
     $('#hs-role-line').textContent = role()?.hint ?? '';
+    drawRoleChoice();
+  }
+
+  /**
+   * Under the role's line: "Include coder default", Preview and Customise (public/roles.js). Drawn again only when the
+   * role changes, so words being typed stay; a role with no text (Default, one that draws or films) has none.
+   */
+  function drawRoleChoice(anew = false) {
+    const box = $('#hs-role-own');
+    if (!anew && box.dataset.role === hs.role) return;
+    box.dataset.role = hs.role;
+    box.replaceChildren(hs.move ? '' : app.roleChoice?.({ key: 'hire', role: role(), on: hs.roleDefault, text: hs.roleText, change: next => { hs.roleDefault = next.roleDefault; hs.roleText = next.roleText; } }) ?? '');
   }
 
   /** A name typed or drawn: a look not chosen by hand is drawn again when the name calls for the other gender. */
@@ -321,6 +335,7 @@
 
   /** The opening the lines were read for, and the lines: per picture model (one per video model), per video model. */
   let pairRead = -1;
+  /** @type {any} */
   let pairs = null;
   /** A choice's model id (a linked PC's without its "remote:<pc>:"). */
   const modelKey = c => (c.pc ? c.id.slice(`remote:${c.pc}:`.length) : c.id);
@@ -347,7 +362,7 @@
   // ---- All models: every model on the network that the PC picked has not got, to copy there (then hire on it) ----
 
   /** A model's key across PCs, as src/carry.ts modelKey makes it: a chat model by its file name, a picture or video model by its id. */
-  const keyOf = (k, id) => (k === 'image' || k === 'video' ? `${k}:${id}` : `chat:${String(id).replace(/\\/g, '/').split('/').pop().toLowerCase()}`);
+  const keyOf = (k, id) => (k === 'image' || k === 'video' ? `${k}:${id}` : `chat:${/** @type {string} */ (String(id).replace(/\\/g, '/').split('/').pop()).toLowerCase()}`);
   /** A hire choice's key: a linked PC's is "remote:<pc>:<its model id>". */
   const choiceKey = c => keyOf(kind(), c.pc ? c.id.slice(`remote:${c.pc}:`.length) : c.id);
 
@@ -524,7 +539,7 @@
 
   /** Buttons drawn again keep the keyboard on the same one. */
   function keepButtons(box, kids) {
-    const was = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const was = document.activeElement && box.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.key : null;
     box.replaceChildren(...kids);
     if (was) box.querySelector(`button[data-key="${CSS.escape(was)}"]`)?.focus();
   }
@@ -600,7 +615,7 @@
 
   /** Cards drawn again keep the keyboard on the same card. */
   function keepCards(box, kids) {
-    const was = document.activeElement && box.contains(document.activeElement) ? document.activeElement.value : null;
+    const was = document.activeElement && box.contains(document.activeElement) ? /** @type {HTMLInputElement} */ (document.activeElement).value : null;
     box.replaceChildren(...kids);
     if (was !== null) box.querySelector(`input[value="${CSS.escape(was)}"]`)?.focus();
   }
@@ -619,7 +634,7 @@
     drawAllModels();
     drawRoleLine();
     drawSummary();
-    for (const x of document.querySelectorAll('#hs-roles input')) x.checked = x.value === kindOf(role());
+    for (const x of /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#hs-roles input'))) x.checked = x.value === kindOf(role());
     if ($('#hs-subrole').value !== hs.role) drawSubRoles();
   }
 
@@ -658,6 +673,7 @@
    * name is made up. Shown at once, never waiting on a linked PC: blurred stand-ins first (before any staff list has
    * come), then the PCs as they said last, then as they answer now (one that is off takes 3 s to give up on).
    * `resume`: the hire parked when the Models page was opened from here (parkOf): its model and look come back too.
+   * @param {{ role?: string, pc?: string, page?: boolean, name?: string, fromMenu?: boolean, move?: any, resume?: any }} [how]
    */
   app.openHire = async ({ role = '', pc = '', page = false, name = '', fromMenu = false, move = null, resume = null } = {}) => {
     const turn = ++hs.turn;
@@ -677,6 +693,11 @@
     hs.q = '';
     hs.net = null;
     hs.fromMenu = fromMenu;
+    // The role's default is ticked and there is no own text, until chosen otherwise; a hire come back from the Models page keeps both.
+    hs.roleDefault = resume ? resume.roleDefault !== false : true;
+    hs.roleText = resume?.roleText ?? '';
+    app.roleChoiceShut?.('hire');
+    delete $('#hs-role-own').dataset.role;
     $('#hs-name').value = move ? move.name : name.trim() || freeName();
     $('#hs-search').value = '';
     if (resume) {
@@ -739,7 +760,7 @@
       // The window keeps what it had.
     }
   };
-  hiddenRedraws.push(() => {
+  /** @type {(() => unknown)[]} */ (hiddenRedraws).push(() => {
     if (dlg.open) drawAll();
   });
 
@@ -750,7 +771,7 @@
     if (e.key === 'Enter') e.preventDefault();
   });
   $('#hs-search').addEventListener('input', e => {
-    hs.q = e.target.value;
+    hs.q = /** @type {HTMLInputElement} */ (e.target).value;
     drawModels();
     drawAllModels();
     drawSummary();
@@ -762,14 +783,14 @@
     if (box === $('#hs-name')) nameChanged();
   };
   $('#hs-random').addEventListener('click', () => app.randomName($('#hs-name')));
-  $('#hs-subrole').addEventListener('change', e => pickRole(e.target.value));
+  $('#hs-subrole').addEventListener('change', e => pickRole(/** @type {HTMLSelectElement} */ (e.target).value));
   // A name typed: the look follows it (a woman's name, a woman) until a look is chosen by hand.
   $('#hs-name').addEventListener('input', nameChanged);
   // ---- To the Models page and back: the hire in progress is kept (Add new, Get it, get a model) ----
 
   /** The hire in progress, as openHire takes it back: role, PC, model, name, look, and how the window was shown. */
   const parkOf = (hs, name, page) => ({
-    role: hs.role, pc: hs.pc, model: hs.model, name, look: hs.look, lookPicked: hs.lookPicked, move: hs.move, fromMenu: hs.fromMenu, page,
+    role: hs.role, pc: hs.pc, model: hs.model, name, look: hs.look, lookPicked: hs.lookPicked, move: hs.move, fromMenu: hs.fromMenu, page, roleDefault: hs.roleDefault, roleText: hs.roleText,
   });
   /** What openHire is called with to put a parked hire back as it was. */
   function unpark(p) {
@@ -820,7 +841,7 @@
         await app.afterMove?.(hs.move.id);
         return;
       }
-      team.data = await api('/api/staff', { action: 'hire', name: $('#hs-name').value, role: hs.role, model: hs.model || undefined, look: hs.look ?? undefined });
+      team.data = await api('/api/staff', { action: 'hire', name: $('#hs-name').value, role: hs.role, model: hs.model || undefined, look: hs.look ?? undefined, ...(hs.roleDefault ? {} : { roleDefault: false }), ...(hs.roleText.trim() ? { roleText: hs.roleText } : {}) });
       dlg.close();
       // The rest of the page catches up (left panel, Home, chats, faces); a hire with no model opens their profile.
       await app.afterHire?.(team.data.staff.at(-1));

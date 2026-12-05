@@ -31,7 +31,7 @@ import { d, useDeps } from './jobrun/shared.ts';
 import { canKeep, canThink, canTools, canWeb, drawOn, hello, lastHello, pcAsks, lastSaid, linkCount, lostOf, syncUsage, nodeStats, nodeLog, owedNow, owedTaken, pictureDrawer, remoteStatus, sharedName, startLinks } from './jobrun/links.ts';
 import { backupChoices, brainForRef, hireBrain } from './jobrun/who.ts';
 import { laneOfRef, nextLane, planLane, setup, strongestHire } from './jobrun/sizing.ts';
-import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, sendTo, tuneOn, startProjectBackups, transfers, updatePc, updatingTo, pullFrom } from './jobrun/copies.ts';
+import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
 import { jobView, listJobs, loadJob, loadWaiting, projectCards } from './jobrun/jobfiles.ts';
 import { hardwareScan } from './jobrun/hwscan.ts';
 import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, runQueued, runRest, step, tests, unplanned } from './jobrun/actions.ts';
@@ -411,7 +411,8 @@ export function createJobs(deps: JobDeps) {
   startPassSync();
   startPeerSync();
   startProjectBackups();
-  return { getRoutes, postRoutes, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, goAway, askHost, pcAsks, applyShare, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, freeStreamLeft };
+  startKeptAsks();
+  return { getRoutes, postRoutes, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, goAway, askHost, pcAsks, applyShare, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, updateWaiting, freeStreamLeft };
 }
 
 // ---- Routes ----
@@ -485,6 +486,9 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/owner': async ({ res, b }) => { reply(res, await ownerSetOn(b)); },
   '/api/network/claim': async ({ res, b }) => { reply(res, await claimOn(b)); },
   '/api/network/update': async ({ res, b }) => { reply(res, await updatePc(b)); },
+  // Update once it's done (src/updatebusy.ts): the ask waits on this PC until nothing is in progress there; and its Stop.
+  '/api/network/update-later': async ({ res, b }) => { reply(res, await updateLater(b)); },
+  '/api/network/update-later-stop': async ({ res, b }) => { reply(res, updateLaterStop(b)); },
   '/api/network/pull': async ({ res, b }) => { reply(res, await pullFrom(b)); },
   '/api/network/runner': async ({ res, b }) => { reply(res, await runnerTo(b)); },
   '/api/network/runner-remove': async ({ res, b }) => { reply(res, await runnerOff(b)); },

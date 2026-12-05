@@ -4,9 +4,26 @@ import { chatOfficeKind, officeEventOf, OfficeFeed, whoFor, type JobEvent } from
 import * as mute from '../mute.ts';
 import * as notes from '../notes.ts';
 import * as notify from '../notify.ts';
-import { type Routes, chats, json, mutes, noteStore, notifier, staff } from './core.ts';
+import { type Routes, HOME, chats, json, mutes, noteStore, notifier, staff } from './core.ts';
 import { chatPeople } from './people.ts';
 import { jobRoutes } from './jobs.ts';
+import { bridgePromptsFile, readBridgePrompts } from '../bridgeprompts.ts';
+
+/**
+ * The Bridge's prompts into the prompt library (src/bridgeprompts.ts), by themselves at each start (src/server.ts).
+ * Each comes in once; the Bridge's file is only read. Null when the Bridge has no prompts file.
+ */
+export async function bringInBridgePrompts(): Promise<Omit<notes.Imported, 'notes'> | null> {
+  const list = await readBridgePrompts(bridgePromptsFile(HOME.data));
+  if (!list) return null;
+  let counts = { added: 0, merged: 0, already: 0, left: 0 };
+  await noteStore.change(n => {
+    const { notes: next, ...c } = notes.importSnippets(n, list);
+    counts = c;
+    return { ok: true, notes: next };
+  });
+  return counts;
+}
 
 // ---- Notifications (src/notify.ts): person and event, never content; Mute decides first ----
 
@@ -87,8 +104,9 @@ export const noticesPost: Routes = {
     return json(res, 200, mute.view(await mutes.save(m)));
   },
   '/api/notes': async ({ res, b }) => {
-    // {scratch}: the scratch pad's words; {add, subject?}: a new snippet; {remove: id}; {restore: snippet, at}: Undo of a delete.
-    const how = 'scratch' in b ? (n: notes.Notes) => notes.setScratch(n, b.scratch, b.was) : 'add' in b ? (n: notes.Notes) => notes.addSnippet(n, b.add, new Date(), b.subject) : 'remove' in b ? (n: notes.Notes) => notes.removeSnippet(n, b.remove) : 'restore' in b ? (n: notes.Notes) => notes.restoreSnippet(n, b.restore, b.at) : null;
+    // {scratch}: the scratch pad's words; {add, subject?, project?}: a new snippet (global, or kept with that project);
+    // {remove: id}; {restore: snippet, at}: Undo of a delete.
+    const how = 'scratch' in b ? (n: notes.Notes) => notes.setScratch(n, b.scratch, b.was) : 'add' in b ? (n: notes.Notes) => notes.addSnippet(n, b.add, new Date(), b.subject, b.project) : 'remove' in b ? (n: notes.Notes) => notes.removeSnippet(n, b.remove) : 'restore' in b ? (n: notes.Notes) => notes.restoreSnippet(n, b.restore, b.at) : null;
     if (!how) return json(res, 400, { error: 'Unknown notes action: reload the page (it may be older than TOMLIN) and try again.' });
     const { result: r, saved } = await noteStore.change(how);
     // A clash (another window saved the scratch pad meanwhile) sends back what is saved, for the window to offer.

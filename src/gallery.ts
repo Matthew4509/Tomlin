@@ -95,6 +95,34 @@ export type Shelf = 'gallery' | 'drafts' | 'all';
 /** Kept, unless the picture says otherwise (older pictures have no flag and stay in the gallery). */
 export const isKept = (p: Picture): boolean => p.kept !== false;
 
+/**
+ * '\n' when the list file `index` ends in a half line (a crash mid-write), so the next line starts afresh instead of
+ * being swallowed by it; '' otherwise (or when there is no file yet).
+ */
+async function leadFor(index: string): Promise<string> {
+  const h = await heldWait(() => open(index, 'r')).catch(() => null);
+  if (!h) return '';
+  try {
+    const { size } = await h.stat();
+    if (!size) return '';
+    const b = Buffer.alloc(1);
+    await h.read(b, 0, 1, size - 1);
+    return b[0] !== 10 ? '\n' : '';
+  } finally {
+    await h.close();
+  }
+}
+
+/** A line added to a shelf's list: the first in a run checks for a half line left by a crash (leadFor), as the gallery does. */
+async function shelfLine(index: string, mark: { endChecked: boolean }, text: string): Promise<void> {
+  let lead = '';
+  if (!mark.endChecked) {
+    mark.endChecked = true;
+    lead = await leadFor(index);
+  }
+  await appendFile(index, lead + text);
+}
+
 export class Gallery {
   readonly dir: string;
   private cache: Picture[] | null = null;
@@ -107,20 +135,8 @@ export class Gallery {
   private async line(text: string): Promise<void> {
     let lead = '';
     if (!this.endChecked) {
-      const h = await heldWait(() => open(this.index, 'r')).catch(() => null);
       this.endChecked = true;
-      if (h) {
-        try {
-          const { size } = await h.stat();
-          if (size > 0) {
-            const b = Buffer.alloc(1);
-            await h.read(b, 0, 1, size - 1);
-            if (b[0] !== 10) lead = '\n';
-          }
-        } finally {
-          await h.close();
-        }
-      }
+      lead = await leadFor(this.index);
     }
     try {
       await heldWait(() => appendFile(this.index, lead + text));
@@ -423,6 +439,8 @@ const wholeClip = (c: ClipRecord): boolean => typeof c?.id === 'string' && typeo
 
 /** The Videos shelf: one line per clip in clips.jsonl, later lines for the same id changing it. Only files it wrote are served. */
 export class ClipShelf {
+  /** Whether the list was looked at for a half line left by a crash (shelfLine). */
+  private ends = { endChecked: false };
   readonly dir: string;
   private cache: ClipRecord[] | null = null;
   private turn: Promise<unknown> = Promise.resolve();
@@ -505,7 +523,7 @@ export class ClipShelf {
     return this.inOrder(async () => {
       await mkdir(this.dir, { recursive: true });
       const all = await this.all().catch(() => null);
-      await appendFile(this.index, `${JSON.stringify(c)}\n`);
+      await shelfLine(this.index, this.ends, `${JSON.stringify(c)}\n`);
       all?.push(c);
     });
   }
@@ -516,7 +534,7 @@ export class ClipShelf {
       const c = (await this.all()).find(x => x.id === id);
       if (!c || c.removed) return false;
       if (CLIP_FILE.test(c.file)) await rm(join(this.dir, c.file), { force: true });
-      await appendFile(this.index, `${JSON.stringify({ id, removed: true })}\n`);
+      await shelfLine(this.index, this.ends, `${JSON.stringify({ id, removed: true })}\n`);
       c.removed = true;
       return true;
     });
@@ -557,6 +575,8 @@ const wholeVoice = (v: VoiceRecord): boolean => typeof v?.id === 'string' && typ
 
 /** The Voice shelf, kept as the Videos shelf is: one line per voice-over, later lines for the same id changing it. */
 export class VoiceShelf {
+  /** Whether the list was looked at for a half line left by a crash (shelfLine). */
+  private ends = { endChecked: false };
   readonly dir: string;
   private cache: VoiceRecord[] | null = null;
   private turn: Promise<unknown> = Promise.resolve();
@@ -636,7 +656,7 @@ export class VoiceShelf {
     return this.inOrder(async () => {
       await mkdir(this.dir, { recursive: true });
       const all = await this.all().catch(() => null);
-      await appendFile(this.index, `${JSON.stringify(v)}\n`);
+      await shelfLine(this.index, this.ends, `${JSON.stringify(v)}\n`);
       all?.push(v);
     });
   }
@@ -647,7 +667,7 @@ export class VoiceShelf {
       const v = (await this.all()).find(x => x.id === id);
       if (!v || v.removed) return false;
       if (VOICE_FILE.test(v.file)) await rm(join(this.dir, v.file), { force: true });
-      await appendFile(this.index, `${JSON.stringify({ id, removed: true })}\n`);
+      await shelfLine(this.index, this.ends, `${JSON.stringify({ id, removed: true })}\n`);
       v.removed = true;
       return true;
     });

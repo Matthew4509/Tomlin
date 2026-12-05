@@ -6,7 +6,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { answered } from '../engine.ts';
-import { cleanFault, fallbackPick, faultHook, makeFault, modelFileGone, orderTries, runnerTesting, RunHistory, tryOptions, type FaultRecord, type TryOption } from '../faults.ts';
+import { cleanFault, fallbackPick, faultHook, faultNamed, makeFault, modelFileGone, orderTries, runnerTesting, RunHistory, tryOptions, type FaultRecord, type TryOption } from '../faults.ts';
 import { log } from '../log.ts';
 import { onExit } from '../exithook.ts';
 import { Pane, type PaneFault } from '../pane.ts';
@@ -125,8 +125,9 @@ export async function faultFor(model: string | null | undefined, since: number, 
 export async function faultFrom(raw: unknown, pc: string): Promise<FaultRecord | null> {
   const f = cleanFault(raw);
   if (!f) return null;
-  // The PC's name is the one this PC knows it by, not what it called itself.
-  const named = { ...f, pc };
+  // The PC's name is the one this PC knows it by, not what it called itself: in its list of runners too, where "This PC"
+  // (that PC, as it says it at home) read as this one.
+  const named = faultNamed(f, pc);
   await history.failure(named).catch(() => undefined);
   return named;
 }

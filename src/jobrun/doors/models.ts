@@ -1,0 +1,117 @@
+// Doors of the network door for this PC's models and where they are kept: downloads and their list, the jobs of its
+// drives, where new models go, how a model runs and its context, deleting one, letting go of loaded ones, loading one.
+import * as carry from '../../carry.ts';
+import * as runset from '../../runset.ts';
+import { driveReportNow } from '../../modelhome.ts';
+import { cleanJobList, jobRefused, jobsHere, setJobsHere } from '../../drivejobs.ts';
+import { d } from '../shared.ts';
+import type { Door } from './door.ts';
+
+// Download to this PC, asked by a linked main PC (no tick needed, as for a model it sends), not while someone here
+// is using it.
+// Its downloads list too (read, Cancel, Download again, Clear): this PC works through it alone, one at a time.
+export const downloads: Door = async (c, n) => {
+  const { res, p, body, who, away } = c;
+  const { workerJson } = n;
+  if (away && (p === '/worker/fetch-start' || p === '/worker/dl-again')) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  const a = await d.fetch(p, body, who.name);
+  return workerJson(res, a.status, a.json);
+};
+
+// A linked PC gives one of this PC's drives a job (Model store, Backups: src/drivejobs.ts), or takes it away: only a
+// drive this PC has, and each job only with this PC owner's tick for it. Taking a job away needs no tick.
+export const driveJobs: Door = async (c, n) => {
+  const { res, body, who } = c;
+  const { workerJson, noted } = n;
+  const drive = String(body.drive ?? '').toUpperCase();
+  const jobs = cleanJobList(body.jobs);
+  if (!driveReportNow().some(x => x.drive === drive)) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
+  const had = jobsHere()[drive] ?? [];
+  const why = jobRefused(jobs.filter(j => !had.includes(j)), carry.cleanAllow(n.shareState.allow), n.shareState.name);
+  if (why) return workerJson(res, 403, { error: `${why}.` });
+  const all = setJobsHere(drive, jobs);
+  noted(`"${who.name}" set the jobs of drive ${drive}: ${jobs.length ? jobs.map(j => (j === 'store' ? 'Main model storage' : 'Backup storage')).join(' and ') : 'none'}.`);
+  return workerJson(res, 200, { drive, jobs: all[drive] ?? [] });
+};
+
+// A linked admin PC picks which of this PC's drives new models go to (Storage, Keep new models here), so a node with
+// no screen is managed from the admin: the owner's "Accept models from linked PCs" tick, as for the copies themselves.
+// Only a drive letter crosses; the folder is that drive's "TOMLIN models" (or the usual one on its own drive).
+export const modelsWhere: Door = async (c, n) => {
+  const { res, body, who, away } = c;
+  const { workerJson, noted } = n;
+  if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  if (!carry.cleanAllow(n.shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(n.shareState.name)}.` });
+  const drive = String(body.drive ?? '').toUpperCase();
+  if (!/^[A-Z]:$/.test(drive) || !driveReportNow().some(x => x.drive === drive)) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
+  if (!d.modelsDrive) return workerJson(res, 400, { error: `${n.shareState.name} cannot change where its models are kept for another PC.` });
+  const a = await d.modelsDrive(drive);
+  if (a.status !== 200) return workerJson(res, a.status, { error: String(a.body.error ?? 'It was refused.') });
+  noted(`"${who.name}" chose where new models are kept here: ${String(a.body.dir ?? drive)}.`);
+  return workerJson(res, 200, { drive: String(a.body.drive ?? drive), dir: String(a.body.dir ?? ''), said: String(a.body.said ?? '') });
+};
+
+// A linked PC sets how one of this PC's models runs (its Guessing model), only with this PC's owner's tick and by
+// ids checked against this PC's own models (src/runset.ts); not while someone here is using it.
+export const runSet: Door = async (c, n) => {
+  const { res, body, who, away } = c;
+  const { workerJson, runSetHere } = n;
+  if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  if (!carry.cleanAllow(n.shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(n.shareState.name) });
+  const a = await runSetHere(body, who.name);
+  return workerJson(res, a.status, a.json);
+};
+
+// A linked PC deletes a model from this PC's disk: only with the owner's "Accept models from linked PCs" tick (the one
+// that lets it send models here), only a model on this PC's own list by id, and the same refusals as its own Delete
+// (hidden, loaded, kept by Ollama). Nothing but a kind and an id crosses.
+export const modelRemove: Door = async (c, n) => {
+  const { res, body, who, away } = c;
+  const { workerJson, keepOf, noted, usbAdminCheck } = n;
+  if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  if (!carry.cleanAllow(n.shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(n.shareState.name)}.` });
+  const kind = body.kind === 'image' ? 'image' : 'chat';
+  const id = typeof body.id === 'string' ? body.id.slice(0, 300) : '';
+  if (!id || !d.removeModel) return workerJson(res, 400, { error: `${n.shareState.name} cannot delete a model for another PC.` });
+  // The app lock PIN (or password) of this PC, typed on the linked PC, like an update (audit X2): the tick alone is not
+  // enough to delete. A Bootable USB stick has no app lock: there its admin's link (made with the admin key) stands for it.
+  const pin = await usbAdminCheck((v, w, h) => d.updatePinCheck(v, w, true, h))(body.appPin, keepOf(who), body.hostPin !== undefined ? { pin: body.hostPin, link: who.hash } : undefined);
+  if ('error' in pin) return workerJson(res, pin.status, { error: `"${n.shareState.name}" ${pin.error}.`, needPin: pin.status === 403 });
+  const a = await d.removeModel(kind, id);
+  if (a.status === 200) noted(`"${who.name}" deleted ${id} from this PC.`);
+  return workerJson(res, a.status, a.body);
+};
+
+// A linked PC asks for a larger context for one of this PC's chat models, for the web (src/webctx.ts): the same owner's
+// tick as the run settings, only a size from the list that fits the memory and the model's training, kept as that
+// model's context setting (the owner sees it under Models), and the model let go when it is not answering.
+export const ctxSet: Door = async (c, n) => {
+  const { res, body, who, away } = c;
+  const { workerJson, ctxSetHere } = n;
+  if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  if (!carry.cleanAllow(n.shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(n.shareState.name) });
+  const a = await ctxSetHere(body, who.name);
+  return workerJson(res, a.status, a.json);
+};
+
+// A linked PC lets go of the models it loaded here, now: the same owner's tick as the run settings.
+export const free: Door = async (c, n) => {
+  const { res, who, away } = c;
+  const { workerJson, freeHere } = n;
+  if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  if (!carry.cleanAllow(n.shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(n.shareState.name) });
+  const a = await freeHere(who.name);
+  return workerJson(res, a.status, a.json);
+};
+
+// A linked PC asks for one of this PC's chat models to be loaded now, before any question (a hire just put here).
+// A guest's model loads only when it asks something (its pass and the line are checked there).
+export const load: Door = async (c, n) => {
+  const { res, body, who, guest, away } = c;
+  const { workerJson, keepOf, loadHere } = n;
+  if (guest) return workerJson(res, 403, { error: `"${n.shareState.name}" loads a model for a guest when it asks a question, not before.` });
+  const only = body.only === 'state';
+  if (away && !only) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  const a = await loadHere(String(body.model ?? ''), only, who.name, keepOf(who));
+  return workerJson(res, a.status, a.json);
+};

@@ -69,7 +69,7 @@ export function whyItFailed(tail: string, file = ''): string {
     return `This model did not load: TOMLIN's model runner (llama.cpp b11284) cannot read the way this file is packed${quant ? ` (${quant})` : typeNo ? ` (type ${typeNo})` : ''}. The file is not damaged: it was made with a newer or different version of llama.cpp than TOMLIN runs, so downloading it again will not help. Pick another copy of this model (a Q2_K, Q3_K, Q4_K or IQ quant), or another model.`;
   }
   if (UNKNOWN_ARCH.test(t)) {
-    return 'This model did not load: it is a kind of model newer than TOMLIN\'s chat runner (llama.cpp b11284) can read. Pick another model; this one needs a newer runner.';
+    return 'This model did not load: it is a kind of model newer than the runner that opened it can read (the file is not damaged). If Models, Model runners lists a newer llama.cpp runner, install it and load the model again; otherwise pick another model.';
   }
   if (TEMPLATE_FAULT.test(t)) {
     return 'This model did not load: the chat format written inside the model file is one the model runner cannot read, and its plain formats did not work for it either. Pick another model, or another copy of this one.';

@@ -76,6 +76,15 @@ export const UNSURE_GAP_MS = 2000;
 
 export type Taken = { ok: true; repaired?: string } | { other: number; unsure?: boolean };
 
+/** How many times takeHome tries, this far apart when it waits on another start. */
+const TAKE_TRIES = 40;
+const TAKE_GAP_MS = 50;
+/** An empty lock this young is one being written; a repair lock this old was left by a start that ended part way. */
+const FRESH_LOCK_MS = 5000;
+const STALE_REPAIR_MS = 10_000;
+/** Waits on this thread (a start, before anything else runs). */
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /**
  * Takes the home folder for this process: { ok } when it is free (or its lock was left by a copy that has ended),
  * { other: pid } when a running copy holds it (unsure: Windows could not say what that process is). The lock goes when
@@ -84,34 +93,70 @@ export type Taken = { ok: true; repaired?: string } | { other: number; unsure?: 
 export function takeHome(home: string, pid = process.pid, alive = isAlive, check: (h: Holder) => ReturnType<typeof judge> = h => judge(h, processInfo(h.pid))): Taken {
   mkdirSync(home, { recursive: true });
   const file = join(home, LOCK_FILE);
+  const repairFile = `${file}.repair`;
   let repaired: string | undefined;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < TAKE_TRIES; i++) {
     try {
       writeFileSync(file, String(pid), { flag: 'wx' });
       return repaired ? { ok: true, repaired } : { ok: true };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      const held = readHolder(file);
-      if (held.pid !== pid && alive(held.pid)) {
-        const said = check(held);
-        if (said === 'running') return { other: held.pid };
-        if (said === 'unsure') return { other: held.pid, unsure: true };
-        repaired = `the lock named process ${held.pid}, which is now another program (TOMLIN had ended without removing it)`;
-      }
-      // Left by a copy that has ended (closed hard, or the PC turned off), or its number now belongs to another program.
-      // Removed only while it still names the process judged: another start may have repaired it meanwhile (Windows
-      // takes about a second to say what a process is) and now holds the home, and that lock is judged afresh.
-      let still: string | null = null;
+    }
+    let held: Holder;
+    try {
+      held = readHolder(file);
+    } catch {
+      continue; // gone meanwhile: the next turn tries to take it
+    }
+    // Empty: another start has just made it and is writing its number. Waited on, never taken over (STORE-S3c).
+    if (held.pid === 0 && held.at && Date.now() - Date.parse(held.at) < FRESH_LOCK_MS) {
+      pause(TAKE_GAP_MS);
+      continue;
+    }
+    if (held.pid === pid) return repaired ? { ok: true, repaired } : { ok: true };
+    if (alive(held.pid)) {
+      const said = check(held);
+      if (said === 'running') return { other: held.pid };
+      if (said === 'unsure') return { other: held.pid, unsure: true };
+      repaired = `the lock named process ${held.pid}, which is now another program (TOMLIN had ended without removing it)`;
+    }
+    // Left by a copy that has ended (closed hard, or the PC turned off), or its number now belongs to another program.
+    // One start at a time repairs it, holding a second lock while it does: two starts at the same moment both removed
+    // it, and the second removed the first's new lock too, so both ran (stress test STORE-S3b, 5 Dec 2026).
+    try {
+      writeFileSync(repairFile, String(pid), { flag: 'wx' });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      // Another start repairs it now; a repair lock left by a start that ended part way goes after a while.
       try {
-        still = String(readHolder(file).pid);
+        if (Date.now() - statSync(repairFile).mtimeMs > STALE_REPAIR_MS) unlinkSync(repairFile);
       } catch {
-        still = null; // gone meanwhile: the next turn tries to take it
+        // Gone meanwhile.
       }
-      if (still !== String(held.pid)) continue;
+      pause(TAKE_GAP_MS);
+      continue;
+    }
+    try {
+      // Removed only while it still names the process judged: another start may have repaired it meanwhile and holds the home.
+      let still: number | null = null;
       try {
-        unlinkSync(file);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        still = readHolder(file).pid;
+      } catch {
+        still = null;
+      }
+      if (Object.is(still, held.pid)) {
+        try {
+          unlinkSync(file);
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code !== 'ENOENT' && code !== 'EPERM' && code !== 'EBUSY') throw e;
+        }
+      }
+    } finally {
+      try {
+        unlinkSync(repairFile);
+      } catch {
+        // Already gone.
       }
     }
   }

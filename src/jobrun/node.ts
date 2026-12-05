@@ -6,21 +6,18 @@ import { TooLarge, readBody } from '../bodyread.ts';
 import { callWords, cleanWebAsk, WEB_ROUNDS, WEB_TOOLS, WebTurn } from '../webtools.ts';
 import { webGuard } from '../promptscan.ts';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { cpus, networkInterfaces, totalmem, uptime } from 'node:os';
+import { cpus, networkInterfaces, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import * as jobs from '../jobs.ts';
 import * as share from '../share.ts';
 import * as link from '../link.ts';
 import * as guestpass from '../guestpass.ts';
 import * as peerlink from '../peerlink.ts';
-import { peerPing } from './peercall.ts';
-import { peerCopy } from './peercopy.ts';
 import * as nodeline from '../nodeline.ts';
 import * as slotsLib from '../slots.ts';
 import { everyFew, noteTemplate, paced, runnerFetch, type AskOpts, type ChatTurn, type ToolBox } from '../engine.ts';
 import * as tooltalk from './tooltalk.ts';
-import { LOOP_CAN, LOOP_DOOR, LOOP_WAIT_MS, LoopWaits, nodeAsks } from './loopask.ts';
+import { LOOP_WAIT_MS, LoopWaits, nodeAsks } from './loopask.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import * as brains from '../brains.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
@@ -29,18 +26,15 @@ import { assignedTo } from '../assigned.ts';
 import type { Place } from '../runners.ts';
 import * as carry from '../carry.ts';
 import { VIDEO_MODELS } from '../videomodels.ts';
-import { driveOf, driveReportNow } from '../modelhome.ts';
-import { cleanJobList, jobRefused, jobsHere, setJobsHere } from '../drivejobs.ts';
 import * as runnerpush from '../runnerpush.ts';
 import * as runset from '../runset.ts';
 import { CONTEXT_SIZES, planWebContext } from '../webctx.ts';
 import * as owner from '../owner.ts';
 import * as update from '../update.ts';
 import * as stickupdate from '../stickupdate.ts';
-import { LINUX_CAN, linuxSide } from '../linuxupdate.ts';
-import { POWER_DOOR, STICK_OFF_ASK, STICK_OFF_DOOR, USED_MINUTES, linuxOffWhy, powerOffSide, shutdownArgs } from '../poweroff.ts';
-import { PERM_CAN, PERM_DOOR, PERM_KEYS, permSetSide, type PermKey } from '../permset.ts';
-import * as hostpin from '../hostpin.ts';
+import { linuxSide } from '../linuxupdate.ts';
+import { STICK_OFF_ASK, STICK_OFF_DOOR, USED_MINUTES, linuxOffWhy, powerOffSide, shutdownArgs } from '../poweroff.ts';
+import { PERM_KEYS, permSetSide, type PermKey } from '../permset.ts';
 import * as adminkey from '../adminkey.ts';
 import * as usbnode from '../usbnode.ts';
 import * as usbadmin from '../usbadmin.ts';
@@ -49,31 +43,31 @@ import { lastStart } from '../worker.ts';
 import { loads } from '../loadlog.ts';
 import { cleanRid, GUEST_KEPT, HOST_KEPT, Outbox, replayOf, type Follower, type Kept, type Lock } from '../outbox.ts';
 import { inScope, scope } from '../meter.ts';
-import { askLog, log } from '../log.ts';
+import { log } from '../log.ts';
 import { faultHook } from '../faults.ts';
 import { PICTURE_DROP_MS, unloadWhileLocked } from '../picturelock.ts';
 import { type Send, d, sleep } from './shared.ts';
-import { brainForRef, localBrain } from './who.ts';
+import { brainForRef } from './who.ts';
 import { actionBusy } from './actions.ts';
-import { askAnswered, comeBack, goAway } from './giveway.ts';
+import { comeBack, goAway } from './giveway.ts';
 import { awake, nodeBusy } from '../keepawake.ts';
 import { agentDoor } from '../agentdoor.ts';
 import { endLoan, lendingTo, lendView, lentTo, loanBusyNow, maxUpgrade } from './maxnode.ts';
 import { maxPcs } from './maxhost.ts';
 import { clusterTestUpgrade, isClusterTest } from '../cluster/testdoor.ts';
-import { checkSpeed, forHello, speedNow } from '../speedtest.ts';
+import { checkSpeed } from '../speedtest.ts';
 import { nodeTestDeps } from '../cluster/testdoornode.ts';
 import { CACHE_LIMIT as maxlendLimit, PresenceReader, cacheDirOf, cleanLendIdle, nobodyThere, presenceWords, pruneCache } from '../maxlend.ts';
 import { oncePerFile } from '../models.ts';
-import { VIDEO_DOORS, VIDEO_MAKE, VIDEO_MAKE_BODY, VideoNode } from '../videolink.ts';
+import { VIDEO_MAKE, VIDEO_MAKE_BODY, VideoNode } from '../videolink.ts';
 import { DRAW_BODY, DRAW_REFS_CAN, cleanRefImages } from '../drawrefs.ts';
 import { PROMPT_MOST } from '../cards.ts';
 import { adapterKind } from '../linkhelp.ts';
 import { startDiskLog } from '../disklog.ts';
 import { keptNow as stickKeeps, memBreakdown } from '../memlog.ts';
 import { startReadings } from '../worklog.ts';
-import { MEMORY_CAN } from '../memmodels.ts';
-import { loadingOf } from '../loadline.ts';
+import { DOORS } from './doors/table.ts';
+import { pair } from './doors/pairing.ts';
 
 /** A change a linked PC made here, or one made for it, that the owner may want to read later: in the window and the log. */
 const noted = (line: string) => {
@@ -1165,9 +1159,23 @@ function askOpts(b: Record<string, unknown>, send: Send, link = '', rid: string 
  * runs them and gives the results back (src/jobrun/tooltalk.ts). Null when none were offered, or the answer has no
  * request id (the results are matched by it).
  */
+/** How long a call waits with the asking PC gone (TOMLIN_TOOL_GONE_SECONDS for tests; at least 1 s). */
+const goneMsHere = (): number => {
+  const s = Number(process.env.TOMLIN_TOOL_GONE_SECONDS);
+  return Number.isFinite(s) && s >= 1 ? s * 1000 : tooltalk.TOOL_GONE_MS;
+};
+
+/** How long an answer waits for someone at this PC to finish with its model (TOMLIN_OWNER_WAIT_SECONDS for tests; at least 1 s). */
+const ownerWaitMs = (): number => {
+  const s = Number(process.env.TOMLIN_OWNER_WAIT_SECONDS);
+  return Number.isFinite(s) && s >= 1 ? s * 1000 : nodeline.OWNER_WAIT_MS;
+};
+
 function hostToolsFor(b: Record<string, unknown>, send: Send, link: string, rid: string | undefined, guest = false): ToolBox | null {
   const wire = tooltalk.cleanWire(b.tools);
-  return wire && rid ? tooltalk.nodeBox(wire, send, toolWaits, `${link}|${rid}|`, guest ? tooltalk.GUEST_TOOL_WAIT_MS : tooltalk.TOOL_WAIT_MS) : null;
+  // A call waits only while the asking PC still follows this answer: gone for good, the answer is ended (tooltalk TOOL_GONE_MS).
+  const asker: tooltalk.Asker | undefined = rid ? { present: () => box.followed(link, rid), giveUp: () => void box.stop(link, rid) } : undefined;
+  return wire && rid ? tooltalk.nodeBox(wire, send, toolWaits, `${link}|${rid}|`, guest ? tooltalk.GUEST_TOOL_WAIT_MS : tooltalk.TOOL_WAIT_MS, asker, goneMsHere()) : null;
 }
 
 /** Whether the model loaded at `base` can call tools (its chat format says so): the same question the asking PC puts to its own. */
@@ -1285,9 +1293,11 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
       const got = await brainForRef(id, forPc, 'on that PC', text => send('status', { text }), signal);
       loadedFor(id, forPc, link, fresh);
       // Someone at this PC started a chat on it while it loaded: theirs finishes first (it is never cut for a linked PC).
-      for (let told = false; slots <= 1 && !!got.pane && d.busy(got.pane) && !signal.aborted; await sleep(1000)) {
-        if (!told) send('status', { text: `${name} is answering someone at that PC first.` });
-        told = true;
+      // Not for ever: a busy mark that never clears held this PC's line for good (TOMLIN_OWNER_WAIT_SECONDS for tests).
+      const pane = slots <= 1 ? got.pane : null;
+      if (pane) {
+        const waited = await nodeline.waitForOwner(() => d.busy(pane), signal, { limitMs: ownerWaitMs(), sleep, told: () => send('status', { text: `${name} is answering someone at that PC first.` }) });
+        if (waited === 'timeout') throw new Error(nodeline.ownerWaitWords(name));
       }
       const web = got.here ? await webFor(b, send) : null;
       // The asking PC's own tools (files, web, research ...): this model calls them, that PC runs them.
@@ -1348,7 +1358,8 @@ async function loadHere(id: string, only: boolean, forPc: string, link: string):
   lending.add(id);
   void (async () => {
     try {
-      await brainForRef(id, forPc, 'on that PC', () => undefined, new AbortController().signal);
+      // In the asking PC's scope, so the load's log line names it, not this PC's owner (L33).
+      await inScope({ project: '', forPc, forLink: link }, () => brainForRef(id, forPc, 'on that PC', () => undefined, new AbortController().signal));
       loadedFor(id, forPc, link, true);
       loadsAsked.delete(id);
     } catch (e) {
@@ -1555,6 +1566,26 @@ async function drawShared(model: brains.PictureModel, ask: { prompt: string; sty
   });
 }
 
+/**
+ * What the doors (src/jobrun/doors) take from this file: its helpers, and its state read as it is at each use (the
+ * share settings are replaced whole when they are saved, so a door never holds on to them).
+ */
+const nodeSide = {
+  get shareState() { return shareState; },
+  get usbStick() { return usbStick; },
+  get box() { return box; },
+  get claims() { return claims; },
+  get giveNode() { return giveNode; },
+  get powerOffNode() { return powerOffNode; },
+  get permNode() { return permNode; },
+  workerJson, saveShare, keepOf, lockOf, noted, sharedNow, stickApps, LINUX_DOOR, line, GUEST_CAN, installedAt,
+  keptDiskNow, memRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere,
+  loadedForPc, ownerSet, claimAsk, claimView, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, loadHere,
+  usbAdminCheck, notOnPass, lineTurn, lineOld, lineNotStarted, workerDraw, modelChat, runFor, projectOf, webFor,
+  hostToolsFor, callsTools, boxFor, askOpts, usedHere, toolWaits, loopWaits, guard, nodePairKey, usePairNonce,
+};
+export type NodeSide = typeof nodeSide;
+
 /** The worker side: pair, hello, run, draw. Home network only, no browser pages (no Origin), a paired token for all but pair. */
 async function workerRoute(req: IncomingMessage, res: ServerResponse) {
   try {
@@ -1562,103 +1593,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     if (!share.isPrivateAddress(ip)) return workerJson(res, 403, { error: 'This worker only answers PCs on its own home network.' });
     if (req.headers.origin) return workerJson(res, 403, { error: 'Web pages cannot use this worker.' });
     const p = new URL(req.url ?? '/', 'http://worker').pathname;
-    if (req.method === 'POST' && p === '/worker/pair') {
-      const tooMany = () => {
-        const locked = guard.lockedFor(ip);
-        if (locked) return workerJson(res, 429, { error: `Too many wrong PINs from this PC. Try again in ${locked} minute${locked > 1 ? 's' : ''}.` }), true;
-        const paused = guard.pausedFor();
-        if (paused) return workerJson(res, 429, { error: `linking to this PC is paused for ${paused} minute${paused > 1 ? 's' : ''}: too many wrong setup codes were typed from your home network. Wait, then link again; if nobody here typed them, make a new setup code on that PC (This PC).` }), true;
-        return false;
-      };
-      if (tooMany()) return;
-      const b = await d.body(req, 4096);
-      // F7 E1: only the encrypted link. A main PC from before it is told to update.
-      if (Number(b.v) !== link.LINK_VERSION || typeof b.pub !== 'string') return workerJson(res, 426, { error: 'this PC now uses an encrypted link. Update TOMLIN on this main PC, then link again.' });
-      // A guest pass (src/guestpass.ts) needs no PIN: while a live pass is here, a PC that typed none may be a guest, so
-      // its code is tried (and a wrong one counted) before it is told about the PIN. With no pass here, as before.
-      const passHere = () => (shareState.passes ?? []).filter(x => guestpass.passUsable(shareState, x));
-      // A request signed with an admin key (Bootable USB): checked only against the admin this stick was minted by.
-      const adminAsk = typeof b.adminSig === 'string';
-      if (!adminAsk && shareState.pinOn && b.pinGiven !== true && !passHere().length) return workerJson(res, 403, { error: 'this PC also asks for its 6-digit link PIN, shown on This PC there. Type it and link again.', needPin: true });
-      // A PIN typed when this PC asks for none (often its app lock PIN) would change the key and read as a wrong setup
-      // code: said plainly, and not counted as a wrong try.
-      if (!adminAsk && !shareState.pinOn && b.pinGiven === true) return workerJson(res, 400, { error: 'this PC does not ask for a link PIN: leave the PIN box empty and link again. (Its app lock PIN is never typed here.)', noPin: true });
-      // Looked at again now the body is here, and the try counted before the check, so tries sent side by side (each
-      // holding its body back until all are in) cannot all slip under the wrong-try limit; a right one takes back only its own try.
-      if (tooMany()) return;
-      guard.wrong(ip);
-      const token = share.newToken();
-      const me = { id: shareState.id, name: shareState.name };
-      // The setup code (with the PIN when this PC asks for one), then each live guest pass (no PIN): each a cheap check
-      // of the key already made, so trying them all costs no more than one.
-      let got: { keys: Buffer; answer: unknown } | null = null;
-      let pass: guestpass.GuestPass | undefined;
-      // The admin this stick was minted by (Bootable USB): its PC links with no setup code or PIN, proven by a signature
-      // only its private key can make. Nothing on the stick can make it, so a copied stick links to nobody.
-      let byAdminKey = false;
-      if (adminAsk) {
-        got = usbStick ? link.adminNodeAnswer(usbStick.adminPub, usbStick.stick, b, me, token) : null;
-        if (!got) return workerJson(res, 403, { error: usbStick ? 'this PC was minted by another admin PC (or the request is too old: check both clocks). Only that admin can link it; mint the stick again to make it yours.' : 'this PC was not started from a Bootable USB stick, so an admin key does not link it. Use its setup code.' });
-        byAdminKey = true;
-      } else {
-        got = shareState.pinOn && b.pinGiven !== true ? null : link.nodeAnswer(await nodePairKey(), b, me, token);
-      }
-      if (!got && b.pinGiven !== true) {
-        for (const x of passHere()) {
-          got = link.nodeAnswer(Buffer.from(x.key, 'base64url'), b, me, token);
-          if (got) {
-            pass = x;
-            break;
-          }
-        }
-      }
-      if (!got) {
-        if (shareState.pinOn && b.pinGiven !== true) return workerJson(res, 403, { error: 'that is not a guest pass of this PC, and it also asks for its 6-digit link PIN, shown on This PC there. Type the setup code and the PIN and link again.', needPin: true });
-        return workerJson(res, 403, { error: shareState.pinOn ? 'wrong setup code or PIN. Type the code and the PIN shown on that PC, on This PC.' : 'wrong setup code. Type the code shown on that PC, on This PC (8 letters and numbers).' });
-      }
-      // Each link request carries a fresh random nonce: one seen before is a recording sent again, which would push a
-      // working link off the end of the list. A real retry from the main PC makes a new one. Checked before the wrong-try
-      // count is cleared, so a recording cannot clear it either.
-      if (!usePairNonce(String(b.nonce))) return workerJson(res, 409, { error: 'this link request was already used. Press Link again on the main PC.' });
-      guard.rightOnce(ip);
-      // Linking again from the same PC replaces its old link and keeps its restore points, only when it proves it holds
-      // that link's keys. Without the proof (a PC that knows only the setup code and an id) it gets a link of its own.
-      const from = typeof b.from === 'string' && /^[0-9a-f]{8}$/.test(b.from) ? b.from : undefined;
-      // The link whose keys made the proof (two can claim one id: the real one and one made with only the code).
-      // A guest takes over only a guest link of its own: never a full one.
-      const old = from ? shareState.paired.find(x => {
-        const k = x.from === from && (!pass || x.role === 'guest') ? link.keysOf(x.key) : null;
-        return !!k && [b.proof, ...(Array.isArray(b.proofs) ? b.proofs.slice(0, 16) : [])].some(pr => link.takeOverProven(k, String(b.pub), pr));
-      }) : undefined;
-      const proven = !!old;
-      const kept = proven ? shareState.paired.filter(x => x !== old) : shareState.paired;
-      const keep = proven ? keepOf(old!) : randomBytes(8).toString('hex');
-      const name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'A manager PC';
-      // Ten links at most: the oldest goes, and the owner is told which. A guest's link never pushes one out (three per
-      // pass at most, its own oldest goes: src/guestpass.ts addLink).
-      const added = guestpass.addLink(kept, { ...(from ? { from } : {}), keep, name, hash: share.hashToken(token), key: link.keysText(got.keys), at: new Date().toISOString(), ...(pass ? { role: 'guest' as const, passId: pass.id, expires: pass.expires } : {}), ...(byAdminKey ? { byKey: true } : {}) });
-      const dropped = added.dropped;
-      shareState.paired = added.paired;
-      if (byAdminKey) {
-        // The admin key is not used up: the setup code shown here stays as it was.
-        shareState.lastLinked = { name, at: new Date().toISOString(), ...(dropped ? { dropped } : {}) };
-      } else if (pass) {
-        // A pass is not used up: its owner made it for this PC, and its end date (or Remove) ends it.
-        pass.uses += 1;
-        pass.lastSeen = new Date().toISOString();
-      } else {
-        // The code is used up (audit X4): someone who once saw it cannot link later, unseen. The owner sees who linked.
-        shareState.code = share.newCode();
-        shareState.lastLinked = { name, at: new Date().toISOString(), ...(dropped ? { dropped } : {}) };
-      }
-      await saveShare();
-      // The same PC linked again (it proved the old keys): the answers kept for it move to the new keys, so it still collects them.
-      const oldKeys = proven ? link.keysOf(old!.key) : null;
-      if (oldKeys && box) await box.reseal(keep, lockOf(oldKeys), lockOf(got.keys)).catch(() => 0);
-      log.info('link', `"${name}" linked to this PC${pass ? ` with the guest pass "${pass.label}"` : byAdminKey ? ' with its admin key' : ''}.${dropped ? ` The oldest link, "${dropped}", was removed.` : ''}`);
-      d.onLinked?.(name, dropped, pass?.label);
-      return workerJson(res, 200, got.answer);
-    }
+    if (req.method === 'POST' && p === '/worker/pair') return await pair(req, res, ip, nodeSide);
     // Only enough to be found on the home network: that this is TOMLIN, its name, whether it asks for a PIN.
     if (req.method === 'GET' && p === '/worker/whoami') return workerJson(res, 200, { app: 'smart-manager', name: shareState.name, version: d.version, pin: shareState.pinOn, link: link.LINK_VERSION, ...whoamiExtra() });
     // The link is named by its token's fingerprint: the token itself never crosses the network after linking.
@@ -1727,189 +1662,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     const body = opened.body;
     // F7 E5: someone at this PC pressed "I need to use the pc": no new work until the main PC starts it again.
     const away = shareState.away;
-    if (p === '/worker/hello') {
-      const v = d.chat.view;
-      const models = (await sharedNow()).filter(m => may(m.id));
-      const allow = carry.cleanAllow(shareState.allow);
-      // A guest is told only what it may use: its pass's models, no tick but pulling updates, nothing about other links,
-      // drives or backups, and what it may not do left out of "can" (the doors refuse it anyway). Nor this PC's memory
-      // (it holds the Windows computer name and every loaded model's name), its total meter, its runner, speed, how
-      // long it has been up, or when its owner is at it: only whether it is busy. Its own tally is at /worker/usage.
-      const asGuest = <T extends Record<string, unknown>>(h: T) => {
-        // A host's link may give this PC a host PIN (src/hostpin.ts): it is told so, and whether it holds one here now.
-        // LOOP_CAN (2 Dec 2026): a suspected loop in an answer for that PC can be put to it; never said to a guest.
-        if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, LOOP_CAN, ...(usbStick && stickApps ? [stickupdate.CAN] : []), ...(usbStick && existsSync(LINUX_DOOR) ? [LINUX_CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(usbStick ? { usb: true } : {}) };
-        const pass = guestpass.passOf(shareState, who);
-        const busy = !!away || line.running().length > 0 || line.waiting().length > 0;
-        // Each pass model without what it says of the owner (guest audit P2-1): when it was last used here, the hires on
-        // it, and the ids of models not on the pass that it guesses with.
-        const bare = (Array.isArray(h.models) ? h.models : []).map((m: Record<string, unknown>) => {
-          const { usedAt: _u, assigned: _a, guessers: _g, draft: _d, ...rest } = m;
-          return rest;
-        });
-        return { ...h, models: bare, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', cpu: null, memModels: null, passAsks: [], loading: null, guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(shareState.guestCaps) } };
-      };
-      const up = { since: d.startedAt, pc: Math.round(uptime()) };
-      const installed = installedAt();
-      // Requests from guests whose pass this host made: its own to answer (on its screen).
-      const giver = keepOf(who);
-      const passAsks = (shareState.passAsks ?? []).filter(a => !a.answer && a.by === giver).map(a => ({ id: a.id, name: a.name, expired: a.expired, text: a.text, at: a.at }));
-      // The disk that keeps other PCs' backups here, so they see the room left: as last read, never waited for.
-      const disk = keptDiskNow();
-      // As last read, never waited for (src/modelhome.ts driveReportNow): this answer has 3 s.
-      const driveJobs = jobsHere();
-      const drives = driveReportNow().map(x => ({ ...x, jobs: driveJobs[x.drive] ?? [] }));
-      // The drive a model sent here is written to (its models folder): the Move window's free space is that drive's.
-      const modelsDrive = driveOf(d.carry.chatDir);
-      // The folder in RAM a model streamed here is held in (src/memmodels.ts), and its room: a tmpfs answers at once.
-      // Its room as last read, never waited for (as the backup disk's): null until the first read is in.
-      const memDir = guest ? null : d.carry.memDir?.() ?? null;
-      const memModels = memDir ? memRoomNow(memDir) : null;
-      const memCan = memDir ? [MEMORY_CAN] : [];
-      // Its processor: name, cores and threads, for the host's Cluster page (not told to a guest: asGuest).
-      const cpu = d.cpu?.() ?? null;
-      // build: what code this copy is (src/update.ts buildId), so the main PC tells one version with other files apart.
-      if (away) return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), model: null, ctx: d.runNow().ctx, state: 'away', away: away.since, ask: null, memory: d.memory(), can: ['models', 'draw-models', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: null, models: models.map(x => ({ ...x, loaded: false, busy: false })), videos: guest ? [] : videosNow(), allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length } }));
-      // The connected models are named (every model here is lent; to a guest, only its pass's).
-      const lent = (id: string | null | undefined) => !!id && onThisPc().includes(id) && may(id);
-      const img = imageHello();
-      return workerJson(res, 200, asGuest({ name: shareState.name, version: d.version, build: d.build(), ask: share.askPending(shareState.ask), model: v.state === 'connected' && lent(v.model) ? v.modelName : null, ctx: d.runNow().ctx, state: v.state, memory: d.memory(), can: ['turns', 'draw', 'draw-outbox', 'stats', 'models', 'draw-models', 'think', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'web', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: lent(img.model) ? img : { ...img, model: null, name: null, styles: [] }, models, videos: guest ? [] : videosNow(), away: null, loading: lent(v.model) ? loadingOf(v) : null, allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length }, cluster: guest ? null : clusterHello(req.socket.localAddress), addrs: guest ? [] : lanList().map(n => n.address) }));
-    }
-    // An expired guest asks its host for more (src/guestpass.ts): only a guest link whose pass expired gets here (the
-    // check above), one request waiting at a time, 10 minutes apart, 5 a day, plain text of 200 characters at most.
-    if (p === guestpass.ASK_DOOR) {
-      const pass = guest ? guestpass.passOf(shareState, who) : undefined;
-      if (!pass) return workerJson(res, 403, { error: 'only a guest whose pass ended can ask for more time.' });
-      const text = guestpass.cleanAskText(body.text);
-      if (!text) return workerJson(res, 400, { error: 'write a few words for the owner first.' });
-      const why = guestpass.askWhy(shareState.passAsks ?? [], who.hash);
-      if (why) return workerJson(res, 409, { error: `${why}.` });
-      const asked: guestpass.PassAsk = { id: randomBytes(4).toString('hex'), link: who.hash, name: who.name, passId: pass.id, ...(pass.by ? { by: pass.by } : {}), expired: guestpass.linkEnds(who, pass) ?? new Date().toISOString(), text, at: new Date().toISOString() };
-      shareState.passAsks = guestpass.keepAsks([...(shareState.passAsks ?? []), asked]);
-      await saveShare();
-      if (!pass.by) d.onPassAsk?.('', who.name);
-      return workerJson(res, 200, { ok: true, state: 'waiting' });
-    }
-    // The host that made a guest's pass answers its request: renew the same link, deny with a reason, or block it.
-    if (p === '/worker/pass-answer') {
-      if (who.role !== undefined) return workerJson(res, 403, { error: 'only the host that made the pass can answer.' });
-      const q = (shareState.passAsks ?? []).find(a => a.id === body.id);
-      if (!q || q.by !== keepOf(who)) return workerJson(res, 404, { error: 'that request is not here, or is not yours to answer.' });
-      const done = guestpass.answerAsk(shareState.passAsks ?? [], shareState.paired, body.id, { answer: body.answer, length: body.length, reason: body.reason });
-      if ('error' in done) return workerJson(res, 409, { error: done.error });
-      shareState.passAsks = done.asks;
-      shareState.paired = done.paired;
-      await saveShare();
-      // The host notes the renewed link's new end on its own pass (its list shows it).
-      const renewed = done.paired.find(x => x.role === 'guest' && x.hash === done.ask.link);
-      return workerJson(res, 200, { ok: true, answer: done.ask.answer, passId: done.ask.passId, name: done.ask.name, until: done.ask.answer === 'renewed' ? renewed?.expires ?? null : undefined });
-    }
-    // A host's guest passes for this PC (src/guestpass.ts mergeFrom): only from a link with no role (an admin link; a guest
-    // was refused above), kept as given by that link, an older set or revision never taken over a newer one. A pass it
-    // ended takes the links made with it. Taken while someone here uses the PC too: it is a list, not work.
-    if (p === '/worker/passes-put') {
-      if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can send guest passes.' });
-      const gen = Number(body.gen);
-      if (!Number.isSafeInteger(gen) || gen <= 0) return workerJson(res, 400, { error: 'the guest passes sent were not in the expected form.' });
-      const by = keepOf(who);
-      const was = shareState.passes ?? [];
-      const linked = new Set(shareState.paired.filter(l => l.role === undefined).map(l => keepOf(l)));
-      const got = guestpass.mergeFrom(was, body.passes, { by, gen, lastGen: shareState.passGens?.[by], nodeId: shareState.id, gone: k => !linked.has(k) });
-      if (!got.stale) {
-        const ended = new Set(got.passes.filter(x => x.revoked && was.some(w => w.id === x.id && !w.revoked)).map(x => x.id));
-        shareState.passes = got.passes;
-        shareState.paired = guestpass.dropEnded(guestpass.stampEnded(shareState.paired, ended));
-        shareState.passGens = { ...shareState.passGens, [by]: gen };
-        await saveShare();
-        if (got.taken) noted(`"${who.name}" sent its guest passes for this PC (${got.taken} changed).`);
-      }
-      return workerJson(res, 200, { ok: true, gen: got.stale ? shareState.passGens?.[by] ?? gen : gen, stale: got.stale, held: (shareState.passes ?? []).filter(x => x.by === by && !x.revoked).length });
-    }
-    // A host's introductions for this PC (src/peerlink.ts mergePeers): which PCs may call it directly, and which it may
-    // call. Only from a link with no role (a guest was refused above), kept as given by that link in a list of their own,
-    // never among this PC's links. An older set or revision is never taken over a newer one, and a peer removed on this
-    // PC is not brought back. Taking the list starts nothing: each use is checked again when it happens.
-    if (p === '/worker/peer-put') {
-      if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can introduce PCs to this one.' });
-      const gen = Number(body.gen);
-      if (!Number.isSafeInteger(gen) || gen <= 0 || !body.peers || typeof body.peers !== 'object') return workerJson(res, 400, { error: 'the introductions sent were not in the expected form.' });
-      const by = keepOf(who);
-      const linked = new Set(shareState.paired.filter(l => l.role === undefined).map(l => keepOf(l)));
-      const got = peerlink.mergePeers(shareState.peers ?? peerlink.NO_PEERS, body.peers, { by, gen, lastGen: shareState.peerGens?.[by], nodeId: shareState.id, gone: k => !linked.has(k) });
-      if (!got.stale) {
-        shareState.peers = got.peers;
-        shareState.peerGens = { ...shareState.peerGens, [by]: gen };
-        await saveShare();
-        if (got.taken) noted(`"${who.name}" sent the PCs this one may talk to directly (${got.taken} changed).`);
-      }
-      const mine = [...(shareState.peers?.in ?? []), ...(shareState.peers?.out ?? [])].filter(x => x.by === by);
-      return workerJson(res, 200, { ok: true, gen: got.stale ? shareState.peerGens?.[by] ?? gen : gen, stale: got.stale, held: mine.filter(x => !x.revoked).length, removedHere: [...new Set(mine.filter(x => x.removedHere).map(x => x.id))] });
-    }
-    // The host asks whether this PC reaches a PC it was introduced to, directly (src/jobrun/peercall.ts): on which
-    // address and how fast, or why not. Only a ping goes out, and only to a peer this PC holds.
-    if (p === '/worker/peer-ping') {
-      if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can ask that.' });
-      const out = (shareState.peers?.out ?? []).find(x => x.pc === body.pc && !x.revoked);
-      if (!out) return workerJson(res, 404, { error: 'this PC has not been introduced to that PC.' });
-      return workerJson(res, 200, await peerPing(out));
-    }
-    // The host orders a model copied straight from a PC it introduced this one to (src/jobrun/peercopy.ts): this PC pulls
-    // it, and the host asks how far it got. Only a host (an admin link) may order it, and only from a peer this PC holds.
-    if (p === '/worker/peer-copy') {
-      if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can order that.' });
-      const a = await peerCopy(body, !!away);
-      return workerJson(res, a.status, a.body);
-    }
-    // This PC's meters for the head of a paired PC's chat with someone here: read from what the sampler measured in
-    // the last second for this PC's own top bar, so asking every few seconds adds no measuring here.
-    // The admin's "Scan for hardware changes" (Network): this PC reads its processor, RAM and cards again and says what
-    // changed; the next hello carries the new figures. A host's door only (src/guestpass.ts HOST_ONLY_DOORS).
-    if (p === '/worker/hardware-rescan') {
-      const changes = d.rescanHardware ? await d.rescanHardware() : [];
-      return workerJson(res, 200, { changes, memory: d.memory() });
-    }
-    if (p === '/worker/stats') {
-      // A guest keeps loaded only a model its pass names.
-      if (!guest || (typeof body.model === 'string' && may(body.model))) nodestaff.keepChat(loadedForPc, keepOf(who), typeof body.model === 'string' ? body.model : '', Date.now());
-      // What is loaded here now, by name (a guest hears only of its pass's models), so the asking PC's bar is true.
-      // A guest is told how busy the processor is, never this PC's memory or its graphics card (as hello leaves them out).
-      const meters = d.stats();
-      return workerJson(res, 200, { ...meters, ...(guest ? { ram: null, gpu: null } : {}), loaded: nodestaff.loadedOf((await sharedNow()).filter(m => may(m.id))) });
-    }
-    // The main PC's answer to "I need to use the pc, please log out for N hours": yes logs out here for those hours.
-    if (p === '/worker/ask-answer') {
-      const r = await askAnswered(body, who.name);
-      return workerJson(res, r.status, r.body);
-    }
-    if (p === '/worker/back') {
-      const r = await comeBack(body.confirm === true, who.name);
-      return workerJson(res, r.status, r.body);
-    }
-    // A3 + A4: a backup name and PIN kept here; a new PC asking for the backups kept under one.
-    if (p === '/worker/owner-set') {
-      const a = await ownerSet(body, who);
-      return workerJson(res, a.status, a.json);
-    }
-    if (p === '/worker/claim') {
-      const a = await claimAsk(body, who, ip);
-      return workerJson(res, a.status, a.json);
-    }
-    if (p === '/worker/claim-state') {
-      const c = claims.findLast(x => x.newHash === who.hash);
-      return c ? workerJson(res, 200, claimView(c)) : workerJson(res, 404, { error: 'no request from this PC was made there.' });
-    }
     const carryDoor = p.startsWith('/worker/carry-') || p.startsWith('/worker/backup-') || p.startsWith('/worker/update-') || p.startsWith('/worker/git-');
-    // A clip for a linked PC (src/videolink.ts): its own refusals for the owner's use and lock, its own sealed answers.
-    if (VIDEO_DOORS.includes(p)) {
-      return await videoNode.handle(p, body, { key: keepOf(who), name: who.name }, {
-        json: (status, value) => workerJson(res, status, value),
-        stream: () => followerOf(res),
-        piece: bytes => {
-          res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-          res.end(link.sealBytes(link.toHost(keys), bytes, `piece|${opened.id}`));
-        },
-      });
-    }
     // Work asked before with a request id is handed back first: followed while it still runs, or given at once when it
     // is kept (src/outbox.ts). Also while this PC's owner uses it, or a speed test runs: it is done (or being done)
     // already, so a host that was away gets what it is owed whatever this PC is doing now.
@@ -1918,142 +1671,34 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     // A guest is told only that this PC is busy, not when its owner came to it.
     if (away && guest && (p === '/worker/draw' || p === '/worker/run')) return workerJson(res, 503, { error: `"${shareState.name}" is busy for now. Try again later.` });
     if (away && (carryDoor || ['/worker/switch', '/worker/draw', '/worker/run'].includes(p))) return workerJson(res, 503, { error: `I need to log off for now: someone is using ${shareState.name} (since ${new Date(away.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}). Its work goes to other PCs until it is started again.`, away: away.since });
-    // Download to this PC, asked by a linked main PC (no tick needed, as for a model it sends), not while someone here
-    // is using it.
-    // Its downloads list too (read, Cancel, Download again, Clear): this PC works through it alone, one at a time.
-    if (p === '/worker/fetch-start' || p === '/worker/fetch-state' || p === '/worker/fetch-stop' || ['/worker/dl-queue', '/worker/dl-cancel', '/worker/dl-again', '/worker/dl-clear'].includes(p)) {
-      if (away && (p === '/worker/fetch-start' || p === '/worker/dl-again')) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
-      const a = await d.fetch(p, body, who.name);
-      return workerJson(res, a.status, a.json);
-    }
-    // A runner a linked PC sends here (only the build this PC pins, checked before it is unpacked), not while someone
-    // here is using it.
+    // Each door answered by its exact path is in the table (src/jobrun/doors): the checks above come first for all of them.
+    if (Object.hasOwn(DOORS, p)) return await DOORS[p]({ req, res, p, ip, body, who, keys, sealId: opened.id, guest, may, away, askedRid }, nodeSide);
+    // The doors matched by how their path starts come after the table, in this order.
     // Linux updates sent by the admin PC (src/linuxupdate.ts): a stick only, the admin key's link only.
     if (p.startsWith('/worker/linux-')) {
       if (!usbStick) return workerJson(res, 404, { error: 'only a Bootable USB stick takes Linux updates from another PC.' });
       const a = await linuxNode.handle(p, body, { key: keepOf(who) }, piece ?? undefined);
       return workerJson(res, a.status, 'json' in a ? a.json : { error: 'a Linux update door sent a piece.' });
     }
+    // A runner a linked PC sends here (only the build this PC pins, checked before it is unpacked), not while someone
+    // here is using it.
     if (p.startsWith('/worker/runner-')) {
       if (away && (p === '/worker/runner-offer' || p === '/worker/runner-put')) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
       const a = await runnerNode.handle(p, body, { key: keepOf(who), name: who.name }, piece ?? undefined);
       return workerJson(res, a.status, 'json' in a ? a.json : { error: 'a runner door sent a piece.' });
     }
-    // A linked PC sets how one of this PC's models runs (its Guessing model), only with this PC's owner's tick and by
-    // ids checked against this PC's own models (src/runset.ts); not while someone here is using it.
     // The speed finder, asked by a linked PC: only with this PC's owner's tick, not while someone here is using it; the
     // node picks and runs its own tries on its own models (src/server/finder.ts), only ids and sizes cross.
     if (p.startsWith('/worker/tune-')) {
       const action = p.slice('/worker/tune-'.length);
       if (!carry.cleanAllow(shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(shareState.name) });
-      if (away && (action === 'start' || action === 'apply' || action === 'undo' || action === 'smaller' || action === 'runner-check-start' || action === 'runner-test-start')) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
+      if (away && (action === 'start' || action === 'apply' || action === 'undo' || action === 'smaller' || action === 'guesser' || action === 'guesser-drop' || action === 'runner-check-start' || action === 'runner-test-start')) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
       if (!d.tune) return workerJson(res, 404, { error: `${shareState.name} cannot test setups.` });
       const a = await d.tune(action, body, who.name);
       return workerJson(res, a.status, a.json);
     }
-    // A linked PC gives one of this PC's drives a job (Model store, Backups: src/drivejobs.ts), or takes it away: only a
-    // drive this PC has, and each job only with this PC owner's tick for it. Taking a job away needs no tick.
-    if (p === '/worker/drive-jobs') {
-      const drive = String(body.drive ?? '').toUpperCase();
-      const jobs = cleanJobList(body.jobs);
-      if (!driveReportNow().some(x => x.drive === drive)) return workerJson(res, 404, { error: `${shareState.name} has no drive ${drive || 'by that name'} now.` });
-      const had = jobsHere()[drive] ?? [];
-      const why = jobRefused(jobs.filter(j => !had.includes(j)), carry.cleanAllow(shareState.allow), shareState.name);
-      if (why) return workerJson(res, 403, { error: `${why}.` });
-      const all = setJobsHere(drive, jobs);
-      noted(`"${who.name}" set the jobs of drive ${drive}: ${jobs.length ? jobs.map(j => (j === 'store' ? 'Main model storage' : 'Backup storage')).join(' and ') : 'none'}.`);
-      return workerJson(res, 200, { drive, jobs: all[drive] ?? [] });
-    }
-    // A linked admin PC picks which of this PC's drives new models go to (Storage, Keep new models here), so a node with
-    // no screen is managed from the admin: the owner's "Accept models from linked PCs" tick, as for the copies themselves.
-    // Only a drive letter crosses; the folder is that drive's "TOMLIN models" (or the usual one on its own drive).
-    if (p === '/worker/models-where') {
-      if (away) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
-      if (!carry.cleanAllow(shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(shareState.name)}.` });
-      const drive = String(body.drive ?? '').toUpperCase();
-      if (!/^[A-Z]:$/.test(drive) || !driveReportNow().some(x => x.drive === drive)) return workerJson(res, 404, { error: `${shareState.name} has no drive ${drive || 'by that name'} now.` });
-      if (!d.modelsDrive) return workerJson(res, 400, { error: `${shareState.name} cannot change where its models are kept for another PC.` });
-      const a = await d.modelsDrive(drive);
-      if (a.status !== 200) return workerJson(res, a.status, { error: String(a.body.error ?? 'It was refused.') });
-      noted(`"${who.name}" chose where new models are kept here: ${String(a.body.dir ?? drive)}.`);
-      return workerJson(res, 200, { drive: String(a.body.drive ?? drive), dir: String(a.body.dir ?? ''), said: String(a.body.said ?? '') });
-    }
-    if (p === '/worker/run-set') {
-      if (away) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
-      if (!carry.cleanAllow(shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(shareState.name) });
-      const a = await runSetHere(body, who.name);
-      return workerJson(res, a.status, a.json);
-    }
-    // A linked PC deletes a model from this PC's disk: only with the owner's "Accept models from linked PCs" tick (the one
-    // that lets it send models here), only a model on this PC's own list by id, and the same refusals as its own Delete
-    // (hidden, loaded, kept by Ollama). Nothing but a kind and an id crosses.
-    if (p === '/worker/model-remove') {
-      if (away) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
-      if (!carry.cleanAllow(shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(shareState.name)}.` });
-      const kind = body.kind === 'image' ? 'image' : 'chat';
-      const id = typeof body.id === 'string' ? body.id.slice(0, 300) : '';
-      if (!id || !d.removeModel) return workerJson(res, 400, { error: `${shareState.name} cannot delete a model for another PC.` });
-      // The app lock PIN (or password) of this PC, typed on the linked PC, like an update (audit X2): the tick alone is not
-      // enough to delete. A Bootable USB stick has no app lock: there its admin's link (made with the admin key) stands for it.
-      const pin = await usbAdminCheck((v, w, h) => d.updatePinCheck(v, w, true, h))(body.appPin, keepOf(who), body.hostPin !== undefined ? { pin: body.hostPin, link: who.hash } : undefined);
-      if ('error' in pin) return workerJson(res, pin.status, { error: `"${shareState.name}" ${pin.error}.`, needPin: pin.status === 403 });
-      const a = await d.removeModel(kind, id);
-      if (a.status === 200) noted(`"${who.name}" deleted ${id} from this PC.`);
-      return workerJson(res, a.status, a.body);
-    }
-    // A linked PC asks for a larger context for one of this PC's chat models, for the web (src/webctx.ts): the same owner's
-    // tick as the run settings, only a size from the list that fits the memory and the model's training, kept as that
-    // model's context setting (the owner sees it under Models), and the model let go when it is not answering.
-    if (p === '/worker/ctx-set') {
-      if (away) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
-      if (!carry.cleanAllow(shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(shareState.name) });
-      const a = await ctxSetHere(body, who.name);
-      return workerJson(res, a.status, a.json);
-    }
-    // A linked PC lets go of the models it loaded here, now: the same owner's tick as the run settings.
-    if (p === '/worker/free') {
-      if (away) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
-      if (!carry.cleanAllow(shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(shareState.name) });
-      const a = await freeHere(who.name);
-      return workerJson(res, a.status, a.json);
-    }
-    // A linked PC asks for one of this PC's chat models to be loaded now, before any question (a hire just put here).
-    // A guest's model loads only when it asks something (its pass and the line are checked there).
-    if (p === '/worker/load') {
-      if (guest) return workerJson(res, 403, { error: `"${shareState.name}" loads a model for a guest when it asks a question, not before.` });
-      const only = body.only === 'state';
-      if (away && !only) return workerJson(res, 503, { error: `${shareState.name} is being used by its owner for now. Try again later.` });
-      const a = await loadHere(String(body.model ?? ''), only, who.name, keepOf(who));
-      return workerJson(res, a.status, a.json);
-    }
-    // This PC's own app files, read-only, for a linked PC that pulls its TOMLIN (only with its owner's tick).
-    if (p === '/worker/update-list' || p === '/worker/update-get') {
-      const a = await giveNode(p, body);
-      if ('piece' in a) {
-        res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-        return void res.end(link.sealBytes(link.toHost(keys), a.piece, `piece|${opened.id}`));
-      }
-      return workerJson(res, a.status, a.json);
-    }
-    // A linked PC turns this PC off: only with its owner's tick (on unless unticked), nobody using it, and this PC's app lock
-    // PIN typed there. A guest never gets here (doorRefusal above allows only GUEST_DOORS).
-    if (p === POWER_DOOR) {
-      const a = await powerOffNode(body, { key: keepOf(who), name: who.name, link: who.hash });
-      return workerJson(res, a.status, a.json);
-    }
-    // A linked PC changes this PC's permissions: only with its owner's tick "Allow host to test and change model run
-    // settings", and this PC's app lock PIN (or the host PIN) typed there. Never that tick itself; never a guest.
-    if (p === PERM_DOOR) {
-      const a = await permNode(body, { key: keepOf(who), name: who.name, link: who.hash });
-      return workerJson(res, a.status, a.json);
-    }
     if (p.startsWith('/worker/update-')) {
       const a = await updateNode(p, body, { key: keepOf(who), name: who.name, link: who.hash }, piece ?? undefined);
-      return workerJson(res, a.status, a.json);
-    }
-    // A host gives this PC its host PIN (with this PC's own PIN, in this one sealed request) or takes it away (src/hostpin.ts).
-    if (p === hostpin.SET_DOOR || p === hostpin.DROP_DOOR) {
-      const a = await d.hostPinDoor(p, body, { key: keepOf(who), link: who.hash, name: who.name, guest: who.role !== undefined }, () => shareState.name);
       return workerJson(res, a.status, a.json);
     }
     if (carryDoor) {
@@ -2064,135 +1709,6 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
         return void res.end(link.sealBytes(link.toHost(keys), a.piece, `piece|${opened.id}`));
       }
       return workerJson(res, a.status, a.json);
-    }
-    // A linked PC from before 2.0.31 asking for one of this PC's hires: they are retired (a node lends only its models).
-    if (p === '/worker/switch') return workerJson(res, 410, { error: nodestaff.RETIRED_NODE_HIRE });
-    // Awaited, so a fault in it is answered below (not left hanging until the linked PC gives up).
-    // A speed test running here: work from linked PCs waits for it (they ask again).
-    const lined = p === '/worker/run' || p === '/worker/draw';
-    // A guest's prompt over the cap here is refused before it joins the line (src/nodeline.ts).
-    if (p === '/worker/run' && guest) {
-      const caps = nodeline.cleanCaps(shareState.guestCaps);
-      const no = nodeline.promptRefusal(body, caps);
-      if (no) return workerJson(res, 400, { error: no });
-      // What the owner does not let guests use is taken out here: web through this PC, the tools of its own app.
-      if (!caps.web) delete body.web;
-      if (!caps.tools) delete body.tools;
-    }
-    // A guest asking for a model its pass does not name is refused before it joins the line, so it never makes room.
-    if (lined && guest && typeof body.model === 'string' && body.model && !may(body.model)) return workerJson(res, 403, notOnPass());
-    // A guest always goes through the line, whatever it says: only the line holds the rule that it waits while the
-    // owner used the model it would take the place of (a guest that said "no line" skipped it).
-    const viaLine = body.line === true || guest;
-    if (lined) {
-      const what = p === '/worker/draw' ? 'picture' : 'chat';
-      const turn = viaLine ? await lineTurn(res, who, body, what) : lineOld(res, who, body, what);
-      if (!turn) return;
-    }
-    try {
-    // A linked PC from before the line: told busy during a speed test, as before (one in the line waited for it).
-    const tuning = viaLine ? '' : d.tuneBusy?.() ?? '';
-    if (tuning && (p === '/worker/draw' || p === '/worker/run')) return workerJson(res, 409, { error: `Busy: ${tuning}.`, busy: true });
-    if (p === '/worker/draw') return await workerDraw(body, res, who.name, keepOf(who), askedRid ? { owner: keepOf(who), rid: askedRid, lock: lockOf(keys) } : null, may);
-    if (p === '/worker/run') {
-      const b = body;
-      // Asked with a request id (2.0.38 on): the answer finishes here even if that PC goes away, and asking again with
-      // the same id follows it, or gets it at once when it is done (src/outbox.ts). Never run twice.
-      // Already running or kept for this id: handed back above.
-      const keep = askedRid ? { owner: keepOf(who), rid: askedRid, lock: lockOf(keys) } : null;
-      const system = String(b.system ?? '').slice(0, 30_000);
-      const user = String(b.user ?? '').slice(0, 200_000);
-      // A whole chat (a manager PC's hire talking here), or one prompt (a job step).
-      const turns = b.turns === undefined ? null : brains.cleanTurns(b.turns, await chatCharsHere());
-      if (b.turns !== undefined && !turns) return workerJson(res, 400, { error: brains.cleanTurns(b.turns, Number.MAX_SAFE_INTEGER) ? `the chat sent is longer than this PC takes at once (${(await chatCharsHere()).toLocaleString('en-GB')} characters at the largest context it runs). Start a new chat, or set a bigger context for this model on this PC.` : 'the conversation sent was not in the expected form.' });
-      const asked = Math.max(64, Math.min(jobs.STEP_CEILING, Math.floor(Number(b.maxTokens) || 1000)));
-      // A guest's answer is capped here (the cap is in its hello).
-      const maxTokens = guest ? nodeline.capAnswer(asked, nodeline.cleanCaps(shareState.guestCaps)) : asked;
-      // What a guest's tools may give back: the room left under its prompt cap.
-      const guestRoom = guest ? nodeline.guestRoomOf(nodeline.cleanCaps(shareState.guestCaps), nodeline.promptSize(b)) : null;
-      if (b.staff !== undefined) return workerJson(res, 410, { error: nodestaff.RETIRED_NODE_HIRE });
-      if (typeof b.model === 'string' && b.model && !may(b.model)) return workerJson(res, 403, notOnPass());
-      if (typeof b.model === 'string' && b.model) return await modelChat(b, turns, { system, user }, maxTokens, res, who.name, keep, keepOf(who), guestRoom, guest);
-      if (d.chat.view.state !== 'connected' || !d.chat.worker.base) return workerJson(res, 409, { error: 'no chat model is connected on the worker PC. Press Connect there.' });
-      if (!may(d.chat.view.model)) return workerJson(res, 403, notOnPass());
-      // The model connected here answers for linked PCs (every model on this PC is lent).
-      const notLent = nodestaff.modelRefusal(d.chat.view.model ?? '', { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy: false, pcName: shareState.name });
-      if (notLent) return workerJson(res, 403, notLent);
-      if (d.busy()) return workerJson(res, 409, { error: 'that PC is busy answering something else. Try again in a moment.' });
-      const verdict = checkMessage(turns ? turns.at(-1)!.content : user, { recent: [] });
-      if (!verdict.ok) return workerJson(res, 400, { error: REFUSAL[verdict.reason] });
-      return await runFor(res, keep, `Working on a step for ${who.name}`, { pc: who.name, link: keepOf(who), project: projectOf(b) }, async (send, signal) => {
-        const words = paced(text => send('text', { text }));
-        const asked = Date.now();
-        try {
-          const brain = localBrain('');
-          const web = await webFor(b, send);
-          const offered = hostToolsFor(b, send, keepOf(who), keep?.rid, guest);
-          const hostTools = offered && (await callsTools(d.chat.worker.base)) ? offered : null;
-          const box = boxFor(hostTools ?? web?.box, guestRoom);
-          if (turns) await brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send, keepOf(who), keep?.rid, guest), ...(box ? { tools: box } : {}) });
-          else await brain.ask(system, user, maxTokens, words.push, signal, box ? { tools: box } : undefined);
-          words.flush();
-          send('done', { model: d.chat.view.modelName ?? '', speed: brain.last ?? null, thought: brain.thought ?? null, usage: usedHere(), ...(brain.cut ? { cut: true } : {}), ...(web?.turn.uses.length ? { tools: web.turn.uses } : {}), ...(offered && !hostTools ? { toolsOff: `${d.chat.view.modelName ?? 'This model'} cannot call tools` } : {}) });
-        } catch (e) {
-          words.flush();
-          const fault = signal.aborted ? null : await faultHook.find?.(d.chat.view.model, asked).catch(() => null);
-          send('error', { text: (e as Error).message, ...(fault ? { fault } : {}) });
-        }
-      });
-    }
-    } finally {
-      if (lined) lineNotStarted(res);
-    }
-    // A tool the asking PC ran for this PC's model (src/jobrun/tooltalk.ts): the model's loop goes on with the result.
-    if (p === '/worker/tool-result') {
-      const rid = cleanRid(body.rid);
-      const id = typeof body.id === 'string' ? body.id.slice(0, 40) : '';
-      if (!rid || !id) return workerJson(res, 400, { error: 'no request id or call id was sent.' });
-      return toolWaits.give(`${keepOf(who)}|${rid}|${id}`, typeof body.result === 'string' ? body.result : '')
-        ? workerJson(res, 200, { ok: true })
-        : workerJson(res, 404, { error: 'No call is waiting for that result any more.' });
-    }
-    // The person's answer at the PC that asked, to "possible loop detected - end now?" on an answer running here for it
-    // (src/jobrun/loopask.ts, 2 Dec 2026): found by that link and the request id, so no other link can answer it. A guest
-    // never gets here (not one of GUEST_DOORS).
-    if (p === LOOP_DOOR) {
-      const rid = cleanRid(body.rid);
-      if (!rid) return workerJson(res, 400, { error: 'no request id was sent.' });
-      if (body.answer !== 'end' && body.answer !== 'more') return workerJson(res, 400, { error: 'answer end or more.' });
-      return loopWaits.give(`${keepOf(who)}|${rid}`, body.answer === 'end')
-        ? workerJson(res, 200, { ok: true })
-        : workerJson(res, 404, { error: 'That question has been answered or has ended.' });
-    }
-    // The outbox (src/outbox.ts): where an answer asked with a request id is (still working, finished, or not here),
-    // "taken" once that PC has it, and Stop pressed there. Open while this PC's owner uses it ("away"): only collecting.
-    if (p === '/worker/result') {
-      const rid = cleanRid(body.rid);
-      if (!rid) return workerJson(res, 400, { error: 'no request id was sent.' });
-      const w = await box.where(keepOf(who), rid, lockOf(keys));
-      return w ? workerJson(res, 200, w) : workerJson(res, 404, { gone: true, error: `"${shareState.name}" does not have that answer: it was restarted before the answer was finished, or the answer waited more than three days.` });
-    }
-    // This PC's own log of the work it did for that PC, per project (2.0.40 on): that PC's final tally (src/meter.ts).
-    if (p === '/worker/usage') return workerJson(res, 200, { rows: d.ledgerRows(`for-${keepOf(who)}`) });
-    // This PC's log, its last lines: today's, or one of the days kept (day), only those with a word in them (find). A test
-    // across PCs is checked from the main PC (3 Nov: Max mode's refusals were only on this PC). The log holds no chat's
-    // words, prompts or file text (src/log.ts).
-    // This PC's agents (src/server/agents.ts): only the admin PC sets them on a node (D6), and collects their reports.
-    if (p === '/worker/agents') {
-      const got = await agentDoor.handle(body);
-      return workerJson(res, got.status, got.body);
-    }
-    if (p === '/worker/log') {
-      const got = askLog({ lines: body.lines, day: body.day, find: body.find });
-      return workerJson(res, 'error' in got ? 400 : 200, got);
-    }
-    if (p === '/worker/taken') {
-      for (const rid of (Array.isArray(body.rids) ? body.rids : []).slice(0, 100).map(cleanRid)) if (rid) await box.take(keepOf(who), rid);
-      return workerJson(res, 200, { ok: true });
-    }
-    if (p === '/worker/stop') {
-      const rid = cleanRid(body.rid);
-      return workerJson(res, 200, { stopped: rid ? await box.stop(keepOf(who), rid) : false });
     }
     return workerJson(res, 404, { error: 'Not found.' });
   } catch (e) {
@@ -2245,7 +1761,7 @@ async function applyNow(): Promise<void> {
 
 export async function startShare() {
   try {
-    const saved = await d.store.readJson<Partial<share.ShareState> | null>('share.json', null);
+    const saved = await d.store.readJson<Partial<share.ShareState> | null>('share.json', null, { kind: 'object' });
     shareState = { ...share.DEFAULT_SHARE, ...(saved ?? {}) };
     // Started from a Bootable USB stick: node mode on and the admin key from the stick (src/usbnode.ts).
     const stick = usbnode.readStick();
@@ -2610,6 +2126,13 @@ export function startNode(): void {
   /** Why this PC cannot restart or go off now (someone at it, or work for a linked PC), or null. */
   ownWorkNow = () => [...serving.values()][0] ?? (lending.size || drawing ? 'answering for a linked PC' : d.busy() ? 'someone at that PC is getting an answer' : d.imageBusy() ? 'someone at that PC is drawing a picture' : actionBusy() ? 'a job is running on that PC' : d.chat.view.state === 'loading' || d.imagePane.view.state === 'loading' ? 'a model is loading on that PC' : null);
   const nodeBusyNow = () => loanBusyNow() ?? ownWorkNow();
+  // "Anyway" on the admin PC (Update now anyway, Shut down anyway): the work this PC runs for linked PCs is ended, as
+  // Stop would end it, and waited on up to 20 s to let go. Its own owner's work is never ended this way. An answer stuck
+  // for hours held an update and a shutdown both (5 Dec 2026).
+  const endWork = async (): Promise<void> => {
+    box.stopAll();
+    for (const t0 = Date.now(); (serving.size > 0 || lending.size > 0) && Date.now() - t0 < 20_000; ) await sleep(250);
+  };
   updateNode = update.updateSide({
     root: d.update.root,
     version: d.version,
@@ -2635,6 +2158,7 @@ export function startNode(): void {
     } : {}),
     // A restart cuts what is running: someone at this PC, or work for a linked PC, finishes first.
     busy: nodeBusyNow,
+    endWork,
     done: async (dir, version, by, pulled) => {
       shareState.updated = { version, by: String(by).slice(0, 40), at: new Date().toISOString(), ...(pulled ? { pulled: true } : {}) };
       await saveShare();
@@ -2656,6 +2180,7 @@ export function startNode(): void {
     pcName: () => shareState.name,
     away: () => !!shareState.away,
     busy: nodeBusyNow,
+    endWork,
     inUse: async () => {
       const p = offPresence.now() ?? (await offPresence.first(4000));
       return p && !nobodyThere(p, USED_MINUTES) ? presenceWords(p) : null;

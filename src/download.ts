@@ -1,6 +1,7 @@
 // Downloads that are checked before they are kept: a pinned model (pins.json), or a .gguf from a Hugging Face link,
 // where Hugging Face's own SHA-256 for that exact revision is the check. A file is written as name.part, carries on
-// from a partial file, and is renamed only when its size and SHA-256 match.
+// from a partial file, and is renamed only when its size and SHA-256 match. A big file comes in several byte ranges at
+// once when the server answers ranges (src/dlranges.ts), and over one connection when it does not.
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
@@ -8,6 +9,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { capsFromHf, type Caps } from './capabilities.ts';
+import { RANGE_CONNS, RANGE_MIN, fetchRanges, planGot, rangesOf, readPlan, type RangeTune } from './dlranges.ts';
 import { log } from './log.ts';
 
 export async function sha256(path: string): Promise<string> {
@@ -53,9 +55,9 @@ export function copyDone(file: string): void {
 /**
  * Downloads `url` to `dest` (via dest.part), checks size and hash, then keeps it. A download of the same file already
  * running (another model shares it) is waited for, and its file used: one file is downloaded once. A copy from a linked
- * PC writing it now refuses the download, in words.
+ * PC writing it now refuses the download, in words. `tune` sets how a big file is fetched in ranges (tests make it small).
  */
-export async function fetchChecked(url: string, dest: string, bytes: number, hash: string, onProgress?: (p: Progress) => void, signal?: AbortSignal): Promise<'kept' | 'already'> {
+export async function fetchChecked(url: string, dest: string, bytes: number, hash: string, onProgress?: (p: Progress) => void, signal?: AbortSignal, tune?: RangeTune): Promise<'kept' | 'already'> {
   const key = keyOf(dest);
   for (;;) {
     const w = writers.get(key);
@@ -65,7 +67,7 @@ export async function fetchChecked(url: string, dest: string, bytes: number, has
     await w.done?.catch(() => undefined);
     if (signal?.aborted) throw signal.reason ?? new Error('Stopped.');
   }
-  const done = fetchOnce(url, dest, bytes, hash, onProgress, signal);
+  const done = fetchOnce(url, dest, bytes, hash, onProgress, signal, tune);
   const mine = { by: 'download' as const, at: Date.now(), done };
   writers.set(key, mine);
   try {
@@ -83,29 +85,60 @@ export async function fetchChecked(url: string, dest: string, bytes: number, has
   }
 }
 
-async function fetchOnce(url: string, dest: string, bytes: number, hash: string, onProgress?: (p: Progress) => void, signal?: AbortSignal): Promise<'kept' | 'already'> {
+const BAD_HASH = 'The downloaded file did not match its SHA-256 check, so it was deleted. Try again; if it fails again, the file on the server has changed.';
+
+async function fetchOnce(url: string, dest: string, bytes: number, hash: string, onProgress?: (p: Progress) => void, signal?: AbortSignal, tune?: RangeTune): Promise<'kept' | 'already'> {
   if (existsSync(dest) && statSync(dest).size === bytes && (await sha256(dest)) === hash) return 'already';
   // Another model with the same file name (a different repo, or another size of it): never written over.
   if (existsSync(dest)) throw new Error(`A different model file named ${basename(dest)} is already on this PC. Delete it under Models first (or pick another model), then download this one.`);
   await mkdir(dirname(dest), { recursive: true });
   const part = `${dest}.part`;
-  let have = 0;
-  try {
-    have = statSync(part).size;
-  } catch {
-    have = 0;
-  }
+  const side = rangesOf(dest);
+  const sizeNow = () => {
+    try {
+      return statSync(part).size;
+    } catch {
+      return 0;
+    }
+  };
+  // A .part written in ranges has gaps: its notes say what it holds, not its size. Notes that are not of this file and
+  // this .part are dropped, and the .part is read as one written from its start.
+  let plan = readPlan(dest, bytes, hash);
+  if (!plan) await rm(side, { force: true });
+  let have = plan ? planGot(plan) : sizeNow();
   // Downloaded whole last time but not yet checked (it stopped before the last step): checked now, not fetched again.
   if (have === bytes) {
     onProgress?.({ got: have, bytes, checking: true });
     if ((await sha256(part)) === hash) {
       await rename(part, dest);
+      await rm(side, { force: true });
       return 'kept';
     }
   }
   if (have >= bytes) {
     await rm(part, { force: true });
+    await rm(side, { force: true });
+    plan = null;
     have = 0;
+  }
+  // A big file comes in ranges, several at once. A download begun in ranges is finished in ranges whatever its size:
+  // only they can fill its gaps.
+  if (plan || (bytes >= (tune?.min ?? RANGE_MIN) && (tune?.conns ?? RANGE_CONNS) > 1)) {
+    const how = await fetchRanges({ url, dest, bytes, hash, have, plan, signal, stallMs: STALL_MS, tune, onGot: got => onProgress?.({ got, bytes, checking: false }) });
+    if (how === 'whole') {
+      // The whole file is checked as one, read back from the disk, just as one that came over one connection is.
+      onProgress?.({ got: bytes, bytes, checking: true });
+      if ((await sha256(part)) !== hash) {
+        await rm(part, { force: true });
+        await rm(side, { force: true });
+        throw new Error(BAD_HASH);
+      }
+      await rename(part, dest);
+      await rm(side, { force: true });
+      return 'kept';
+    }
+    // The server does not answer ranges: one connection carries on from the unbroken start the .part was cut back to.
+    have = sizeNow();
   }
   // A server that stops sending (a connection left open with nothing on it) ends the download with a fault after a
   // while with no byte, so the downloads list is never held for ever; the .part stays, and Download again carries on.
@@ -199,7 +232,7 @@ async function fetchPart(url: string, dest: string, part: string, have: number, 
   const actual = await sha256(part);
   if (actual !== hash) {
     await rm(part, { force: true });
-    throw new Error('The downloaded file did not match its SHA-256 check, so it was deleted. Try again; if it fails again, the file on the server has changed.');
+    throw new Error(BAD_HASH);
   }
   await rename(part, dest);
   return 'kept';

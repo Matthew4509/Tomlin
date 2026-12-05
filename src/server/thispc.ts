@@ -347,6 +347,7 @@ async function cleanupView(pcId: unknown, wanted: { name: string; bytes: number 
   let why = '';
   let drive = '';
   const drives: { drive: string; total: number; free: number }[] = [];
+  let mem: { total: number; free: number } | null = null;
   if (here) {
     const entries = chatModels.list();
     inputs = await Promise.all(modelsHere().map(async m => {
@@ -385,6 +386,9 @@ async function cleanupView(pcId: unknown, wanted: { name: string; bytes: number 
     // that one, and is used only from a PC too old to say its drives.
     const room = h ? modelRoom(h) : null;
     disk = room ? { total: room.total, free: room.free } : null;
+    // A stick or Linux node keeps streamed models in memory (src/memmodels.ts): removing one frees memory, not its
+    // drive. Its memory for models is said too, so "11.4 GB freed" is not followed by a drive that did not change.
+    mem = h?.memModels && h.memModels.total > 0 ? { total: h.memModels.total, free: h.memModels.free } : null;
     // Removed over the link (POST /api/network/model-remove), with that PC's own tick and its app lock PIN, asked when Remove
     // is pressed. Only a real block is said, in one line: off, busy with its owner, too old, or the tick not set there.
     why = !h ? `"${r.name}" is off or not answering: its list is as last seen.`
@@ -396,7 +400,7 @@ async function cleanupView(pcId: unknown, wanted: { name: string; bytes: number 
   const rows = cleanup.prepare(inputs);
   const short = wanted && disk ? cleanup.shortBy(wanted.bytes, disk.free) : 0;
   // A model to install needs room on its drive: only models there are offered for it.
-  return { status: 200, body: { pc: here ? 'here' : pcId, name, rows, disk, drive, drives, spare: cleanup.SPARE, now: Date.now(), canDelete, why, wanted, short, ...cleanup.suggest(rows, short, wanted ? drive : '') } };
+  return { status: 200, body: { pc: here ? 'here' : pcId, name, rows, disk, drive, drives, mem, spare: cleanup.SPARE, now: Date.now(), canDelete, why, wanted, short, ...cleanup.suggest(rows, short, wanted ? drive : '') } };
 }
 
 // ---- Routes ----
@@ -417,7 +421,7 @@ export const thispcGet: Routes = {
   },
   '/api/nodes': async ({ res }) => json(res, 200, await nodesView()),
   '/api/calc': async ({ res }) => json(res, 200, await calcView()),
-  '/api/nodes/others': async ({ res }) => json(res, 200, { cluster: jobRoutes.clusterView(), pcs: (await jobRoutes.remoteStatus()).map(r => ({ ...r, speed: r.ok && r.model ? speeds.get(pcKey(r.id, r.model)) : null, updating: jobRoutes.updatingTo(r.id) })) }),
+  '/api/nodes/others': async ({ res }) => json(res, 200, { cluster: jobRoutes.clusterView(), pcs: (await jobRoutes.remoteStatus()).map(r => ({ ...r, speed: r.ok && r.model ? speeds.get(pcKey(r.id, r.model)) : null, updating: jobRoutes.updatingTo(r.id), updateLater: jobRoutes.updateWaiting(r.id) })) }),
   // The meters of the linked PC an open chat's hire works on (the chat head asks every 3 s while it is on screen). The
   // hire's model there is named, so that PC keeps only it loaded, not every model it loaded for this PC. `loaded` is
   // what that PC says is loaded (null: not known); `chosen` is the hire's model there and `hire` the hire's name.

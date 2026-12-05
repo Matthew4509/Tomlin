@@ -47,7 +47,9 @@ export function gateOf(path: string): 'open' | 'door' | 'shut' {
   if (path.startsWith('/preview/')) return 'open';
   if (path === '/v1' || path.startsWith('/v1/')) return 'door';
   if (path === '/api' || path.startsWith('/api/')) return 'shut';
-  return path === '/' || /^\/[\w.-]+$/.test(path) ? 'open' : 'shut';
+  // The page's files, and its helpers in /lib/ (plain scripts, no chats in them): the lock screen draws with lib/el.js,
+  // so with /lib/ shut it showed no number pad and no recovery link (2.2.30, when el moved there).
+  return path === '/' || /^\/(lib\/)?[\w.-]+$/.test(path) ? 'open' : 'shut';
 }
 
 export class AppLock {

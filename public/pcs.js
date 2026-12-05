@@ -1,3 +1,4 @@
+// @ts-check
 // A PC's window (press a PC in the left panel), for this PC and each linked one. Left: its photo, name, make / model and
 // specifications. Right: a strip (TOMLIN, tokens, time worked, power cost), its models (search, All | Chat |
 // Pictures | Hidden, sort, pages of 10), the staff on it and its most-used models (last 7 days), and folded away, the
@@ -9,8 +10,11 @@
   const body = $('#pc-body');
   let showing = 'here';
   /** Settings > This PC: the box the models list is drawn into there (the same list as in this PC's window), and its confirm box. */
+  /** @type {HTMLElement | null} */
   let page = null;
+  /** @type {HTMLElement | null} */
   let pageAsk = null;
+  /** @type {HTMLElement | null} */
   let pageTop = null;
   const askBox = () => (!dlg.open && pageAsk ? pageAsk : $('#pc-ask'));
   // The Updates page's section is lent to this window (Manage PC and updates): given back when the window closes.
@@ -18,7 +22,7 @@
     app.updateInstallBack?.();
     visit++;
     // A question left open (Move, Delete) is called off with the window: it must not be waiting when the window opens again.
-    const ask = $('#pc-ask');
+    const ask = /** @type {HTMLElement & { cancelAsk?: (() => void) | null }} */ ($('#pc-ask'));
     if (ask && !ask.hidden && ask.cancelAsk) {
       const cancel = ask.cancelAsk;
       ask.cancelAsk = null;
@@ -103,7 +107,7 @@
       if (mine !== turn) return;
       // Drawn already from what it said last: that stays, and the line under it says why it was not read again.
       if (drawn) return say(e.message, true);
-      (onPage ? page : body).replaceChildren(el('p', { class: 'fault', text: e.message }));
+      (onPage ? /** @type {HTMLElement} */ (page) : body).replaceChildren(el('p', { class: 'fault', text: e.message }));
       return;
     }
     if (id !== 'here' || onPage) return;
@@ -117,7 +121,9 @@
   }
 
   // ---- This PC's install (My PC only): Repair install, Shortcut to desktop, Start on start up (src/server/install.ts) ----
+  /** @type {any} */
   let install = null;
+  /** @type {any} */
   let thisPc = null; // this PC's window data (version, build, tokens), for the Updates and Install tiles
   const installBox = el('div', { class: 'pc-install' });
 
@@ -136,9 +142,11 @@
     }
   }
 
+  /** @param {any} [result] */
   function drawInstall(result = null) {
     const s = install;
     if (!s?.windows) return installBox.replaceChildren();
+    /** @type {HTMLElement[]} */
     const parts = [el('h3', { text: 'Install' })];
     const dateOf = iso => (iso ? new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
     if (!s.installed || s.outside) {
@@ -267,7 +275,7 @@
     };
     change.addEventListener('click', () => file.click());
     file.addEventListener('change', async () => {
-      const f = file.files[0];
+      const f = /** @type {FileList} */ (file.files)[0];
       if (!f) return;
       if (f.size > 15 * 2 ** 20) return say(`That photo is ${Math.round(f.size / 2 ** 20)} MB; the most it takes is 15 MB. Pick a smaller one, or take it again at a lower size.`, true);
       change.disabled = true;
@@ -431,13 +439,14 @@
     if (!d || (!d.hdd && !d.loadSeconds)) return null;
     const time = d.loadSeconds ? `Loads in about ${span(d.loadSeconds)}${d.hdd ? ` from ${d.drive}` : ''}.` : '';
     const words = [d.hdd ? 'Move to SSD for better performance.' : '', time].filter(Boolean).join(' ');
+    /** @type {HTMLButtonElement | null} */
     let go = null;
     if (d.hdd && d.ssd && d.canMove) {
-      go = el('button', { class: 'link', type: 'button', text: `Move to SSD (${d.ssd.drive})` });
-      go.addEventListener('click', async () => {
+      const mv = go = el('button', { class: 'link', type: 'button', text: `Move to SSD (${d.ssd.drive})` });
+      mv.addEventListener('click', async () => {
         const yes = await askPick(askBox(), `Move ${x.name} (${GBs(x.bytes)}) from ${d.drive} (a hard disk) to ${d.ssd.drive} (an SSD)? It is copied there, checked, and only then removed from ${d.drive}.${d.ssd.newHome ? ` Models are then kept in ${d.ssd.drive}\\TOMLIN models: new downloads go there too, and the models left on ${d.drive} are still used where they are.` : ''}`, [{ label: `Move to ${d.ssd.drive}`, value: 'go', danger: false }], 'Keep it here');
         if (yes !== 'go') return;
-        go.disabled = true;
+        mv.disabled = true;
         try {
           const r = await api('/api/models/to-ssd', { id: x.id });
           rowSay[x.id] = r.said;
@@ -499,7 +508,7 @@
 
   // ---- This PC: what it is (admin, node, network backup) and where its models and backups are kept ----
   // One element kept across redraws, so a folder typed and not yet kept stays typed; the figures are read again each time it is drawn.
-  const here = { el: null, share: null, linked: null, models: null, backups: null, form: null, said: { models: '', backups: '' }, fault: '', shareFault: '', timer: 0, wasMoving: false };
+  const here = { el: /** @type {HTMLElement | null} */ (null), share: /** @type {any} */ (null), linked: /** @type {any} */ (null), models: /** @type {any} */ (null), backups: /** @type {any} */ (null), form: /** @type {string | null} */ (null), said: { models: '', backups: '' }, fault: '', shareFault: '', timer: 0, wasMoving: false };
 
   /** Saves a change to this PC's sharing as the Network page does (a node asks for the app lock PIN): the new state, or null when cancelled. */
   async function saveShare(body) {
@@ -537,7 +546,7 @@
   function paintThis() {
     const sh = here.share;
     const title = el('h3', { id: 'pc-this-title', text: 'This PC is' });
-    if (!sh) return here.el.replaceChildren(title, el('p', { class: here.fault ? 'fault-line' : 'hint', text: here.fault || 'Reading…' }));
+    if (!sh) return /** @type {HTMLElement} */ (here.el).replaceChildren(title, el('p', { class: here.fault ? 'fault-line' : 'hint', text: here.fault || 'Reading…' }));
     const allow = sh.allow ?? {};
     const node = sh.on === true;
     const backup = node && allow.backup === true;
@@ -592,7 +601,7 @@
     // In the window only (on This PC the ticks are on the page): what linked PCs may do here, and Change opens them.
     const perms = dlg.open ? el('div', { class: 'pc-perms-row' }, el('b', { text: 'Permissions' }), el('span', { class: 'hint', id: 'pc-perms-said', text: permsWords(sh) }),
       el('button', { class: 'btn quiet', type: 'button', text: 'Change', title: 'Opens This PC at the sharing and cluster permissions', onclick: () => { dlg.close(); app.openSharePermissions?.(); } })) : null;
-    here.el.replaceChildren(...[title, roles, perms,
+    /** @type {HTMLElement} */ (here.el).replaceChildren(...[title, roles, perms,
       // A refusal of the backup switch shows beside it, on This PC only: the window has no switch to answer for.
       (dlg.open ? '' : here.shareFault) || here.fault ? el('p', { class: 'fault-line', role: 'alert', text: (dlg.open ? '' : here.shareFault) || here.fault }) : null,
       // Each kind of storage under its own heading; the backups part only on a PC that is a network backup (the switch
@@ -621,7 +630,7 @@
     here.form = here.form === key ? null : key;
     here.said[key] = '';
     paintThis();
-    if (here.form) here.el.scrollIntoView({ block: 'nearest' });
+    if (here.form) /** @type {HTMLElement} */ (here.el).scrollIntoView({ block: 'nearest' });
     document.getElementById(`pc-store-${key}`)?.focus();
   }
 
@@ -631,7 +640,7 @@
     here.shareFault = '';
     if (!here.share) paintThis();
     readThis();
-    return here.el;
+    return /** @type {HTMLElement} */ (here.el);
   }
 
   function modelsPart(v) {
@@ -724,7 +733,7 @@
   function pcPicture(v) {
     if (v.profile.photo) return el('img', { class: 'pc-head-pic', src: v.profile.photo, alt: `Photo of ${v.name}` });
     const pic = svgIcon(PC_PICTURE, 56);
-    const line = pic.querySelector('path');
+    const line = /** @type {SVGPathElement} */ (pic.querySelector('path'));
     line.setAttribute('fill', 'none');
     line.setAttribute('stroke', 'currentColor');
     line.setAttribute('stroke-width', '1.4');
@@ -770,7 +779,7 @@
 
   // ---- A linked PC's log (folded): a day of the 7 it keeps, newest line last, with a word to look for ----
   /** The Log part as you left it: the day ('' for today), the word, and the last answer (a redraw shows it again). */
-  const logAsk = { pc: '', day: '', find: '', shown: null };
+  const logAsk = { pc: '', day: '', find: '', shown: /** @type {any} */ (null) };
   const dayName = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   function logPart(v) {
     if (logAsk.pc !== v.id) Object.assign(logAsk, { pc: v.id, day: '', find: '', shown: null });
@@ -849,41 +858,42 @@
       : `TOMLIN ${v.version ?? '(it did not say)'}: this PC runs ${v.ours}`;
     // ---- Ahead of this PC (a newer version, or the same one with different files): Update this PC from it, or why not ----
     const ahead = !v.here && !older && !v.fault && v.pull;
+    /** @type {HTMLButtonElement | null} */
     let go = null;
     // An update going there now (or this PC taking one from it): See progress opens its steps again, never a second one.
     if (v.updating) {
-      go = el('button', { class: 'btn primary', type: 'button', text: 'See progress', title: `Updating to ${v.updating.what} now` });
-      go.addEventListener('click', () => {
+      const seeBtn = go = el('button', { class: 'btn primary', type: 'button', text: 'See progress', title: `Updating to ${v.updating.what} now` });
+      seeBtn.addEventListener('click', () => {
         dlg.close();
         app.showUpdate?.(v.updating.id);
       });
     } else if (ahead && !v.pull.why) {
-      go = el('button', { class: 'btn primary', type: 'button', text: pcVersionWords(v, false).button });
-      go.addEventListener('click', async () => {
-        go.disabled = true;
+      const pullBtn = go = el('button', { class: 'btn primary', type: 'button', text: pcVersionWords(v, false).button });
+      pullBtn.addEventListener('click', async () => {
+        pullBtn.disabled = true;
         try {
           const r = typeof pullWithAsk === 'function' ? await pullWithAsk({ id: v.id, name: v.name, version: v.version, build: v.build }) : await api('/api/network/pull', { pc: v.id });
           if (!r) {
-            go.disabled = false;
+            pullBtn.disabled = false;
             return;
           }
           dlg.close();
           app.openUpdate(r.transfer);
         } catch (e) {
           say(e.message, true);
-          go.disabled = false;
+          pullBtn.disabled = false;
         }
       });
     }
     if (older && !v.update.why && !v.updating) {
-      go = el('button', { class: 'btn primary', type: 'button', text: pcVersionWords(v, true).button });
-      go.addEventListener('click', async () => {
-        go.disabled = true;
+      const oldBtn = go = el('button', { class: 'btn primary', type: 'button', text: pcVersionWords(v, true).button });
+      oldBtn.addEventListener('click', async () => {
+        oldBtn.disabled = true;
         try {
           // That PC's own PIN, asked when it asks one (audit X2; nodes.js updatePcWithPin).
           const r = typeof updatePcWithPin === 'function' ? await updatePcWithPin({ id: v.id, name: v.name }) : await api('/api/network/update', { pc: v.id });
           if (!r) {
-            go.disabled = false;
+            oldBtn.disabled = false;
             return;
           }
           // The update's own screen: its steps, and "Keep this window open".
@@ -891,7 +901,7 @@
           app.openUpdate(r.transfer);
         } catch (e) {
           say(e.message, true);
-          go.disabled = false;
+          oldBtn.disabled = false;
         }
       });
     }
@@ -899,14 +909,15 @@
     // Its state in one word, the same as the left panel says (src/home.ts pcLook); as it said last until it answers.
     const look = v.look ?? { activity: on ? 'available' : 'offline', word: on ? 'On' : 'Off or not answering' };
     // This PC only: Repair install, Shortcut to desktop, Start on start up, under Manage PC.
+    /** @type {HTMLButtonElement | null} */
     let manage = null;
     if (v.here) {
       // Update TOMLIN now sits inside Manage PC and updates (the Updates tile), not beside the version.
       thisPc = v;
-      manage = el('button', { class: 'btn quiet', type: 'button', text: 'Manage PC and updates','aria-expanded': String(!installBox.hidden), 'aria-controls': 'pc-manage' });
-      manage.addEventListener('click', () => {
+      const manageBtn = manage = el('button', { class: 'btn quiet', type: 'button', text: 'Manage PC and updates','aria-expanded': String(!installBox.hidden), 'aria-controls': 'pc-manage' });
+      manageBtn.addEventListener('click', () => {
         installBox.hidden = !installBox.hidden;
-        manage.setAttribute('aria-expanded', String(!installBox.hidden));
+        manageBtn.setAttribute('aria-expanded', String(!installBox.hidden));
       });
       installBox.id = 'pc-manage';
     }
@@ -925,6 +936,7 @@
     // ---- The actions of a linked PC, under its head: Update (Up to date when it is), Scan and Shut down, in the order and
     // with the marks of Settings, Manage (manage.js), so they are known at a glance ----
     const mark = which => (typeof app.manageIcon === 'function' ? app.manageIcon(which) : null);
+    /** @type {HTMLElement | null} */
     let actions = null;
     if (!v.here) {
       const upBtn = go ?? el('button', { class: 'btn', type: 'button', disabled: true, title: v.fault ? 'It is not answering, so it cannot be updated now.' : older ? (v.update.why ? `${v.update.why.charAt(0).toUpperCase()}${v.update.why.slice(1)}.` : '') : 'It runs the same TOMLIN as this PC: nothing to update.', text: older ? 'Update' : 'Up to date' });
@@ -933,7 +945,7 @@
       const scanBtn = el('button', { class: 'btn', type: 'button', disabled: !on, title: on ? 'Reads its processor, RAM and graphics cards again, and says what changed. TOMLIN otherwise reads them only when it starts.' : 'It is not answering, so it cannot be scanned now.' }, mark('scan') ?? '', 'Scan');
       scanBtn.addEventListener('click', async () => {
         scanBtn.disabled = true;
-        scanBtn.lastChild.textContent = 'Scanning…';
+        /** @type {ChildNode} */ (scanBtn.lastChild).textContent = 'Scanning…';
         say('Reading its hardware…');
         try {
           const said = (await api('/api/network/hardware-scan', { pc: v.id })).said;
@@ -946,26 +958,34 @@
           if (!current()) return;
           say(e.message, true);
         }
-        scanBtn.lastChild.textContent = 'Scan';
+        /** @type {ChildNode} */ (scanBtn.lastChild).textContent = 'Scan';
         scanBtn.disabled = false;
       });
+      /** @type {HTMLButtonElement | null} */
       let offBtn = null;
       // The question before a shut down, asked in the window (the browser's own confirm box is silently refused in some
       // windows, so the press did nothing).
       const offAsk = el('div', { class: 'pc-off-ask', hidden: true });
       if (v.off?.can) {
         const why = !v.off.allowed ? 'Its owner has not switched on "Allow host to turn this PC off" (Network, sharing permissions).' : v.off.away ? 'Someone is using it now.' : "Shuts that PC down. It asks for its PIN unless it holds this admin PC's key, and stays off until someone switches it on again.";
-        offBtn = el('button', { class: 'btn', type: 'button', title: why, disabled: !v.off.allowed || !!v.off.away }, mark('off') ?? '', 'Shut down');
-        offBtn.addEventListener('click', async () => {
-          if (!(await askHere(offAsk, `Turn off "${title}"? It shuts down about 15 seconds after it answers, and stays off until someone switches it on again. Anything it is doing for you stops.`, `Turn off ${title}`, 'Keep it on'))) return;
-          offBtn.disabled = true;
+        const shut = offBtn = el('button', { class: 'btn', type: 'button', title: why, disabled: !v.off.allowed || !!v.off.away }, mark('off') ?? '', 'Shut down');
+        shut.addEventListener('click', async () => {
+          // What would stop, named: the chats answered there now, and the models loaded there. Busy, the button says
+          // "Shut down anyway", so it is never pressed by mistake but can still be forced.
+          const busy = await answeringOn(v.id);
+          const there = loadedThere(v);
+          const loaded = [...there.listed.map(x => x.name), ...there.names];
+          const stops = busy.length ? ` It is working for you now: ${busy.map(a => `${a.name} ${a.what === 'picture' ? 'drawing' : 'answering'} in "${a.title || 'a chat'}"`).join('; ')}. That stops, and the answer is lost.` : '';
+          const held = loaded.length ? ` Loaded there: ${loaded.join(', ')}.` : '';
+          if (!(await askHere(offAsk, `Turn off "${title}"? It shuts down about 15 seconds after it answers, and stays off until someone switches it on again.${stops || ' Anything it is doing for you stops.'}${held}`, busy.length ? 'Shut down anyway' : `Turn off ${title}`, 'Keep it on'))) return;
+          shut.disabled = true;
           try {
             const r = typeof powerOffWithPin === 'function' ? await powerOffWithPin({ id: v.id, name: v.name }) : null;
             say(r ? r.said : 'Not turned off (no PIN given).', !r);
           } catch (e) {
             say(e.message, true);
           }
-          offBtn.disabled = false;
+          shut.disabled = false;
         });
       }
       // Not answering: perhaps the router gave it another address. Found again over its own link (home.js, src/findagain.ts).
@@ -1094,12 +1114,13 @@
     const detailsFold = opened('details', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Details' }), el('span', { class: 'hint', text: 'processor, disk, tokens, power cost' })), specsPart(v), strip, tokenLine, ...up, topPart(v)));
     const nameFold = opened('name', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Name and photo' }), el('span', { class: 'hint', text: 'what this PC is called in the left panel' })), profileBlock(v)));
     // A linked PC's log, read from here when the fold is opened (this PC's own is under Help, Open the log).
+    /** @type {HTMLDetailsElement | null} */
     let logFold = null;
     if (!v.here) {
       const lp = logPart(v);
-      logFold = opened('log', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Log' }), el('span', { class: 'hint', text: 'what happened on that PC, the last 7 days' })), lp.part));
-      logFold.addEventListener('toggle', () => { if (logFold.open && !logAsk.shown) lp.read(); });
-      if (logFold.open && !logAsk.shown) lp.read();
+      const logBox = logFold = opened('log', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Log' }), el('span', { class: 'hint', text: 'what happened on that PC, the last 7 days' })), lp.part));
+      logBox.addEventListener('toggle', () => { if (logBox.open && !logAsk.shown) lp.read(); });
+      if (logBox.open && !logAsk.shown) lp.read();
     }
     const lowDisk = v.disk && v.disk.free < LOW_DISK ? el('p', { class: 'fault-line pc-warn', role: 'alert', text: `The disk is nearly full: ${GBs(v.disk.free)} free. A model or a backup may not fit.` }) : null;
     const away = !v.here && v.fault ? el('p', { class: 'fault-line pc-warn', role: 'status', text: v.fault })
@@ -1118,10 +1139,23 @@
     const onButton = was?.tagName === 'BUTTON';
     const near = el('p', { id: 'pc-near-said', class: `pc-warn ${nearSaid?.fault ? 'fault-line' : 'hint'}`, role: 'status', text: nearSaid?.id === v.id ? nearSaid.text : '' });
     near.hidden = !near.textContent;
-    body.replaceChildren(head, actions ?? '', away ?? '', near, loadedLine ?? '', lowDisk ?? '', v.here ? installBox : '', v.here ? thisPcPart() : '', modelsPart(v), peoplePart(v), detailsFold, nameFold, fold, logFold ?? ''
+    // "Update once it's done" waits for this PC (nodes.js askBusyUpdate): said under its actions with Stop, or its last
+    // words (it gave up after 24 hours) with Clear.
+    const waiting = !v.here && v.updateLater && !v.updating ? el('p', { class: 'hint', role: 'status' }, v.updateLater.words, ' ',
+      el('button', { class: 'btn', type: 'button', text: v.updateLater.ended ? 'Clear' : 'Stop', onclick: async e => {
+        e.target.disabled = true;
+        try {
+          await api('/api/network/update-later-stop', { pc: v.id });
+          if (typeof refreshOthers === 'function') refreshOthers();
+          if (current()) await load(v.id);
+        } catch (err) {
+          say(err.message, true);
+        }
+      } })) : null;
+    body.replaceChildren(head, actions ?? '', waiting ?? '', away ?? '', near, loadedLine ?? '', !v.here && on ? livePart(v) : '', lowDisk ?? '', v.here ? installBox : '', v.here ? thisPcPart() : '', modelsPart(v), peoplePart(v), detailsFold, nameFold, fold, logFold ?? ''
     );
     if (held !== null && !body.contains(document.activeElement)) {
-      const same = held ? [...body.querySelectorAll('[data-key]')].find(b => b.getAttribute('data-key') === held && !b.disabled) : null;
+      const same = held ? /** @type {HTMLButtonElement[]} */ ([...body.querySelectorAll('[data-key]')]).find(b => b.getAttribute('data-key') === held && !b.disabled) : null;
       const next = same ?? (onButton ? [...(actions?.querySelectorAll('button') ?? [])].find(b => !b.disabled) : null);
       if (next) next.focus();
       else {
@@ -1130,6 +1164,42 @@
       }
     }
   }
+  /** The chats answered on PC `id` now ('here' for this PC), from /api/answering; [] when that cannot be read. */
+  async function answeringOn(id) {
+    const r = await api('/api/answering').catch(() => null);
+    return (r?.answering ?? []).filter(a => a.pcId === id);
+  }
+
+  /**
+   * "Now": that PC's processor, memory and graphics card as it measures them, and what it is doing for you (each chat
+   * being answered there, with Go to chat), read every 3 s while this window shows it. It stops by itself once the
+   * window is closed or drawn again. So a PC that is working is plain to see before Shut down or Free its memory.
+   */
+  function livePart(v) {
+    const meters = el('p', { class: 'pc-live-meters', text: 'Reading what it is doing…' });
+    const work = el('div', { class: 'pc-live-work' });
+    const part = el('section', { class: 'pc-live', 'aria-live': 'polite' }, el('h3', { text: 'Now' }), meters, work);
+    const pctOf = (used, total) => (total ? `${Math.round((used / total) * 100)}%` : '–');
+    const tick = async () => {
+      if (!part.isConnected || !dlg.open) return void clearInterval(timer);
+      const [st, busy] = await Promise.all([api(`/api/node/stats?pc=${encodeURIComponent(v.id)}`).catch(() => null), answeringOn(v.id)]);
+      if (!part.isConnected) return;
+      const s = st?.state === 'on' ? st.stats : null;
+      meters.textContent = !s ? (st?.state === 'old' ? 'Its TOMLIN is too old to share what it is doing: update it.' : 'Not answering just now.')
+        : [`Processor ${s.cpu}%`, s.ram?.total ? `RAM ${pctOf(s.ram.used, s.ram.total)} (${GBs(s.ram.used)} of ${GBs(s.ram.total)})` : '',
+          s.gpu && !s.gpu.unread ? `graphics card ${s.gpu.busy == null ? '' : `${s.gpu.busy}% busy, `}${pctOf(s.gpu.used, s.gpu.total)} of its memory in use` : ''].filter(Boolean).join(' · ');
+      const loaded = st?.loaded ? [...st.loaded.chat, ...(st.loaded.image ? [st.loaded.image] : [])] : [];
+      work.replaceChildren(
+        ...busy.map(a => el('div', { class: 'row pc-live-chat' },
+          el('span', { text: `${a.name} is ${a.what === 'picture' ? 'drawing' : 'answering'} in "${a.title || 'a chat'}" (${a.seconds} s)` }),
+          el('button', { class: 'btn quiet', type: 'button', text: 'Go to chat', onclick: () => { dlg.close(); if (typeof openChat === 'function') void openChat(a.chat); } }))),
+        busy.length ? '' : el('p', { class: 'hint', text: loaded.length ? `Nothing it is doing for you now. Loaded there: ${loaded.join(', ')}.` : 'Nothing it is doing for you now.' }));
+    };
+    const timer = setInterval(tick, 3000);
+    void tick();
+    return part;
+  }
+
   /**
    * What a linked PC has loaded now: the models of its list (loaded, answering or drawing), and whether it has one that
    * is not in the list it lends (its state is "on" with none of the list loaded), with its name when the PC says it.
@@ -1147,6 +1217,7 @@
    * What a button under the head said (Find it on my network, Free its memory), shown beside "This PC is not answering"
    * and kept over a redraw. Unlike `say` it never scrolls the window: the words are where the button is.
    */
+  /** @type {any} */
   let nearSaid = null;
   const nearSay = id => {
     const current = stillAt(id);
@@ -1158,7 +1229,7 @@
   };
   const nearPut = (id, text, fault) => {
     nearSaid = text ? { id, text, fault } : null;
-    const p = body.querySelector('#pc-near-said');
+    const p = /** @type {HTMLElement | null} */ (body.querySelector('#pc-near-said'));
     if (!p) return;
     p.textContent = text;
     p.hidden = !text;

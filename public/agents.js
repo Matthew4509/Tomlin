@@ -1,3 +1,4 @@
+// @ts-check
 // The Agents page, in the middle panel (src/server/agents.ts on the server): every standing job on this PC and on each
 // linked PC, its next run on that PC's own clock, its last result, what it held (Allow next time), and Run now, Pause,
 // Stop, Edit, Copy recipe and Delete. New standing job: a short form (Name, Agent, When, Task) or the whole recipe as text (or start from a starter, shown first while there is no job, or have a chatbot
@@ -6,7 +7,7 @@
 // Loaded after team.js (the role icons) and home.js (setView); its names stay inside this block.
 'use strict';
 {
-  const ag = { data: null, help: null, others: [], back: 'home', edit: null, report: null, ask: null, settings: null };
+  const ag = { data: /** @type {any} */ (null), help: /** @type {any} */ (null), others: /** @type {any[]} */ ([]), back: 'home', edit: /** @type {any} */ (null), report: /** @type {any} */ (null), ask: null, settings: /** @type {any} */ (null) };
   const STATE = { waiting: 'Waiting', running: 'Running now', done: 'Done', held: 'Done, held some', budget: 'Used its budget', failed: 'Did not finish', skipped: 'Skipped', stopped: 'Stopped' };
   const ICONS = {
     add: ['M12 5v14', 'M5 12h14'],
@@ -37,13 +38,13 @@
     const end = v => { box.replaceChildren(); box.hidden = true; done(v); };
     box.replaceChildren(el('p', { text }), el('div', { class: 'ag-actions' }, el('button', { class: 'btn primary', type: 'button', text: yes, onclick: () => end(true) }), el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: () => end(false) })));
     box.hidden = false;
-    box.querySelector('button').focus();
+    /** @type {HTMLButtonElement} */ (box.querySelector('button')).focus();
   });
 
   // ---- Opening ----
 
   app.openAgents = async (o = {}) => {
-    for (const d of document.querySelectorAll('dialog[open]')) if (!d.classList.contains('as-page')) d.close();
+    for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) if (!d.classList.contains('as-page')) d.close();
     ag.back = o.back ?? (homeUi.view && homeUi.view !== 'agents' ? homeUi.view : ag.back);
     ag.edit = null;
     ag.report = null;

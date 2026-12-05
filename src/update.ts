@@ -283,6 +283,8 @@ export interface UpdateNodeDeps {
   restarts: boolean;
   /** What this PC is doing for someone now (an answer, a picture, a copy), or null when nothing. */
   busy: () => string | null;
+  /** Ends the work this PC runs for linked PCs, as Stop would (asked with `anyway`: Update now anyway). */
+  endWork?: () => Promise<void>;
   freeBytes?: (dir: string) => Promise<number>;
   /**
    * The new copy is whole in `dir`: note who updated it (`pulled`: taken from that PC by someone here), point "start with
@@ -457,7 +459,12 @@ export function updateSide(d: UpdateNodeDeps) {
         if (!c) return no(409, 'that update is not the one coming in here now: start it again.');
         const refused = why(b.version, c.build, here);
         if (refused) return no(403, refused);
-        const busy = d.busy();
+        // Update now anyway: the work for linked PCs is ended first, so an answer that never ends cannot hold it.
+        const busyAfter = async (): Promise<string | null> => {
+          if (b.anyway === true && d.busy() && d.endWork) await d.endWork();
+          return d.busy();
+        };
+        const busy = await busyAfter();
         if (busy) return { status: 200, json: { busy } };
         const own = new Map((await appFiles(d.root, cache)).map(f => [f.path, f]));
         for (const f of c.files) {
@@ -500,7 +507,7 @@ export function updateSide(d: UpdateNodeDeps) {
         }
         for (const dir of ['models/chat', 'models/image/loras']) await mkdir(join(c.staging, ...dir.split('/')), { recursive: true });
         // Checked again after the long check of every file: something started meanwhile finishes before the restart.
-        const busyNow = d.busy();
+        const busyNow = await busyAfter();
         if (busyNow) return { status: 200, json: { busy: busyNow } };
         const final = await newFolder(parent, c.version);
         // A virus scanner reading the new programs (or a cloud folder syncing) can hold the folder a moment: tried again.
@@ -620,7 +627,7 @@ export function updateWhy(pc: { name: string; ok: boolean; version: string; buil
  * Sends this copy to a linked PC: the list, then only the files it does not have, then "finish". While that PC works
  * for someone it is asked again every 10 seconds (up to 15 minutes). Gives the new folder's name there.
  */
-export async function pushUpdate(w: Wire, o: { version: string; root: string; files: AppFile[]; /** That PC's app lock PIN (one that asks it: audit X2). */ pin?: string; /** Or the host PIN it holds from this PC (src/hostpin.ts). */ hostPin?: string; progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void>; /** Where a piece comes from (a pull: the PC it is pulled from); else read from `root`. */ read?: (f: AppFile, at: number) => Promise<Buffer>; /** A stick's release-signed list (src/stickupdate.ts), sent with the offer. */ signed?: unknown }): Promise<string> {
+export async function pushUpdate(w: Wire, o: { version: string; root: string; files: AppFile[]; /** That PC's app lock PIN (one that asks it: audit X2). */ pin?: string; /** Or the host PIN it holds from this PC (src/hostpin.ts). */ hostPin?: string; progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void>; /** Update now anyway: that PC ends its work for linked PCs rather than wait on it. */ anyway?: boolean; /** Where a piece comes from (a pull: the PC it is pulled from); else read from `root`. */ read?: (f: AppFile, at: number) => Promise<Buffer>; /** A stick's release-signed list (src/stickupdate.ts), sent with the offer. */ signed?: unknown }): Promise<string> {
   const wait = o.wait ?? (ms => new Promise(r => setTimeout(r, ms)));
   o.progress({ stage: 'compare' });
   // The build id of exactly these files: a node at the same version takes them when its own build differs (an older
@@ -655,7 +662,7 @@ export async function pushUpdate(w: Wire, o: { version: string; root: string; fi
   o.progress({ done: bytes, bytes, stage: 'start' });
   for (let t0 = Date.now(); ;) {
     if (o.signal.aborted) await stop();
-    const r = await w.ask('/worker/update-finish', { version: o.version });
+    const r = await w.ask('/worker/update-finish', { version: o.version, ...(o.anyway ? { anyway: true } : {}) });
     if (r.done === true) return String(r.folder ?? '');
     if (typeof r.busy !== 'string') throw new Error('that PC did not finish the update.');
     if (Date.now() - t0 > 15 * 60_000) throw new Error(`that PC was still busy after 15 minutes (${r.busy}). Press Update it again later: what came over is kept.`);

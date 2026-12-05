@@ -7,7 +7,7 @@ import type { Asked } from './worker.ts';
 import type { HeldRunner } from './runtimes.ts';
 import { cleanShared, type SharedModel } from './nodestaff.ts';
 import { cleanCluster, onlyLinked, type ClusterSet } from './cluster/members.ts';
-import { readData, updateData, writeAtomic } from './atomic.ts';
+import { readData, setAside, updateData, writeAtomic } from './atomic.ts';
 
 export interface PaneSettings {
   /** The model last picked (only shown as the choice; nothing loads until Connect). */
@@ -189,6 +189,8 @@ export interface ChatLine {
   sources?: string;
   /** What save_file saved for this answer ("Saved: rust-releases.md (170 bytes)"), shown under it. */
   filesSaved?: string;
+  /** The project folder's save point this answer made (src/savepoints.ts): What changed under it shows its files. */
+  savePoint?: string;
   /** A message sent here with "Send to…": where it came from ("Sam's chat"), shown under it, never sent to a model. */
   from?: string;
   /** A message the queue sent: its queue item's id, so a run again finds this item's own line, not one with the same words. */
@@ -209,6 +211,21 @@ export interface ChatLine {
 
 const DEFAULT_PANE: PaneSettings = { model: null, asked: 'auto', threads: 0, idleMinutes: 10 };
 
+/**
+ * A chat file's lines, with any entry that is not a line left out (null, a number, a list, no role, words that are not
+ * text): handed to the page, one such entry made every Send in that chat fail with a code error (stress test CHAT-S14,
+ * 5 Dec 2026). A line with no time gets an empty one. `dropped`: how many were left out.
+ */
+export function realLines(raw: unknown): { lines: ChatLine[]; dropped: number } {
+  if (!Array.isArray(raw)) return { lines: [], dropped: 0 };
+  const lines: ChatLine[] = [];
+  for (const l of raw) {
+    const ok = !!l && typeof l === 'object' && !Array.isArray(l) && ((l as ChatLine).role === 'user' || (l as ChatLine).role === 'assistant') && typeof (l as ChatLine).content === 'string';
+    if (ok) lines.push(typeof (l as ChatLine).at === 'string' ? (l as ChatLine) : { ...(l as ChatLine), at: '' });
+  }
+  return { lines, dropped: raw.length - lines.length };
+}
+
 export class Store {
   readonly dir: string;
   private cache: Settings | null = null;
@@ -222,7 +239,7 @@ export class Store {
   }
 
   /** `fallback` only when the file is not there; a damaged one is set aside and reported (src/atomic.ts readData). */
-  readJson<T>(name: string, fallback: T, o: { leave?: boolean } = {}): Promise<T> {
+  readJson<T>(name: string, fallback: T, o: { leave?: boolean; kind?: 'list' | 'object' } = {}): Promise<T> {
     return readData(join(this.dir, name), fallback, o);
   }
 
@@ -280,7 +297,7 @@ export class Store {
 
   /** Each character keeps its own conversation, so Standard answers are never read by the optional character and the other way round. */
   async chat(file = 'chat.json'): Promise<ChatLine[]> {
-    return this.readJson<ChatLine[]>(file, []);
+    return realLines(await this.readJson<unknown>(file, [])).lines;
   }
 
   async saveChat(lines: ChatLine[], file = 'chat.json'): Promise<void> {
@@ -308,9 +325,12 @@ export class Store {
    */
   async changeChat(file: string, change: (lines: ChatLine[]) => ChatLine[] | undefined, mark?: number): Promise<ChatLine[] | null> {
     let saved: ChatLine[] | null = null;
-    await updateData<ChatLine[]>(join(this.dir, file), [], lines => {
+    await updateData<unknown>(join(this.dir, file), [], async raw => {
       if (mark !== undefined && mark !== this.chatMark(file)) return undefined;
-      const next = change(Array.isArray(lines) ? lines : []);
+      const { lines, dropped } = realLines(raw);
+      const next = change(lines);
+      // Entries that are not lines are left out of what is saved; the file as it was is kept aside first.
+      if (next && dropped) await setAside(join(this.dir, file)).catch(() => undefined);
       if (next) saved = next;
       return next;
     });

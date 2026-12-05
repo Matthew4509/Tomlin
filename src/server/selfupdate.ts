@@ -15,6 +15,7 @@ import { basename, dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { dropBody } from '../bodyread.ts';
 import { freeBytes, roomWhy } from '../carry.ts';
 import { missingFiles } from '../installer.ts';
 import { moveSure } from '../keep.ts';
@@ -29,6 +30,8 @@ import { jobRoutes } from './jobs.ts';
 
 /** A TOMLIN zip is about 190 MB; anything past this is not one. */
 const MAX_ZIP = 2 * 1024 ** 3;
+/** An upload of a zip with nothing more coming for this long is ended (a stalled sender held the zip door). */
+const ZIP_QUIET_MS = 60_000;
 /** Beside this copy, as the new copy will be (the same drive, so the move in is a rename). */
 const PARENT = dirname(ROOT);
 const { zip: ZIP, staging: STAGING } = uploadPlaces(PARENT);
@@ -171,28 +174,45 @@ async function fetchRelease(l: Latest): Promise<void> {
  * nothing changes until Update now.
  */
 export async function takeZip(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!restarts()) return json(res, 409, { error: notRestarting });
-  if (busy) return json(res, 409, { error: 'A zip is being opened already. Wait for it, then try again.' });
+  // A refusal before the zip is read reads it to its end first (and drops it), so the sender gets the words, not a
+  // broken connection (HTTP-S8). One far past a zip's size is cut instead (src/bodyread.ts dropBody).
+  const refuse = async (status: number, error: string) => {
+    if (await dropBody(req)) json(res, status, { error });
+  };
+  if (!restarts()) return refuse(409, notRestarting);
+  if (busy) return refuse(409, 'A zip is being opened already. Wait for it, then try again.');
   const sig = sigOf(req.headers['x-tomlin-sig']);
   const size = Number(req.headers['content-length']);
-  if (Number.isFinite(size) && size > MAX_ZIP) return json(res, 413, { error: 'That file is too big to be a TOMLIN zip (they are about 200 MB).' });
+  if (Number.isFinite(size) && size > MAX_ZIP) return refuse(413, 'That file is too big to be a TOMLIN zip (they are about 200 MB).');
   // The zip, and its files opened beside it (about two and a half times the zip).
   const room = Number.isFinite(size) && size > 0 ? roomWhy(Math.round(size * 3.5), await freeBytes(PARENT), 'this PC') : null;
-  if (room) return json(res, 507, { error: `The zip was not taken: ${room}` });
+  if (room) return refuse(507, `The zip was not taken: ${room}`);
   busy = true;
   ready = null;
   try {
     await rm(STAGING, { recursive: true, force: true });
     let got = 0;
+    let heardAt = Date.now();
     const hash = createHash('sha256');
     const count = new Transform({
       transform(chunk: Buffer, _enc, done) {
         got += chunk.length;
+        heardAt = Date.now();
         hash.update(chunk);
         done(got > MAX_ZIP ? new Error('that file is too big to be a TOMLIN zip') : null, chunk);
       },
     });
-    await pipeline(req, count, createWriteStream(ZIP));
+    // An upload that stalls is ended after ZIP_QUIET_MS with nothing coming: it held "a zip is being opened already"
+    // for as long as its connection stayed open, so no other zip could be taken (stress test HTTP-S11, 5 Dec 2026).
+    const quiet = setInterval(() => {
+      if (Date.now() - heardAt > ZIP_QUIET_MS) req.destroy(new Error(`nothing more of it came for ${Math.round(ZIP_QUIET_MS / 1000)} seconds`));
+    }, 5000);
+    quiet.unref();
+    try {
+      await pipeline(req, count, createWriteStream(ZIP));
+    } finally {
+      clearInterval(quiet);
+    }
     if (!got) return json(res, 400, { error: 'Nothing came in: pick the zip again.' });
     const sha = hash.digest('hex');
     const opened = await openZip('file', version => zipCheck(sig, version, sha));

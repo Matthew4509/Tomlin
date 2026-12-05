@@ -300,11 +300,12 @@ export class TodoStore {
   /** Runs a change; saved only when it worked (`fn` answers ok, or a number above 0). */
   private async change<R>(fn: (s: State, today: string) => R, worked: (r: R) => boolean): Promise<R> {
     let out!: R;
+    // An object wrapped by another version, or another kind of JSON, is set aside, not read as empty and saved over (JOBS-S6e).
     await updateData<unknown>(this.file, null, raw => {
       const s = normalize(raw);
       out = fn(s, this.today());
       return worked(out) ? { version: 1, ...s } : undefined;
-    });
+    }, 1, { kind: 'object', keys: ['items', 'checks', 'settings'] });
     return out;
   }
   private act(fn: (s: State, today: string) => Result): Promise<Result> {

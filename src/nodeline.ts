@@ -14,6 +14,32 @@ import { cleanWire } from './jobrun/tooltalk.ts';
 /** How long a request may wait in the line before it is let go (it is told so). */
 export const LINE_WAIT_MS = 20 * 60_000;
 export const STUCK_WORDS = 'waited 20 minutes in the line there without its turn coming, so it was let go. Ask again later.';
+/**
+ * How long a linked PC's answer waits, its model loaded, for someone at this PC to finish with that model first. Their
+ * chat is never cut for a linked PC, but a busy mark that never clears must not hold the node's line for good.
+ */
+export const OWNER_WAIT_MS = 20 * 60_000;
+export const ownerWaitWords = (model: string): string =>
+  `${model} was still answering someone at that PC after 20 minutes, so this answer was let go. Ask again later.`;
+
+/**
+ * Waits while `busy()` holds: 'free' once it clears, 'stopped' on the signal, 'timeout' once `limitMs` has passed.
+ * `told` is called once, the first time it has to wait.
+ */
+export async function waitForOwner(busy: () => boolean, signal: AbortSignal, o: { limitMs: number; tickMs?: number; now?: () => number; sleep: (ms: number) => Promise<unknown>; told?: () => void }): Promise<'free' | 'stopped' | 'timeout'> {
+  const now = o.now ?? Date.now;
+  const from = now();
+  let told = false;
+  for (;;) {
+    if (signal.aborted) return 'stopped';
+    if (!busy()) return 'free';
+    if (now() - from >= o.limitMs) return 'timeout';
+    if (!told) o.told?.();
+    told = true;
+    await o.sleep(o.tickMs ?? 1000);
+  }
+}
+
 /** A guest's load waits while the model it would take the place of was used by the PC's owner this recently. */
 export const OWNER_IDLE_MS = 5 * 60_000;
 

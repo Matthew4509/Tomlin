@@ -1,3 +1,4 @@
+// @ts-check
 // The top bar's downloads chip, beside the models loaded: while anything is downloading or waiting in a downloads list
 // (this PC's or a linked PC's: src/dlqueue.ts), or being copied between PCs, "3 downloads · 1 of 3 · 56%". It runs on
 // the servers, so it carries on with this window closed. A press opens the downloads window: one line per download,
@@ -7,6 +8,7 @@
 const dlChip = $('#dl-chip');
 const dlDlg = $('#dl-dlg');
 /** The last lists read: { pcs: [{ pc, pcName, ok, why, lines }] }, and the copies between PCs going now. */
+/** @type {{ pcs: any[] }} */
 let dlLast = { pcs: [] };
 let dlCopies = [];
 let dlSaid = '';
@@ -69,15 +71,14 @@ function dlLine(x) {
 
 /** Arriving at this PC, or going to the PC named: the words for each kind of copy between PCs (src/jobrun/copies.ts). */
 const DL_HERE = ['copy', 'pull', 'bring', 'restore'];
-const DL_WHY = { backup: 'backup in progress', projects: 'backup in progress', restore: 'backup in progress', update: 'update in progress', pull: 'update in progress', bring: 'update in progress' };
-const dlWhy = t => DL_WHY[t.kind] ?? 'copy in progress';
 /** One copy between PCs: "Downloading to Worker PC · Qwen3-8B · 34% of 12.0 GB · about 6 min left", with Stop. */
 function dlCopyLine(t) {
   const here = DL_HERE.includes(t.kind);
   const pct = t.bytes ? Math.floor((t.done / t.bytes) * 100) : 0;
   const fill = el('span', { class: 'dl-fill' });
   fill.style.width = `${pct}%`;
-  const words = t.bytes ? [`${pct}% of ${dlGB(t.bytes)}`, dlLeft(t)].filter(Boolean).join(' · ') : t.wait || 'starting';
+  // Its PC went off part way: said, instead of a time left that no longer counts down.
+  const words = t.away ? [t.bytes ? `${pct}% of ${dlGB(t.bytes)}` : '', `waiting for ${t.pcName} to come back`].filter(Boolean).join(' · ') : t.bytes ? [`${pct}% of ${dlGB(t.bytes)}`, dlLeft(t)].filter(Boolean).join(' · ') : t.wait || 'starting';
   return el('li', { class: 'dl-line is-running' },
     el('span', { class: 'dl-line-pc', text: here ? `Downloading to this PC from ${t.pcName}` : `Downloading to ${t.pcName}` }),
     el('span', { class: 'dl-line-name', text: t.what }),
@@ -85,27 +86,12 @@ function dlCopyLine(t) {
     el('button', { class: 'btn quiet', type: 'button', text: 'Stop', title: 'Stops it; what has come is kept, and copying it again carries on from there.', onclick: async () => { await api('/api/network/stop', { id: t.id }).catch(e => { dlSaid = e.message; }); await dlRead(); } }),
     el('div', { class: 'dl-track', 'aria-hidden': 'true' }, fill));
 }
-/**
- * Which PCs must stay on for what is going now, and why: a copy between PCs needs this PC and the other one; a download
- * from the internet needs only the PC downloading it.
- */
-function dlStayOn(open) {
-  const why = new Map();
-  const add = (name, w) => { if (!why.has(name)) why.set(name, w); };
-  for (const t of dlCopies) {
-    add('This PC', dlWhy(t));
-    add(t.pcName, dlWhy(t));
-  }
-  for (const x of open) add(x.pcName === 'This PC' || x.pc === 'here' ? 'This PC' : x.pcName, 'download in progress');
-  return [...why].map(([name, w]) => `${name} (${w})`);
-}
-
 function dlDraw() {
   const all = dlAll();
   const open = all.filter(dlOpen);
   const done = all.filter(x => !dlOpen(x));
   const off = dlLast.pcs.filter(p => !p.ok && p.why);
-  const stay = dlStayOn(open);
+  const stay = dlStayOn(dlCopies, open);
   // null for a part left out (el and replaceChildren would write it as text).
   dlDlg.replaceChildren(...[
     el('h2', { id: 'dl-title', text: 'Downloads' }),

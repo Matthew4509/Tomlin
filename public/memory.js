@@ -179,7 +179,8 @@ function notebookButtons(chat) {
   $('#notebook-open').hidden = off;
   if (off) app.chatLayers?.(null);
   // The button says whose: "What Theo remembers". Add to log and Find show where this chat keeps a log.
-  if (!off && changed) api(readingAddress(chat?.id, who)).then(r => {
+  // Only with a chat or a person to ask about: with neither the server can only answer 400 (it did on each staff redraw).
+  if (!off && changed && (chat?.id || who)) api(readingAddress(chat?.id, who)).then(r => {
     $('#notebook-open').title = `What ${r.name} and the team remember: see, change or delete each line`;
     if ((app.chatId ?? '') === (r.chat ?? '')) app.chatLayers?.(r.layers);
   }).catch(() => undefined);

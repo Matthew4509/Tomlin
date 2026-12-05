@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fetchChecked, hfUrl } from './download.ts';
+import { partHave } from './dlranges.ts';
 import { SPARE } from './modelhome.ts';
 
 export interface RegistryFile {
@@ -149,13 +150,7 @@ export class Registry {
     return model.files.reduce((n, f) => {
       const p = this.filePath(model, f);
       if (existsSync(p) && statSync(p).size === f.bytes) return n;
-      let part = 0;
-      try {
-        part = statSync(`${p}.part`).size;
-      } catch {
-        part = 0;
-      }
-      return n + f.bytes - part;
+      return n + f.bytes - Math.min(f.bytes, partHave(p));
     }, 0);
   }
 

@@ -19,6 +19,8 @@ import { BUILD, HOME, type Routes, chatModels, hardware, json, sampler, speeds, 
 import { CONTEXTS, cardRunners, chatCards, cleanRun, connectChat, readCards, runOf, runOn, runnerFor, runners, runnersForCard } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
 import { SMALLER_NAME, getSmaller, offerView, smallerOffer, type SmallerOffer } from './smaller.ts';
+import { dropOffer, forgetGot, getGuesser, guesserOffer, guesserView, type GuesserOffer } from './guesserget.ts';
+import { deleteModelHere } from './thispc.ts';
 
 const GB = 2 ** 30;
 const FILE = join(HOME.data, 'speed-finder.json');
@@ -99,6 +101,19 @@ async function smallerFor(id: string, f: { pc: PcFacts; model: ModelFacts }, run
   }
 }
 
+/** A guessing model to download for `id` (src/server/guesserget.ts): only when it has none on this PC and none is set. */
+async function guesserFor(f: { model: ModelFacts }, run: RunOptions): Promise<{ offer: GuesserOffer | null; why: string }> {
+  if (run.draft || f.model.guesser) return { offer: null, why: '' };
+  try {
+    return await guesserOffer({ name: f.model.name.replace(/-\d{5}-of-\d{5}$/i, ''), bytes: f.model.bytes });
+  } catch (e) {
+    return { offer: null, why: `it could not be worked out (${(e as Error).message})` };
+  }
+}
+
+/** The last test as the guesser's delete offer reads it. */
+const lastRun = (k: Kept | undefined) => (k ? { at: k.at, best: k.run.best, rows: k.run.rows.map(r => ({ id: r.id, run: { ...(r.run.draft ? { draft: r.run.draft } : {}) } })) } : null);
+
 /** What the test would try for `id` (Quick or Full), how long each takes, what is left out and why. */
 export async function preview(id: string, size: 'quick' | 'full', contexts: number[] = []) {
   const s = await store.settings();
@@ -114,15 +129,21 @@ export async function preview(id: string, size: 'quick' | 'full', contexts: numb
   const full = setupsFor(f.pc, f.model, now, 'full').rows.length + 1;
   const last = (await saved())[id];
   const smaller = await smallerFor(id, f, run, now, size);
+  const guess = await guesserFor(f, run);
+  // The "Guessing model" line under Not tried says what can be done: one to download below, or why none is offered.
+  const left = plan.left.map(l => (l.name !== 'Guessing model' ? l : guess.offer ? { ...l, why: `${l.why}; one can be downloaded below` } : guess.why ? { ...l, why: `${l.why} (${guess.why})` } : l));
   return {
     status: 200,
     body: {
       model: id,
       name: f.model.name,
       rows: plan.rows.map(({ id: rid, name, why, tight }) => ({ id: rid, name, why, tight: tight === true })),
-      left: smaller.why ? [...plan.left, { name: SMALLER_NAME, why: smaller.why }] : plan.left,
+      left: smaller.why ? [...left, { name: SMALLER_NAME, why: smaller.why }] : left,
       // A download, not a try: offered on its own, and nothing is downloaded until its own Download button is pressed.
       smaller: smaller.offer ? offerView(smaller.offer) : null,
+      // The same for a guessing model: downloaded only from its own button; after a test it did not win, offered for deletion.
+      guesser: guess.offer ? guesserView(guess.offer) : null,
+      drop: await dropOffer(id, lastRun(last)),
       minutes: { quick: estimateMinutes(quick, figures), full: estimateMinutes(full, figures) },
       ctx: run.ctx,
       found: run.found ?? null,
@@ -301,6 +322,30 @@ export async function downloadSmaller(id: string, b: Record<string, unknown>): P
   return getSmaller(b, sm.offer);
 }
 
+/** Download the guessing model on offer (the finder window's Download button, its size shown). */
+export async function downloadGuesser(id: string, b: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const run = runOf(await store.settings(), id);
+  const f = await factsFor(id, run);
+  if (!f) return { status: 404, body: { error: 'That model is not on this PC any more (deleted or moved?).' } };
+  return getGuesser(b, (await guesserFor(f, run)).offer, id);
+}
+
+/**
+ * The guessing model the finder downloaded for `id` and the last test did not pick: {drop: true} deletes it (as Models'
+ * Delete does), {drop: false} keeps it and stops offering. Only that offer, worked out again here, is acted on.
+ */
+export async function dropGuesser(id: string, b: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const d = await dropOffer(id, lastRun((await saved())[id]));
+  if (!d || d.id !== b.id) return { status: 409, body: { error: 'That guessing model is not on offer to delete any more. Open Find the fastest setup again.' } };
+  if (b.drop !== true) {
+    await forgetGot(d.name);
+    return { status: 200, body: { said: `Kept ${d.name}. It is not offered for deletion again.` } };
+  }
+  const r = await deleteModelHere('chat', d.id);
+  if (r.status === 200) await forgetGot(d.name);
+  return r.status === 200 ? { status: 200, body: { said: `Deleted ${d.name} (${(d.bytes / GB).toFixed(1)} GB freed).` } } : r;
+}
+
 /** Undo: the setup from before Go with this config. */
 export async function undo(id: string): Promise<{ status: number; body: Record<string, unknown> }> {
   const k = (await saved())[id];
@@ -355,6 +400,17 @@ export async function tuneDoor(action: string, b: Record<string, unknown>, by: s
     const r = await downloadSmaller(id, b);
     return { status: r.status, json: r.body };
   }
+  if (action === 'guesser') {
+    const r = await downloadGuesser(id, b);
+    return { status: r.status, json: r.body };
+  }
+  if (action === 'guesser-drop') {
+    // Deleting a model of this PC from another one asks this PC's app lock PIN (Network, Free up space): the speed test's
+    // tick is not enough for it. Keeping it (stop offering) is.
+    if (b.drop === true) return { status: 403, json: { error: 'Delete it from Network: that PC\'s Free up space (its app lock PIN is asked there). Keeping it can be said here.' } };
+    const r = await dropGuesser(id, b);
+    return { status: r.status, json: r.body };
+  }
   return { status: 404, json: { error: 'No such speed test door.' } };
 }
 
@@ -382,6 +438,14 @@ export const finderPost: Routes = {
   },
   '/api/speed/find/smaller': async ({ res, b }) => {
     const r = await downloadSmaller(String(b.model ?? ''), b);
+    return json(res, r.status, r.body);
+  },
+  '/api/speed/find/guesser': async ({ res, b }) => {
+    const r = await downloadGuesser(String(b.model ?? ''), b);
+    return json(res, r.status, r.body);
+  },
+  '/api/speed/find/guesser-drop': async ({ res, b }) => {
+    const r = await dropGuesser(String(b.model ?? ''), b);
     return json(res, r.status, r.body);
   },
 };

@@ -1,3 +1,4 @@
+// @ts-check
 // The Models page: a whole page on the right (the left panel stays). Its own side has the search filters (chat model
 // size: Smallest / Largest size (billions) and download (GB)), Model categories as tick boxes (kinds, Abliterated, Uncensored, Mixture-of-experts), and
 // Import models (two tiles: Download, Connect); on top, the search box, Search, and All | Not installed | Installed, then
@@ -11,11 +12,11 @@
 'use strict';
 
 const mp = {
-  q: '', data: null,
+  q: '', data: /** @type {any} */ (null),
   /** Ticked categories (none = all models), and Import models open (the folder part instead of a list). */
   cats: new Set(), importing: false,
   /** Hugging Face's list kept on this PC (/api/hflist): scannedAt, count, scanning, error; listTimer asks while it scans. */
-  list: null, listTimer: 0,
+  list: /** @type {any} */ (null), listTimer: 0,
   /** Ticked terms (abliterated, uncensored): either one in the name. */
   terms: new Set(),
   /** Mixture-of-experts ticked: mixtures of experts only (as well as any term). */
@@ -25,28 +26,28 @@ const mp = {
   /** The Tools filter (app.js toolFilter): 'any', 'basic' (Basic or Full) or 'full'. */
   tools: 'any',
   /** Fits my card ticked: only chat models with a size that sits wholly on the graphics cards; cards = {n, total} (/api/models). */
-  card: false, cards: null,
+  card: false, cards: /** @type {any} */ (null),
   /** Fits (the drop-down): '' = all sizes, 'here' = fits this PC, or a linked PC's id = fits that PC (its memory). */
   fitOn: '',
   /** Download's To list: the linked PCs (/api/network: name, and fetchCode, '' when one can download a model itself now),
    *  and the PC picked for each Download (by row; none = This PC, or the PC picked under Fits). */
-  net: null, to: new Map(),
+  net: /** @type {any} */ (null), to: new Map(),
   /** The runners on this PC (/api/runtimes: here, kept files, why not, a download running), and the PC picked for each Send to. */
-  runners: null, runnerTo: new Map(),
+  runners: /** @type {any} */ (null), runnerTo: new Map(),
   /** The list's order: '' (as it comes: Hugging Face's most downloaded first), size-asc / size-desc, name-asc / name-desc. */
   order: '',
   /** Every list: 'all', 'hide' (only what is not on this PC yet) or 'only' (only what is), from the two ticks. */
   show: 'all', open: new Set(), timer: 0, hfTimer: 0,
   /** Hugging Face's answer: page (0 = first), cursors[i] = how page i is asked for (null for the first), next = more after. */
-  hf: { key: '', busy: false, found: [], error: '', page: 0, cursors: [null], next: false, seen: [] },
+  hf: /** @type {{ key: string, busy: boolean, found: any[], error: string, page: number, cursors: any[], next: boolean, seen: any[], total?: number | null, note?: string, pageOrder?: boolean }} */ ({ key: '', busy: false, found: [], error: '', page: 0, cursors: [null], next: false, seen: [] }),
   /** Each Hugging Face repo's sizes, read once: {busy} | {error} | {rev, licence, params, usual, models}. */
   sizes: {},
   /** Repos whose other sizes are open. */
   more: new Set(),
   /** Size filters: billions of parameters and download size in GB (null = any). */
-  f: { minB: null, maxB: null, minGB: null, maxGB: null },
+  f: /** @type {Record<string, number | null>} */ ({ minB: null, maxB: null, minGB: null, maxGB: null }),
   /** The chat-model download now (from /api/chatmodels/get). */
-  job: null,
+  job: /** @type {any} */ (null),
 };
 // Under 0.1 GB in MB: a Vulkan runner (about 30 MB) read "0.0 GB".
 const MP_GB = n => (n > 0 && n < 0.1 * 2 ** 30 ? `${Math.max(1, Math.round(n / 2 ** 20))} MB` : `${(n / 2 ** 30).toFixed(n >= 100 * 2 ** 30 ? 0 : 1)} GB`);
@@ -158,20 +159,20 @@ function mpNav() {
           } })))),
       el('ul', { class: 'mp-own' }, el('li', {}, el('button', { class: 'mp-cat mp-cat-own', type: 'button', id: 'mp-import', text: 'Import models', onclick: () => { mp.importing = !mp.importing; mpDraw(); } }))));
   }
-  for (const box of nav.querySelectorAll('[data-cat]')) box.checked = box.dataset.cat === 'all' ? !mp.cats.size && !mp.terms.size && !mp.moe && !mp.caps.size && mp.tools === 'any' && !mp.card && !mp.fitOn : mp.cats.has(box.dataset.cat);
+  for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-cat]'))) box.checked = box.dataset.cat === 'all' ? !mp.cats.size && !mp.terms.size && !mp.moe && !mp.caps.size && mp.tools === 'any' && !mp.card && !mp.fitOn : mp.cats.has(box.dataset.cat);
   drawFitOn();
   // Fits my card: only on a PC whose chat can use a graphics card with memory of its own.
-  const cardBox = nav.querySelector('[data-card]');
+  const cardBox = /** @type {HTMLInputElement} */ (nav.querySelector('[data-card]'));
   cardBox.checked = mp.card;
-  cardBox.closest('li').hidden = !mp.cards?.n;
+  /** @type {HTMLLIElement} */ (cardBox.closest('li')).hidden = !mp.cards?.n;
   if (mp.cards?.n) {
-    cardBox.nextElementSibling.textContent = `${mp.cards.n === 1 ? 'Fits my card' : 'Fits my cards'} (${Math.round(mp.cards.total / 2 ** 30)} GB)`;
-    cardBox.parentElement.title = `Only chat models with a size that sits wholly on the graphics card (${cardWord()}, about ${MP_GB(mp.cards.total - mp.cards.n * 2 ** 29)} of it usable). An estimate: the file and room for an 8K chat. A model that does not fit still runs, part on the card and part on the processor, slower.`;
+    /** @type {Element} */ (cardBox.nextElementSibling).textContent = `${mp.cards.n === 1 ? 'Fits my card' : 'Fits my cards'} (${Math.round(mp.cards.total / 2 ** 30)} GB)`;
+    /** @type {HTMLElement} */ (cardBox.parentElement).title = `Only chat models with a size that sits wholly on the graphics card (${cardWord()}, about ${MP_GB(mp.cards.total - mp.cards.n * 2 ** 29)} of it usable). An estimate: the file and room for an 8K chat. A model that does not fit still runs, part on the card and part on the processor, slower.`;
   }
-  for (const box of nav.querySelectorAll('[data-term]')) box.checked = mp.terms.has(box.dataset.term);
-  for (const box of nav.querySelectorAll('[data-moe]')) box.checked = mp.moe;
-  for (const box of nav.querySelectorAll('[data-cap]')) box.checked = mp.caps.has(box.dataset.cap);
-  $('#mp-tools').value = mp.tools;
+  for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-term]'))) box.checked = mp.terms.has(box.dataset.term);
+  for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-moe]'))) box.checked = mp.moe;
+  for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-cap]'))) box.checked = mp.caps.has(box.dataset.cap);
+  /** @type {HTMLSelectElement} */ ($('#mp-tools')).value = mp.tools;
 }
 
 // ---- Sizes: parameters ("9B") and what fits ----
@@ -230,7 +231,7 @@ function thereText(m) {
 }
 /** The Fits drop-down: All, This PC, then each linked PC (one that is off is listed, not pickable: its memory is not known). */
 function drawFitOn() {
-  const box = $('#mp-fit-on');
+  const box = /** @type {HTMLSelectElement} */ ($('#mp-fit-on'));
   const all = linkedPcs();
   const opts = [['', 'All', false], ['here', 'This PC', false], ...all.map(p => [p.id, `${pcLabel(p, all)}${p.ram > 0 ? p.backupsOnly ? ' (backups only)' : '' : ' (off: its memory is not known)'}`, !(p.ram > 0)])];
   const sig = JSON.stringify(opts);
@@ -413,6 +414,7 @@ function runnerPick(r) {
     sel.value = '';
     said.textContent = pcs.length === 1 ? whyOf(pcs[0]) : 'Open the list to see why for each PC.';
   }
+  /** @type {HTMLButtonElement | null} */
   let btn = null;
   if (chosen && has(chosen)) {
     btn = el('button', {
@@ -583,9 +585,9 @@ function mpPaintJob() {
   if (!j || j.state !== 'downloading') return;
   const pc = j.bytes ? Math.floor((j.got / j.bytes) * 100) : 0;
   for (const box of document.querySelectorAll(`[data-dl="${CSS.escape(`${j.repo}|${j.name}`)}"]`)) {
-    box.querySelector('.dl-fill').style.width = `${pc}%`;
-    box.querySelector('.dl-track').setAttribute('aria-valuenow', String(pc));
-    box.querySelector('.dl-text').textContent = `Downloading ${pc}% of ${MP_GB(j.bytes)}`;
+    /** @type {HTMLElement} */ (box.querySelector('.dl-fill')).style.width = `${pc}%`;
+    /** @type {Element} */ (box.querySelector('.dl-track')).setAttribute('aria-valuenow', String(pc));
+    /** @type {Element} */ (box.querySelector('.dl-text')).textContent = `Downloading ${pc}% of ${MP_GB(j.bytes)}`;
   }
   const top = $('#mp-job .dl-fill');
   if (top) top.style.width = `${pc}%`;
@@ -606,11 +608,11 @@ function mpJobCard() {
       el('span', { class: 'dl-text', text: `Downloading ${j.name}: ${pc}% of ${MP_GB(j.bytes)}${j.waiting ? ` · ${j.waiting} more in the downloads list` : ''}` }),
       el('div', { class: 'dl-track', 'aria-hidden': 'true' }, el('span', { class: 'dl-fill' })),
       el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: mpStop }));
-    box.querySelector('.dl-fill').style.width = `${pc}%`;
+    /** @type {HTMLElement} */ (box.querySelector('.dl-fill')).style.width = `${pc}%`;
   } else if (j.state === 'done') {
     // Done: it stands out (a green box), with a button straight to the staff to give it to.
     box.replaceChildren(el('span', { class: 'mp-done-text', text: `✓ ${j.name} is downloaded and checked. Assign this to a staff, or pick it in a chat.` }),
-      app.seeAllStaff ? el('button', { class: 'btn primary', type: 'button', text: 'Edit staff', title: 'Opens All staff: press Edit beside someone, then Works on, to give them this model', onclick: () => app.seeAllStaff() }) : null);
+      app.seeAllStaff ? el('button', { class: 'btn primary', type: 'button', text: 'Edit staff', title: 'Opens All staff: press Edit beside someone, then Works on, to give them this model', onclick: () => app.seeAllStaff() }) : '');
   } else {
     box.replaceChildren(el('span', { class: j.state === 'failed' ? 'fault-line' : 'hint', text: j.state === 'stopped' ? `${j.name}: stopped. Download it again to carry on from where it stopped.` : `${j.name}: the download failed. ${j.error}` }));
   }
@@ -761,7 +763,7 @@ function mpSizes(repo, name) {
 }
 
 /** The tool test (Test its tools, src/server/tooltest.ts): the one running or last run here, asked every 2 s while it runs. */
-const mpTest = { job: null, timer: 0, said: '' };
+const mpTest = { job: /** @type {any} */ (null), timer: 0, said: '' };
 async function mpTestPoll() {
   clearTimeout(mpTest.timer);
   try {
@@ -851,7 +853,7 @@ function mpOrdered(items) {
     if (by === 'name') return k * a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
     const x = sizeOf(a);
     const y = sizeOf(b);
-    return (x == null) - (y == null) || k * ((x ?? 0) - (y ?? 0));
+    return Number(x == null) - Number(y == null) || k * ((x ?? 0) - (y ?? 0));
   });
 }
 const ORDER_WORDS = { 'size-asc': 'smallest first', 'size-desc': 'largest first', 'name-asc': 'A to Z', 'name-desc': 'Z to A' };
@@ -859,7 +861,7 @@ const ORDER_WORDS = { 'size-asc': 'smallest first', 'size-desc': 'largest first'
 function mpOrderButtons(importing) {
   $('#mp-order').hidden = importing;
   const [by, dir] = mp.order.split('-');
-  for (const b of document.querySelectorAll('#mp-order [data-order]')) {
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#mp-order [data-order]'))) {
     const on = b.dataset.order === by;
     b.setAttribute('aria-pressed', String(on));
     b.textContent = b.dataset.order === 'size' ? (on ? (dir === 'desc' ? 'Size: largest first' : 'Size: smallest first') : 'Size') : on && dir === 'desc' ? 'Z to A' : 'A to Z';
@@ -896,7 +898,7 @@ function mpDraw() {
   const importing = mp.importing && !q && !filtering && !mp.terms.size && !mp.moe && !mp.caps.size;
   mpOrderButtons(importing);
   $('#mp-import').setAttribute('aria-current', String(importing));
-  for (const b of document.querySelectorAll('#mp-show [data-show]')) b.setAttribute('aria-pressed', String(b.dataset.show === mp.show));
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#mp-show [data-show]'))) b.setAttribute('aria-pressed', String(b.dataset.show === mp.show));
   $('#mp-heading').textContent = importing ? 'Import from another folder' : mpTitle(q, filtering);
   // Also shown while a box holds a size that is not used (the message is up), so there is a way out.
   $('#mp-filter-clear').hidden = !filtering && !mp.fBad;
@@ -909,7 +911,7 @@ function mpDraw() {
   // Hugging Face rows have no test or score behind them (Not tested at best), so a Basic or Full filter leaves them out.
   if ((q || filtering || mp.terms.size || mp.moe || mp.caps.size) && mp.tools === 'any' && hfInCats()) parts.push(...mpHfRows(items));
   list.replaceChildren(...parts);
-  for (const f of list.querySelectorAll('.dl-fill[data-w]')) f.style.width = `${f.dataset.w}%`;
+  for (const f of /** @type {NodeListOf<HTMLElement>} */ (list.querySelectorAll('.dl-fill[data-w]'))) f.style.width = `${f.dataset.w}%`;
   mpPaintJob();
 }
 
@@ -958,6 +960,7 @@ function mpHfRows(shown) {
   const hf = mp.hf;
   const every = /^all$/i.test(mp.q.trim());
   const total = hf.key === hfKey() && hf.total != null ? `: ${hf.total.toLocaleString()} chat model${hf.total === 1 ? '' : 's'} on the list match` : '';
+  /** @type {HTMLElement[]} */
   const out = [el('h3', { class: 'mp-hf-head', id: 'mp-hf-head', tabindex: '-1', text: `On Hugging Face${total || ` (${every ? 'every chat model' : 'chat models'})`}, ${mp.order ? `${hf.pageOrder ? 'each page ' : ''}${ORDER_WORDS[mp.order]}` : 'most downloaded first'}${hf.key === hfKey() && hf.page ? `, page ${hf.page + 1}` : ''}` })];
   if (hf.key !== hfKey() || hf.busy) return [...out, el('p', { class: 'hint', text: 'Searching Hugging Face and reading each model\'s sizes…' })];
   if (hf.error) return [...out, el('p', { class: 'fault-line', text: hf.error }), mpPager()].filter(Boolean);
@@ -1190,7 +1193,7 @@ app.openModels = (cat = null) => {
   mpLoad();
 };
 $('#mp-search').addEventListener('input', e => {
-  mp.q = e.target.value;
+  mp.q = /** @type {HTMLInputElement} */ (e.target).value;
   mpDraw();
   mpHfSearch();
 });
@@ -1211,7 +1214,7 @@ function mpFilterRead() {
   const why = [];
   mp.fBad = false;
   for (const [k, sel] of Object.entries(filterBoxes)) {
-    const box = $(sel);
+    const box = /** @type {HTMLInputElement} */ ($(sel));
     const text = box.value.trim();
     const v = Number(text);
     let bad = '';
@@ -1242,7 +1245,7 @@ for (const sel of Object.values(filterBoxes)) {
 function mpClearFilter() {
   for (const [k, sel] of Object.entries(filterBoxes)) {
     mp.f[k] = null;
-    $(sel).value = '';
+    /** @type {HTMLInputElement} */ ($(sel)).value = '';
     $(sel).setAttribute('aria-invalid', 'false');
   }
   filterSaid.hidden = true;
@@ -1259,7 +1262,7 @@ $('#mp-filter-clear').addEventListener('click', () => {
 
 $('#mp-stop').addEventListener('click', mpStop);
 $('#mp-order').addEventListener('click', e => {
-  const b = e.target.closest('[data-order]');
+  const b = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('[data-order]'));
   if (!b) return;
   // Pressed once: smallest first (A to Z); pressed again: the other way round.
   const by = b.dataset.order;
@@ -1268,8 +1271,8 @@ $('#mp-order').addEventListener('click', e => {
   mpHfSearch(true);
 });
 $('#mp-show').addEventListener('click', e => {
-  const b = e.target.closest('[data-show]');
+  const b = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('[data-show]'));
   if (!b) return;
-  mp.show = b.dataset.show;
+  mp.show = /** @type {string} */ (b.dataset.show);
   mpDraw();
 });

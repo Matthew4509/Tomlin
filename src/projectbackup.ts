@@ -67,6 +67,8 @@ export interface ProjectFiles {
   /** Why git's list was not used, when it was a git repository; or what it listed that was reached through a link. */
   note?: string;
   more: boolean;
+  /** Its folder is not there now (a drive unplugged, or moved): nothing was listed, and no backup may say it is empty. */
+  missing?: true;
 }
 
 const require = createRequire(import.meta.url);
@@ -99,6 +101,8 @@ export async function projectFiles(dir: string): Promise<ProjectFiles> {
     else out.push(f);
   };
   let note: string | undefined;
+  // A folder that is not there was listed as no files, so the next backup recorded the project as emptied (FILES-S26).
+  if (!(await lstat(dir).then(s => s.isDirectory(), () => false))) return { files: [], left, how: 'folder', note: 'its folder is not there now (a drive unplugged, or it was moved)', more: false, missing: true };
   if (existsSync(join(dir, '.git'))) {
     // A repository whose own settings could run a program is not read with git (the Bridge refuses it the same way).
     const listed = gitstate.gitConfigRisky(dir) ? { error: 'its git settings could run a program, so git was not used on it' } : await gitList(dir);

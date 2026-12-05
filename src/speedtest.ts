@@ -99,6 +99,35 @@ export function staleWhy(f: Figures | null, hw: { cpu: string; cardName: string;
   return '';
 }
 
+/**
+ * Above this share of the processor in use by other work, the test waits: a reading taken while the processor was busy
+ * rated this PC's processor at 3.9 GB/s against 8.1 measured idle, so the split left it out as slower (L35).
+ */
+export const CPU_BUSY = 30;
+/** A new figure below this share of the one kept for the same processor and card is taken as a busy reading, not a speed. */
+export const DROP_SHARE = 0.6;
+
+/**
+ * The new figures, except a kind whose processor or card figure fell below DROP_SHARE of the one kept for the same
+ * processor and card: that figure stays as it was (something else was using the PC during the test). `kept` names them.
+ */
+export function keepBetter(old: Figures | null, now: Figures): { figures: Figures; kept: string[] } {
+  if (!old || old.cpu !== now.cpu) return { figures: now, kept: [] };
+  const kinds: Figures['kinds'] = { ...now.kinds };
+  const kept: string[] = [];
+  for (const [k, v] of Object.entries(now.kinds) as [QuantFamily, KindSpeed & { model: string }][]) {
+    const was = old.kinds[k];
+    if (!was) continue;
+    const ram = was.ram > 0 && v.ram < was.ram * DROP_SHARE ? was.ram : v.ram;
+    const sameCard = old.cardName === now.cardName;
+    const card = sameCard && was.card > 0 && v.card > 0 && v.card < was.card * DROP_SHARE ? was.card : v.card;
+    if (ram !== v.ram) kept.push(`${k} processor ${rateWords(was.ram)} (measured ${rateWords(v.ram)})`);
+    if (card !== v.card) kept.push(`${k} card ${rateWords(was.card)} (measured ${rateWords(v.card)})`);
+    kinds[k] = { ...v, ram, card };
+  }
+  return { figures: { ...now, kinds }, kept };
+}
+
 /** A chat model here, as the test needs it. */
 export interface BenchModel {
   path: string;
@@ -237,6 +266,8 @@ export interface SpeedGlue {
   write: (f: Figures) => Promise<void>;
   /** Why the test must wait now ('' when it may run): a model loaded, a loan live, a test of runners going. */
   busy: () => string;
+  /** How busy the processor is now, 0-100 (null: not known). Other programs count, not only TOMLIN's own work. */
+  cpuPercent?: () => number | null;
   /** Whether Max mode could use this PC's figures: it is allowed to lend, or it borrows from a PC that lends. */
   wanted: () => boolean;
   /** Its processor and card names now. */
@@ -285,7 +316,8 @@ export function checkSpeed(why: 'start' | 'check' | 'ticked'): Promise<void> {
       const models = await g.models();
       const stale = staleWhy(saved, { ...g.hw(), kinds: kindsHere(models) });
       if (!stale) return;
-      const busy = g.busy();
+      const cpu = g.cpuPercent?.() ?? null;
+      const busy = g.busy() || (cpu !== null && cpu > CPU_BUSY ? `the processor is ${Math.round(cpu)}% busy with other work` : '');
       if (busy) {
         log.info('max', `Speed test waits (${stale}): ${busy}.`);
         return;
@@ -298,9 +330,10 @@ export function checkSpeed(why: 'start' | 'check' | 'ticked'): Promise<void> {
         log.info('max', `Speed test set aside (${after} meanwhile): ${words}.`);
         return;
       }
-      saved = figures;
-      await g.write(figures);
-      log.info('max', `Speed test done: ${words}.`);
+      const better = keepBetter(saved, figures);
+      saved = better.figures;
+      await g.write(better.figures);
+      log.info('max', `Speed test done: ${words}.${better.kept.length ? ` Kept the earlier figure for ${better.kept.join(', ')}: a reading that low means the PC was busy.` : ''}`);
     } catch (e) {
       log.warn('max', `Speed test failed: ${(e as Error).message}`);
     } finally {

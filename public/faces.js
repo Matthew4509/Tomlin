@@ -55,50 +55,7 @@ function drawFaces() {
 }
 app.drawFaces = drawFaces;
 
-/** The chat pane: the photo left of the model list is the open chat's person; the chat lines show both faces. */
-function drawChatFaces() {
-  const who = chatWho();
-  const person = personOf(who);
-  const name = person?.name ?? 'This person';
-  const face = app.faceOf(who);
-  // No photo: their drawn look (Edit staff: the pencil on their picture), when they have one.
-  const drawn = face ? null : pictureOf(who);
-  const avatar = $('#chat-avatar');
-  const img = /** @type {HTMLImageElement} */ ($('.avatar-img', avatar));
-  avatar.classList.toggle('has-photo', !!(face || drawn));
-  img.hidden = !(face || drawn);
-  if (face) {
-    img.src = face.url;
-    avatar.title = `${name}'s profile photo: ${face.prompt}. To change it, open a picture and press "Set as profile photo".`;
-    avatar.setAttribute('aria-label', `${name}'s profile photo`);
-  } else if (drawn) {
-    img.src = drawn;
-    avatar.title = `${name}'s look, from Staff: Edit Staff, Look. A profile photo takes its place once set: open a picture and press "Set as profile photo".`;
-    avatar.setAttribute('aria-label', `${name}'s look`);
-  } else {
-    img.removeAttribute('src');
-    avatar.title = `${name} has no profile photo yet. Open a picture and press "Set as profile photo".`;
-    avatar.setAttribute('aria-label', `${name}: no profile photo yet`);
-  }
-  // An artist's chat is the pictures pane: the same face beside its heading, so it is plain who the chat is with.
-  const imgAvatar = $('#image-avatar');
-  if (imgAvatar) {
-    const shown = person?.kind === 'image' ? face?.url ?? drawn : null;
-    imgAvatar.hidden = !shown;
-    if (shown) /** @type {HTMLImageElement} */ ($('.avatar-img', imgAvatar)).src = shown;
-    imgAvatar.title = shown ? `${name}${face ? "'s profile photo" : "'s look"}` : '';
-  }
-  $('#avatar-line').hidden = !face;
-  $('#avatar-line-name').textContent = `${name}'s profile photo is set.`;
-  const log = $('#chat-log');
-  const me = app.faceOf('me');
-  log.classList.toggle('face-them', !!(face || drawn));
-  log.classList.toggle('face-me', !!me);
-  if (face || drawn) log.style.setProperty('--face-them', `url("${face?.url ?? drawn}")`);
-  else log.style.removeProperty('--face-them');
-  if (me) log.style.setProperty('--face-me', `url("${me.url}")`);
-  else log.style.removeProperty('--face-me');
-}
+// drawChatFaces (the open chat's person beside the model list and the pictures pane's heading): public/lib/chatfaces.js.
 app.drawAvatar = drawChatFaces;
 
 $('#avatar-remove').addEventListener('click', async () => {

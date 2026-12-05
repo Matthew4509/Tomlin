@@ -1,3 +1,4 @@
+// @ts-check
 // The pictures pane, which is an artist's chat: what to draw (drawn just as typed), progress, results, the picture
 // viewer, the gallery, enhance and alt text (both use the chat model, only when asked) and the Models button. Uses
 // app.js's helpers ($, el, api, app).
@@ -35,6 +36,7 @@ function secondsText(s) {
 
 // ---- What the prompt will do (shown as you type) ----
 
+/** @type {number | null} */
 let planTimer = null;
 /** A line under the Draw box from elsewhere (a job's picture step): what to draw and what to do after. */
 app.imageNote = text => {
@@ -53,7 +55,7 @@ function updatePlan() {
       drawChips();
       // An artist whose way of working sets the style: theirs is drawn, whatever Style says (shown faded).
       const theirs = p.why === 'their way of working';
-      for (const r of document.querySelectorAll('input[name="img-style"]')) r.closest('label').classList.toggle('off', theirs || $('#img-custom').checked);
+      for (const r of document.querySelectorAll('input[name="img-style"]')) /** @type {HTMLElement} */ (r.closest('label')).classList.toggle('off', theirs || $('#img-custom').checked);
       $('#img-style-tiles').classList.toggle('off', theirs || $('#img-custom').checked);
       $('#img-style-line').textContent = theirs ? 'Their way of working sets the style.' : $('#img-custom').checked ? 'Custom style is ticked under Advanced: no style words are added.' : '';
       // The model's own size changed (another model chosen): a Shape is worked out again from it.
@@ -80,17 +82,17 @@ function updatePlan() {
 promptBox.addEventListener('input', updatePlan);
 
 // ---- Draft / Mid / High (2.0.65): small and several, the model's own size, its largest. Kept in this browser. ----
-const qualityNow = () => $('input[name="img-quality"]:checked')?.value ?? 'mid';
+const qualityNow = () => /** @type {HTMLInputElement} */ ($('input[name="img-quality"]:checked'))?.value ?? 'mid';
 {
   const kept = store('img-quality');
-  const box = kept && document.querySelector(`input[name="img-quality"][value="${kept}"]`);
+  const box = kept && /** @type {HTMLInputElement | null} */ (document.querySelector(`input[name="img-quality"][value="${kept}"]`));
   if (box) box.checked = true;
 }
 for (const r of document.querySelectorAll('input[name="img-quality"]')) r.addEventListener('change', () => { store('img-quality', qualityNow()); updatePlan(); });
 /** Each button's size (and a Draft's count) for the model in use. */
 function drawQualities(qs) {
-  for (const s of document.querySelectorAll('[data-quality]')) {
-    const g = qs?.[s.dataset.quality];
+  for (const s of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-quality]'))) {
+    const g = qs?.[/** @type {string} */ (s.dataset.quality)];
     const out = g?.output ?? g?.generated;
     s.textContent = g ? `${out.width}×${out.height}${g.count > 1 ? ` · ${g.count}` : ''}${g.output ? ' · sharp' : ''}` : '';
   }
@@ -110,14 +112,14 @@ let droppedWords = [];
 let hiddenParts = [];
 // The side of a square at the model's own size (Mid), from the plan: a Shape keeps that many pixels.
 let modelSide = 512;
-const radioNow = name => document.querySelector(`input[name="${name}"]:checked`)?.value ?? 'auto';
+const radioNow = name => /** @type {HTMLInputElement | null} */ (document.querySelector(`input[name="${name}"]:checked`))?.value ?? 'auto';
 /** The Style row's values that are modes themselves; every other style rides on Custom with its own words (src/styles.ts). */
 const FORM_MODES = ['auto', 'blog', 'icon', 'cartoon'];
 const modeOfStyle = v => (FORM_MODES.includes(v) ? v : 'custom');
 /** The style sent with a picture: none while Custom style is ticked (no style words at all). */
 const styleNow = () => ($('#img-custom').checked ? undefined : radioNow('img-style'));
 function setRadio(name, value) {
-  const r = document.querySelector(`input[name="${name}"][value="${CSS.escape(String(value))}"]`) ?? document.querySelector(`input[name="${name}"][value="auto"]`);
+  const r = /** @type {HTMLInputElement} */ (document.querySelector(`input[name="${name}"][value="${CSS.escape(String(value))}"]`) ?? document.querySelector(`input[name="${name}"][value="auto"]`));
   r.checked = true;
 }
 const splitWords = text => String(text ?? '').split(',').map(w => w.trim()).filter(Boolean);
@@ -205,18 +207,18 @@ let formLoading = false;
 function saveForm() {
   if (formLoading) return;
   const kept = { open: advBox.open, chips: typedChips, dropped: droppedWords, shape: radioNow('img-shape'), style: radioNow('img-style') };
-  for (const [k, id] of Object.entries(ADV_FIELDS)) kept[k] = $(id).value;
-  for (const [k, id] of Object.entries(ADV_CHECKS)) kept[k] = $(id).checked;
+  for (const [k, id] of Object.entries(ADV_FIELDS)) kept[k] = /** @type {HTMLInputElement} */ ($(id)).value;
+  for (const [k, id] of Object.entries(ADV_CHECKS)) kept[k] = /** @type {HTMLInputElement} */ ($(id)).checked;
   try { localStorage.setItem(formKey(), JSON.stringify(kept)); } catch { /* not kept */ }
 }
 function setAdvanced(v) {
   for (const [k, id] of Object.entries(ADV_FIELDS)) {
-    const box = $(id);
+    const box = /** @type {HTMLInputElement | HTMLSelectElement} */ ($(id));
     box.value = v[k] ?? ADV_DEFAULT[k];
     // A value this list does not have (a sampler from an older copy): back to the default.
-    if (box.tagName === 'SELECT' && box.selectedIndex < 0) box.value = ADV_DEFAULT[k];
+    if (box.tagName === 'SELECT' && /** @type {HTMLSelectElement} */ (box).selectedIndex < 0) box.value = ADV_DEFAULT[k];
   }
-  for (const [k, id] of Object.entries(ADV_CHECKS)) $(id).checked = typeof v[k] === 'boolean' ? v[k] : ADV_DEFAULT[k];
+  for (const [k, id] of Object.entries(ADV_CHECKS)) /** @type {HTMLInputElement} */ ($(id)).checked = typeof v[k] === 'boolean' ? v[k] : ADV_DEFAULT[k];
 }
 function loadForm() {
   let v = {};
@@ -295,7 +297,7 @@ $('#img-adv-reset').addEventListener('click', () => {
 });
 advBox.addEventListener('toggle', () => { drawAdvSummary(); saveForm(); });
 for (const id of [...Object.values(ADV_FIELDS), ...Object.values(ADV_CHECKS), '#img-shape', '#img-style']) {
-  for (const box of id === '#img-shape' || id === '#img-style' ? document.querySelectorAll(`input[name="${id.slice(1)}"]`) : [$(id)]) {
+  for (const box of /** @type {Iterable<HTMLInputElement>} */ (id === '#img-shape' || id === '#img-style' ? document.querySelectorAll(`input[name="${id.slice(1)}"]`) : [$(id)])) {
     box.addEventListener(box.type === 'number' ? 'input' : 'change', () => { syncForm(); saveForm(); updatePlan(); });
   }
 }
@@ -311,7 +313,7 @@ function options() {
     mode: $('#img-mode').value, style: styleNow(), width: num('#img-w'), height: num('#img-h'), fit: $('#img-fit').value,
     seed: random ? undefined : num('#img-seed'), steps: num('#img-steps'), cfg: num('#img-cfg'), sampler: $('#img-sampler').value || undefined,
     ico: $('#img-ico').checked, as: $('#draw-as').value || undefined,
-    quality: $('input[name="img-quality"]:checked')?.value ?? 'mid',
+    quality: /** @type {HTMLInputElement} */ ($('input[name="img-quality"]:checked'))?.value ?? 'mid',
   };
 }
 
@@ -367,7 +369,7 @@ async function loadThenDraw() {
   if (!(await askHere(p.ask, `No picture model is loaded yet (nothing loads by itself).${tight} Load ${m.name} and draw?`, `Load ${m.name} and draw`, 'Not now', !!tight))) return false;
   showFault(fault, null);
   try {
-    await loadModel(m.id, { device: p.device.value, threads: Number(p.threads.value) || 0 });
+    await loadModel(m.id, { device: /** @type {HTMLSelectElement} */ (p.device).value, threads: Number(/** @type {HTMLInputElement} */ (p.threads).value) || 0 });
   } catch (err) {
     showFault(fault, `${m.name} did not load: ${err.message}`);
     return false;
@@ -398,23 +400,12 @@ cancelBtn.addEventListener('click', () => api('/api/images/cancel', {}).catch(er
 // ---- Progress and results ----
 
 const RUNNING = ['queued', 'starting', 'drawing', 'decoding', 'finishing'];
+/** @type {string | null} */
 let shownJob = null;
 let galleryDirty = true;
 
-function stateText(j) {
-  const pic = j.count > 1 ? `picture ${Math.max(1, j.image)} of ${j.count}` : 'the picture';
-  // Decoding past its usual time (0 left): said so, in place of a time that no longer moves.
-  const late = j.state === 'decoding' && j.etaSeconds === 0;
-  const eta = late ? ' · taking longer than usual (the graphics card may be shared with another model)' : j.etaSeconds != null ? ` · about ${secondsText(j.etaSeconds)} left` : '';
-  switch (j.state) {
-    case 'queued': return `Waiting for the picture before it${j.queued ? ` (${j.queued} waiting)` : ''}`;
-    case 'starting': return j.note ?? 'Starting';
-    case 'drawing': return `Drawing ${pic} · step ${j.step} of ${j.steps}${j.perStep ? ` (${j.perStep.toFixed(1)} s a step)` : ''}${eta}`;
-    case 'decoding': return `Turning ${j.count > 1 ? 'the drafts' : 'it'} into pixels${eta}`;
-    case 'finishing': return MODE_NAME[j.mode] === 'Icon' ? 'Cutting out the background and centring' : 'Resizing and saving';
-    default: return '';
-  }
-}
+/** What the picture being drawn is doing now, in words (public/lib/picturewords.js jobStateText). */
+const stateText = j => jobStateText(j, secondsText, MODE_NAME);
 
 function drawJob(j) {
   const running = j && RUNNING.includes(j.state);
@@ -496,6 +487,7 @@ function drawResults(j) {
 
 // ---- The main photo ----
 
+/** The picture in the viewer (a server shape, open here). @type {any} */
 let mainPic = null;
 const mpImg = $('#mp-img');
 
@@ -518,7 +510,7 @@ function showMain(p) {
   $('#mp-empty').hidden = has;
   for (const id of ['#mp-prev', '#mp-next', '#mp-expand']) $(id).hidden = !has;
   $('#mp-badge').hidden = !has || p.kept !== false;
-  for (const t of document.querySelectorAll('#gallery .tile')) t.classList.toggle('current', has && t.dataset.id === p.id);
+  for (const t of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#gallery .tile'))) t.classList.toggle('current', has && t.dataset.id === p.id);
   const actions = $('#mp-actions');
   actions.replaceChildren();
   if (!has) {
@@ -533,7 +525,7 @@ function showMain(p) {
   const save = saveToProject(p, true, async np => { mainPic = np; await drawGallery().catch(() => undefined); showMain(np); });
   // Less used, in the … menu: it closes when one is pressed.
   // Escape, or a press anywhere else, closes it too.
-  const more = el('details', { class: 'mp-more', onkeydown: e => { if (e.key === 'Escape' && more.open) { more.open = false; more.querySelector('summary').focus(); } } }, el('summary', { 'aria-label': 'More for this picture', title: 'Set as profile photo, Make a clip, Delete', text: '…' }));
+  const more = el('details', { class: 'mp-more', onkeydown: e => { if (e.key === 'Escape' && more.open) { more.open = false; /** @type {HTMLElement} */ (more.querySelector('summary')).focus(); } } }, el('summary', { 'aria-label': 'More for this picture', title: 'Set as profile photo, Make a clip, Delete', text: '…' }));
   const away = e => { if (!more.isConnected) document.removeEventListener('pointerdown', away); else if (more.open && !more.contains(e.target)) more.open = false; };
   document.addEventListener('pointerdown', away);
   const item = (text, title, go) => el('button', { class: 'btn quiet', type: 'button', text, title, onclick: e => { more.open = false; go(e); } });
@@ -557,6 +549,7 @@ function showMain(p) {
 // ---- Save to project: a copy in a project's specialists\images folder (src/server/places.ts) ----
 
 /** What the last save of a picture said ({id, saved}), shown under that picture. */
+/** @type {{ id: string, saved: any } | null} */
 let savedSay = null;
 /** The same cut as the New chat window's project tiles. */
 const projectCut = name => (name.length > 20 ? `${name.slice(0, 20).trimEnd()}…` : name);
@@ -609,7 +602,7 @@ function saveToProject(p, primary, after) {
 
 /** The line under a picture after a save: where it went with Open folder, or why not. */
 function savedLine(p) {
-  const s = savedSay?.id === p.id ? savedSay.saved : null;
+  const s = savedSay && savedSay.id === p.id ? savedSay.saved : null;
   if (!s) return null;
   if (s.error) return el('p', { class: 'save-line fault-line', text: s.name ? `Not saved to ${s.name}: ${s.error}. It is in the gallery.` : s.error });
   const file = s.path.split('/').pop();
@@ -732,6 +725,7 @@ let shelf = (() => { try { return localStorage.getItem('app-shelf2') || 'all'; }
 let scope = 'chat';
 let galleryList = [];
 let galleryTotal = 0;
+/** @type {string | null} */
 let lastGroup = null;
 const PAGE = 60;
 
@@ -767,7 +761,7 @@ function drawTools() {
   $('#g-picked-n').textContent = picking.ids.size ? `${picking.ids.size} ticked` : 'Tick the pictures to delete, or press × on one';
   // Pressable with nothing ticked (a greyed button says nothing in Firefox): it says why instead.
   $('#g-del').textContent = picking.ids.size ? `Delete ${picking.ids.size} picture${picking.ids.size === 1 ? '' : 's'}` : 'Delete ticked';
-  const shown = [...document.querySelectorAll('#gallery .tile')].map(x => x.dataset.id);
+  const shown = [.../** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#gallery .tile'))].map(x => x.dataset.id);
   $('#g-all').textContent = shown.length && shown.every(id => picking.ids.has(id)) ? 'Untick all' : 'Tick all';
   $('#gallery-box').classList.toggle('editing', picking.on);
 }
@@ -810,7 +804,7 @@ async function removePictures(body) {
     if (mainPic && (body.ids?.includes(mainPic.id) || body.chat)) showMain(null);
     // The latest-results strip above the gallery drops the deleted pictures too.
     const gone = new Set(r.ids ?? body.ids ?? []);
-    for (const t of results.querySelectorAll('.tile')) if (gone.has(t.dataset.id)) t.remove();
+    for (const t of /** @type {NodeListOf<HTMLElement>} */ (results.querySelectorAll('.tile'))) if (gone.has(t.dataset.id)) t.remove();
     if (!results.querySelector('.tile')) results.replaceChildren();
     for (const id of gone) picking.ids.delete(id);
     askStrip(null);
@@ -826,7 +820,7 @@ const deletePictures = (body, what) => askStrip(`Delete ${what} for good? The fi
 $('#g-edit').addEventListener('click', () => setPicking(true));
 $('#g-done').addEventListener('click', () => setPicking(false));
 $('#g-all').addEventListener('click', () => {
-  const tiles = [...document.querySelectorAll('#gallery .tile')];
+  const tiles = [.../** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#gallery .tile'))];
   const all = tiles.length && tiles.every(x => picking.ids.has(x.dataset.id));
   for (const x of tiles) {
     if (all) picking.ids.delete(x.dataset.id);
@@ -852,13 +846,13 @@ async function drawGallery(more = false) {
   const box = $('#gallery');
   const q = $('#g-search').value.trim();
   // Only the gallery's own shelves: the Models page and the chat box (Quick or Think) use the same look.
-  for (const b of document.querySelectorAll('.g-shelf[data-shelf]')) b.setAttribute('aria-pressed', String(b.dataset.shelf === shelf));
-  for (const b of document.querySelectorAll('.g-scope')) b.setAttribute('aria-pressed', String(b.dataset.scope === scope));
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.g-shelf[data-shelf]'))) b.setAttribute('aria-pressed', String(b.dataset.shelf === shelf));
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.g-scope'))) b.setAttribute('aria-pressed', String(b.dataset.scope === scope));
   drawTools();
   const inChat = scope === 'chat' ? `&chat=${encodeURIComponent(app.chatId ?? '')}` : '';
   // The Videos shelf: clips a Videographer made (clips.js), every chat's (an artist's chat has none of its own), so
   // This chat and All chats are not offered there.
-  $('.g-scope').parentElement.hidden = shelf === 'videos' || shelf === 'voice';
+  /** @type {HTMLElement} */ ($('.g-scope').parentElement).hidden = shelf === 'videos' || shelf === 'voice';
   if (shelf === 'videos') {
     $('#g-more').hidden = true;
     $('#g-tools').hidden = true;
@@ -899,14 +893,14 @@ async function drawGallery(more = false) {
     box.replaceChildren(el('p', { class: 'hint', text: error.message }));
   }
 }
-for (const b of document.querySelectorAll('.g-shelf[data-shelf]')) {
+for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.g-shelf[data-shelf]'))) {
   b.addEventListener('click', () => {
-    shelf = b.dataset.shelf;
+    shelf = /** @type {string} */ (b.dataset.shelf);
     try { localStorage.setItem('app-shelf2', shelf); } catch { /* not kept */ }
     drawGallery();
   });
 }
-for (const b of document.querySelectorAll('.g-scope')) {
+for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.g-scope'))) {
   b.addEventListener('click', () => {
     scope = b.dataset.scope === 'all' ? 'all' : 'chat';
     showMain(null);
@@ -922,6 +916,7 @@ app.chatChanged = () => {
   galleryDirty = true;
   drawGallery();
 };
+/** @type {number | null} */
 let searchTimer = null;
 $('#g-search').addEventListener('input', () => {
   clearTimeout(searchTimer);
@@ -1053,7 +1048,7 @@ app.drawAs();
 // ---- An artist whose first choice is on a linked PC draws there: the pane names that PC's model, not this PC's ----
 async function drawNodeArtist(staffData) {
   const box = $('#node-artist');
-  const row = document.querySelector('#pane-image .connect-row');
+  const row = /** @type {HTMLElement} */ (document.querySelector('#pane-image .connect-row'));
   const d = staffData ?? (await api('/api/staff').catch(() => null));
   const local = d?.staff?.find(s => s.id === drawAs.value && s.kind === 'image' && String(s.model ?? '').startsWith('remote:')) ?? null;
   app.awayArtist = !!local;
@@ -1062,19 +1057,12 @@ async function drawNodeArtist(staffData) {
   box.hidden = !local;
   row.hidden = !!local;
   if (!local) return;
-  // One of a linked PC's shared picture models ("DreamShaper 8 on "Worker PC" (loads there when asked)"), or what it has loaded.
-  const choice = d.hireChoices?.image?.find(c => c.id === local.model);
-  // Named in words, as a chat names its model and PC: it was a list that could not be opened (one fixed choice).
-  const modelName = String(choice?.name ?? 'the picture model loaded there');
-  const where = `${local.name} draws on ${local.pcName ?? 'a linked PC'}`;
-  // The PC is named in the label, so it is cut from the model's name and the state in the last brackets is kept:
-  // 'DreamShaper 8 on "Worker PC" (loaded there)' reads "DreamShaper 8 (loaded there)". An older PC's name has the
-  // other shape, 'On "Worker PC": the model it has loaded (now DreamShaper 8)': its words after the PC are kept whole.
-  const older = /^On\s+".*":\s+(.+)$/.exec(modelName)?.[1];
-  const state = /\(([^)]*)\)\s*$/.exec(modelName)?.[1];
-  $('#node-artist-label').textContent = `${where}:`;
-  $('#node-artist-model').textContent = older ?? `${modelName.replace(/\s+on\s+".*$/, '')}${state ? ` (${state})` : ''}`;
-  $('#node-artist-line').textContent = `Pictures are drawn there and come back here.${/:[^:]+:/.test(local.model) ? ' The model loads there when asked; while it draws for someone else, yours waits.' : " If it has no picture model loaded, this PC's is used."}`;
+  // One of a linked PC's shared picture models ("DreamShaper 8 on "Worker PC" (loads there when asked)"), or what it has
+  // loaded: named in words (public/lib/picturewords.js nodeArtistWords), each set as text.
+  const words = nodeArtistWords(local, d.hireChoices?.image?.find(c => c.id === local.model));
+  $('#node-artist-label').textContent = words.label;
+  $('#node-artist-model').textContent = words.model;
+  $('#node-artist-line').textContent = words.line;
 }
 app.onModels = () => { drawNodeArtist(); };
 

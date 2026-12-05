@@ -1,6 +1,7 @@
 // The server's shared parts: the home folder and data opened at start, the stores, the hardware, and the replies.
 // Every other part of the server (src/server/*.ts) builds on these; this module imports none of them.
 import { ByModel, ByStaff, Ledger, Meter, Uptime } from '../meter.ts';
+import { plainFault } from '../plainfault.ts';
 import { parseBody } from '../safejson.ts';
 import { TooLarge, readBody } from '../bodyread.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -27,6 +28,7 @@ import * as mute from '../mute.ts';
 import * as notes from '../notes.ts';
 import * as notify from '../notify.ts';
 import { loadRules } from '../rules.ts';
+import { loadRoleDefaults } from '../roles.ts';
 import { Chats, whoKind } from '../chats.ts';
 import * as memory from '../memory.ts';
 import { ChatLogs } from '../layers.ts';
@@ -143,6 +145,8 @@ export const store = new Store(HOME.data);
 await store.settings();
 // Standing rules (src/rules.ts): data/rules.md, written with the defaults the first time.
 await loadRules(HOME.data);
+// The role defaults changed in Settings, Global roles (src/roles.ts): data/roles.json, only the changed ones.
+await loadRoleDefaults(HOME.data);
 // Every conversation is its own chat (src/chats.ts). The first time, the old one-file-per-person chats move in.
 export const chats = new Chats(store);
 /** Set once every part of the server is in place: what follows a saved chat file (its notification). */
@@ -312,7 +316,7 @@ export function saidError(error: unknown): string {
 }
 
 /** A caught fault for the page: a message TOMLIN wrote on purpose as it is, a system error (it has a code) in plain words. */
-export const faultWords = (error: unknown): string => (typeof (error as NodeJS.ErrnoException)?.code === 'string' && /^E[A-Z]+$/.test((error as NodeJS.ErrnoException).code!) ? saidError(error) : (error as Error)?.message ?? String(error));
+export const faultWords = (error: unknown): string => (typeof (error as NodeJS.ErrnoException)?.code === 'string' && /^E[A-Z]+$/.test((error as NodeJS.ErrnoException).code!) ? saidError(error) : plainFault(error));
 
 export function apiError(res: ServerResponse, status: number, message: string, code = 'tomlin_error'): void {
   json(res, status, { error: { message, type: code, code } });

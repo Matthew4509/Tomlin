@@ -56,6 +56,20 @@ export const NOTE_MAX = 300;
 export const NOTEBOOK_MAX_LINES = 200;
 /** Characters per token for chat prose, on the safe side (English prose is nearer 4). */
 export const CHARS_PER_TOKEN = 3;
+/**
+ * A text's length counted the way the size checks count characters (CHARS_PER_TOKEN to a word-piece), with each digit
+ * and each ASCII punctuation mark as a word-piece of its own: Qwen's tokenizer (and others) splits numbers digit by
+ * digit, and commas, brackets and quotes are pieces of their own, so a list of numbers came to 1.85 characters a piece
+ * and a message called 218,000 pieces was 353,148 (5 Dec 2026). JSON comes nearer too (about 2 a piece).
+ */
+export function pieceChars(text: string): number {
+  let own = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if ((c >= 33 && c <= 64 && c !== 39) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)) own++;
+  }
+  return text.length + own * (CHARS_PER_TOKEN - 1);
+}
 
 const oneLine = (s: unknown, max: number) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 

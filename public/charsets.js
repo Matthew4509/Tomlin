@@ -1,3 +1,4 @@
+// @ts-check
 // The artist's two kinds of work in the Images window: [Pictures] (drawing as before) and [Character sets]: the
 // chat's project's characters and locations (src/cards.ts, src/server/cards.ts). A card is a name, words that describe
 // it, words to leave out, and its pictures, the best ones ticked as references. Writing @Name in What to draw (or in a
@@ -8,7 +9,7 @@
 'use strict';
 {
   // top: the chat's project is kept at the top of the workspace (no folder for cards); recent: the Add rows (addRows).
-  const ui = { tab: 'blog', project: '', top: false, cards: [], open: null, fresh: false, recent: [] };
+  const ui = { tab: 'blog', project: '', top: false, cards: /** @type {any[]} */ ([]), open: /** @type {any} */ (null), fresh: false, recent: /** @type {any[]} */ ([]) };
   const fileUrl = rel => `/api/files/picture?path=${encodeURIComponent(rel)}`;
   const galleryUrl = rel => `/api/images/file/${rel.split('/').map(encodeURIComponent).join('/')}`;
   const projectOf = () => chatUi.list?.find(c => c.id === app.chatId)?.project ?? '';
@@ -23,7 +24,7 @@
 
   function setTab(tab) {
     ui.tab = tab;
-    for (const b of document.querySelectorAll('#img-kinds [role=tab]')) {
+    for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#img-kinds [role=tab]'))) {
       const on = b.dataset.kind === tab;
       b.setAttribute('aria-selected', String(on));
       b.tabIndex = on ? 0 : -1;
@@ -140,7 +141,7 @@
 
   async function save() {
     const c = ui.open;
-    const card = { kind: c.kind, name: $('#cs-name').value.trim(), words: $('#cs-words').value, avoid: $('#cs-avoid').value, refs: [...document.querySelectorAll('#cs-pics input:checked')].map(x => x.value) };
+    const card = { kind: c.kind, name: /** @type {HTMLInputElement} */ ($('#cs-name')).value.trim(), words: /** @type {HTMLTextAreaElement} */ ($('#cs-words')).value, avoid: /** @type {HTMLInputElement} */ ($('#cs-avoid')).value, refs: [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#cs-pics input:checked'))].map(x => x.value) };
     try {
       const r = await api('/api/cards/save', { project: ui.project, card, ...(ui.fresh ? {} : { was: c.name }) });
       ui.cards = r.cards;
@@ -178,12 +179,12 @@
     return views.map(v => ({ kind: 'picture', ...size(v), prompt: c.kind === 'character' ? `Character sheet of ${base}, ${v}, plain light grey background, even studio light, no other people` : `${base}, ${v}, no people`, negative: String(avoid ?? '').trim() || undefined, seed, mode, style: mode, quality, project: ui.project, card: { kind: c.kind, name: c.name }, ...(app.chatId ? { chat: app.chatId } : {}), ...(as ? { as } : {}) }));
   }
   /** The artist, style and quality picked (the editor's, else the last ones used). */
-  const sheetChoice = () => ({ as: $('#draw-as')?.value || undefined, mode: $('#cs-style')?.value || ui.style || 'auto', quality: $('#cs-quality')?.value || ui.quality || 'mid' });
+  const sheetChoice = () => ({ as: $('#draw-as')?.value || undefined, mode: /** @type {HTMLSelectElement} */ ($('#cs-style'))?.value || ui.style || 'auto', quality: /** @type {HTMLSelectElement} */ ($('#cs-quality'))?.value || ui.quality || 'mid' });
 
   async function sheet() {
     const c = ui.open;
     const seed = Math.floor(Math.random() * 2 ** 31);
-    const items = sheetItems(c, $('#cs-words').value, $('#cs-avoid').value, { seed, ...sheetChoice() });
+    const items = sheetItems(c, /** @type {HTMLTextAreaElement} */ ($('#cs-words')).value, /** @type {HTMLInputElement} */ ($('#cs-avoid')).value, { seed, ...sheetChoice() });
     try {
       await api('/api/queue/add', { items });
       say(`${items.length} views of ${c.name} are in the queue, all with seed ${seed}. Each one goes into ${c.name}'s pictures here as it is drawn: tick the best as references. Home shows how far they are.`);
@@ -212,7 +213,7 @@
 
   app.parseCast = parseCast;
   async function addCast() {
-    const list = parseCast($('#cs-cast').value);
+    const list = parseCast(/** @type {HTMLTextAreaElement} */ ($('#cs-cast')).value);
     if (!list.length) return say('Write one character a line: Name: what they look like.', true);
     const have = new Set(ui.cards.filter(c => c.kind === 'character').map(c => c.name.toLowerCase()));
     const made = [];
@@ -275,8 +276,8 @@
   const sheetStyles = () => stylePick.now()?.styles?.map(s => [s.value, s.name]) ?? [['auto', 'Auto'], ['blog', 'Photo'], ['cartoon', 'Cartoon'], ['icon', 'Flat']];
   /** The style tile picked shown pressed, without drawing the editor again (words typed and not saved stay). */
   function pressStyle() {
-    const v = $('#cs-style')?.value ?? 'auto';
-    for (const b of document.querySelectorAll('#cs-style-tiles .style-tile')) b.setAttribute('aria-pressed', String(stylePick.now()?.styles?.find(s => s.id === b.dataset.style)?.value === v));
+    const v = /** @type {HTMLSelectElement} */ ($('#cs-style'))?.value ?? 'auto';
+    for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#cs-style-tiles .style-tile'))) b.setAttribute('aria-pressed', String(stylePick.now()?.styles?.find(s => s.id === b.dataset.style)?.value === v));
   }
 
   function drawEditor() {
@@ -307,7 +308,7 @@
       ui.fresh || !stylePick.now() || !stylePick.missing(artistModel().model, artistModel().modelName) ? null : el('p', { class: 'hint style-none', text: stylePick.missing(artistModel().model, artistModel().modelName) }),
       ui.fresh || !stylePick.now() ? null : el('div', { class: 'style-tiles cs-style-tiles', id: 'cs-style-tiles', role: 'group', 'aria-label': 'Sheet style' }, ...stylePick.tiles({ ...artistModel(), value: ui.style ?? 'auto', pick: s => {
         ui.style = s.value;
-        $('#cs-style').value = s.value;
+        /** @type {HTMLSelectElement} */ ($('#cs-style')).value = s.value;
         pressStyle();
       } })),
       ui.fresh ? null : el('label', { class: 'cs-every', title: 'Off: only pictures drawn in this project\'s chats or saved to it. On: the newest of every project too.' },
@@ -324,7 +325,7 @@
 
   /** A new project with its own folder, and this chat put in it (chats.js putInProject, as New project does). */
   async function makeProject() {
-    const name = $('#cs-pname').value.trim();
+    const name = /** @type {HTMLInputElement} */ ($('#cs-pname')).value.trim();
     const chat = chatUi.open;
     if (!name) return say('Give the project a name first.', true);
     if (!chat) return say('Open the artist\'s chat first.', true);
@@ -358,7 +359,7 @@
       head.replaceChildren(...[
         el('p', { class: 'hint', text: noFolderWords(ui.top, name) }),
         can ? el('form', { class: 'cs-make', onsubmit: e => { e.preventDefault(); void makeProject(); } },
-          el('label', { class: 'field' }, el('span', { text: 'Project name' }), el('input', { id: 'cs-pname', type: 'text', maxlength: '80', autocomplete: 'off', placeholder: 'e.g. Fox and the forest', value: $('#cs-pname')?.value ?? '' })),
+          el('label', { class: 'field' }, el('span', { text: 'Project name' }), el('input', { id: 'cs-pname', type: 'text', maxlength: '80', autocomplete: 'off', placeholder: 'e.g. Fox and the forest', value: /** @type {HTMLInputElement} */ ($('#cs-pname'))?.value ?? '' })),
           el('div', { class: 'cs-acts' },
             el('button', { class: 'btn primary', type: 'submit', text: 'Make a project for these characters' }),
             ui.top ? null : el('button', { class: 'btn quiet', type: 'button', text: 'Pick a project you have', title: 'Opens the Project tab in the panel on the right', onclick: openProjectChoice }))) : null,
@@ -372,6 +373,6 @@
     drawEditor();
   }
 
-  for (const b of document.querySelectorAll('#img-kinds [role=tab]')) b.addEventListener('click', () => setTab(b.dataset.kind));
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#img-kinds [role=tab]'))) b.addEventListener('click', () => setTab(b.dataset.kind));
   app.charSets = { load, setTab };
 }

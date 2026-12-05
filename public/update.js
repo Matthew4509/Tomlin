@@ -1,3 +1,4 @@
+// @ts-check
 // Update this install: Check for updates (the newest signed release) or Update via zip, then the linked PCs from here.
 // A plain script of the one page: it shares home.js's names (homeUi, setView, keepFocus, ...) and runs after it, in the
 // order index.html lists (home.js, nodes.js, linking.js, update.js, adminpc.js).
@@ -227,8 +228,9 @@ async function sigHeader(sig) {
 
 $('#node-install-file').addEventListener('change', async e => {
   // The zip, and its signature (tomlin-<version>.zip.sig) when it was picked with it.
-  const files = [...(e.target.files ?? [])];
-  e.target.value = '';
+  const picked = /** @type {HTMLInputElement} */ (e.target);
+  const files = [...(picked.files ?? [])];
+  picked.value = '';
   if (!files.length) return;
   const box = $('#node-install-ask');
   box.hidden = true;
@@ -248,6 +250,7 @@ $('#node-install-file').addEventListener('change', async e => {
   x.onloadend = () => {
     $('#node-install-pick').classList.remove('is-busy');
     installSaid('');
+    /** @type {any} */
     let r = null;
     try {
       r = JSON.parse(x.responseText);
@@ -276,7 +279,7 @@ function updateAllBusy(buttons, words) {
  * behind this one and can be updated now, read fresh; a PC without this PC's admin key asks its own PIN once.
  */
 async function updateAllLinked() {
-  const buttons = ['#node-update-all', '#node-fast-update', '#rail-fast-update', '#net-push-updates'].map(q => $(q)).filter(Boolean);
+  const buttons = /** @type {HTMLButtonElement[]} */ (['#node-update-all', '#node-fast-update', '#rail-fast-update', '#net-push-updates'].map(q => $(q)).filter(Boolean));
   for (const x of buttons) x.disabled = true;
   updateAllFaults = '';
   // From the press until every PC has started: Updating… with a spinning ring, as Scan for hardware changes does
@@ -318,24 +321,34 @@ async function updateAllRun(buttons) {
   // A PC that holds this PC's admin key asks nothing. One that does not asks its own PIN once (audit X2); Cancel skips
   // that one. One typed for a PC is tried on the next ones first.
   const held = {};
+  // A PC with work in progress that an update would interrupt is not started: listed after the others, each with its
+  // two choices (Update now anyway, Update once it's done).
+  const busy = [];
+  let started = 0;
   for (const p of can) {
     updateAllBusy(buttons, `Starting the update on "${p.name}"…`);
-    const r = await updatePcWithPin(p, held).catch(err => void failed.push(`"${p.name}": ${err.message}`));
+    const r = await updatePcWithPin(p, held, { collect: true }).catch(err => void failed.push(`"${p.name}": ${err.message}`));
     if (r === null) failed.push(`"${p.name}": its PIN was not typed.`);
+    else if (r?.busy) busy.push(r.busy);
+    else if (r) started++;
   }
+  const words = updateAllWords(started, busy);
+  if (busy.length) started += (await askBusyUpdate(busy, words, held)).length;
   updateAllFaults = failed.length ? `Not started on ${failed.join(' ')}` : '';
+  // The PCs left waiting for a choice are said on the line too, until the next press.
+  if (busy.length) updateAllFaults = [words, updateAllFaults].filter(Boolean).join(' ');
   const line = $('#node-update-all-line');
   if (line) line.textContent = updateAllFaults;
   // On Manage updates too, under Push updates to network: what could not start, or nothing when all did.
   if (updateAllFaults && $('#net-push-line')) $('#net-push-line').textContent = updateAllFaults;
   // The updates under way show in a window of their own: only the linked PCs and how each goes (network.js).
-  if (failed.length < Math.max(can.length, 1)) app.openUpdates?.();
+  if (started) app.openUpdates?.();
 }
 
 // The top of the Network page: Scan for hardware changes (this PC and every linked PC read their hardware again,
 // src/jobrun/hwscan.ts). Manage updates: Push updates to network (the same run as Update all linked PCs).
 $('#net-hw-scan').addEventListener('click', async e => {
-  const b = e.currentTarget;
+  const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
   const said = $('#net-head-said');
   const label = b.textContent;
   b.disabled = true;

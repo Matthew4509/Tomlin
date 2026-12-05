@@ -2,15 +2,8 @@
 
 **Chat, picture and video models on your own Windows PCs. No cloud, no account, no subscription.**
 
-- Run chat models (LLMs): any GGUF model from Hugging Face, or the ones already in LM Studio or Ollama, on the processor
-  or the graphics card (NVIDIA, AMD, Intel).
-- Assign file, web permissions: what each chat may read, save and search.
-- Run an automated test to find best config, and best tokens /sec for your hardware
-- Build full apps: give a project a one-paragraph prompt, and your AI staff plan it, build it and test it.
-- Draw pictures and make short videos (Realistic Vision, RealVisXL, Qwen-Image, Wan).
-- Link computers to create local clusters: use the models on your other PCs, or split a model too big for one PC across
-  several.
-- Boot a spare PC from a TOMLIN USB stick and add it to your cluster (under development, CPU only).
+TOMLIN runs AI models on the PCs you already have, gives them names and jobs as your AI staff, and links the PCs in your
+home so they work together. Your chats, projects and models stay on your PCs.
 
 [Download](https://github.com/Matthew4509/Tomlin/releases) · [Source](https://github.com/Matthew4509/Tomlin) · [Report an issue](https://github.com/Matthew4509/Tomlin/issues)
 
@@ -20,63 +13,159 @@
 
 <img src="screenshots/home.webp" width="860" alt="TOMLIN's Home: staff on the left, the PCs they work on, and Lets create a project">
 
-## Before you use it
+## What it does
 
-- **Free to use, change and share, at home or at work.** MIT licence with the Commons Clause (see `LICENSE`). You may use
-  TOMLIN commercially, modify it and pass on copies or clones. You may not sell it: repackaging TOMLIN, or a product or
-  service built mainly on it, and charging for that is not allowed. Keep the licence text and the `Required Notice:` line
-  with any copy you pass on. Source-available, not open source.
-- **As is, no warranty.** You use it at your own risk. Nobody is responsible for lost data, a PC that is slowed down, or what
-  a model writes or draws.
-- **Models are not ours.** You download each model yourself, mostly from Hugging Face. Each has its own licence and limits:
-  read them on the model's page.
-- **The main app runs on Windows, on your own PCs.** 64-bit Windows 11 or 10, on your home network. The release zip carries its own Node.js.
-- **Not signed for Windows.** Windows may warn the first time ("More info", "Run anyway"). The release zips carry TOMLIN's
-  own release signature, and Check for updates refuses a download without it.
-
-## In more detail
-
-- **Chat models.** Search and download from inside the app; Ollama's models are found by themselves. NVIDIA cards run
-  through CUDA, AMD and Intel through Vulkan. A guide says which models fit each PC's memory.
+- **Chat models (LLMs).** Search and download any GGUF model (the usual file type for models you run yourself) from
+  Hugging Face inside the app, or use the ones already in LM Studio or Ollama. They run on the processor or the graphics
+  card (NVIDIA, AMD or Intel). A guide says which models fit each PC, and the **Auto test** finds the fastest settings
+  for your hardware.
 - **AI staff.** Hire people with a name, a look and a role, each on the model and PC you choose: Coder, Writer, Project
-  manager, Graphic designer, Artist, Videographer, Agent, or a plain chat with no role.
-  Move a hire to another PC; a model that will not fit
-  there is refused, with why. **Agents** work alone on a timer or a trigger, with only the tools you
-  approve, and write a report.
-- **Pictures.** An Artist draws what you type, with a style (Photo, Cinematic, Anime, Watercolour and more), drafts to
-  choose from, and a gallery. Chat models that can see can read pictures and scanned pages. Picture prompts that
-  sexualise anyone under 18, or real people, are refused.
-- **Character sets.** Keep a project's characters and locations as cards: fixed words that describe each one, words to
-  leave out, and its best pictures ticked as references. Write `@Name` in a picture, a clip or a shot and the same words go
-  in every time, so a character keeps its look.
-- **Video.** A Videographer makes clips of up to 5 seconds with the Wan video models, on this PC's graphics card or a
-  linked PC's. A **shot list** joins clips into a longer video, each carrying on from the last one's final frame. It is
-  slow: one 3-second clip took 84 minutes on a 5 GB Quadro P2000, and 11 minutes on a 12 GB RTX 3060.
-- **Voice.** Voice-overs read aloud on this PC (Kokoro, on the processor), kept on the Voice shelf.
-- **Projects.** A name, a description and a prompt: it is planned in steps and your staff work through them on the PCs
-  that are free. **Run and check** then starts the project, runs its tests, tries two rounds of repairs, and says what is
-  still wrong.
-- **Linked PCs.** Link the other PCs in your home with a setup code. Links are encrypted (X25519 keys, AES-256-GCM). Staff
-  can use the models on any linked PC, and all the PCs work at once. **Each PC's owner stays in charge:** a linked PC must
-  have its own app lock PIN, and from its lock screen its owner can send **I need to use the pc** so it stops taking work.
-  Update, change or turn off linked PCs from the main one.
-- **Max mode and Cluster mode.** **Max mode** borrows the graphics cards of linked PCs that are idle, and stops once it
-  measures slower than your PC alone. **Cluster mode** runs a model too big for any one PC across several (split by layers
-  or by experts). It is for room, not speed: see the measurements below.
-- **Guest passes.** Let someone else's PC use only the models you name, for 1 day, 1 week or with no limit.
-- **Network Storage.** Choose which drives keep a copy of your models and your backups.
+  manager, Graphic designer, Artist, Videographer, Agent, or a plain chat with no role. You choose what each one may read,
+  save and search. Move a hire to another PC; a model that will not fit there is refused, with why. **Agents** work alone
+  on a timer or a trigger, with only the tools you approve, and write a report.
+- **Projects.** A name, a description and a one-paragraph prompt: it is planned in steps and your staff work through them
+  on the PCs that are free. **Run and check** then starts the project, runs its tests, tries two rounds of repairs, and
+  says what is still wrong.
+- **Pictures, video and voice.** An Artist draws what you type, with a style (Photo, Cinematic, Anime, Watercolour and
+  more), drafts to choose from, and a gallery. **Character sets** keep a character's look: write `@Name` and the same
+  words and reference pictures go in every time. A Videographer makes clips of up to 5 seconds with the Wan models, and a
+  **shot list** joins them into a longer video (slow: one 3-second clip took 84 minutes on a 5 GB card, 11 on a 12 GB
+  RTX 3060). Voice-overs are read aloud on the processor. Chat models that can see read pictures and scanned pages.
+  Picture prompts that sexualise anyone under 18, or real people, are refused.
+- **Your PCs, working together.** Link the other PCs in your home, boot a spare PC with no disk from a USB stick, copy
+  models between them, and run a model too big for one PC across several. See [Linking your PCs](#linking-your-pcs).
+- **Backups** of your data before every update, restore points, and project copies on your other PCs. See
+  [Backups](#backups-what-tomlin-backs-up-and-what-it-does-not).
 - **The Bridge** (built in): your project folders, local copies, audits, backups and live sites in one place. **Push live**
   sends a project to your own web host (cPanel, FTPS or SFTP), and is off until you turn it on. An audit reports only the
   checks it ran; a clean one is not proof a site is safe.
-- **The office** (a small game). Your staff as little people at their desks; the tokens they write buy treats and furniture.
-  It changes nothing about how they work.
-- **Also:** permissions for what a chat's model may do, Connect Claude (a prompt for Claude Code to manage your PCs; it holds
-  no PIN), an app lock, Day / Night / Auto look, a Windows installer, Start with Windows, an icon by the clock, and a local
-  API (below).
-- **Tomlin on USB** (under development): run TOMLIN from a stick on a spare PC with no disk. It uses more memory than on
-  Windows (about 7 GB before any model on a 24 GB PC, against 3 to 4 GB for Windows) and has no disk to fall back on, so
-  leave room for a model's context. CPU only for now. For the most memory, install TOMLIN on Windows; a Debian version
-  installed on the PC's own drive will fix both.
+- **The office** (a small game). Your staff as little people at their desks; the tokens they write buy treats and
+  furniture. It changes nothing about how they work.
+- **Also:** an app lock, Connect Claude (a prompt for Claude Code to manage your PCs; it holds no PIN), Day / Night / Auto
+  look, Start with Windows, an icon by the clock, and a local API (below).
+
+## Get started
+
+1. Download **TOMLIN-Setup-&lt;version&gt;.exe** from [Releases](https://github.com/Matthew4509/Tomlin/releases/latest)
+   and double-click it. It needs no administrator and brings everything it needs.
+2. Open **Models** and download a chat model: the guide marks the ones that fit your PC.
+3. Run the **Auto test** on it to find the fastest settings for your hardware.
+4. **Hire** your first staff member on that model and start chatting.
+5. When you are ready: set an app lock PIN, link your other PCs, and start a project.
+
+## What you need
+
+- **64-bit Windows 11 or 10.** Nothing else to install: the release carries its own Node.js and model runners.
+- **A graphics card is optional.** Models run on the processor too, more slowly. The more memory a PC has, the bigger
+  the model it can run; the guide in Models says what fits, and a model bigger than your memory runs, but slowly.
+- **Other PCs are optional:** any Windows PC on the same home network, or a spare PC booted from a TOMLIN USB stick.
+- **Not signed for Windows.** Windows may warn the first time ("More info", "Run anyway"). The release zips carry TOMLIN's
+  own release signature, and Check for updates refuses a download without it.
+
+## Linking your PCs
+
+- **Link the other PCs in your home** with a setup code. Links are encrypted. Your staff can use the models on any linked
+  PC, and all the PCs work at once. Update, change or turn off linked PCs from the main one.
+- **Each PC's owner stays in charge.** A linked PC must have its own app lock PIN. Anyone at it can press **I need to use
+  the pc** on its lock screen: it takes no new work at once, with no PIN and no approval needed; the job it is running
+  finishes, its models unload, and the main PC sends the work elsewhere. (Asking the main PC to **log out for some hours**
+  is a request instead, answered Log out or Not now.) The PC is started again from the main PC.
+- **Copy models between PCs** instead of downloading them again: send a model to a linked PC, or copy one from it. It
+  travels over the encrypted link and carries on where it stopped if cut short. Each PC's owner ticks whether others may
+  copy its models.
+- **A spare PC with no disk** (under development): boot it from a TOMLIN USB stick and it joins as a worker. Nothing is
+  installed on it, and sticks made with 2.2.5 or later get their updates over the network. CPU only for now, and it uses
+  more memory than Windows (about 7 GB before any model on a 24 GB PC, against 3 to 4 GB) with no disk to fall back on,
+  so leave room for a model's context.
+- **Max mode** borrows the graphics cards of linked PCs that are idle, and stops once it measures slower than your PC
+  alone.
+- **Cluster mode** runs a model too big for any one PC across several. It is for room, not speed: see
+  [Speed](#speed-what-we-measured).
+- **Guest passes** let someone else's PC use only the models you name, for 1 day, 1 week or with no limit.
+- **Network Storage:** choose which drives keep a copy of your models and your backups.
+
+## Backups: what TOMLIN backs up, and what it does not
+
+These are project and application backups, **not a backup of Windows or your PC**. Keep your own, with one copy outside
+your home.
+
+- **Before every update** TOMLIN zips its `data` folder (chats, staff, pictures, memory, settings, links, the app lock)
+  into `backups`. The newest 5 are kept.
+- **Chats, staff and settings:** a restore point when you press **Back up to it now** (the newest 3 kept on each PC).
+- **Your workspace** and each project ticked **Copy this project to my other PCs**: to your linked PCs every 10 minutes
+  when something changed, as git repositories over the encrypted link (the newest 30 versions kept). It takes the project's
+  files, not everything in the folder: in a git project, what git itself keeps (so `node_modules`, builds and anything
+  else its `.gitignore` leaves out are not copied); elsewhere every file but `.git` and `node_modules`. A file over 256 MB
+  is left out and named.
+- **Project zips to a drive:** tick projects on the Projects page, then **Run backups**. Each zip keeps the project's git
+  history, is checked after it is written, and is never deleted to make room.
+- **Not backed up:** anything else on your PC, models, and a project's git history in the copies on other PCs (the drive
+  zips keep it). Backups are not locked on the PC that keeps them.
+
+## Privacy: what leaves your PC
+
+No account, no subscription. Your chats, projects, staff and models stay on your PCs. TOMLIN only contacts the internet
+when you start:
+
+- **Downloads:** Hugging Face (models), GitHub (model runners, each checked by SHA-256) and Microsoft (the Visual C++
+  Runtime, only if you say yes).
+- **Checking for updates:** GitHub, only when you press Check for updates.
+- **Web in a chat** (off unless you press it): searches go to DuckDuckGo, Brave Search with your key, or your own SearXNG,
+  and the model can open the pages it finds.
+- **Site checks and the Bridge:** the sites you add, **Push live** to your own host, and the Git version check if you turn it on.
+- **Linked PCs** talk over your own network, encrypted unless you turned that off for a cluster link.
+
+## Planned
+
+Not built yet; plans can change.
+
+- **TOMLIN on Debian:** the full app running natively on Linux, beside the Windows version.
+- **Installed nodes:** a spare PC runs TOMLIN from its own Debian drive, set up from one install stick, so it has all its
+  memory and a disk to fall back on.
+- **Queue assist:** one staff member's queue of work shared out over the linked PCs that are idle.
+- **Phone access:** reach TOMLIN from your phone through Tailscale.
+- **A stable version** around February 2027.
+
+## Install in more detail
+
+From [Releases](https://github.com/Matthew4509/Tomlin/releases/latest):
+
+1. **TOMLIN-Setup-&lt;version&gt;.exe** (easiest): one file that holds the release zip. Double-click it.
+2. **tomlin-&lt;version&gt;.zip**: unzip it, then double-click **Install TOMLIN.cmd**. Both carry their own Node.js,
+   packages and CPU model runners, so nothing else is needed.
+
+From the source on this page (**Code > Download ZIP**, or `git clone`): install Node.js 22.18 or newer from
+https://nodejs.org, then double-click **Install TOMLIN.cmd**. The source holds no Node.js, packages or model runners: the
+installer says which are missing and asks before it downloads them (each runner checked by SHA-256). To add them yourself
+first, run these in the folder:
+
+```
+npm install --omit=dev --include=optional
+npm run fetch
+```
+
+The installer **needs no administrator**. Windows asks permission only for two optional things: **Microsoft's Visual C++
+Runtime** (the model runners need it; offered from Microsoft, about 19 MB, run only when Microsoft signed it), and **a
+firewall rule** on a PC that other PCs will link to. It copies TOMLIN to `%LOCALAPPDATA%\Programs\TOMLIN`, adds it to the
+Start menu, and lists it in **Settings > Apps**, where Uninstall removes it (your data stays unless you type DELETE).
+
+**Without installing:** double-click **Start TOMLIN.cmd** (it downloads missing packages and runners without asking). TOMLIN
+opens at http://127.0.0.1:8740; closing its black window stops TOMLIN and every model it loaded. Put chat models (`.gguf`)
+in `TOMLIN\models\chat` in your user folder, or write the full path of a folder you already use in
+`TOMLIN\models-folder.txt`. Download picture models under **Models**; Realistic Vision 6 + LCM is the one for a CPU.
+
+## Updating (your chats and models stay)
+
+Everything you keep lives in `TOMLIN` in your Windows user folder: `data` (chats, staff, pictures, memory, settings, links,
+the app lock), `models`, `runtime` and `backups`. The app folder holds only the program.
+
+**Settings, Manage updates** has **Check for updates** (it asks GitHub, and installs only a signed release) and **Update
+via zip**. Or unzip a new version into its own folder and start it. Before a new version first uses your data it zips the
+`data` folder into `backups` (the newest 5 are kept). A copy older than the data it finds says so and stops.
+
+**Bootable USB sticks:** a stick made with a version older than 2.2.5 cannot take an update over the network: make each
+existing stick again by hand, once, from your main PC (Settings, Bootable USB, Mint). Sticks made with 2.2.5 or later get
+their updates pushed over the network (Settings, Manage updates, Update all linked PCs).
 
 ## Screenshots
 
@@ -102,6 +191,9 @@ From a fresh install with made-up staff; the pictures are the samples further do
 </table>
 
 ## What pictures to expect
+
+<details>
+<summary>Sample pictures from each model, with the PC and the time each took</summary>
 
 Real results, the same prompt and seed for each, nothing retouched; the files here are only made smaller.
 
@@ -155,6 +247,10 @@ painted up close. TOMLIN 2.1.24, 25 November 2026.
 DreamShaper and Realistic Vision draw at their own smaller size. Each model has its own licence: read it in Models
 before you use a picture.
 
+The same eleven foxes in TOMLIN's gallery, one per model, as the app shows them (a wide window, so they fit one row):
+
+<img src="screenshots/fox-gallery.webp" width="860" alt="TOMLIN's picture gallery: the eleven sitting foxes from the table above, one per model, in one row under the picture on show">
+
 **The same model on two PCs**, the snow fox prompt above at 1024×1024 (25 and 26 November 2026):
 
 | Model | Main PC (Quadro P2000, 5 GB) | Big PC (RTX 3060, 12 GB) |
@@ -167,7 +263,18 @@ The Main PC ran test builds of these models (Q8 for the two Turbos, Q4 for Qwen-
 other builds of the same models. No fox was drawn on the Small PC (HP 800, 4 GB Quadro K1200); its results are the
 waterfall table above.
 
+</details>
+
 ## Speed: what we measured
+
+In short:
+
+- **A model that fits one PC is fastest on that PC alone.** Splitting it across PCs was slower in nearly every run.
+- **Max mode rarely helps** with writing speed; it can make reading a long prompt faster.
+- **Cluster mode is for a model too big for any one PC**: it runs, but slowly (about 2 to 3 tokens a second).
+
+<details>
+<summary>The measurements: three PCs, the models, and the tokens a second each wrote</summary>
 
 This project's own runs on a few used PCs, not guarantees. Speed is **tokens a second while writing** (a token is about
 three quarters of a word; higher is better). "app" is TOMLIN's own test or a real chat; "llama-bench" is the engine's own
@@ -220,7 +327,12 @@ context needs more memory and can be slower.
   answering, and whether those tokens count is not checked.
 - **Not measured:** the cluster with a model too big for the Big PC at 256 GB, three PCs at stage C, and Max mode at stage C.
 
+</details>
+
 ## What it has built so far (tested 6 November 2026)
+
+<details>
+<summary>Four apps from a one-paragraph prompt each, and how they turned out</summary>
 
 Each goal was a one-paragraph prompt, left to work. One model (Qwen3.6-35B-A3B Q2, 11.4 GB) did the planning and the
 coding on the Main PC (about 7 to 9 tokens a second). Each result was tried in a real browser.
@@ -232,74 +344,10 @@ coding on the Main PC (about 7 to 9 tokens a second). Each result was tried in a
 | A blog with an RSS importer (Python) | 59 min | 0 | **Partly**: home page, posts and feed work; the admin login does not. |
 | A to-do app | 8 min | 0 | **Did not work** as started: its page could not find its script, and nothing was saved. |
 
-Nothing ran the whole app then, so faults got through; **Run and check** (2.0.75 and later) now does that.
+Nothing ran the whole app then, so faults got through; **Run and check** (2.0.75 and later) now does that. These four
+were built on 2.0; they have not been run again on the current version.
 
-## Get and install
-
-From [Releases](https://github.com/Matthew4509/Tomlin/releases/latest):
-
-1. **TOMLIN-Setup-&lt;version&gt;.exe** (easiest): one file that holds the release zip. Double-click it.
-2. **tomlin-&lt;version&gt;.zip**: unzip it, then double-click **Install TOMLIN.cmd**. Both carry their own Node.js,
-   packages and CPU model runners, so nothing else is needed.
-
-From the source on this page (**Code > Download ZIP**, or `git clone`): install Node.js 22.18 or newer from
-https://nodejs.org, then double-click **Install TOMLIN.cmd**. The source holds no Node.js, packages or model runners: the
-installer says which are missing and asks before it downloads them (each runner checked by SHA-256). To add them yourself
-first, run these in the folder:
-
-```
-npm install --omit=dev --include=optional
-npm run fetch
-```
-
-The installer **needs no administrator**. Windows asks permission only for two optional things: **Microsoft's Visual C++
-Runtime** (the model runners need it; offered from Microsoft, about 19 MB, run only when Microsoft signed it), and **a
-firewall rule** on a PC that other PCs will link to. It copies TOMLIN to `%LOCALAPPDATA%\Programs\TOMLIN`, adds it to the
-Start menu, and lists it in **Settings > Apps**, where Uninstall removes it (your data stays unless you type DELETE).
-
-**Without installing:** double-click **Start TOMLIN.cmd** (it downloads missing packages and runners without asking). TOMLIN
-opens at http://127.0.0.1:8740; closing its black window stops TOMLIN and every model it loaded. Put chat models (`.gguf`)
-in `TOMLIN\models\chat` in your user folder, or write the full path of a folder you already use in
-`TOMLIN\models-folder.txt`. Download picture models under **Models**; Realistic Vision 6 + LCM is the one for a CPU.
-
-## Updating (your chats and models stay)
-
-Everything you keep lives in `TOMLIN` in your Windows user folder: `data` (chats, staff, pictures, memory, settings, links,
-the app lock), `models`, `runtime` and `backups`. The app folder holds only the program.
-
-**Settings, Manage updates** has **Check for updates** (it asks GitHub, and installs only a signed release) and **Update
-via zip**. Or unzip a new version into its own folder and start it. Before a new version first uses your data it zips the
-`data` folder into `backups` (the newest 5 are kept). A copy older than the data it finds says so and stops.
-
-**Bootable USB sticks:** a stick made with a version older than 2.2.5 cannot take an update over the network: make each
-existing stick again by hand, once, from your main PC (Settings, Bootable USB, Mint). Sticks made with 2.2.5 or later get
-their updates pushed over the network (Settings, Manage updates, Update all linked PCs).
-
-## Backups: what TOMLIN backs up, and what it does not
-
-These are project and application backups, **not a backup of Windows or your PC**. Keep your own, with one copy outside
-your home.
-
-- **Your workspace** and each project ticked **Copy this project to my other PCs**: to your linked PCs every 10 minutes
-  when something changed, as git repositories over the encrypted link (the newest 30 versions kept).
-- **Chats, staff and settings:** a restore point when you press **Back up to it now** (the newest 3 kept on each PC).
-- **Project zips to a drive:** tick projects on the Projects page, then **Run backups**. Each zip is checked after it is
-  written, and never deleted to make room.
-- **Not backed up:** anything else on your PC, models, files over 256 MB in a project copied to other PCs, and a project's
-  git history in those copies (the drive zips keep it). Backups are not locked on the PC that keeps them.
-
-## Privacy: what leaves your PC
-
-No account, no subscription. Your chats, projects, staff and models stay on your PCs. TOMLIN only contacts the internet
-when you start:
-
-- **Downloads:** Hugging Face (models), GitHub (model runners, each checked by SHA-256) and Microsoft (the Visual C++
-  Runtime, only if you say yes).
-- **Checking for updates:** GitHub, only when you press Check for updates.
-- **Web in a chat** (off unless you press it): searches go to DuckDuckGo, Brave Search with your key, or your own SearXNG,
-  and the model can open the pages it finds.
-- **Site checks and the Bridge:** the sites you add, **Push live** to your own host, and the Git version check if you turn it on.
-- **Linked PCs** talk over your own network, encrypted unless you turned that off for a cluster link.
+</details>
 
 ## Troubleshooting
 
@@ -307,7 +355,8 @@ when you start:
   Models page shows what each model needs.
 - **A linked PC will not answer:** check it is on, on the same network, and has the firewall rule (Network, "Can other PCs
   reach this one?"). A runner build that differs between PCs stops Max mode and the cluster; Network names the PC.
-- **Slow:** a model much bigger than your memory runs, but slowly. See the speed section.
+- **Slow:** a model much bigger than your memory runs, but slowly. See [Speed](#speed-what-we-measured).
+- **More:** the **Help** in the app has a page for each part, and a Troubleshooting page of its own.
 
 ## For other programs
 
@@ -326,3 +375,14 @@ for linked PCs only (encrypted, behind its setup code).
 
 The API loads nothing by itself: with no model connected, the chat and picture endpoints answer 409 and say so. With the
 app lock on, the `/v1` endpoints answer 423 while it is locked.
+
+## Licence, and before you use it
+
+- **Free to use, change and share, at home or at work.** MIT licence with the Commons Clause (see `LICENSE`). You may use
+  TOMLIN commercially, modify it and pass on copies or clones. You may not sell it: repackaging TOMLIN, or a product or
+  service built mainly on it, and charging for that is not allowed. Keep the licence text and the `Required Notice:` line
+  with any copy you pass on. Source-available, not open source.
+- **As is, no warranty.** You use it at your own risk. Nobody is responsible for lost data, a PC that is slowed down, or what
+  a model writes or draws.
+- **Models are not ours.** You download each model yourself, mostly from Hugging Face. Each has its own licence and limits:
+  read them on the model's page.

@@ -65,6 +65,8 @@ export interface RunOpts {
   by: string;
   /** A run cut by a restart: its saved plan and notes. */
   resume?: RunNotes | null;
+  /** Carried on after a restart (even one cut before its plan was kept): every save keeps the mark, so a second cut fails it. */
+  resumed?: boolean;
   /** A page watch's run: what changed on the pages since the last look (src/pagewatch.ts changesBlock: page text). */
   changes?: string;
   /** A one-off note he left for this run only ("Next run, also: ..."), checked by the prompt scan when he wrote it. */
@@ -142,26 +144,42 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
   const r = o.recipe;
   const system = [o.system, ...kitLines(kit)].filter(Boolean).join('\n\n');
   let plan = o.resume?.plan ?? '';
-  const notesNow = (): RunNotes => ({ plan, notes: [...kit.notes], uses: kit.uses.length, ...(o.resume ? { resumed: true } : {}) });
+  const notesNow = (): RunNotes => ({ plan, notes: [...kit.notes], uses: kit.uses.length, ...(o.resume || o.resumed ? { resumed: true } : {}) });
   const base = (): Omit<RunResult, 'state' | 'line' | 'report'> => ({ plan, notes: [...kit.notes], held: [...kit.held], proposals: [], uses: [...kit.uses], check: { quotes: 0, missing: [], mended: false }, wordsRead: kit.wordsRead, saved: [...kit.saved], flagged: kit.flagged, spent: kit.spent, nothingNew: false });
   const failed = (error: string): RunResult => ({ ...base(), state: o.signal.aborted ? 'stopped' : 'failed', line: o.signal.aborted ? 'Stopped.' : `Failed: ${error}.`, report: '', ...(o.signal.aborted ? {} : { error }) });
   const turns: ChatTurn[] = [{ role: 'system', content: system }, { role: 'user', content: brief(o) }];
+  // The run's minutes plus the grace count from its start, the plan included: a model that went silent (or wrote for
+  // ever) while asked for its plan held the run, and this PC's place in the queue, until the engine's hour (JOBS-S3).
+  const cut = new AbortController();
+  const grace = o.graceMs ?? 2 * 60_000;
+  const left = Math.max(1000, r.stop.minutes * 60_000 + grace);
+  const timer = setTimeout(() => cut.abort(new Error('minutes')), left);
+  timer.unref?.();
+  /** A last ask after the work (the report after a cut, the mend of its quotes): the grace, on its own. */
+  const lastAsk = () => AbortSignal.any([o.signal, AbortSignal.timeout(Math.max(1000, grace))]);
+  /** An ask that ends when its signal does, even if the model's call does not stop by itself. */
+  const asked = <T>(p: Promise<T>, signal: AbortSignal): Promise<T> => Promise.race([p, new Promise<never>((_y, no) => {
+    const end = () => no(signal.reason instanceof Error ? signal.reason : new Error('stopped'));
+    if (signal.aborted) end();
+    else signal.addEventListener('abort', end, { once: true });
+  })]);
   try {
     // 1. Plan (kept from before a restart).
     if (!plan) {
       stage('Making a plan');
-      plan = (await o.chat([...turns, { role: 'user', content: 'First write your plan for this run: at most 6 short numbered lines. Do not do the work yet.' }], PLAN_TOKENS, () => undefined, o.signal)).trim() || '1. Do the task.\n2. Write the report.';
+      try {
+        const sig = AbortSignal.any([o.signal, cut.signal]);
+        plan = (await asked(o.chat([...turns, { role: 'user', content: 'First write your plan for this run: at most 6 short numbered lines. Do not do the work yet.' }], PLAN_TOKENS, () => undefined, sig), sig)).trim() || '1. Do the task.\n2. Write the report.';
+      } catch (e) {
+        if (!o.signal.aborted && cut.signal.aborted) return failed(`the model wrote no plan within the run's time (${r.stop.minutes} minute${r.stop.minutes === 1 ? '' : 's'} and the grace)`);
+        throw e;
+      }
       await o.save?.(notesNow()).catch(() => undefined);
     }
     turns.push({ role: 'assistant', content: plan });
     turns.push({ role: 'user', content: `Now do the work with your tools (${kit.names().join(', ') || 'none'}), following your plan. When you are done, or your limits are reached: ${REPORT_SHAPE}${r.memory ? ' If you learned something worth remembering next time, use propose_memory.' : ''}` });
     // 2. Work: tool rounds, cut at the minutes plus grace, or when it goes round in circles.
     stage('Working');
-    const cut = new AbortController();
-    const grace = o.graceMs ?? 2 * 60_000;
-    const left = Math.max(1000, r.stop.minutes * 60_000 + grace);
-    const timer = setTimeout(() => cut.abort(new Error('minutes')), left);
-    timer.unref?.();
     let folded: Record<string, unknown>[] = [];
     const box: ToolBox = {
       defs: kit.defs,
@@ -178,7 +196,7 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
     const both = AbortSignal.any([o.signal, cut.signal]);
     let draft = '';
     try {
-      draft = (await o.chat(turns, REPORT_TOKENS, () => undefined, both, kit.defs.length ? { tools: box } : {})).trim();
+      draft = (await asked(o.chat(turns, REPORT_TOKENS, () => undefined, both, kit.defs.length ? { tools: box } : {}), both)).trim();
     } catch (e) {
       if (o.signal.aborted) return failed('Stopped');
       if (!cut.signal.aborted) throw e;
@@ -190,7 +208,13 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
       const why = String((cut.signal.reason as Error)?.message ?? '');
       if (why === 'minutes') kit.spent = 'minutes';
       const done = kit.uses.map(u => `- ${u.name} ${u.input}: ${u.ok ? u.said : `not done (${u.said})`}`).slice(-40).join('\n');
-      draft = (await o.chat([...turns, { role: 'user', content: `${why === 'loop' ? 'You were making the same calls again and again, so the work was stopped.' : 'Your minutes are used up, so the work was stopped.'} What you did:\n${done || '(nothing)'}\n${kit.notesBlock()}\n\n${REPORT_SHAPE}` }], REPORT_TOKENS, () => undefined, o.signal)).trim();
+      try {
+        const sig = lastAsk();
+        draft = (await asked(o.chat([...turns, { role: 'user', content: `${why === 'loop' ? 'You were making the same calls again and again, so the work was stopped.' : 'Your minutes are used up, so the work was stopped.'} What you did:\n${done || '(nothing)'}\n${kit.notesBlock()}\n\n${REPORT_SHAPE}` }], REPORT_TOKENS, () => undefined, sig), sig)).trim();
+      } catch (e) {
+        if (!o.signal.aborted) return failed('the model wrote no report in the time given after the work was stopped');
+        throw e;
+      }
       if (why === 'loop') {
         const res = { ...base(), state: 'failed' as const, line: 'Failed: it went round in circles (the same calls again and again).', report: rememberLines(draft).report, error: 'it went round in circles' };
         return res;
@@ -205,7 +229,8 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
     let missing = quotes.filter(q => !read.includes(plainText(q)));
     let mended = false;
     if (missing.length) {
-      const fixed = (await o.chat([...turns, { role: 'assistant', content: draft }, { role: 'user', content: `These words are in quote marks in your report but are not in anything you read this run:\n${missing.map(m => `- "${m}"`).join('\n')}\nWrite the whole report again: take those quote marks out, or say plainly that it is not checked. Change nothing else.` }], REPORT_TOKENS, () => undefined, o.signal).catch(() => '')).trim();
+      const sig = lastAsk();
+      const fixed = (await asked(o.chat([...turns, { role: 'assistant', content: draft }, { role: 'user', content: `These words are in quote marks in your report but are not in anything you read this run:\n${missing.map(m => `- "${m}"`).join('\n')}\nWrite the whole report again: take those quote marks out, or say plainly that it is not checked. Change nothing else.` }], REPORT_TOKENS, () => undefined, sig), sig).catch(() => '')).trim();
       if (fixed) {
         draft = fixed;
         mended = true;
@@ -220,6 +245,8 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
     return { ...base(), state, line, report, proposals, check: { quotes: quotes.length, missing, mended }, nothingNew: saysNothingNew(line) };
   } catch (e) {
     return failed(say(e));
+  } finally {
+    clearTimeout(timer);
   }
 }
 

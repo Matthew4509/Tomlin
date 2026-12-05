@@ -10,6 +10,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { readdir, readFile, rm, stat, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { writeAtomic } from './atomic.ts';
+import * as clock from './clockguard.ts';
 import type { ChatLine } from './store.ts';
 
 /** How long a finished answer waits on the node for its PC to collect it. */
@@ -99,6 +100,19 @@ export class Outbox {
   /** Answers running now (for a node's "busy" and its restart guard). */
   get size(): number {
     return this.running.size;
+  }
+
+  /**
+   * Ends every answer running here, as Stop would (nothing is kept for them): an update or a shutdown pressed "anyway"
+   * on the admin PC, so work that never ends cannot hold this PC for good. How many were running.
+   */
+  stopAll(): number {
+    const all = [...this.running.values()];
+    for (const r of all) {
+      r.stopped = true;
+      r.ac.abort();
+    }
+    return all.length;
   }
 
   isRunning(owner: string, rid: string): boolean {
@@ -288,13 +302,24 @@ export class Outbox {
     return done;
   }
 
-  /** Answers kept longer than three days (their PC never came back for them) are removed. */
+  /**
+   * Answers kept longer than three days (their PC never came back for them) are removed, judged by a clock that cannot
+   * have jumped ahead (src/clockguard.ts): one sweep with the clock a year ahead removed every one. One kept while the
+   * clock was ahead (its file time days in the future) has its time set to now, so its three days run from here, not
+   * from a year on; not while the clock itself may be behind.
+   */
   async sweep(now = Date.now()): Promise<number> {
     let gone = 0;
+    const sure = clock.judgeNow(now);
     for (const name of await readdir(this.dir).catch(() => [] as string[])) {
       if (!name.endsWith('.box')) continue;
-      const at = (await stat(join(this.dir, name)).catch(() => null))?.mtimeMs ?? now;
-      if (now - at > KEEP_MS) {
+      const file = join(this.dir, name);
+      const at = (await stat(file).catch(() => null))?.mtimeMs ?? sure;
+      if (clock.isAhead(at, now)) {
+        if (!clock.clockBehind()) await utimes(file, new Date(sure), new Date(sure)).catch(() => undefined);
+        continue;
+      }
+      if (sure - at > KEEP_MS) {
         await rm(join(this.dir, name), { force: true }).catch(() => undefined);
         gone++;
       }

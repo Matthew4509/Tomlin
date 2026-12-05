@@ -82,6 +82,8 @@ export interface Scope {
   queue?: boolean;
   /** The hire whose answer this is (their id), counted per person (ByStaff). Unset: the host itself, or no one. */
   staff?: string;
+  /** A chat's answer: the chat's title, so an update of the linked PC it comes from can name it (src/updatebusy.ts). */
+  chat?: string;
   used: Tally;
 }
 export const scope = new AsyncLocalStorage<Scope>();

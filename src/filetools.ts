@@ -4,6 +4,7 @@
 // the folder is touched, nothing is run and nothing is deleted; a changed file keeps one .bak. Plain parts, tested in
 // test/filetools.test.ts; the model's side (calls and results) is in src/engine.ts streamChat.
 import type { ToolDef, ToolUse } from './webtools.ts';
+import { join } from 'node:path';
 import * as ws from './workspace.ts';
 import { paramsB, withFileTools } from './staff.ts';
 import { checkSave, looksSecret } from './rules.ts';
@@ -50,8 +51,8 @@ export const FILE_TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'list_files',
-      description: 'List the text and code files in the folder you work in, newest first, with their sizes. Paths are relative to that folder.',
-      parameters: { type: 'object', properties: {} },
+      description: 'List the text and code files in the folder you work in, newest first, with their sizes. Paths are relative to that folder. Give `folder` to list only one folder in it (and the folders inside that).',
+      parameters: { type: 'object', properties: { folder: { type: 'string', description: 'Optional: one folder to list, as a path from the folder you work in, for example src/components. Leave it out for every file.' } } },
     },
   },
   {
@@ -103,6 +104,25 @@ export function editDetail(args: string): string | null {
 }
 
 /** How many times `find` is in `text` (stops counting at 3). */
+/** The save or edit of each file now, by its full path: the next one waits for it (inFileTurn). */
+const fileTurns = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs `job` (read, change, save one file) after any other save or edit of the same file in this TOMLIN has ended, so
+ * two edits at the same moment never both start from the old text and lose one (stress test FILES-S4, 5 Dec 2026).
+ */
+function inFileTurn<T>(root: string, path: string, job: () => Promise<T>): Promise<T> {
+  const key = join(root, path).toLowerCase();
+  const before = fileTurns.get(key) ?? Promise.resolve();
+  const mine = before.catch(() => undefined).then(job);
+  const held = mine.catch(() => undefined);
+  fileTurns.set(key, held);
+  void held.then(() => {
+    if (fileTurns.get(key) === held) fileTurns.delete(key);
+  });
+  return mine;
+}
+
 const timesIn = (text: string, find: string): number => {
   let n = 0;
   for (let at = text.indexOf(find); at >= 0 && n < 3; at = text.indexOf(find, at + 1)) n++;
@@ -230,16 +250,30 @@ export function savedClaims(text: string): string[] {
 }
 
 /**
+ * Whether a file an answer names is one it saved: the same path whatever the case, "./" or the slashes, or the same
+ * path from its end ("app.js" for src/app.js, "project/src/app.js" for src/app.js); never another folder's app.js.
+ */
+export function samePath(named: string, saved: string): boolean {
+  const plain = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^(?:\.?\/)+/, '').toLowerCase();
+  const [a, b] = [plain(named), plain(saved)];
+  return !!a && !!b && (a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`));
+}
+
+/**
  * What is said under an answer whose claimed saves did not happen ('' when every one did): `saved`, the paths save_file
- * saved in this answer; `there(name)`, whether that file is in the chat's folder already (saved by an earlier answer).
+ * or edit_file saved in this answer; `there(name)`, whether that file is in the chat's folder already. A file that is
+ * there but was not saved by this answer is said too: the answer says it changed it, and it is as it was. (A model that
+ * had said "I saved …" earlier in a chat said it again with no tool call, 5 turns in 30, and nothing told the person.)
  */
 export function unsavedNote(text: string, saved: string[], there: (name: string) => boolean): string {
-  const base = (p: string) => p.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
-  const done = new Set(saved.map(base));
-  const missing = savedClaims(text).filter(n => !done.has(base(n)) && !there(n));
-  if (!missing.length) return '';
-  const names = missing.slice(0, 3).join(', ');
-  return `The answer says it saved ${names}, but no such file was saved: the model did not save it. Ask again, or use Save on the code block.`;
+  const not = savedClaims(text).filter(n => !saved.some(s => samePath(n, s)));
+  const missing = not.filter(n => !there(n));
+  const asWas = not.filter(n => there(n));
+  const names = (l: string[]) => `${l.slice(0, 3).join(', ')}${l.length > 3 ? ` and ${l.length - 3} more` : ''}`;
+  return [
+    missing.length ? `The answer says it saved ${names(missing)}, but no such file was saved: the model did not save it. Ask again, or use Save on the code block.` : '',
+    asWas.length ? `The answer says it saved ${names(asWas)}, but this answer did not save ${asWas.length === 1 ? 'it: the file is as it was' : 'them: the files are as they were'} before. Ask again to have the change made.` : '',
+  ].filter(Boolean).join(' ');
 }
 
 /**
@@ -295,6 +329,14 @@ export class FileTurn {
    */
   readonly uses: ToolUse[] = [];
   private okNow = false;
+  private dataNow = false;
+  /**
+   * Whether the last call gave back text from the drive (a file's contents, the folder's list) and not only the tool's
+   * own words (a save's "Saved …", a fault, a no). File tools run one at a time, so this is the call just made.
+   */
+  get gaveData(): boolean {
+    return this.dataNow;
+  }
   private readonly root: string;
   /** Characters one call may give back (a long file comes in parts of this size). */
   private readonly perCall: number;
@@ -331,19 +373,20 @@ export class FileTurn {
 
   async run(name: string, args: string): Promise<string> {
     this.okNow = false;
+    this.dataNow = false;
     const text = await this.call(name, args);
     if (isFileTool(name)) {
       let path = '';
       try {
-        const a = JSON.parse(args || '{}') as { path?: unknown };
-        path = typeof a?.path === 'string' ? a.path : '';
+        const a = JSON.parse(args || '{}') as { path?: unknown; folder?: unknown };
+        path = typeof a?.path === 'string' ? a.path : name === 'list_files' && typeof a?.folder === 'string' ? a.folder.trim() : '';
       } catch {
         // Arguments that are not JSON: said in `said`.
       }
       const said = this.okNow
         ? name === 'save_file' ? `${this.savedFiles.at(-1)!.bytes.toLocaleString('en-GB')} bytes saved` : name === 'edit_file' ? 'changed' : name === 'read_file' ? 'read' : 'listed'
         : text.replace(/\s+/g, ' ').slice(0, 160);
-      this.uses.push({ name: name as ToolUse['name'], input: name === 'list_files' ? "the chat's folder" : path.slice(0, 200), ok: this.okNow, said });
+      this.uses.push({ name: name as ToolUse['name'], input: name === 'list_files' ? (path ? path.slice(0, 200) : "the chat's folder") : path.slice(0, 200), ok: this.okNow, said });
     }
     return text;
   }
@@ -358,9 +401,12 @@ export class FileTurn {
       return 'The call could not be read: its arguments are not JSON.';
     }
     if (name === 'list_files') {
-      const { files, more } = await ws.listAll(this.root);
+      const folder = typeof a.folder === 'string' ? a.folder.trim() : '';
+      const { files, more, missing } = await ws.listAll(this.root, folder);
+      if (missing) return `There is no folder called ${folder.slice(0, 200)} here. Call list_files without a folder to see every file.`;
       this.okNow = true;
-      if (!files.length) return 'There are no text or code files in this folder yet.';
+      if (!files.length) return folder ? `There are no text or code files in ${folder.slice(0, 200)}.` : 'There are no text or code files in this folder yet.';
+      this.dataNow = true;
       // Past the list's limit the count is not known: said as more files, so the model does not take the list as all.
       const past = more ? `There are more files in this folder than the ${files.length} listed here: read one by its path with read_file.` : '';
       let out = '';
@@ -377,6 +423,7 @@ export class FileTurn {
       const withheld = withheldWhy(r.path, r.text);
       if (withheld) return withheld;
       this.okNow = true;
+      this.dataNow = true;
       const parts =Math.max(1, Math.ceil(r.text.length / this.perCall));
       if (parts === 1) return `${r.path}:\n${r.text}`;
       const part = Math.min(parts, Math.max(1, Math.floor(Number(a.part) || 1)));
@@ -389,6 +436,8 @@ export class FileTurn {
       if (owned && ownedByTomlin(owned)) return OWNED_WHY(owned);
       // The data marker lines around a file it read (src/promptscan.ts markData) never go into the file.
       if (typeof a.text === 'string') a.text = unfence(a.text);
+      // One save or edit of a file at a time, each reading what the one before it wrote (FILES-S4: 24 edits at once, 1 kept).
+      return inFileTurn(this.root, owned ?? String(a.path ?? ''), async () => {
       // Standing rules, checked in code (src/rules.ts): no empty or gutted save, no keys or passwords.
       const was = await ws.read(this.root, a.path);
       const refused = typeof a.text === 'string' ? checkSave('error' in was ? null : was.text, a.text) : null;
@@ -400,6 +449,7 @@ export class FileTurn {
       if (!r.created) this.changed.push(r.path);
       this.okNow = true;
       return r.created ? `Saved ${r.path} (new file).` : `Saved ${r.path} (the old one is kept as ${r.path}.bak).`;
+      });
     }
     if (name === 'edit_file') {
       const owned = ws.cleanPath(a.path);
@@ -407,6 +457,7 @@ export class FileTurn {
       if (typeof a.find !== 'string' || !a.find || typeof a.replace !== 'string') return 'Not changed: give the path, the exact text to find, and the text to put in its place.';
       const find = unfence(a.find);
       const put = unfence(a.replace);
+      return inFileTurn(this.root, owned ?? String(a.path ?? ''), async () => {
       const was = await ws.read(this.root, a.path);
       if ('error' in was) return `Not changed: ${was.error} Use save_file for a new file.`;
       // Windows line ends in the file and plain ones in the call are the same lines.
@@ -427,6 +478,7 @@ export class FileTurn {
       this.changed.push(r.path);
       this.okNow = true;
       return `Changed ${r.path}: ${find.split('\n').length} line(s) replaced by ${put.split('\n').length} (the old file is kept as ${r.path}.bak).`;
+      });
     }
     return `There is no tool called "${name}". The file tools are list_files, read_file, save_file and edit_file.`;
   }

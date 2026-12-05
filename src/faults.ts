@@ -182,6 +182,17 @@ export function cleanFault(raw: unknown): FaultRecord | null {
   };
 }
 
+/**
+ * A linked PC's fault under the name this PC knows that PC by. What it wrote about itself (why a runner cannot be used
+ * there, where a model was moved) names itself as it does at home, "This PC" or its own name: read here, "This PC" would
+ * be the wrong PC, so those words are given `pc` too.
+ */
+export function faultNamed(f: FaultRecord, pc: string): FaultRecord {
+  const own = [...new Set([f.pc, 'This PC'])].filter(n => n && n !== pc);
+  const here = (s: string) => own.reduce((t, n) => t.split(`"${n}"`).join(`"${pc}"`), s);
+  return { ...f, pc, ...(f.tries ? { tries: f.tries.map(t => (t.why ? { ...t, why: here(t.why) } : t)) } : {}), ...(f.fallbackSaid ? { fallbackSaid: here(f.fallbackSaid) } : {}) };
+}
+
 function cleanTry(raw: unknown): TryOption | null {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   if (typeof o.pin !== 'string' || !PIN.test(o.pin) || !DEVICES.includes(o.device as Device)) return null;

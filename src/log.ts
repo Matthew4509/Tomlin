@@ -5,6 +5,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { onExit } from './exithook.ts';
+import * as clock from './clockguard.ts';
 
 export const KEEP_DAYS = 7;
 const NAME = /^(\d{4}-\d{2}-\d{2})\.log$/;
@@ -28,6 +29,10 @@ export function openLog(logDir: string, now = new Date(), repeat = REPEAT_MS): v
   }
   try {
     mkdirSync(dir, { recursive: true });
+    // Earlier runs' log times are the start's word on the time (src/clockguard.ts): a clock a year ahead no longer prunes every day.
+    const times: number[] = [];
+    for (const f of readdirSync(dir)) if (NAME.test(f)) times.push(statSync(join(dir, f)).mtimeMs);
+    clock.witness(times, now.getTime());
     prune(now);
   } catch {
     // A log that cannot be written must never stop the app.
@@ -133,13 +138,28 @@ function tailOf(name: string, want: number): string[] {
   }
 }
 
-/** Deletes the day files older than KEEP_DAYS days (by the date in the name). */
+/**
+ * Deletes the day files older than KEEP_DAYS days (by the date in the name), judged by a clock that cannot have jumped
+ * ahead (src/clockguard.ts). A file named for a day after today (written while the clock was ahead) is added to the end
+ * of today's file instead, so it is neither kept for ever nor lost.
+ */
 export function prune(now = new Date()): number {
   if (!dir) return 0;
-  const cutoff = day(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (KEEP_DAYS - 1)));
+  const today = day(now);
+  const sure = new Date(clock.judgeNow(now.getTime()));
+  const cutoff = day(new Date(sure.getFullYear(), sure.getMonth(), sure.getDate() - (KEEP_DAYS - 1)));
   let gone = 0;
   for (const f of readdirSync(dir)) {
     const m = NAME.exec(f);
+    if (m && m[1] > today) {
+      try {
+        appendFileSync(join(dir, `${today}.log`), `[from the file for ${m[1]}, written while this PC's clock was ahead]\n${readFileSync(join(dir, f), 'utf8')}`);
+        rmSync(join(dir, f), { force: true });
+      } catch {
+        // Left as it was: tried again at the next start or day.
+      }
+      continue;
+    }
     if (m && m[1] < cutoff) {
       rmSync(join(dir, f), { force: true });
       gone++;

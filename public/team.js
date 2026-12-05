@@ -1,8 +1,10 @@
+// @ts-check
 // The team: hire a person for a role, see which of your models suit them, and audition the connected model.
 // Levels only suggest models; any model can be given to anyone. Uses app.js's helpers ($, el, api, app, panes, loadModels, drawChat).
 'use strict';
 
-const team = { data: null, open: new Set() };
+/** `data` is the last /api/staff answer (a server shape, open here; null until the first one). */
+const team = { data: /** @type {any} */ (null), open: /** @type {Set<string>} */ (new Set()) };
 /** The Audition section of a profile is hidden for now; true brings it back as it was. */
 const SHOW_AUDITION = false;
 const dlg = $('#team');
@@ -145,7 +147,7 @@ function rolePicker(roles, value, onChange) {
   });
   Object.defineProperty(wrap, 'value', { get: () => current, set: v => { current = v; draw(); } });
   draw();
-  return wrap;
+  return /** @type {HTMLDivElement & { value: string }} */ (wrap);
 }
 
 async function teamAct(body) {
@@ -218,10 +220,11 @@ function modelPick(m, key, label, none) {
   });
   const fresh = savedPick && savedPick.ok && savedPick.id === m.id && savedPick.key === key && Date.now() - savedPick.at < 5000;
   const note = fresh ? el('span', { class: 'pick-saved', role: 'status', text: 'Saved' }) : null;
-  if (note) setTimeout(() => note.remove(), 5000 - (Date.now() - savedPick.at));
+  if (note && savedPick) setTimeout(() => note.remove(), 5000 - (Date.now() - savedPick.at));
   return el('label', { class: 'field' }, el('span', { text: label }, note ? ' ' : null, note), sel);
 }
 /** The last model pick that was saved (which hire, which list, when): its "Saved" shows for a few seconds. */
+/** @type {{ id: string, key: string, at: number, ok: boolean } | null} */
 let savedPick = null;
 
 /** Beside Select model when they cannot answer on it as it is (m.use.pick): what is wrong, in one line. */
@@ -305,14 +308,14 @@ function teamDraw() {
   // Grouped by the PC's id, not its name: two linked PCs both called "Worker PC" are two groups, each headed with the
   // words that tell it apart (app.pcLabel). '' is this PC.
   const rows = (typeof homeUi !== 'undefined' ? homeUi.data?.staff : null) ?? [];
-  const groups = new Map([['', []], ...linked.map(p => [p.id, []])]);
-  const heads = new Map([['', 'This PC'], ...linked.map(p => [p.id, app.pcLabel?.(p.id) ?? p.name])]);
+  const groups = new Map(/** @type {[string, any[]][]} */ ([['', []], ...linked.map(p => [p.id, []])]));
+  const heads = new Map(/** @type {[string, string][]} */ ([['', 'This PC'], ...linked.map(p => [p.id, app.pcLabel?.(p.id) ?? p.name])]));
   for (const m of d.staff) {
     const row = rows.find(x => x.id === m.id);
     const id = row ? row.pcId ?? '' : String(m.model ?? '').startsWith('remote:') ? 'other' : '';
     if (!groups.has(id)) groups.set(id, []);
     if (!heads.has(id)) heads.set(id, staffPc(m));
-    groups.get(id).push(m);
+    /** @type {any[]} */ (groups.get(id)).push(m);
   }
   for (const [id, people] of groups) {
     const pc = heads.get(id);
@@ -387,8 +390,9 @@ const hirePcGone = m => { const pc = hirePcOf(m); return !!pc && !pcChoices().so
 // The model a person was given is picked in the chat's model list (nothing loads until Connect).
 async function useModelOf(m) {
   if (!m?.model || notChat(m)) return;
-  if (![...panes.chat.model.options].some(o => o.value === m.model && !o.disabled)) return;
-  panes.chat.model.value = m.model;
+  const pick = /** @type {HTMLSelectElement} */ (panes.chat.model);
+  if (![...pick.options].some(o => o.value === m.model && !o.disabled)) return;
+  pick.value = m.model;
   await api('/api/settings', { pane: 'chat', model: m.model }).catch(() => undefined);
 }
 
@@ -476,7 +480,7 @@ function askStartChat(hired, offerAsk) {
       end('no');
     };
     box.showModal();
-    box.querySelector('.btn.primary').focus();
+    /** @type {HTMLElement} */ (box.querySelector('.btn.primary')).focus();
     Promise.resolve(offerAsk).then(offer => {
       if (answered || !offer) return;
       const mins = offer.minutes ? ` (Quick: about ${offer.minutes} minute${offer.minutes === 1 ? '' : 's'})` : '';
@@ -521,7 +525,7 @@ app.offerTest = async id => {
       end(false);
     };
     box.showModal();
-    box.querySelector('.btn.primary').focus();
+    /** @type {HTMLElement} */ (box.querySelector('.btn.primary')).focus();
   });
   if (pick) await app.openFinder?.(m.model, { name: m.name, who: `staff:${m.id}` });
 };
@@ -562,7 +566,7 @@ api('/api/staff').then(d => {
   team.data = d;
 }).catch(() => undefined);
 
-hiddenRedraws.push(() => {
+/** @type {(() => unknown)[]} */ (hiddenRedraws).push(() => {
   if (profileDlg.open) drawProfile();
 });
 
@@ -574,9 +578,10 @@ app.editStaff = (id, opts) => {
 
 // Choosing a person in "Who TOMLIN is" also picks the model they were given.
 $('#who').addEventListener('change', async e => {
-  if (!String(e.target.value).startsWith('staff:')) return;
+  const who = /** @type {HTMLSelectElement} */ (e.target);
+  if (!String(who.value).startsWith('staff:')) return;
   const d = await api('/api/staff').catch(() => null);
-  await useModelOf(d?.staff.find(s => `staff:${s.id}` === e.target.value));
+  await useModelOf(d?.staff.find(s => `staff:${s.id}` === who.value));
 });
 
 // ---- The host's and a remote hire's profile window; a hire of this PC is edited on the Staff window's right side ----
@@ -810,6 +815,7 @@ function toneLine(m) {
  * Their look (src/look.ts, public/look.js): the person drawn for them, as their round picture when they have no photo,
  * and in the office game. Kept when Save look is pressed; the editor stays as it is (no redraw under the pointer).
  */
+/** @type {Promise<boolean | void>} */
 let lookSaving = Promise.resolve();
 function lookSection(m, section) {
   if (!app.look?.ready()) return null;
@@ -897,8 +903,8 @@ function drawPerson(m) {
   const now = m.active && m.active !== m.model ? m.models.find(x => x.id === m.active)?.name.split(' · ')[0] : brainName(m, m.model);
   const use = m.kind === 'video' && !app.openVideographer ? null : el('button', { class: 'btn primary', type: 'button', text: m.kind === 'video' ? `Make a clip with ${first}` : image ? `Draw with ${first}` : `Talk to ${first}` });
   use?.addEventListener('click', () => {
-    const card = [...document.querySelectorAll('#team-list .team-card')].find(c => c.dataset.id === m.id);
-    if (card) card.querySelector('.btn.primary')?.click();
+    const card = [.../** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#team-list .team-card'))].find(c => c.dataset.id === m.id);
+    if (card) /** @type {HTMLElement | null} */ (card.querySelector('.btn.primary'))?.click();
     else talkTo?.({ ...m, kind: m.kind });
   });
   const initials = m.name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
@@ -1010,7 +1016,7 @@ const pcState = x => (x.backupsOnly ? 'Backups only' : ACTIVITY_WORD[x.activity]
 function pcCard(m, now) {
   const row = homeRowOf(m);
   const at = row?.pcId ?? (String(m.model ?? '').startsWith('remote:') ? String(m.model).split(':')[1] : '');
-  const x = pcChoices().find(p => p.id === at) ?? { id: at, name: staffPc(m), mem: '', make: '', loaded: '', activity: 'offline', text: 'Not answering' };
+  const x = pcChoices().find(p => p.id === at) ?? { id: at, name: staffPc(m), mem: '', make: '', loaded: '', activity: 'offline', backupsOnly: false, text: 'Not answering' };
   const view = () => app.openPc?.(x.id || 'here');
   const card = staffRow({
     key: x.id ? `pc:${x.id}` : 'pc:mine', name: x.name, avatar: 'PC', sub: (x.backupsOnly ? [x.mem, x.make, 'Backups only'] : [x.mem, x.make, x.loaded]).filter(Boolean).join(' · '),
@@ -1139,7 +1145,10 @@ function drawEdit() {
   const models = modelOptions(m);
   const pcs = workPart(m, models);
   const body = [
-    section('Who', el('div', { class: 'profile-line' }, renameForm(m), rolePick), toneLine(m), filesLine(m), roleAsk),
+    section('Who', el('div', { class: 'profile-line' }, renameForm(m), rolePick),
+      // The role's default text, Preview and their own text (public/roles.js): what their model is given for the role.
+      app.roleChoice?.({ key: m.id, role, on: m.roleDefault !== false, text: m.roleText ?? '', save: next => teamAct({ action: 'change', id: m.id, ...next }) }) ?? null,
+      toneLine(m), filesLine(m), roleAsk),
     section('Works on',
       pcs,
       models.parentNode ? null : sub('Models', models),

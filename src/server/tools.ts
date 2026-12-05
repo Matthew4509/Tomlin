@@ -5,14 +5,16 @@ import { join } from 'node:path';
 import { readData, updateData } from '../atomic.ts';
 import { logAction } from '../actionlog.ts';
 import { cleanHelpers, helperView, linkHelper, type HelperLink } from '../camhelper.ts';
+import { isId } from '../gitstore.ts';
 import { keepFinding, sourcesOf, type Finding } from '../notetools.ts';
+import { PACKED_WHY, changesAt, historyOf, noPointsWhy, putBack, recentChanges, setOff, trimSavePoints } from '../savepoints.ts';
 import type { Gate, Permissions } from '../permits.ts';
 import { makeKit, type Kit, type KitOpts } from '../toolkit.ts';
 import { winScreen } from '../winscreen.ts';
 import type { ToolUse } from '../webtools.ts';
-import { DATA_DIR, type Routes, chats, json, modelSaved } from './core.ts';
+import { DATA_DIR, type Routes, chats, json, modelSaved, workspaceDir } from './core.ts';
 import { appLock, appLockOn } from './locks.ts';
-import { chatFilesRoot } from './places.ts';
+import { chatFilesRoot, projectFolder } from './places.ts';
 import * as ws from '../workspace.ts';
 
 const HELPERS_FILE = join(DATA_DIR, 'helpers.json');
@@ -64,6 +66,26 @@ export function holdFindings(chatId: string, list: Finding[]): void {
   if (suggested.size > 200) suggested.delete(suggested.keys().next().value!);
 }
 
+/**
+ * The project folder whose save points are asked about: a chat's project ({chatId}) or a project by its id
+ * ({project}). Never a chat in no project, nor a project kept at the top of the workspace (its history would hold
+ * every other project too).
+ */
+async function pointsRoot(b: Record<string, unknown>): Promise<{ root: string } | { status: number; error: string }> {
+  let project = typeof b.project === 'string' ? b.project : '';
+  if (!project) {
+    const info = (await chats.list()).find(c => c.id === String(b.chatId ?? ''));
+    if (!info) return { status: 404, error: 'That chat is not there any more.' };
+    if (!info.project) return { status: 400, error: 'This chat is in no project, so it has no save points.' };
+    project = info.project;
+  }
+  const sub = await projectFolder(project);
+  if (sub === null) return { status: 404, error: 'That project is not in this workspace any more.' };
+  if (!sub) return { status: 400, error: 'This project is kept at the top of the workspace, so TOMLIN keeps no save points for it.' };
+  return { root: join(await workspaceDir(), sub) };
+}
+const pointFault = (e: unknown) => (/ENOENT|not a commit/.test(String((e as Error).message)) ? 'That save point is not in this project\'s history any more.' : String((e as Error).message).split('\n')[0].slice(0, 200));
+
 export const toolsGet: Routes = {
   '/api/helpers': async ({ res }) => json(res, 200, { helpers: (await helpers()).map(helperView) }),
 };
@@ -93,6 +115,49 @@ export const toolsPost: Routes = {
     if ('error' in done) return json(res, 400, { error: done.error });
     undoable.set(chatId, (undoable.get(chatId) ?? []).filter(p => p !== path));
     return json(res, 200, { said: `Put back ${done.path} as it was. The model's version is kept as ${done.path}.bak.` });
+  },
+  '/api/savepoints/change': async ({ res, b }) => {
+    // {chatId or project, id}: What changed, pressed under an answer that made a save point or on Recent changes. Read
+    // only: the files that save point changed in that project's folder, line by line. Only that folder's history is read.
+    const id = String(b.id ?? '');
+    if (!isId(id)) return json(res, 400, { error: 'That is not a save point.' });
+    const at = await pointsRoot(b);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    try {
+      return json(res, 200, await changesAt(at.root, id));
+    } catch (e) {
+      return json(res, 404, { error: pointFault(e) });
+    }
+  },
+  '/api/savepoints/putback': async ({ res, b }) => {
+    // {chatId or project, id, path?}: Put back, pressed under What changed: that file (or every file the save point
+    // changed) as it was before it. Undoable: save points are made before and after (src/savepoints.ts putBack).
+    const id = String(b.id ?? '');
+    if (!isId(id)) return json(res, 400, { error: 'That is not a save point.' });
+    const at = await pointsRoot(b);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    try {
+      return json(res, 200, await putBack(at.root, id, typeof b.path === 'string' && b.path ? [b.path] : null));
+    } catch (e) {
+      return json(res, 400, { error: pointFault(e) });
+    }
+  },
+  '/api/savepoints/recent': async ({ res, b }) => {
+    // {project}: Recent changes on the project's page: its newest save points, each with who, when and the files it
+    // changed, and whether save points are on, off, or not TOMLIN's to keep (the folder has its own git).
+    const at = await pointsRoot(b);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    // Older than 3 days: let go before they are listed (trimSavePoints), so a project not changed for a while shows none.
+    await trimSavePoints(at.root);
+    // `why`: said on the page when no save points are made here (its own git, or inside the person's git repository).
+    return json(res, 200, { state: await historyOf(at.root), why: await noPointsWhy(at.root), points: await recentChanges(at.root).catch(() => []) });
+  },
+  '/api/savepoints/switch': async ({ res, b }) => {
+    // {project, on}: Keep save points for this project, on or off. Off keeps the history made so far; on again carries on.
+    const at = await pointsRoot(b);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    if (!(await setOff(at.root, b.on !== true))) return json(res, 400, { error: (await historyOf(at.root)) === 'packed' ? PACKED_WHY : (await noPointsWhy(at.root)) || 'This folder has its own git history, so TOMLIN keeps no save points in it.' });
+    return json(res, 200, { state: await historyOf(at.root), points: await recentChanges(at.root).catch(() => []) });
   },
   '/api/chat/finding': async ({ res, b }) => {
     // {chatId, id}: Save, pressed on a finding the last answer suggested. Only one that was really suggested is kept.

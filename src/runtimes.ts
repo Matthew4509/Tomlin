@@ -7,6 +7,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fetchChecked, type Progress } from './download.ts';
+import { rangesOf } from './dlranges.ts';
 import { RUNNER_WORD } from './vcrt.ts';
 
 const run = promisify(execFile);
@@ -31,8 +32,8 @@ export interface CudaCode {
    */
   testedOn?: { cc: number[]; driver: string; card: string }[];
   /**
-   * Hardware this build crashed on (same match as testedOn: every NVIDIA card of these sm levels, this driver or newer),
-   * with what happened in plain words. Auto puts it after every other build, and Max mode never offers it there.
+   * Hardware this build crashed on (any NVIDIA card of these sm levels, this driver or newer: crashedHere), with what
+   * happened in plain words. Auto puts it after every other build, and Max mode never offers it there.
    */
   crashedOn?: { cc: number[]; driver: string; card: string; why: string }[];
   /**
@@ -308,6 +309,7 @@ export class Runtimes {
     for (const k of pin?.parts.keys() ?? []) {
       await rm(this.zipOfPin(id, k), { force: true });
       await rm(`${this.zipOfPin(id, k)}.part`, { force: true });
+      await rm(rangesOf(this.zipOfPin(id, k)), { force: true });
     }
   }
 
@@ -507,13 +509,15 @@ export function testedHere(pin: RuntimePin | undefined, cards: GpuFacts[], drive
 }
 
 /**
- * Why the build `pin` is known to crash on these cards ('' when it is not): every NVIDIA card here is of a level it
- * crashed on, with a driver as new as the one it crashed with (the same match as testedOn).
+ * Why the build `pin` is known to crash on these cards ('' when it is not): any NVIDIA card here is of a level it
+ * crashed on, with a driver as new as the one it crashed with. Any, not every (unlike testedOn): a model split over a
+ * mixed rig still runs part of itself on the card that crashed, so a K1200 beside the Z820's RTX 3060 must not bring
+ * back the build that crashed on that 3060 (5 Dec 2026).
  */
 export function crashedHere(pin: RuntimePin | undefined, cards: GpuFacts[], driver: string | null): string {
   const nv = cards.filter(g => g.vendor === 'nvidia' && !g.integrated);
   if (!nv.length) return '';
-  const hit = (pin?.cuda?.crashedOn ?? []).find(t => nv.every(g => !!g.cc && t.cc.includes(g.cc)) && (!driver || driverAtLeast(driver, t.driver)));
+  const hit = (pin?.cuda?.crashedOn ?? []).find(t => nv.some(g => !!g.cc && t.cc.includes(g.cc)) && (!driver || driverAtLeast(driver, t.driver)));
   return hit ? `${hit.why} (seen on ${hit.card}, driver ${hit.driver} or newer)` : '';
 }
 

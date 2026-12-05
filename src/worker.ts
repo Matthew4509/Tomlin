@@ -98,6 +98,8 @@ export function freePort(): Promise<number> {
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+/** How long one "is it ready" ask of a loading runner may take before it counts as not ready yet. */
+export const READY_ASK_MS = 5000;
 
 /**
  * Whole lines from pieces of a stream: a line's start is held until its end comes. Progress bars redraw with a
@@ -282,7 +284,14 @@ export class Worker {
       if (this.child !== child) return this.view.state === 'unloading' ? 'cancelled' : 'failed';
       if (exited) return 'failed';
       try {
-        if (await spec.ready(port)) {
+        // Never longer than the time left: an "is it ready" ask the runner takes and never answers held the load past
+        // its limit (stress test DL-S18, 5 Dec 2026).
+        const asked = spec.ready(port);
+        asked.catch(() => undefined);
+        const left = Math.max(50, Math.min(READY_ASK_MS, until - Date.now()));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const ok = await Promise.race([asked, new Promise<boolean>(r => { timer = setTimeout(() => r(false), left); })]).finally(() => clearTimeout(timer));
+        if (ok) {
           if (start) start.seconds = Math.round((Date.now() - started) / 100) / 10;
           return 'ready';
         }

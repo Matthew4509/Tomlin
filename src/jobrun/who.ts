@@ -11,7 +11,7 @@ import { clusterHeld, hello, lastModel, remoteBrain, sharedGone, sharedName, sha
 import * as replacement from '../replacement.ts';
 import * as carry from '../carry.ts';
 import type { Brain, ChatSeat, HireBrain, Hello } from '../jobrun.ts';
-import { askerWords, loads } from '../loadlog.ts';
+import { askerWords, loads, type LoadLine } from '../loadlog.ts';
 import { log } from '../log.ts';
 import { totalmem } from 'node:os';
 import { expectFor, kindWords, warmNow } from '../loadwarm.ts';
@@ -199,14 +199,29 @@ export async function brainForRef(want: string, forWhat: string, change: string,
   const warm = warmNow(s.loadSeconds, `chat:${id}`, entry.bytes, totalmem());
   const expected = Math.round(expectFor(s.loadSeconds, `chat:${id}`, warm, Math.round(entry.bytes / (150 * 2 ** 20)) + 4));
   const from = swapped ? swapped.view.modelName : null;
+  let noted: LoadLine | null = null;
   if (!at.already) {
     // Who made this PC load it, kept for the hello and written to the log (an unexplained load spoiled a run, 10 Nov).
     const asker = askerWords(scope.getStore());
-    loads.add({ model: entry.name, asker });
-    console.log(`Loading ${entry.name} for ${asker} (${forWhat}).`);
+    noted = loads.add({ model: entry.name, asker });
+    // Into the day log too, not only the window: a load another PC asked for left no line there (L33).
+    const line = `Loading ${entry.name} for ${asker} (${forWhat}).`;
+    console.log(line);
+    log.info('load', line);
   }
   if (!at.already) stage(`${from ? `Unloading ${from}, then loading` : 'Loading'} ${entry.name} for ${forWhat} (about ${expected} s, ${kindWords(warm)})…`);
-  const got = await d.connectChat(id, s.chat.asked, s.chat.threads);
+  try {
+    return here(entry.name, entry.name, await loadedFor(id, entry, forWhat, expected, () => d.connectChat(id, s.chat.asked, s.chat.threads), stage, signal));
+  } catch (e) {
+    // It never loaded (refused, failed, stopped, given up on): this PC's load list says so, not "Loaded".
+    if (noted) loads.failed(noted, (e as Error).message.replace(`${entry.name} did not load for ${forWhat}: `, '').replace(` (for ${forWhat})`, ''));
+    throw e;
+  }
+}
+
+/** Loads chat model `id` here and waits until it is connected; throws with the reason when it does not load. */
+async function loadedFor(id: string, entry: { name: string }, forWhat: string, expected: number, connect: () => ReturnType<typeof d.connectChat>, stage: (text: string) => void, signal: AbortSignal): Promise<Pane> {
+  const got = await connect();
   if ('error' in got) throw new Error(`${got.error.replace(/\.$/, '')} (for ${forWhat}).`);
   const runner = got.runner;
   const t0 = Date.now();
@@ -240,7 +255,7 @@ export async function brainForRef(want: string, forWhat: string, change: string,
     }
   }
   stage(`${entry.name} loaded in ${runner.view.loadSeconds ?? Math.round((Date.now() - t0) / 1000)} s.`);
-  return here(entry.name, entry.name, runner);
+  return runner;
 }
 
 /**

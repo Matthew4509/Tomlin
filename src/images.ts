@@ -508,7 +508,9 @@ export class Images {
 
   /** Checks and queues a request; returns the job (its `done` settles when the pictures are saved or it fails). */
   async generate(opts: GenerateOptions): Promise<Job | { error: string; status: number }> {
-    if (this.pane.view.state !== 'connected' && !this.restarting) return { error: 'The picture model is not loaded. Press Connect beside it (in an artist\'s chat) first; nothing loads by itself.', status: 409 };
+    // A runner that died part way through the last picture is started again by the next one (broken), not refused until
+    // Connect is pressed: every picture after one runner crash was refused (stress test MEDIA-S3, 5 Dec 2026).
+    if (this.pane.view.state !== 'connected' && !this.restarting && !(this.broken && this.lastConnect)) return { error: 'The picture model is not loaded. Press Connect beside it (in an artist\'s chat) first; nothing loads by itself.', status: 409 };
     // Between the old runner ending and the new one asked for (just after a Cancel), the pane names no model for a moment.
     const m = this.registry.get(this.pane.view.model ?? this.lastConnect?.id ?? '');
     if (!m) return { error: 'The picture model is loading again. Try again in a moment.', status: 409 };
@@ -713,6 +715,8 @@ export class Images {
         const tail = this.pane.worker.tail();
         const oom = device !== 'cpu' ? ranOut('', tail) : '';
         if (mayFallBack && this.pane.view.asked === 'auto' && oom) return this.fallBack(job, plan, m, oom);
+        // The next picture starts the runner again (MEDIA-S3).
+        this.broken = true;
         return this.fail(job, `The image runner stopped while drawing. ${whyImage(tail)}`);
       }
       missed = 0;
@@ -1063,8 +1067,12 @@ export class Images {
       const type = { '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' }[extname(rel).toLowerCase()] ?? 'application/octet-stream';
       const headers: Record<string, string> = { 'content-type': type, 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' };
       if (url.searchParams.has('download')) headers['content-disposition'] = `attachment; filename="${rel.split('/').pop()}"`;
+      // Read before the head is written: a listed picture whose file has gone (or is empty) is "not found", not an
+      // empty page under a 200 (stress test MEDIA-S20, 5 Dec 2026).
+      const data = await readFile(full).catch(() => null);
+      if (!data?.length) return send(res, 404, { error: 'That picture is no longer on the disk.' }), true;
       res.writeHead(200, headers);
-      res.end(await readFile(full));
+      res.end(data);
       return true;
     }
     return false;
@@ -1338,7 +1346,9 @@ function waitWords(ms: number): string {
 /** Whether these bytes can be read as a picture. */
 async function isPicture(data: Buffer): Promise<boolean> {
   try {
-    await sharp(data).metadata();
+    // Read to its end, not only its header: a file cut short with a whole header was kept as a drawn picture (stress
+    // test MEDIA-S5, 5 Dec 2026). stats() decodes every pixel; a truncated picture fails here.
+    await sharp(data, { failOn: 'truncated' }).stats();
     return true;
   } catch {
     return false;

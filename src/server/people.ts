@@ -335,7 +335,8 @@ export async function answeringNow() {
   const known = chatPeople();
   return Promise.all([...chatWork.values()].map(async w => {
     const p = personFor(w.who, known);
-    return { who: w.who, name: p?.name ?? 'Someone', role: p?.role.replace(/ · draws what you ask$/, '') ?? '', pc: p?.pc ?? '', chat: w.chatId, title: (await chats.get(w.chatId))?.title ?? '', what: w.what, seconds: Math.max(0, Math.round((Date.now() - w.startedAt) / 1000)) };
+    // pcId: the linked PC the answer is written on ('here' for this PC), so a PC's window can say what it is doing for you.
+    return { who: w.who, name: p?.name ?? 'Someone', role: p?.role.replace(/ · draws what you ask$/, '') ?? '', pc: p?.pc ?? '', pcId: p?.pcId ?? (p?.pc === 'this PC' ? 'here' : ''), chat: w.chatId, title: (await chats.get(w.chatId))?.title ?? '', what: w.what, seconds: Math.max(0, Math.round((Date.now() - w.startedAt) / 1000)) };
   }));
 }
 
@@ -355,6 +356,8 @@ export async function faceFile(face: RegExpExecArray, res: ServerResponse): Prom
 
 /** GET requests answered here, by path. */
 export const peopleGet: Routes = {
+  // The chats being answered now, with the PC each is written on (a PC's window: what it is doing for you, Go to chat).
+  '/api/answering': async ({ res }) => json(res, 200, { answering: await answeringNow() }),
   '/api/chats': async ({ res }) => {
     // Opening the page is a use: after a 5-hour gap a new "day" of chat preview pictures starts.
     await previewsTake(undefined);

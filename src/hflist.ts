@@ -20,12 +20,25 @@ export interface HfListFile { scannedAt: string; floor: number; models: ListedMo
 
 /** Fewer downloads than this last month and a model is left off the list. */
 export const FLOOR = 10;
-const FIRST = `https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=1000&${['downloads', 'likes', 'gated', 'pipeline_tag', 'private'].map(e => `expand[]=${e}`).join('&')}`;
+/**
+ * A model under FLOOR is still kept when it is this new and this liked: Hugging Face counts a new repo's downloads only
+ * after a day or so, so a release everyone is waiting for (Qwen 4's GGUF on 4 Dec 2026: 1,118 likes, 0 downloads said)
+ * would otherwise be missing from the list until the next scan after that.
+ */
+export const NEW_LIKES = 20;
+export const NEW_DAYS = 30;
+const EXPAND = ['downloads', 'likes', 'gated', 'pipeline_tag', 'private', 'createdAt'].map(e => `expand[]=${e}`).join('&');
+const FIRST = `https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=1000&${EXPAND}`;
+/** The newest GGUF repos first: the second, short pass of a scan (NEW_LIKES). */
+const NEWEST = `https://huggingface.co/api/models?filter=gguf&sort=createdAt&direction=-1&limit=1000&${EXPAND}`;
 /** What Hugging Face says a chat model is for. A model with no task said is kept: most of those are chat models. */
 const CHAT_TASKS = new Set(['text-generation', 'image-text-to-text', 'conversational', 'text2text-generation', 'any-to-any']);
 
-/** One page of Hugging Face's list -> the models worth keeping: public, not behind a licence page, chat (or no task said), used. */
-export function listed(page: unknown, floor = FLOOR): ListedModel[] {
+/**
+ * One page of Hugging Face's list -> the models worth keeping: public, not behind a licence page, chat (or no task said),
+ * used. With `liked`, one under the floor is kept too when it has that many likes (the newest pass).
+ */
+export function listed(page: unknown, floor = FLOOR, liked = 0): ListedModel[] {
   if (!Array.isArray(page)) return [];
   return page.flatMap(x => {
     const r = x as Record<string, unknown>;
@@ -33,7 +46,7 @@ export function listed(page: unknown, floor = FLOOR): ListedModel[] {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || r.private === true || (!!r.gated && r.gated !== 'false')) return [];
     if (r.pipeline_tag && !CHAT_TASKS.has(String(r.pipeline_tag))) return [];
     const downloads = Number(r.downloads) || 0;
-    if (downloads < floor) return [];
+    if (downloads < floor && !(liked > 0 && (Number(r.likes) || 0) >= liked)) return [];
     const vision = r.pipeline_tag === VISION_TASK;
     return [[repo, downloads, Number(r.likes) || 0, paramsFromName(repo.split('/')[1]), ...(vision ? [1 as const] : [])] as ListedModel];
   });
@@ -153,6 +166,21 @@ export class HfList {
           for (const m of listed(list)) if (!seen.has(m[0])) seen.set(m[0], m);
           job.kept = seen.size;
           if ((Number(list.at(-1)?.downloads) || 0) < FLOOR) break;
+          url = nextPage(r.headers.get('link'));
+        }
+        // The newest repos (NEW_DAYS back, 30 pages at most): a new release liked by many but with its downloads not
+        // counted yet is kept (NEW_LIKES), so it can be found the day it comes out.
+        const since = Date.now() - NEW_DAYS * 86_400_000;
+        url = NEWEST;
+        for (let page = 0; url && page < 30; page++) {
+          const r = await fetchPage(url, { signal: AbortSignal.any([job.ac.signal, AbortSignal.timeout(60_000)]) });
+          if (!r.ok) break;
+          const list = (await r.json()) as { createdAt?: string }[];
+          if (!Array.isArray(list) || !list.length) break;
+          job.read += list.length;
+          for (const m of listed(list, FLOOR, NEW_LIKES)) if (!seen.has(m[0])) seen.set(m[0], m);
+          job.kept = seen.size;
+          if (!(Date.parse(String(list.at(-1)?.createdAt ?? '')) >= since)) break;
           url = nextPage(r.headers.get('link'));
         }
         const file: HfListFile = { scannedAt: new Date().toISOString(), floor: FLOOR, models: [...seen.values()].sort((a, b) => b[1] - a[1]) };

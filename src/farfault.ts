@@ -1,0 +1,22 @@
+// A linked PC's fault with a chat, in plain words: which PC, what went wrong, and what to do (src/server/chat.ts uses it
+// for a hire who lives on another PC). Tested in test/farfault.test.ts.
+
+/** The words of src/engine.ts ContextFull: llama.cpp counted more word-pieces than the model's context holds. */
+const CONTEXT_FULL = /the chat came to [\d,]+ word-pieces, more than the [\d,]+ this model's context holds/;
+
+/** A paired PC's fault in plain words: which PC, what went wrong, and what to do. Messages that already say so pass through. */
+export function awayFault(pc: string, error: unknown): string {
+  const said = (error as Error).message;
+  // The connection cut part-way (that PC restarted its link, went to sleep, or lost the network): Node's own words for it
+  // ("terminated", "fetch failed", "other side closed") mean nothing to a person reading them.
+  if (/^(terminated|fetch failed|other side closed|socket hang up)\b|ECONNRESET|UND_ERR_SOCKET/i.test(said)) return `${pc} cut the link part-way (it restarted its link, went to sleep or lost the network). Press Send again once it is back.`;
+  if (!/^The worker (said|went quiet|stopped)/.test(said)) return said;
+  const why = said.replace(/^The worker said: /, '').replace(/^The worker /, 'it ').replace(/\.$/, '');
+  // A refusal before any words (it does not fit there): said as it is, not as a PC that stopped part-way (1 Dec).
+  if (/^The worker said: /.test(said) && /\b(too big for|does not fit)\b/.test(why)) return `"${pc}" cannot run it: ${why}.`;
+  // The chat was longer than the model's context there (5 Dec 2026: a 353,148-piece message at 262,144 was said as a PC
+  // that stopped answering, "check that PC is on"). Nothing is wrong with that PC: the message is too long for it.
+  const full = CONTEXT_FULL.exec(why);
+  if (full) return `"${pc}" could not read it all: ${full[0]}. That PC is fine: the message (with the chat before it) is too long for this model there. Send a shorter message, start a new chat, or add the text as a document (it is then read whole when it fits, or the parts that match).`;
+  return `${pc} stopped answering part-way (${why}). Check that PC is on and TOMLIN is still open there, then press Send again.`;
+}

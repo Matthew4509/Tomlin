@@ -3,14 +3,16 @@ import { callWords, WEB_ROUNDS, WEB_TOOLS, WebTurn, webWords, type ToolUse } fro
 import { webGuard } from '../promptscan.ts';
 import { createHash } from 'node:crypto';
 import { rm, stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import * as jobs from '../jobs.ts';
 import type { Job } from '../jobs.ts';
 import * as ws from '../workspace.ts';
 import { ownedByTomlin } from '../folders.ts';
 import { withheldWhy } from '../filetools.ts';
+import { afterStep } from '../savepoints.ts';
 import { syntaxCheck, type CheckResult } from '../checks.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
-import { roleOf, levelOfHire, type StaffMember } from '../staff.ts';
+import { roleOf, levelOfHire, stepRoleText, type StaffMember } from '../staff.ts';
 import * as home from '../home.ts';
 import * as seats from '../seats.ts';
 import { d, type Send } from './shared.ts';
@@ -148,7 +150,7 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
   // Files too long to write out whole in the answer are changed by edit blocks that code checks (PLAN F10 G2).
   const edit = jobs.editFiles(step.files, texts, Math.floor(b.answer * 2.2));
   if (edit.length) send('stage', { text: `${edit.join(' and ')} ${edit.length > 1 ? 'are' : 'is'} too long to write out whole: the ${role} changes ${edit.length > 1 ? 'them' : 'it'} with find-and-replace blocks, checked before anything is saved.${jobs.contextAdvice(brain.ctx) ? ` ${jobs.contextAdvice(brain.ctx)}` : ''}` });
-  const system = jobs.workerSystem(`${kind.prompt}${hire ? ` ${levelOfHire(hire).style}` : ''}`, job, step, i + 1, front.text, edit);
+  const system = jobs.workerSystem([stepRoleText(kind.id, hire), hire ? levelOfHire(hire).style : ''].filter(Boolean).join(' '), job, step, i + 1, front.text, edit);
   // A script or style step does not hold the page, so it is told the page's real ids (read-only).
   const pageTexts: Record<string, string> = {};
   if (step.files.some(f => /\.(m?js|css)$/i.test(f)) && !step.files.some(f => /\.html?$/i.test(f))) {
@@ -255,6 +257,23 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
 /** A file's text as a short fingerprint (null: no file), kept with a step's result to see a change made after it ran. */
 export const textHash = (text: string | null): string => (text == null ? 'none' : createHash('sha256').update(text).digest('hex').slice(0, 32));
 
+/**
+ * A save point of the project folder after a step saved files in it (src/savepoints.ts), named for the project and the
+ * step, so the step's files are not taken for the next chat answer's work. Not for a job kept at the top of the
+ * workspace: that history would hold every other project too. A fault here never fails the step: it is logged.
+ */
+export async function stepPoint(job: Job, i: number, root: string, wrote: string[]): Promise<string> {
+  try {
+    if (!wrote.length || resolve(root).toLowerCase() === resolve(await d.workspaceDir()).toLowerCase()) return '';
+    const p = await afterStep(root, job.name || job.goal, i + 1, [...new Set(wrote)]);
+    if (/^No save point was kept/.test(p.said)) console.error(`Job ${job.id}, step ${i + 1}: ${p.said}`);
+    return p.id;
+  } catch (e) {
+    console.error(`Job ${job.id}, step ${i + 1}: no save point (${(e as Error).message || String(e)})`);
+    return '';
+  }
+}
+
 /** Saves a step's files (only the step's own) and marks it done; the names in the files go into the notes. */
 export async function acceptStep(job: Job, i: number, files: { path?: unknown; text?: unknown }[], summary: unknown, auto = false, base?: Record<string, string>): Promise<{ job: Job } | { error: string; status: number }> {
   const step = job.steps[i];
@@ -303,6 +322,7 @@ export async function acceptStep(job: Job, i: number, files: { path?: unknown; t
   job.notes = jobs.addNote(job.notes, i + 1, step.title, step.summary, files.map(f => jobs.factsOf(ws.cleanPath(f.path)!, String(f.text))));
   await saveJob(job);
   await addEvent(job.id, { type: 'saved', n: i, files: wrote, auto, left: left(job) });
+  await stepPoint(job, i, root, wrote);
   return { job };
 }
 

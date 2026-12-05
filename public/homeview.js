@@ -328,6 +328,7 @@ for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAl
     else if (b.dataset.setup === 'nodes') openNodes();
     else if (b.dataset.setup === 'cluster') app.openCluster?.();
     else if (b.dataset.setup === 'agents') app.openAgents?.();
+    else if (b.dataset.setup === 'roles') app.openRoles?.();
     // The memory editor's own way in, at the team notebook (there before anybody is hired).
     else if (b.dataset.setup === 'memory') app.openMemory?.('team');
     else if (b.dataset.setup === 'thispc') openThisPc();
@@ -342,14 +343,7 @@ for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAl
     else if (b.dataset.setup === 'remote') app.openRemote?.();
     else if (b.dataset.setup === 'addpc') app.openAddPc?.();
     else if (b.dataset.setup === 'manage') app.openManage?.();
-    else if (b.dataset.setup === 'guestpass') {
-      // Network, Guest passes, with the new-pass form open (Create guest pass pressed for you) and its name box ready.
-      openNodes();
-      app.netSection('guests');
-      app.passesOn?.();
-      if ($('#node-pass-new').hidden) $('#node-pass-create').click();
-      $('#guest-passes').scrollIntoView({ block: 'start' });
-    }
+    else if (b.dataset.setup === 'guestpass') app.openGuests?.();
     else app.openPcs();
   });
 }

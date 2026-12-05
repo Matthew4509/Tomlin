@@ -1,0 +1,96 @@
+// Doors of the network door that say how this PC is: hello (what it is, what it can do, its models), its meters, and
+// reading its hardware again.
+import { existsSync } from 'node:fs';
+import { uptime } from 'node:os';
+import * as share from '../../share.ts';
+import * as guestpass from '../../guestpass.ts';
+import * as nodeline from '../../nodeline.ts';
+import * as nodestaff from '../../nodestaff.ts';
+import * as carry from '../../carry.ts';
+import * as hostpin from '../../hostpin.ts';
+import * as stickupdate from '../../stickupdate.ts';
+import { LINUX_CAN } from '../../linuxupdate.ts';
+import { PERM_CAN } from '../../permset.ts';
+import { driveOf, driveReportNow } from '../../modelhome.ts';
+import { jobsHere } from '../../drivejobs.ts';
+import { forHello, speedNow } from '../../speedtest.ts';
+import { DRAW_REFS_CAN } from '../../drawrefs.ts';
+import { MEMORY_CAN } from '../../memmodels.ts';
+import { loadingOf } from '../../loadline.ts';
+import { LOOP_CAN } from '../loopask.ts';
+import { lentTo } from '../maxnode.ts';
+import { d } from '../shared.ts';
+import type { Door } from './door.ts';
+
+export const hello: Door = async (c, n) => {
+  const { req, res, who, guest, may, away } = c;
+  const { workerJson, keepOf, sharedNow, stickApps, LINUX_DOOR, line, GUEST_CAN, installedAt, keptDiskNow, memRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere } = n;
+  const v = d.chat.view;
+  const models = (await sharedNow()).filter(m => may(m.id));
+  const allow = carry.cleanAllow(n.shareState.allow);
+  // A guest is told only what it may use: its pass's models, no tick but pulling updates, nothing about other links,
+  // drives or backups, and what it may not do left out of "can" (the doors refuse it anyway). Nor this PC's memory
+  // (it holds the Windows computer name and every loaded model's name), its total meter, its runner, speed, how
+  // long it has been up, or when its owner is at it: only whether it is busy. Its own tally is at /worker/usage.
+  const asGuest = <T extends Record<string, unknown>>(h: T) => {
+    // A host's link may give this PC a host PIN (src/hostpin.ts): it is told so, and whether it holds one here now.
+    // LOOP_CAN (2 Dec 2026): a suspected loop in an answer for that PC can be put to it; never said to a guest.
+    if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, LOOP_CAN, ...(n.usbStick && stickApps ? [stickupdate.CAN] : []), ...(n.usbStick && existsSync(LINUX_DOOR) ? [LINUX_CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), ...(n.usbStick ? { usb: true } : {}) };
+    const pass = guestpass.passOf(n.shareState, who);
+    const busy = !!away || line.running().length > 0 || line.waiting().length > 0;
+    // Each pass model without what it says of the owner (guest audit P2-1): when it was last used here, the hires on
+    // it, and the ids of models not on the pass that it guesses with.
+    const bare = (Array.isArray(h.models) ? h.models : []).map((m: Record<string, unknown>) => {
+      const { usedAt: _u, assigned: _a, guessers: _g, draft: _d, ...rest } = m;
+      return rest;
+    });
+    return { ...h, models: bare, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', cpu: null, memModels: null, passAsks: [], loading: null, guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(n.shareState.guestCaps) } };
+  };
+  const up = { since: d.startedAt, pc: Math.round(uptime()) };
+  const installed = installedAt();
+  // Requests from guests whose pass this host made: its own to answer (on its screen).
+  const giver = keepOf(who);
+  const passAsks = (n.shareState.passAsks ?? []).filter(a => !a.answer && a.by === giver).map(a => ({ id: a.id, name: a.name, expired: a.expired, text: a.text, at: a.at }));
+  // The disk that keeps other PCs' backups here, so they see the room left: as last read, never waited for.
+  const disk = keptDiskNow();
+  // As last read, never waited for (src/modelhome.ts driveReportNow): this answer has 3 s.
+  const driveJobs = jobsHere();
+  const drives = driveReportNow().map(x => ({ ...x, jobs: driveJobs[x.drive] ?? [] }));
+  // The drive a model sent here is written to (its models folder): the Move window's free space is that drive's.
+  const modelsDrive = driveOf(d.carry.chatDir);
+  // The folder in RAM a model streamed here is held in (src/memmodels.ts), and its room: a tmpfs answers at once.
+  // Its room as last read, never waited for (as the backup disk's): null until the first read is in.
+  const memDir = guest ? null : d.carry.memDir?.() ?? null;
+  const memModels = memDir ? memRoomNow(memDir) : null;
+  const memCan = memDir ? [MEMORY_CAN] : [];
+  // Its processor: name, cores and threads, for the host's Cluster page (not told to a guest: asGuest).
+  const cpu = d.cpu?.() ?? null;
+  // build: what code this copy is (src/update.ts buildId), so the main PC tells one version with other files apart.
+  if (away) return workerJson(res, 200, asGuest({ name: n.shareState.name, version: d.version, build: d.build(), model: null, ctx: d.runNow().ctx, state: 'away', away: away.since, ask: null, memory: d.memory(), can: ['models', 'draw-models', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: null, models: models.map(x => ({ ...x, loaded: false, busy: false })), videos: guest ? [] : videosNow(), allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length } }));
+  // The connected models are named (every model here is lent; to a guest, only its pass's).
+  const lent = (id: string | null | undefined) => !!id && onThisPc().includes(id) && may(id);
+  const img = imageHello();
+  return workerJson(res, 200, asGuest({ name: n.shareState.name, version: d.version, build: d.build(), ask: share.askPending(n.shareState.ask), model: v.state === 'connected' && lent(v.model) ? v.modelName : null, ctx: d.runNow().ctx, state: v.state, memory: d.memory(), can: ['turns', 'draw', 'draw-outbox', 'stats', 'models', 'draw-models', 'think', 'carry', 'update', 'outbox', 'usage', 'git', 'fetch', 'runner', 'tune', 'max', 'web', 'receive', 'model-remove', 'ctx-set', 'update-pin', 'give', 'tooltalk', 'carry-sum', 'model-staff', 'passes', 'power-off', PERM_CAN, 'peers', 'peer-copy', 'drive-jobs', 'dl-queue', 'models-where', 'cache-set', 'hardware-rescan', 'video-carry', DRAW_REFS_CAN].concat(memCan), image: lent(img.model) ? img : { ...img, model: null, name: null, styles: [] }, models, videos: guest ? [] : videosNow(), away: null, loading: lent(v.model) ? loadingOf(v) : null, allow, plainLinks: share.NODE_PLAIN_LINKS, chatChars: await chatCharsHere(), restarts: d.update.restarts, up, meter: d.meter(), installed, disk, drives, modelsDrive, runner: runnerHello(), cpu, lentTo: lentTo(), speed: forHello(speedNow()), passAsks, memModels, line: { running: line.running().length, waiting: line.waiting().length }, cluster: guest ? null : clusterHello(req.socket.localAddress), addrs: guest ? [] : lanList().map(n => n.address) }));
+};
+
+// The admin's "Scan for hardware changes" (Network): this PC reads its processor, RAM and cards again and says what
+// changed; the next hello carries the new figures. A host's door only (src/guestpass.ts HOST_ONLY_DOORS).
+export const hardwareRescan: Door = async (c, n) => {
+  const { res } = c;
+  const { workerJson } = n;
+  const changes = d.rescanHardware ? await d.rescanHardware() : [];
+  return workerJson(res, 200, { changes, memory: d.memory() });
+};
+
+// This PC's meters for the head of a paired PC's chat with someone here: read from what the sampler measured in
+// the last second for this PC's own top bar, so asking every few seconds adds no measuring here.
+export const stats: Door = async (c, n) => {
+  const { res, body, who, guest, may } = c;
+  const { workerJson, keepOf, sharedNow, loadedForPc } = n;
+  // A guest keeps loaded only a model its pass names.
+  if (!guest || (typeof body.model === 'string' && may(body.model))) nodestaff.keepChat(loadedForPc, keepOf(who), typeof body.model === 'string' ? body.model : '', Date.now());
+  // What is loaded here now, by name (a guest hears only of its pass's models), so the asking PC's bar is true.
+  // A guest is told how busy the processor is, never this PC's memory or its graphics card (as hello leaves them out).
+  const meters = d.stats();
+  return workerJson(res, 200, { ...meters, ...(guest ? { ram: null, gpu: null } : {}), loaded: nodestaff.loadedOf((await sharedNow()).filter(m => may(m.id))) });
+};

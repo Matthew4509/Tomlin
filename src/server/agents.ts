@@ -51,7 +51,7 @@ async function change(fn: (f: AgentsFile) => void): Promise<AgentsFile> {
     const f = A.cleanFile(raw);
     fn(f);
     return f;
-  });
+  }, 1, A.FILE_SHAPE);
   return now;
 }
 const newId = () => randomBytes(6).toString('hex');
@@ -258,6 +258,16 @@ async function runOneNow(runId: string, signal: AbortSignal, st: { stage: string
     const code = (e as NodeJS.ErrnoException).code ?? '';
     return fail(`its results folder "${j.recipe.results.folder}" could not be made (${code === 'EEXIST' || code === 'ENOTDIR' ? 'a file in the way has its name' : code === 'EPERM' || code === 'EACCES' ? 'Windows refused it' : 'the drive refused it'})`);
   }
+  // Carried on after a restart: marked on disk before it begins, not at its first save. A run that brought TOMLIN down as
+  // it began (before any save) was carried on at every start until Stop.
+  if (run.started) {
+    try {
+      await mkdir(NOTES_DIR, { recursive: true });
+      await writeFile(notesFile(runId), JSON.stringify({ ...(saved ?? { plan: '', notes: [], uses: 0 }), resumed: true } satisfies RunNotes));
+    } catch {
+      return fail('its notes could not be kept, so it could not be carried on safely after the restart');
+    }
+  }
   const startedAt = run.started ?? new Date().toISOString();
   await change(f => { const r = f.runs.find(x => x.id === runId); if (r) Object.assign(r, { state: 'running', started: startedAt, line: 'Running.' }); });
   agentDoor.running++;
@@ -283,7 +293,7 @@ async function runOneNow(runId: string, signal: AbortSignal, st: { stage: string
         if (scan.suspect) kit.stopWeb('a watched page', scan.reasons);
       }
       const result = await runAgent({
-        recipe: j.recipe, agentName: m.name, system: staffSystem(m), memory, lastReport: await lastReportOf(j.id, runId), by, resume: saved, ...(changes ? { changes } : {}), ...(note ? { note } : {}),
+        recipe: j.recipe, agentName: m.name, system: staffSystem(m), memory, lastReport: await lastReportOf(j.id, runId), by, resume: saved, resumed: !!run.started,...(changes ? { changes } : {}), ...(note ? { note } : {}),
         chat: hb.brain.chat, kit, signal, ctx, stage: t => { st.stage = t; },
         save: async n => { await mkdir(NOTES_DIR, { recursive: true }); await writeFile(notesFile(runId), JSON.stringify(n)); },
       });
@@ -346,7 +356,7 @@ async function tellOutside(r: Run, j: Job | undefined): Promise<void> {
 
 async function tick(): Promise<void> {
   try {
-    now = A.cleanFile(await readData(FILE, A.EMPTY_FILE));
+    now = A.cleanFile(await readData(FILE, A.EMPTY_FILE, A.FILE_SHAPE));
     const t = Date.now();
     const due = A.clockTick(now, t);
     await change(f => { for (const j of f.jobs) if (due.next[j.id]) j.next = due.next[j.id]; });
@@ -802,7 +812,7 @@ export function agentHome() {
 
 /** At start: runs left running go back to waiting (they carry on from their notes), then the timer every 30 s. */
 export async function startAgents(): Promise<void> {
-  now = A.cleanFile(await readData(FILE, A.EMPTY_FILE));
+  now = A.cleanFile(await readData(FILE, A.EMPTY_FILE, A.FILE_SHAPE));
   // A run listed but never given its line in the queue (TOMLIN was ended between the two): nothing would ever run or
   // end it, and its job could not be run again.
   const lost = (x: Run) => (x.state === 'waiting' || x.state === 'running') && !x.queue;

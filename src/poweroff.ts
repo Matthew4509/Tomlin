@@ -20,6 +20,8 @@ export interface PowerOffDeps {
   away: () => boolean;
   /** Why the PC cannot go off now (someone is answering, drawing, a job runs), or null. */
   busy: () => string | null;
+  /** Ends the work this PC runs for linked PCs, as Stop would (Shut down anyway). Its owner's own work is never ended. */
+  endWork?: () => Promise<void>;
   /**
    * Someone is at the PC in another program (Windows not locked, a key or the mouse used in the last USED_MINUTES): how,
    * in plain words; null when nobody is, or when it cannot be told. Left out: not looked at.
@@ -42,8 +44,12 @@ export function powerOffSide(d: PowerOffDeps) {
     if (!d.allowed()) return { status: 403, json: { error: `"${name}" does not allow a host to turn it off now (its owner ticks "Allow host to turn this PC off" on This PC).` } };
     if (!d.supported) return { status: 501, json: { error: `"${name}" cannot be turned off by TOMLIN (only a Windows PC can).` } };
     if (d.away()) return { status: 503, json: { error: `"${name}" is being used by its owner for now. Try again later.` } };
+    // Shut down anyway: the work for linked PCs is ended first (an answer that never ends held a PC on, 5 Dec 2026).
+    if (body.anyway === true && d.busy() && d.endWork) await d.endWork();
     const busy = d.busy();
-    if (busy) return { status: 409, json: { error: `"${name}" is not turned off: ${busy}. Try again when it has finished.` } };
+    if (busy) return { status: 409, json: body.anyway === true || !d.endWork
+      ? { error: `"${name}" is not turned off: ${busy}. Try again when it has finished.` }
+      : { error: `"${name}" is not turned off: ${busy}. Shut down anyway ends that work first; or try again when it has finished.`, busy: true } };
     // Turning off closes every open program there without saving: never under someone who is working in one.
     const used = await d.inUse?.().catch(() => null);
     if (used) return { status: 409, json: { error: `"${name}" is not turned off: someone is using it (${used}). It can be turned off once Windows is locked there, or after ${USED_MINUTES} minutes with nobody using it.` } };

@@ -30,3 +30,24 @@ export async function readBody(req: IncomingMessage, limit: number): Promise<Buf
   if (over) throw new TooLarge('too large');
   return Buffer.concat(chunks);
 }
+
+/**
+ * Reads a body to its end and drops it, for a refusal made before the body was read: answered while the sender is still
+ * sending, the connection was reset and the sender saw a broken connection instead of the words (stress test HTTP-S8,
+ * 5 Dec 2026). Past `max` bytes the connection is cut (false). Never throws.
+ */
+export async function dropBody(req: IncomingMessage, max = DRAIN_MAX): Promise<boolean> {
+  let size = 0;
+  try {
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > max) {
+        req.destroy();
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

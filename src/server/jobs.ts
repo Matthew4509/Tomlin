@@ -246,6 +246,9 @@ function startSpeedTest(): void {
       if (finderBusy() || checkBusy() || runnerTesting.busy()) return 'a runner test is going';
       return '';
     },
+    // Another program keeping the processor busy spoils the reading too (L35).
+    // `last`, not `latest`: the processor reading stays at most 10 s old while nothing asks, and this wakes no costly readings.
+    cpuPercent: () => sampler.last?.cpu?.percent ?? null,
     // It lends to the cluster here, or borrows from a linked PC that does.
     wanted: () => shareState.allow?.lend === true || maxPcs().length > 0,
     hw: () => ({ cpu: hardware.cpuName, cardName: cardName() }),

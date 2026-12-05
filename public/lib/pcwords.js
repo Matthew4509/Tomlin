@@ -19,4 +19,42 @@ function roleWords(sh) {
   return sh.allow?.backup === true ? 'Admin PC; a node and a network backup' : 'Admin PC; a node';
 }
 
-if (typeof globalThis !== 'undefined') Object.assign(globalThis, { PERM_WORDS, permsWords, roleWords });
+/**
+ * For each linked PC whose shown name another linked PC also has (two machines both called "Worker PC"): the words that
+ * tell it apart, the computer's own name when the two differ there, else its address (with the port only when two
+ * share an address too). A PC with a name of its own is not in the list. `nameOf` is the page's pcName (a name the
+ * owner gave it here, else its own).
+ * @param {{ id: string; name?: string; computer?: string; url?: string }[]} pcs
+ * @param {(id: string, name: string) => string} nameOf
+ * @returns {Record<string, string>}
+ */
+function twinWords(pcs, nameOf) {
+  /** @param {unknown} n */
+  const key = n => String(n ?? '').trim().toLowerCase();
+  const shown = pcs.map(p => key(nameOf(p.id, p.name ?? '')));
+  /** @param {string | undefined} url */
+  const urlOf = url => { try { return new URL(url ?? ''); } catch { return null; } };
+  const ips = pcs.map(p => urlOf(p.url)?.hostname ?? p.url);
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [i, p] of pcs.entries()) {
+    const twins = pcs.filter((x, j) => j !== i && shown[j] === shown[i]);
+    if (!twins.length) continue;
+    const own = String(p.computer ?? '').trim();
+    out[p.id] = /** @type {string} */ (own && key(own) !== shown[i] && twins.every(x => key(x.computer) !== key(own)) ? own
+      : ips.filter(x => x === ips[i]).length > 1 ? urlOf(p.url)?.host ?? p.url : ips[i]);
+  }
+  return out;
+}
+
+/**
+ * A name as a list shows it (app.pcShown): a linked PC's gets its telling words (`label`, app.pcLabel); this PC's and a
+ * PC not linked keep the name given.
+ * @param {string} id
+ * @param {string} name
+ * @param {{ id: string }[]} pcs
+ * @param {(id: string) => string} label
+ */
+const pcShownOf = (id, name, pcs, label) => (id && id !== 'here' && pcs.some(x => x.id === id) ? label(id) : name);
+
+if (typeof globalThis !== 'undefined') Object.assign(globalThis, { PERM_WORDS, permsWords, roleWords, twinWords, pcShownOf });

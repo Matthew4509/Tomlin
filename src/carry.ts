@@ -20,6 +20,7 @@ import { writeAtomic } from './atomic.ts';
 import { cleanJobList, type Job } from './drivejobs.ts';
 import { drives, theirDriveHint } from './modelhome.ts';
 import { copyDone, copyWrote, writerOf } from './download.ts';
+import { oneWriter } from './dlranges.ts';
 import { log } from './log.ts';
 
 // ---- What linked PCs may do here ----
@@ -653,6 +654,8 @@ export function nodeSide(d: NodeDeps) {
         // writes the same file beside it (both were spoiled, and a piece was refused as "changed on the way").
         const busy = downloadingOf(got.files);
         if (busy) return no(409, busy);
+        // A part a download left with gaps is cut back to its unbroken start first: its size would say more than it holds.
+        for (const f of got.files) await oneWriter(f.path);
         // A file already whole says so (all its bytes), so the sender skips it instead of sending it again.
         const at = await Promise.all(got.files.map(async f => ((await sizeOf(f.path)) === f.bytes ? f.bytes : sizeOf(partOf(f.path)))));
         const need = got.files.reduce((n, f, k) => n + f.bytes - Math.min(at[k], f.bytes), 0);
@@ -675,6 +678,7 @@ export function nodeSide(d: NodeDeps) {
         if (!claim(f.path, who.key)) return no(409, `another PC is sending that model to "${d.pcName()}" now.`);
         // Said before the write: a download of this file asked for meanwhile waits for the copy.
         copyWrote(f.path);
+        await oneWriter(f.path);
         const r = await addPiece(partOf(f.path), int(b.from), piece);
         if ('error' in r) return { status: 409, json: r };
         if (r.at > f.bytes) {
@@ -1007,6 +1011,8 @@ export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; 
       before += f.bytes;
       continue;
     }
+    // A part a download left with gaps is cut back to its unbroken start: the copy carries on from its size.
+    await oneWriter(where[k]);
     for (let at = await startAt(part, f.bytes); at < f.bytes;) {
       if (o.signal.aborted) throw new Error('Stopped.');
       o.progress({ done: before + at, bytes });
@@ -1166,10 +1172,15 @@ export interface Transfer {
   wait?: string;
   /** Not begun yet: AT_ONCE others are running, and this one takes its turn after them. */
   queued?: boolean;
+  /** That PC stopped answering part way: this waits for it to come back, then carries on from where that PC is (src/jobrun/comeback.ts). */
+  away?: boolean;
   said: string;
   started: number;
   ended: number | null;
 }
+
+/** What a transfer runs: it says how far it is, hears Stop, and gives back what is said when it is done. */
+export type TransferRun = (progress: (p: Partial<Pick<Transfer, 'done' | 'bytes' | 'stage' | 'wait' | 'away'>>) => void, signal: AbortSignal) => Promise<string>;
 
 /**
  * The copies this PC is making or made (every one still going, and the last 12 in all), one at a time per linked PC and
@@ -1249,7 +1260,7 @@ export class Transfers {
   }
 
   /** Starts one (returns at once); refused while that linked PC has one running. */
-  start(t: Pick<Transfer, 'kind' | 'what' | 'pc' | 'pcName'>, run: (progress: (p: Partial<Pick<Transfer, 'done' | 'bytes' | 'stage' | 'wait'>>) => void, signal: AbortSignal) => Promise<string>): Transfer | { error: string } {
+  start(t: Pick<Transfer, 'kind' | 'what' | 'pc' | 'pcName'>, run: TransferRun): Transfer | { error: string } {
     // A download that PC makes itself waits in its own downloads list: more than one may be followed at once.
     const busy = this.list.find(x => x.pc === t.pc && x.state === 'working' && !(t.kind === 'fetch' && x.kind === 'fetch'));
     if (busy) return { error: `"${t.pcName}" is busy with "${busy.what}" now. Wait for it, or stop it, then try again.` };
@@ -1277,6 +1288,7 @@ export class Transfers {
       if (!ac.signal.aborted) log.warn('transfer', `${job.kind} of "${job.what}" with "${job.pcName}" failed at ${job.bytes ? Math.floor((job.done / job.bytes) * 100) : 0}%: ${job.said}`);
     }).finally(() => {
       job.ended = Date.now();
+      delete job.away;
       this.stops.delete(job.id);
       if (held) this.free();
     });

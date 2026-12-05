@@ -1,6 +1,7 @@
 // Talking to the model: how each family of model is asked, and the streaming client for llama.cpp's server (its
 // OpenAI-style /v1/chat/completions). The plain functions are tested in test/engine.test.ts.
 import { usedFromPieces, usedFromTimings, type Used } from './meter.ts';
+import { plainFault } from './plainfault.ts';
 import { runnerHeaders } from './runnerkeys.ts';
 import { withRules } from './rules.ts';
 import { withPictures, type PicTurn } from './askpics.ts';
@@ -74,13 +75,19 @@ const isGlm5 = (model: string): boolean => /(?<![a-z0-9])glm[-_ ]?[5-9](?:\.\d|[
  * is true, but llama-server sets enable_thinking true unless told, so without the switch they always thought.
  */
 const isDeepSeekHybrid = (model: string): boolean => /deepseek[-_ ]?v(?:3[.-][1-9]|[4-9])(?![0-9])/i.test(model);
+/**
+ * Qwen 3 (3.5, 3.6, 3.8 too) and Qwen 4 ("Qwen4-35B-A3B"): hybrid, thinking only when enable_thinking is true. Qwen 4 was
+ * missed, so it was taken for a model that never thinks: Quick never asked it not to, and it thought before every
+ * answer with no room kept for it (coding test, 5 Dec 2026). "Qwen4B" is a Qwen 3 4B build, not Qwen 4.
+ */
+const isQwenHybrid = (model: string): boolean => /qwen3|qwen4(?![0-9]*b)/i.test(model);
 export function thinksOf(model: string): Thinks {
   // GLM 5 and later cannot be stopped (see isGlm5): filed with the always-thinkers, so the working always has room.
   if (isGlm5(model)) return 'always';
   // GLM 4.5 to 4.9 (4.7-Flash included) are hybrid: they think first by default and take enable_thinking to stop.
   // Filed as "never" they got no room for the working, and once it was cut at its limit nothing asked for the answer.
   if (isGlmHybrid(model) || isDeepSeekHybrid(model)) return 'switch';
-  if (/qwen3/i.test(model)) return /instruct-2507/i.test(model) ? 'never' : /thinking/i.test(model) ? 'always' : 'switch';
+  if (isQwenHybrid(model)) return /instruct-2507/i.test(model) ? 'never' : /thinking/i.test(model) ? 'always' : 'switch';
   // gpt-oss reasons before every answer and has no off switch (only reasoning_effort): filed with the always-thinkers,
   // so it is given the working's room whatever was chosen.
   if (/deepseek-r1|\bqwq\b|magistral|thinking|reasoning|gpt-oss|[-_.]r1[-_.]/i.test(model)) return 'always';
@@ -92,8 +99,8 @@ export function thinksOf(model: string): Thinks {
  * thinking (temperature 0.6, top_p 0.95, top_k 20; the presence penalty stays against loops in small models).
  */
 export function chatStyle(model: string, think = false): ChatStyle {
-  if (/qwen3/i.test(model) && think && thinksOf(model) === 'switch') return { sampling: { temperature: 0.6, top_p: 0.95, top_k: 20, presence_penalty: 1.5, chat_template_kwargs: { enable_thinking: true } }, systemInFirstMessage: false };
-  if (/qwen3/i.test(model)) return { sampling: { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5, chat_template_kwargs: { enable_thinking: false } }, systemInFirstMessage: false };
+  if (isQwenHybrid(model) && think && thinksOf(model) === 'switch') return { sampling: { temperature: 0.6, top_p: 0.95, top_k: 20, presence_penalty: 1.5, chat_template_kwargs: { enable_thinking: true } }, systemInFirstMessage: false };
+  if (isQwenHybrid(model)) return { sampling: { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5, chat_template_kwargs: { enable_thinking: false } }, systemInFirstMessage: false };
   // GLM 5 and later: the least working on Quick, and high (not the template's Max) on Think. enable_thinking is kept for a
   // GLM 5 whose template does take it.
   if (isGlm5(model)) return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think, reasoning_effort: think ? 'high' : 'low' } }, systemInFirstMessage: false };
@@ -137,10 +144,58 @@ export function turnsFor(given: ChatTurn[], style: ChatStyle): ChatTurn[] {
 }
 
 /** Some models write their reasoning between <think> tags first; people see only the answer. */
-/** A tool call a model wrote as text: Qwen's <tool_call>, Qwen3-Coder's <function=…>, Mistral's [TOOL_CALLS]. */
-const TOOL_MARKUP = /<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\w.-]+>[\s\S]*?(?:<\/function>|$)|\[TOOL_CALLS\][\s\S]*$/g;
-export const hasToolMarkup = (text: string): boolean => /<tool_call>|<function=[\w.-]+>|\[TOOL_CALLS\]/.test(text);
+/**
+ * A tool call a model wrote as text: Qwen's <tool_call>, Qwen3-Coder's <function=…>, Mistral's [TOOL_CALLS], and what is
+ * left of Mistral's call when the runner swallows that marker: name[ARGS]{…} (Ministral 3 ended an answer with
+ * open_page[ARGS]{"url": "…"}).
+ */
+const TOOL_MARKUP = /<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\w.-]+>[\s\S]*?(?:<\/function>|$)|\[TOOL_CALLS\][\s\S]*$|[\w.-]+(?:\[CALL_ID\]\w*)?\[ARGS\]\s*\{[\s\S]*$/g;
+export const hasToolMarkup = (text: string): boolean => /<tool_call>|<function=[\w.-]+>|\[TOOL_CALLS\]|[\w.-]+(?:\[CALL_ID\]\w*)?\[ARGS\]\s*\{/.test(text);
 export const stripToolMarkup = (text: string): string => text.replace(TOOL_MARKUP, '').replace(/\n{3,}/g, '\n\n').trim();
+
+/** Where the JSON object that opens at `from` in `text` ends (the place after its closing brace); -1 when it never closes. */
+function objectEnd(text: string, from: number): number {
+  let depth = 0;
+  let quoted = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '\\') i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/**
+ * The tool calls a Mistral model wrote as text, name[ARGS]{…} (one after another when there are several, each with or
+ * without [TOOL_CALLS] before it and a [CALL_ID] inside), read as calls: only for a tool that was offered (`names`), with
+ * arguments that are a whole JSON object. `before`: the words written ahead of the first call.
+ */
+export function argsCalls(text: string, names: string[]): { calls: { id: string; name: string; args: string }[]; before: string } {
+  const calls: { id: string; name: string; args: string }[] = [];
+  const mark = /([\w.-]+)(?:\[CALL_ID\](\w*))?\[ARGS\]\s*(?=\{)/g;
+  let first = -1;
+  for (let m = mark.exec(text); m; m = mark.exec(text)) {
+    const end = objectEnd(text, mark.lastIndex);
+    if (end < 0 || !names.includes(m[1])) continue;
+    const args = text.slice(mark.lastIndex, end);
+    if (!jsonObject(args)) continue;
+    if (first < 0) first = m.index;
+    calls.push({ id: m[2] ?? '', name: m[1], args });
+    mark.lastIndex = end;
+  }
+  return { calls, before: first < 0 ? text : text.slice(0, first).replace(/\[TOOL_CALLS\]\s*$/, '').trimEnd() };
+}
+
+/** The names of the tools in a ToolBox's definitions. */
+const toolNames = (defs: unknown[]): string[] =>
+  defs.flatMap(d => {
+    const n = (d as { function?: { name?: unknown } } | null)?.function?.name;
+    return typeof n === 'string' ? [n] : [];
+  });
 /** Told to a model whose tool rounds are used up and that still calls one: it answers now with what it has. */
 export const OUT_OF_ROUNDS = 'You have no tool calls left for this answer. Answer now, in words, with what you have found so far. If a file could not be saved, put its whole content in your answer so the person can save it, and say what you could not finish.';
 /** Said when even that answer was only a tool call. */
@@ -210,6 +265,26 @@ export function keepReasoned(kept: unknown, save: (models: string[]) => void): v
 /** Whether `model` reasons before every answer: filed so by its name (thinksOf), or seen doing it here when not asked. */
 export const alwaysReasons = (model: string): boolean => thinksOf(model) === 'always' || [...reasonedUnasked].some(m => model === m || model.includes(m));
 
+/**
+ * Said under an answer when Think was chosen for a model that has no Think switch. Nothing for a model that reasons
+ * before every answer anyway (LFM 2.5, Ornith, Gemma 4): it did think first, so "cannot think first" would be wrong.
+ */
+export const cannotThinkSaid = (model: string, name: string): string =>
+  alwaysReasons(model) ? '' : `${name || 'This model'} cannot think first, so it answered straight away (Qwen 3 and 3.5, and GLM 4.5 and later, can).`;
+
+/**
+ * What is said when a model worked and wrote no answer, and nothing stopped it for going round in circles or Answer now.
+ * `full`: its working really ran out of room (stopped at its room, or at the length limit). Only then is the room
+ * blamed and more of it offered (`moreRoom`: bigger sizes fit; `ctxBound`: the chat's context is what holds it back).
+ * Otherwise the model simply ended after a little working, and more room would not help.
+ */
+export function noAnswerSaid(o: { full: boolean; ctxBound: boolean; moreRoom: boolean; room: number; seconds: number }): string {
+  const k = Math.round(o.room / 1024);
+  if (!o.full) return `It worked for ${o.seconds} s and then stopped without writing an answer (its working did not run out of room). Send it again, or ask more simply.`;
+  if (o.ctxBound) return `Its working used up all the room this chat's context leaves (about ${k}k, ${o.seconds} s) and no answer was written. Send it again with Quick, ask for one part at a time, or start a new chat: a longer chat leaves less room.`;
+  return `Its working filled the room it was given (${k}k, ${o.seconds} s) and no answer was written.${o.moreRoom ? ' Give it more room and ask again, send it again with Quick, or ask for one part at a time.' : ' Send it again with Quick, or ask for one part at a time.'}`;
+}
+
 /** Noted when a model sent working it was not asked for (see reasonedUnasked). */
 export function sawReasoning(model: string): void {
   if (!model || reasonedUnasked.has(model)) return;
@@ -224,6 +299,18 @@ const switchAt = new Map<string, boolean>();
 /** Kept when a runner's /props is read (src/server/chat.ts propsOf, src/jobrun/node.ts): used by the final ask (finalStyle). */
 export function noteTemplate(base: string, template: unknown): void {
   switchAt.set(base, takesThinkSwitch(template));
+}
+
+/** Reads a runner's template (llama-server /props) and notes it; false when it cannot be read in 5 s. */
+export async function readSwitch(base: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const r = await runnerFetch(`${base}/props`, { headers: runnerHeaders(base), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000) });
+    if (!r.ok) return false;
+    noteTemplate(base, ((await r.json()) as { chat_template?: unknown }).chat_template);
+    return switchAt.get(base) ?? false;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -471,21 +558,27 @@ function repeatedCode(text: string, code: [number, number][]): string | null {
 
 /** How long the end of an answer must be one short piece over and over (see sameRunCut). */
 export const SAME_RUN = 1200;
+/**
+ * The same for a piece of one or two characters ("6666…", "xyxy…"): nothing a person wants written is that long, and
+ * 1,200 characters of it is minutes on a slow model. A ruled line ("-----", "=====") or a row of dots stays well under it.
+ */
+export const SAME_RUN_SHORT = 200;
 
 /**
- * The end of the answer is one piece of 1 to 16 characters written again and again for SAME_RUN characters or more
- * ("xxxx…" with no sentence, paragraph or line to repeat, so the checks above never see it; a 2B model wrote 52,000
- * x's). Cut where that run began, keeping its first 80 characters so the reader sees what happened. Only the end is
+ * The end of the answer is one piece of 1 to 16 characters written again and again for SAME_RUN characters or more,
+ * or SAME_RUN_SHORT for a piece of one or two ("xxxx…" with no sentence, paragraph or line to repeat, so the checks
+ * above never see it; a 2B model wrote 52,000 x's). Cut where that run began, keeping its first 80 characters so the reader sees what happened. Only the end is
  * looked at: a run still growing is the loop, and the look costs the same however long the answer is.
  */
 function sameRunCut(text: string): string | null {
   const n = text.length;
-  if (n < SAME_RUN + 16) return null;
   for (let unit = 1; unit <= 16; unit++) {
-    let i = n - SAME_RUN;
+    const run = unit <= 2 ? SAME_RUN_SHORT : SAME_RUN;
+    if (n < run + 16) continue;
+    let i = n - run;
     while (i < n && text[i] === text[i - unit]) i++;
     if (i < n) continue;
-    let start = n - SAME_RUN;
+    let start = n - run;
     while (start - unit > 0 && text[start - 1] === text[start - 1 + unit]) start--;
     return text.slice(0, start + 80).trimEnd();
   }
@@ -540,6 +633,23 @@ export interface Streamed {
 export const STALL_MS = 10 * 60_000;
 /** Before the first word, a runner that sends nothing at all is waited on this many times STALL_MS, then ended. */
 export const QUIET_START = 6;
+/** STALL_MS, or TOMLIN_STALL_SECONDS (at least 1) for tests: the quiet limits are an hour and ten minutes otherwise. */
+export function stallDefault(): number {
+  const s = Number(process.env.TOMLIN_STALL_SECONDS);
+  return Number.isFinite(s) && s >= 1 ? s * 1000 : STALL_MS;
+}
+/**
+ * The most word-pieces an answer may stream: what was asked, with room to spare. A runner that writes on past it (one
+ * that does not keep to max_tokens) is ended there as cut, not left writing until Stop (stress test CHAT-S8, 5 Dec 2026).
+ */
+export const overrunAt = (maxTokens: number): number => Math.ceil(maxTokens * 1.5) + 256;
+/** "an hour", "10 minutes", "40 seconds": how long a quiet limit is, in words. */
+function quietWords(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s >= 3600 && s % 3600 === 0) return s === 3600 ? 'an hour' : `${s / 3600} hours`;
+  if (s >= 60) return `${Math.round(s / 60)} minute${Math.round(s / 60) === 1 ? '' : 's'}`;
+  return `${s} second${s === 1 ? '' : 's'}`;
+}
 
 export type ThoughtStop = 'loop' | 'long' | 'hurry';
 
@@ -725,7 +835,12 @@ export function plainReply(body: string): string {
 
 export async function streamChat(base: string, model: string, turns: ChatTurn[], onText: (text: string) => void, signal: AbortSignal, maxTokens = MAX_ANSWER, opts: AskOpts = {}): Promise<Streamed> {
   const chosen = opts.plain ? plainStyle(model, opts.think) : chatStyle(model, opts.think);
-  const style = opts.final ? finalStyle(model, chosen, opts.thinkSwitch ?? switchAt.get(base) ?? false) : chosen;
+  // The final ask needs to know whether the template takes enable_thinking. Unless the caller read the model file, the
+  // runner's own template is read now (one quick local ask; a note kept by address can belong to the model loaded there
+  // before): an answer for a linked PC with no tools offered never read it, so Xing was told only reasoning_effort, which
+  // its template ignores, reasoned again and wrote nothing (XL2).
+  const takes = opts.final ? (opts.thinkSwitch ?? ((await readSwitch(base, signal)) || (switchAt.get(base) ?? false))) : false;
+  const style = opts.final ? finalStyle(model, chosen, takes) : chosen;
   // The working's room: as asked, else 12k for a model that always reasons (ALWAYS_ROOM), else the default.
   const room = opts.thinkRoom ?? (alwaysReasons(model) ? ALWAYS_ROOM : THINK_ROOM);
   // Working from a model filed as never thinking (its name says nothing of it): it reasons whatever is asked. A model with
@@ -742,15 +857,31 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
   // Tools: offered while rounds are left; the last round says none may be called, so the model answers in words.
   const round = opts.round ?? 0;
   const tools = opts.tools ? { tools: opts.tools.defs, tool_choice: round >= opts.tools.rounds ? 'none' : 'auto' } : {};
+  const stallMs = opts.stallMs ?? stallDefault();
   try {
-    const res = await runnerFetch(`${base}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...runnerHeaders(base) },
-      // return_progress: llama.cpp says how far it has read the prompt, once a batch, before the first word. Asked
-      // always, not only when it is shown: a line now and then keeps the stream from going quiet on a long prompt.
-      body: runnerJson({ messages: [...withPictures(turnsFor(withRules(turns), style), opts.pictures ?? []), ...(opts.toolTurns ?? [])], stream: true, max_tokens: maxTokens, ...style.sampling, ...tools, return_progress: true }),
-      signal: ac.signal,
-    });
+    // A runner that takes the ask and never answers at all (not even its headers) is ended after the same quiet as one
+    // that opened its answer and sent nothing: it was waited on for ever, and a linked PC's line with it (5 Dec 2026).
+    let unanswered = false;
+    const firstReply = setTimeout(() => {
+      unanswered = true;
+      ac.abort();
+    }, stallMs * QUIET_START);
+    let res: Response;
+    try {
+      res = await runnerFetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...runnerHeaders(base) },
+        // return_progress: llama.cpp says how far it has read the prompt, once a batch, before the first word. Asked
+        // always, not only when it is shown: a line now and then keeps the stream from going quiet on a long prompt.
+        body: runnerJson({ messages: [...withPictures(turnsFor(withRules(turns), style), opts.pictures ?? []), ...(opts.toolTurns ?? [])], stream: true, max_tokens: maxTokens, ...style.sampling, ...tools, return_progress: true }),
+        signal: ac.signal,
+      });
+    } catch (error) {
+      if (unanswered && !signal.aborted) throw new Error(`The model server took the question and sent nothing back for ${quietWords(stallMs * QUIET_START)}, so the answer was stopped. Press Send again, or reconnect the model if it happens again.`);
+      throw error;
+    } finally {
+      clearTimeout(firstReply);
+    }
     if (!res.ok || !res.body) {
       const all = await res.text().catch(() => '');
       const said = plainReply(all);
@@ -826,7 +957,8 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
     let stalled = 0;
     let heardAt = t0;
     let silent = false;
-    const stallMs = opts.stallMs ?? STALL_MS;
+    // Ended for writing on past what was asked (overrunAt): kept as cut.
+    let overran = false;
     const watchdog = setInterval(() => {
       if (stalled) return;
       if (lastAt && clock() - lastAt >= stallMs) {
@@ -854,7 +986,6 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
           const line = buffer.slice(0, nl).trim();
           buffer = buffer.slice(nl + 1);
           if (!line.startsWith('data:')) continue;
-          heardAt = clock();
           const data = line.slice(5).trim();
           if (data === '[DONE]') continue;
           let msg: { choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string | null }>; timings?: { predicted_n?: number; predicted_per_second?: number; prompt_n?: number; prompt_per_second?: number; prompt_ms?: number; predicted_ms?: number } };
@@ -863,6 +994,12 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
           } catch {
             continue;
           }
+          // A line that is JSON but no message (a bare null, a number) is skipped like one that is not JSON: it ended the
+          // whole answer with a code error (stress test CHAT-S7, 5 Dec 2026).
+          if (!msg || typeof msg !== 'object') continue;
+          // Only a line the runner really sent counts as heard (a piece, reading progress, its timings): a stream of junk
+          // kept the quiet limit from ever ending the answer (stress test CHAT-S8, 5 Dec 2026).
+          if ((Array.isArray(msg.choices) || (msg as { prompt_progress?: unknown }).prompt_progress || msg.timings)) heardAt = clock();
           const reading = (msg as { prompt_progress?: unknown }).prompt_progress;
           if (reading && opts.onReading) {
             const r = cleanReading(reading);
@@ -882,6 +1019,10 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
             if (lastAt) longestGap = Math.max(longestGap, now - lastAt);
             lastAt = now;
             firstAt ||= lastAt;
+            if (pieces > overrunAt(maxTokens) && !overran) {
+              overran = true;
+              ac.abort();
+            }
           }
           if (thinking) {
             // Working that was not asked for: this model reasons whatever is asked (alwaysReasons, 2 Dec 2026).
@@ -921,11 +1062,12 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
         }
       }
     } catch (error) {
-      if (!(stopped || stalled) || signal.aborted) throw error;
+      if (!(stopped || stalled || overran) || signal.aborted) throw error;
     } finally {
       clearInterval(watchdog);
       loopOver.abort();
     }
+    if (overran) cut = true;
     if (silent && !signal.aborted) {
       const m = Math.round(stalled / 60);
       throw new Error(`The model server sent nothing for ${m >= 1 ? `${m} minute${m === 1 ? '' : 's'}` : `${stalled} second${stalled === 1 ? '' : 's'}`} after it began, so the answer was stopped. Press Send again, or reconnect the model if it happens again.`);
@@ -947,14 +1089,16 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
     const why = stopped as ThoughtStop | null;
     // The model asked for tools: each one is run, and it is asked again with what they gave (the answer so far is
     // written afresh), until it answers in words or the rounds are used up.
-    const asked = calls.filter(c => c?.name);
+    // A Mistral model's call written as text (name[ARGS]{…}) is run as the call it is, when the runner gave no call itself.
+    const written = opts.tools && !why && !calls.some(c => c?.name) ? argsCalls(visibleText(raw), toolNames(opts.tools.defs)) : null;
+    const asked = written?.calls.length ? written.calls : calls.filter(c => c?.name);
     if (asked.length && opts.tools && round < opts.tools.rounds && !why && !signal.aborted) {
       // The words before the calls ("I will look that up") are not the answer: the next round writes it.
       onText('');
       const ids = asked.map((c, i) => c.id || `call_${round}_${i}`);
       // Arguments that are not a JSON object (cut by the length limit, or a small model's broken JSON) are sent back as
       // {}: llama-server refuses the whole next ask over them (a 500, measured). The tool itself still gets what was written.
-      const said: Record<string, unknown>[] = [{ role: 'assistant', content: visibleText(raw), tool_calls: asked.map((c, i) => ({ id: ids[i], type: 'function', function: { name: c.name, arguments: jsonObject(c.args) ? c.args : '{}' } })) }];
+      const said: Record<string, unknown>[] = [{ role: 'assistant', content: written?.calls.length ? written.before : visibleText(raw), tool_calls: asked.map((c, i) => ({ id: ids[i], type: 'function', function: { name: c.name, arguments: jsonObject(c.args) ? c.args : '{}' } })) }];
       // Calls the tools say may run side by side (web pages: each site keeps its own pace, so two sites take turns) start
       // at once; the others run one after another, in order. The results go back in the order they were asked.
       const tools = opts.tools;
@@ -964,7 +1108,8 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
           return await tools.run(c.name, c.args, signal, round);
         } catch (e) {
           if (signal.aborted) throw e;
-          return `The tool did not work: ${(e as Error).message}`;
+          // In plain words, without full paths (FILES-S2, S7, S10, 5 Dec 2026).
+          return `The tool did not work: ${plainFault(e)}`;
         }
       };
       const side = asked.map(c => (tools.parallel?.(c.name) ? one(c) : null));

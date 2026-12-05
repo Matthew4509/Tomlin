@@ -1,3 +1,4 @@
+// @ts-check
 // Settings, Manage: one press each for the linked PCs as a whole. Update all (the same run as Network's Update all
 // linked PCs, update.js updateAllLinked), Scan for hardware changes (this PC and every linked PC read their hardware again,
 // src/jobrun/hwscan.ts), Add my new sticks (linking.js addMySticks), and Shut down all linked PCs (each asks its own PIN unless it holds this admin PC's key; this PC stays on).
@@ -6,6 +7,7 @@
 'use strict';
 
 {
+  /** @type {{ pcs: any[]; read: boolean; offSaid: string; linuxSaid: string; linuxWait: any[] }} */
   const mg = { pcs: [], read: false, offSaid: '', linuxSaid: '', linuxWait: [] };
 
   /** One tile (three across): a drawn mark, its name and what it does, the line it reports on, and its button at the foot. */
@@ -167,9 +169,13 @@
       onclick: async () => {
         if (!(await askHere(ask, `Shut down ${canOff.map(p => `"${p.name}"`).join(', ')}? Each turns off about 15 seconds after it answers and stays off until someone switches it on again. This PC stays on.`, 'Shut them down', 'Keep them on'))) return;
         off.disabled = true;
+        // While it runs: the button says Shutting down…, and a spinning ring sits before the line naming the PC asked now.
+        off.textContent = 'Shutting down…';
         const said = [];
+        const busy = name => offSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), [...said, `Asking "${name}" to turn off…`].join(' '));
         // A PC that holds this PC's admin key asks nothing; one that does not asks its own PIN once.
         for (const p of canOff) {
+          busy(p.name);
           try {
             const r = await powerOffWithPin(p);
             said.push(r ? r.said : `"${p.name}": not shut down (no PIN given).`);

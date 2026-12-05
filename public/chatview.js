@@ -1,3 +1,4 @@
+// @ts-check
 // The open chat: "This chat is getting large", showing a chat and following its answer, the draft, sending (and
 // Connect then send), Help and the chat's profile photo. Moved out of app.js, whose helpers it uses; loaded right after it.
 'use strict';
@@ -63,7 +64,7 @@ app.askFor = (box, cancel) => {
   if (box.id === 'chat-ask') box.askKey = chatKey();
 };
 function dropOtherAsk() {
-  const box = $('#chat-ask');
+  const box = /** @type {HTMLElement & { cancelAsk?: (() => void) | null, askKey?: string }} */ ($('#chat-ask'));
   if (box && !box.hidden && box.cancelAsk && box.askKey !== chatKey()) {
     const cancel = box.cancelAsk;
     box.cancelAsk = null;
@@ -111,6 +112,7 @@ app.keepDraft = () => {
   }
 };
 function restoreDraft(chatId) {
+  /** @type {{ chat: string, text: string } | null} */
   let d = null;
   try {
     d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? 'null');
@@ -143,7 +145,7 @@ const streams = new Map();
 /** An answer's place in `streams`: its chat's id, or for a chat not made yet the person it is with (two of those are two chats). */
 const streamKey = (id, who) => id || `new:${who ?? ''}`;
 /** The answer streaming into a chat in this window: by its key, or a new chat's by the id the server gave it since. */
-const streamOf = id => streams.get(id) ?? (id ? [...streams.values()].find(s => s.liveId === id) : undefined);
+const streamOf = id => streamIn(streams, id);
 const hereKey = () => streamKey(app.chatId ?? '', app.chatWho?.());
 const streamingHere = () => streams.has(hereKey());
 /**
@@ -163,12 +165,16 @@ function syncSend() {
 }
 /** A message from the Send to card (sendto.js): where it came from, and that Send was the ask to load a model. */
 const sentWith = { from: '', asked: false };
-/** `retry`: the failed answer's bubble when the same message is asked again from its card: it goes, and the message stays once. */
+/**
+ * `retry`: the failed answer's bubble when the same message is asked again from its card: it goes, and the message stays once.
+ * @param {HTMLElement | null} [retry]
+ * @param {string | null} [picture] The picture sent with it (a data: URL).
+ */
 function send(message, from = '', agree = false, now = false, scanOk = false, room = 0, retry = null, picture = null) {
   log.querySelector('.empty')?.remove();
   if (retry) retry.remove();
-  const mine = retry ? null : userBubble(message, picture);
-  if (mine && from) mine.append(sentLine({ from }));
+  const mine = retry ? null : userBubble(message, /** @type {any} */ (picture));
+  if (mine && from) mine.append(/** @type {HTMLElement} */ (sentLine({ from })));
   if (mine) log.append(mine);
   const out = el('div', { class: 'msg assistant' }, typingNote());
   log.append(out);
@@ -184,13 +190,14 @@ const PIC_SIDE = 1024;
 const PIC_FILE_MAX = 30 * 1024 * 1024;
 const PIC_KINDS = ['image/png', 'image/jpeg', 'image/webp'];
 /** The picture waiting for the next message: { url (a data: URL), name, why (why it cannot go to this chat's model, or '') }. */
+/** @type {{ url: string, name: string, why: string } | null} */
 let pendingPic = null;
 const picBar = $('#chat-pic');
 function drawPic() {
   picBar.hidden = !pendingPic;
   if (!pendingPic) return picBar.replaceChildren();
   const x = el('button', { class: 'link', type: 'button', text: '×', title: 'Take the picture off this message', 'aria-label': 'Take the picture off this message', onclick: () => { pendingPic = null; drawPic(); } });
-  picBar.replaceChildren(el('img', { src: pendingPic.url, alt: `The picture to send: ${pendingPic.name}` }), el('span', { text: pendingPic.why ? pendingPic.name : `${pendingPic.name} goes with your next message` }), x, pendingPic.why ? el('p', { class: 'pic-why', text: pendingPic.why }) : null);
+  picBar.replaceChildren(...[el('img', { src: pendingPic.url, alt: `The picture to send: ${pendingPic.name}` }), el('span', { text: pendingPic.why ? pendingPic.name : `${pendingPic.name} goes with your next message` }), x, pendingPic.why ? el('p', { class: 'pic-why', text: pendingPic.why }) : null].filter(Boolean));
 }
 /** Why a picture cannot go with a message in the chat on screen now ('' when it can), as the server says. */
 async function picWhy() {
@@ -216,7 +223,7 @@ async function picUrl(blob) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d')).drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   return blob.type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 0.9) : canvas.toDataURL('image/png');
 }
@@ -247,8 +254,9 @@ const putPicBack = (url, name = 'picture') => {
 };
 $('#pic-add').addEventListener('click', () => $('#pic-file').click());
 $('#pic-file').addEventListener('change', e => {
-  const file = e.target.files?.[0];
-  e.target.value = '';
+  const pick = /** @type {HTMLInputElement} */ (e.target);
+  const file = pick.files?.[0];
+  pick.value = '';
   if (file) app.attachPicture(file, file.name);
 });
 // A picture pasted into the message box goes on the next message.
@@ -275,7 +283,7 @@ function maxCard(text, model) {
     go.disabled = no.disabled = true;
     said.textContent = 'Unloading it and loading it again with the linked PCs…';
     try {
-      await loadModel(model, { device: panes.chat.device.value, threads: Number(panes.chat.threads.value) || 0, max: true });
+      await loadModel(model, { device: /** @type {HTMLSelectElement} */ (panes.chat.device).value, threads: Number(/** @type {HTMLInputElement} */ (panes.chat.threads).value) || 0, max: true });
       said.textContent = 'Loading with the linked PCs: the top of this chat shows how far it is. Send your next message once it says Connected.';
     } catch (err) {
       said.textContent = `Not reloaded: ${err.message}`;
@@ -430,18 +438,32 @@ async function talk(url, body, out, message, from = '') {
   syncSend();
   const t0 = performance.now();
   let first = 0;
+  // Nothing back yet (no word, status or working): after 3 s the "writing a reply" line counts the seconds and says the
+  // model may be loading first, so a minute's wait for a big model, or one on another PC, does not look like a crash.
+  let heard = false;
+  const waitTick = setInterval(() => {
+    const s = Math.round((performance.now() - t0) / 1000);
+    const note = /** @type {HTMLElement | null} */ (out.querySelector('.typing > span:last-child'));
+    if (heard || s < 3 || !note) return;
+    note.textContent = `Waiting for the first word, ${s} s. The model may be loading first: a big one, or one on another PC, can take a minute or more.`;
+  }, 1000);
   // Agreed after "Using this can impact connected users": sent again once this stream has ended.
+  /** @type {boolean | 'now' | 'reload'} */
   let again = false;
   // Shown as risky and he ticked the risk and pressed Continue: sent again with that said (scanOk).
   let scanned = false;
   // The model's working before its answer (Think): folded above the answer as it streams. While it works, Answer now
   // stops the working and asks for the answer with what it has worked out so far.
+  /** @type {HTMLElement | null} */
   let thought = null;
+  /** @type {HTMLButtonElement | null} */
   let hurry = null;
   // "possible loop detected - end now?": shown under the working while the model may be going round in circles; the
   // model keeps working until a button is pressed (src/server/chat.ts loopAsk).
+  /** @type {HTMLElement | null} */
   let loopLine = null;
   // The words written so far (the last 'text'), kept on screen under a status.
+  /** @type {HTMLElement | null} */
   let said = null;
   const withThought = (...rest) => out.replaceChildren(...(thought ? [thought] : []), ...(loopLine ? [loopLine] : []), ...(hurry ? [hurry] : []), ...rest);
   const loopAsk = text => {
@@ -497,16 +519,17 @@ async function talk(url, body, out, message, from = '') {
         buf = buf.slice(i + 2);
         const ev = /^event: (\w+)/m.exec(block)?.[1];
         const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? '{}');
+        if (ev && ['status', 'progress', 'reading', 'thinking', 'text', 'done', 'error'].includes(ev)) heard = true;
         const live = streams.get(key);
         if (live) live.now = ev === 'status' ? data.text : ev === 'progress' ? progressText(data) : ev === 'reading' && !first && !thought ? readingText(data) || live.now : ev === 'text' || ev === 'thinking' ? '' : live.now;
         if (ev === 'thinking') {
-          thought = thoughtFold(data.text, data.seconds, false, thought);
+          thought = thoughtFold(data.text, data.seconds, false, /** @type {any} */ (thought));
           hurry ??= hurryButton();
           if (thought.parentNode !== out) withThought();
           scroll();
         } else if (ev === 'text') {
           if (!first) first = performance.now();
-          if (thought) thought.querySelector('summary').textContent = 'Thought first: the answer follows';
+          if (thought) /** @type {HTMLElement} */ (thought.querySelector('summary')).textContent = 'Thought first: the answer follows';
           hurry = null;
           loopLine = null;
           // Kept, so a status while it searches shows under the words already written, not instead of them.
@@ -557,14 +580,14 @@ async function talk(url, body, out, message, from = '') {
           const card = el('div', { class: 'permit' });
           const answered = async (a) => {
             card.dataset.answered = '1';
-            for (const b of card.querySelectorAll('.permit-answers button')) b.disabled = true;
+            for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (card.querySelectorAll('.permit-answers button'))) b.disabled = true;
             try {
               await api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a, id: data.id });
               said.textContent = a === 'no' ? `Not allowed: answering without ${kind === 'web' ? 'the web' : 'your files'}…` : 'Allowed. Working…';
             } catch (err) {
               said.textContent = err.message;
               // Not answered: the answer still waits, so the buttons can be pressed again.
-              for (const b of card.querySelectorAll('.permit-answers button')) b.disabled = false;
+              for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (card.querySelectorAll('.permit-answers button'))) b.disabled = false;
             }
           };
           const answer = (a, words, primary) => el('button', { class: primary ? 'btn primary' : 'btn quiet', type: 'button', text: words, onclick: () => answered(a) });
@@ -619,7 +642,7 @@ async function talk(url, body, out, message, from = '') {
           const r = here() ? await api(chatUrl(data.handoff)).catch(() => null) : null;
           if (r?.chat) showChat(r);
         } else if (ev === 'done') {
-          thought = data.thought?.text ? thoughtFold(data.thought.text, data.thought.seconds, true, thought) : null;
+          thought = data.thought?.text ? thoughtFold(data.thought.text, data.thought.seconds, true, /** @type {any} */ (thought)) : null;
           hurry = null;
           loopLine = null;
           withThought(data.text ? formatted(data.text) : '(no answer)');
@@ -642,6 +665,9 @@ async function talk(url, body, out, message, from = '') {
           if (data.unsaved) out.append(saveAnswerAgain(chatId, message, data.text));
           if (data.findings?.length) out.append(findingsCard(streams.get(key)?.liveId ?? chatId, data.findings));
           if (data.undo?.length) out.append(undoCard(streams.get(key)?.liveId ?? chatId, data.undo));
+          if (data.savePoint) out.append(whatChanged(streams.get(key)?.liveId ?? chatId, data.savePoint));
+          // The Tools tab's Recent changes reads the project's save points again (recentside.js).
+          if (data.savePoint) app.onSavePoint?.();
           if (data.text && !data.saved && !data.continued) {
             // A chat made by this first message is not open in the list yet: the person picked for it is.
             const acts = msgActs(data.text, true, who);
@@ -730,6 +756,7 @@ async function talk(url, body, out, message, from = '') {
       out.textContent = error.message;
     }
   } finally {
+    clearInterval(waitTick);
     const sentTo = streams.get(key)?.liveId || chatId;
     streams.delete(key);
     syncSend();
@@ -795,7 +822,7 @@ $('#chat-form').addEventListener('submit', e => {
 
 /** Send with the picture waiting in the box: only when this chat's model can look at it; else why, and both stay. */
 async function sendWithPicture(message, card, who, remember) {
-  const pic = pendingPic;
+  const pic = /** @type {NonNullable<typeof pendingPic>} */ (pendingPic);
   const why = await picWhy();
   if (pendingPic !== pic) return;
   if (why) {
@@ -813,6 +840,9 @@ async function sendWithPicture(message, card, who, remember) {
 /**
  * The host with no model loaded: one press loads the model picked beside Connect and sends the
  * message, as a hire's model loads on Send. Nothing loads by itself: the press is the ask.
+ * @param {string} message
+ * @param {{ from: string, asked: boolean }} [card]
+ * @param {{ url: string, name: string } | null} [pic]
  */
 async function connectThenSend(message, card = { from: '', asked: false }, pic = null) {
   const p = panes.chat;
@@ -830,7 +860,7 @@ async function connectThenSend(message, card = { from: '', asked: false }, pic =
   const typedIn = chatKey();
   await app.chatModelPicked?.(m.id);
   log.querySelector('.empty')?.remove();
-  const mine = userBubble(message, pic?.url);
+  const mine = userBubble(message, /** @type {any} */ (pic?.url));
   const wait = el('div', { class: 'msg system', text: `Loading ${m.name}…` });
   log.append(mine, wait);
   log.scrollTop = log.scrollHeight;
@@ -842,7 +872,7 @@ async function connectThenSend(message, card = { from: '', asked: false }, pic =
   };
   try {
     // Max on in this chat: asked for with the load (only a model that fits this PC alone is given Max mode; the server says why not).
-    await loadModel(m.id, { device: p.device.value, threads: Number(p.threads.value) || 0, ...(withMax ? { max: true } : {}) });
+    await loadModel(m.id, { device: /** @type {HTMLSelectElement} */ (p.device).value, threads: Number(/** @type {HTMLInputElement} */ (p.threads).value) || 0, ...(withMax ? { max: true } : {}) });
   } catch (err) {
     return back(`${m.name} did not load: ${err.message} Your message is back in the box.`);
   }
@@ -956,7 +986,7 @@ function tierCard(data, answerWith) {
   const card = el('div', { class: 'permit' });
   const answered = async (a) => {
     card.dataset.answered = '1';
-    for (const b of card.querySelectorAll('.permit-answers button')) b.disabled = true;
+    for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (card.querySelectorAll('.permit-answers button'))) b.disabled = true;
     try {
       await answerWith(a);
       said.textContent = a === 'no' ? 'Not allowed: nothing was done.' : 'Allowed. Working…';
@@ -1004,6 +1034,67 @@ function undoCard(chatId, paths) {
   return card;
 }
 
+/**
+ * What changed, under an answer that made a save point in its project (src/savepoints.ts): the files it changed, each
+ * line by line (new lines green, gone ones red), against the save point before it. Read only.
+ * Also on a project's page, under each of its Recent changes (projectpage.js), with the project in place of the chat.
+ * @param {string | { project: string }} where the chat's id, or the project
+ * @param {string} id the save point
+ * @param {(said: string) => void} [putBackDone] told after a Put back, with what was said (the project's page reads its
+ *   Recent changes again: a put back makes save points of its own)
+ */
+function whatChanged(where, id, putBackDone) {
+  const asked = typeof where === 'string' ? { chatId: where } : where;
+  const box = el('div', { class: 'what-changed', hidden: true });
+  const kindWord = { new: 'new', gone: 'removed', changed: 'changed', left: 'no longer kept' };
+  const lineClass = { '+': 'd-add', '-': 'd-del', '…': 'd-skip', ' ': '' };
+  const btn = el('button', { class: 'btn quiet', type: 'button', text: 'What changed', title: `The files this ${typeof where === 'string' ? 'answer' : 'save point'} changed, line by line`, 'aria-expanded': 'false', onclick: async () => {
+    const open = box.hidden;
+    box.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (!open || box.childElementCount) return;
+    box.append(el('p', { class: 'hint', text: 'Reading the save point…' }));
+    try {
+      /** @type {{ message: string, answer?: boolean, files: { path: string; kind: 'new' | 'gone' | 'changed' | 'left'; lines?: { kind: '+' | '-' | '…' | ' '; text: string }[]; why: string }[] }} */
+      const c = await api('/api/savepoints/change', { ...asked, id });
+      // Put back: one file, or all this answer changed, as before it. Undoable: TOMLIN makes save points around it.
+      // Each button has what it did written beside it (not at the top of the box, far from a file's own button), and
+      // asks first when putting back takes a file away (one that was new in this save point).
+      const putBack = (/** @type {string} */ path) => {
+        const w = putBackWords(c.files, c.answer !== false, path);
+        const said = el('span', { class: 'hint', role: 'status' });
+        const ask = el('div', { hidden: true });
+        const b = el('button', { class: 'btn quiet', type: 'button', text: w.text, title: w.title, onclick: async () => {
+          b.disabled = true;
+          said.textContent = '';
+          if (w.ask && !(await askHere(ask, w.ask, w.yes))) return void (b.disabled = false);
+          try {
+            said.textContent = (await api('/api/savepoints/putback', { ...asked, id, ...(path ? { path } : {}) })).said;
+            putBackDone?.(said.textContent);
+          } catch (err) {
+            said.textContent = /** @type {Error} */ (err).message;
+            b.disabled = false;
+          }
+        } });
+        return el('div', { class: 'put-back' }, el('div', { class: 'row' }, b, said), ask);
+      };
+      // The save point's own note: files changed since the last one that were not this answer's (by hand, another program).
+      const also = String(c.message ?? '').split('\n\n').slice(1).join(' ').trim();
+      box.replaceChildren(...(c.files.length ? [
+        also ? el('p', { class: 'hint', text: `${also} Put back all puts those back too.` }) : '',
+        putBack(''),
+        ...c.files.map(f => el('details', { open: c.files.length <= 3 },
+          el('summary', { text: `${f.path} (${kindWord[f.kind]})` }),
+          c.files.length > 1 && f.kind !== 'left' ? putBack(f.path) : null,
+          f.lines ? el('pre', { class: 'diff' }, ...f.lines.map(l => el('span', { class: lineClass[l.kind], text: l.kind === '…' ? `… ${l.text}` : `${l.kind} ${l.text}` }))) : el('p', { class: 'hint', text: f.why }))),
+      ] : [el('p', { class: 'hint', text: 'No file changed in this save point.' })]));
+    } catch (err) {
+      box.replaceChildren(el('p', { class: 'hint', text: /** @type {Error} */ (err).message }));
+    }
+  } });
+  return el('div', { class: 'what-changed-row' }, btn, box);
+}
+
 /** Findings the answer suggested: each is kept only when its Save is pressed (research/findings.md in the chat's folder). */
 function findingsCard(chatId, findings) {
   const card = el('div', { class: 'permit findings' }, el('p', { text: 'Suggested findings (not saved unless you press Save):' }));
@@ -1026,7 +1117,7 @@ function findingsCard(chatId, findings) {
 
 function openHelp(part) {
   // A window open over the page would cover it (the ? buttons in windows open Help too).
-  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) d.close();
   setView('help');
   // Help is a folder of pages (public/help/), shown in a frame: no part keeps the page the person was reading, and an
   // old section name (data-help="help-images") goes to where that section lives now (help/help.js, topics.js aliases).
@@ -1038,7 +1129,7 @@ function openHelp(part) {
 }
 app.openHelp = openHelp;
 document.addEventListener('click', e => {
-  const opener = e.target.closest?.('[data-help]');
+  const opener = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest?.('[data-help]'));
   if (opener) openHelp(opener.dataset.help);
 });
 
@@ -1106,14 +1197,15 @@ avatar.addEventListener('click', () => {
   app.chatNote('To set a profile photo: open an artist\'s chat, click a picture, then press "Set as profile photo" and pick whose photo it is.');
 });
 
-// Every window has its title and a Close button in a bar that stays at the top while the window scrolls (the Close at
-// the bottom stays too). Windows that already have the bar (Staff) are left as they are.
+// Every window has its title and an X at the top right in a bar that stays at the top while the window scrolls (the
+// Close or Cancel at the bottom stays too, and names the X). Windows that already have the bar (Staff) are left as they are.
 for (const h of document.querySelectorAll('dialog > .help-body > h2:first-child')) {
-  const dlg = h.closest('dialog');
+  const dlg = /** @type {HTMLDialogElement} */ (h.closest('dialog'));
   // A centred pop-up (Move, Fire) asks one thing: its own buttons close it, no bar on top.
   if (dlg.classList.contains('ask-pop')) continue;
   const last = dlg.querySelector('.help-body > form[method="dialog"]:last-child button');
   const top = el('div', { class: 'dlg-top' });
   h.replaceWith(top);
-  top.append(h, el('form', { method: 'dialog' }, el('button', { class: 'btn', type: 'submit', text: last?.textContent || 'Close' })));
+  const word = last?.textContent?.trim() || 'Close';
+  top.append(h, el('form', { method: 'dialog' }, el('button', { class: 'btn quiet dlg-x', type: 'submit', text: '✕', title: word, 'aria-label': word })));
 }

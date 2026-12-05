@@ -153,8 +153,25 @@ export const markMended = (file: string): void => { for (const d of damagedNow) 
 export async function setAside(file: string): Promise<void> {
   const keptAs = `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   await rename(file, keptAs);
+  // One line per file on the page's list (its newest), not one per time it was found damaged.
+  for (let i = damagedNow.length - 1; i >= 0; i--) if (damagedNow[i].file === file) damagedNow.splice(i, 1);
   damagedNow.push({ file, keptAs: basename(keptAs), at: new Date().toISOString() });
   console.error(`${file} could not be read and was set aside as ${basename(keptAs)}.`);
+  await keepNewestAside(file);
+}
+
+/** How many set-aside copies of one file are kept: a file found damaged again and again left 120 beside it (STORE-S5b). */
+export const ASIDE_KEPT = 5;
+
+/** Removes the oldest set-aside copies of `file` past ASIDE_KEPT (their names sort by time). Never throws. */
+async function keepNewestAside(file: string): Promise<void> {
+  try {
+    const stem = `${basename(file)}.damaged-`;
+    const all = (await readdir(dirname(file))).filter(n => n.startsWith(stem)).sort();
+    for (const n of all.slice(0, Math.max(0, all.length - ASIDE_KEPT))) await rm(join(dirname(file), n), { force: true }).catch(() => undefined);
+  } catch {
+    // The copies stay; nothing is lost.
+  }
 }
 
 /** Thrown by `readData(..., { leave: true })` for a file that is there but damaged. */
@@ -187,26 +204,51 @@ export async function readHeld(file: string): Promise<string | null> {
   }
 }
 
-async function readNow<T>(file: string, fallback: T, leave = false): Promise<T> {
+async function readNow<T>(file: string, fallback: T, leave = false, kind: 'list' | 'object' | '' = kindOf(fallback), keys: readonly string[] = []): Promise<T> {
   const text = await readHeld(file);
   if (text === null) return fallback;
+  let value: unknown;
   try {
     // A file saved by hand in Notepad or PowerShell can start with a byte-order mark, which JSON.parse refuses: it is skipped.
-    return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as T;
+    value = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {
     if (leave) throw new DamagedFile(file);
     await setAside(file);
     return fallback;
   }
+  // JSON of another kind than its reader keeps (a list where an object belongs, an object or null where a list does): set
+  // aside as a damaged file is, never read as empty and then saved over, which lost the whole file (stress tests
+  // STORE-S2f, JOBS-S6e, 5 Dec 2026). Told by the fallback's own kind; a reader with no list or object fallback is left as it was.
+  // An object with keys of its own but none its reader knows (wrapped by another version: {version, data}) is another shape too.
+  const foreign = keys.length > 0 && kindOf(value) === 'object' && Object.keys(value as object).length > 0 && !keys.some(k => k in (value as object));
+  if ((kind && kindOf(value) !== kind) || foreign) {
+    if (leave) throw new DamagedFile(file);
+    await setAside(file);
+    return fallback;
+  }
+  return value as T;
 }
+
+/**
+ * How a data file is read: `leave` (a damaged one stays where it is, DamagedFile thrown), `kind` (list or object, when
+ * the fallback does not say), `keys` (an object holding none of them, but other keys, is another shape).
+ */
+export interface DataShape {
+  leave?: boolean;
+  kind?: 'list' | 'object';
+  keys?: readonly string[];
+}
+
+/** 'list' or 'object' for JSON a data file holds; '' for anything else (null, a number, a text). */
+const kindOf = (v: unknown): 'list' | 'object' | '' => (Array.isArray(v) ? 'list' : v && typeof v === 'object' ? 'object' : '');
 
 /**
  * Reads a JSON file: `fallback` when it is not there; when it is there but damaged, it is set aside (see `damaged`) and
  * `fallback` comes back. It waits for any write of the file already asked for, so it never reads half a change.
  * `leave`: a damaged file stays where it is and DamagedFile is thrown (a lock must stay shut, not reset to none).
  */
-export function readData<T>(file: string, fallback: T, o: { leave?: boolean } = {}): Promise<T> {
-  return inTurn(file, () => readNow(file, fallback, o.leave === true));
+export function readData<T>(file: string, fallback: T, o: DataShape = {}): Promise<T> {
+  return inTurn(file, () => readNow(file, fallback, o.leave === true, o.kind ?? kindOf(fallback), o.keys));
 }
 
 /**
@@ -214,9 +256,9 @@ export function readData<T>(file: string, fallback: T, o: { leave?: boolean } = 
  * `change` gets what is there now (or `fallback`) and gives back what to save; undefined saves nothing.
  * `leave`: a damaged file stays where it is and DamagedFile is thrown, with `change` not run (the caller has a good copy to mend it from).
  */
-export function updateData<T>(file: string, fallback: T, change: (now: T) => T | undefined | Promise<T | undefined>, space = 1, o: { leave?: boolean } = {}): Promise<T> {
+export function updateData<T>(file: string, fallback: T, change: (now: T) => T | undefined | Promise<T | undefined>, space = 1, o: DataShape = {}): Promise<T> {
   return inTurn(file, async () => {
-    const now = await readNow(file, fallback, o.leave === true);
+    const now = await readNow(file, fallback, o.leave === true, o.kind ?? kindOf(fallback), o.keys);
     const next = await change(now);
     if (next === undefined) return now;
     await writeNow(file, JSON.stringify(next, null, space));

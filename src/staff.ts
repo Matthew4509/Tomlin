@@ -4,6 +4,7 @@
 // follow rules, so every role carries examples, and the system prompt (examples included) is sent on every turn.
 import { join } from 'node:path';
 import { DamagedFile, readData, readHeld, setAside, writeAtomic } from './atomic.ts';
+import { plainFault } from './plainfault.ts';
 import { TONES } from './persona.ts';
 import { cleanLook, type Look } from './look.ts';
 import { pickedStyle } from './styles.ts';
@@ -191,6 +192,76 @@ export const ROLES: Role[] = [
   },
 ];
 
+/**
+ * What a role tells the model: its instructions and example lines, and the ones used in their place when the chat's
+ * model can save files itself (only roles that have them).
+ */
+export interface RoleText {
+  prompt: string;
+  examples: string[];
+  filesPrompt?: string;
+  filesExamples?: string[];
+}
+
+/** The most characters in a role's instructions, in one example, and in a hire's own text; and the most examples. */
+export const ROLE_TEXT_MAX = 4000;
+export const ROLE_EXAMPLES_MAX = 6;
+
+/**
+ * The roles whose default text was changed in Settings, Global roles (kept in the data folder by src/roles.ts, which
+ * fills this at start and on every save). A role not here uses the text built in above.
+ */
+const edited = new Map<string, RoleText>();
+
+/** Whether a role has text that can be changed: the chat roles, not Default (it sends nothing) or a role that draws or films. */
+export const hasRoleText = (id: unknown): boolean => { const r = roleOf(id); return !r.kind && r.id !== 'default'; };
+
+const lineOf = (v: unknown): string => (typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim().slice(0, ROLE_TEXT_MAX) : '');
+const linesOf = (v: unknown): string[] => (Array.isArray(v) ? v.map(lineOf).filter(Boolean).slice(0, ROLE_EXAMPLES_MAX) : []);
+
+/** The text built into TOMLIN for a role. */
+export function builtInRoleText(id: unknown): RoleText {
+  const r = roleOf(id);
+  return { prompt: r.prompt, examples: [...r.examples], ...(r.filesPrompt ? { filesPrompt: r.filesPrompt, filesExamples: [...(r.filesExamples ?? [])] } : {}) };
+}
+
+/**
+ * A changed default made sound, or null when it cannot be one: not a role with text, or no instructions. The
+ * files texts are kept only for a role that has them built in; one left empty stays as built in.
+ */
+export function cleanRoleText(id: unknown, raw: unknown): RoleText | null {
+  if (!hasRoleText(id) || !raw || typeof raw !== 'object') return null;
+  const t = raw as Record<string, unknown>;
+  const prompt = lineOf(t.prompt);
+  if (!prompt) return null;
+  const built = builtInRoleText(id);
+  const out: RoleText = { prompt, examples: linesOf(t.examples) };
+  if (built.filesPrompt) {
+    out.filesPrompt = lineOf(t.filesPrompt) || built.filesPrompt;
+    out.filesExamples = t.filesExamples === undefined ? built.filesExamples : linesOf(t.filesExamples);
+  }
+  return out;
+}
+
+/** Puts the changed defaults in place (all of them at once: what src/roles.ts read or just saved). */
+export function setEditedRoles(all: Record<string, RoleText>): void {
+  edited.clear();
+  for (const [id, t] of Object.entries(all)) {
+    const clean = roleOf(id).id === id ? cleanRoleText(id, t) : null;
+    if (clean) edited.set(id, clean);
+  }
+}
+
+/** The changed defaults, by role id (only the roles that were changed). */
+export const editedRoles = (): Record<string, RoleText> => Object.fromEntries(edited);
+
+/** A role's default text as it is sent now: the changed one, or the built-in one. */
+export function roleDefault(id: unknown): RoleText & { edited: boolean } {
+  const r = roleOf(id);
+  const mine = edited.get(r.id);
+  return { ...(mine ?? builtInRoleText(r.id)), edited: !!mine };
+}
+
 /** Every level a hire can have: Default first, then the sizes (Hire staff starts at the size of the model picked). */
 export const LEVEL_CHOICES: Level[] = [DEFAULT_LEVEL, ...LEVELS];
 export const levelOf = (id: unknown): Level => LEVEL_CHOICES.find(l => l.id === id) ?? DEFAULT_LEVEL;
@@ -259,6 +330,13 @@ export interface StaffMember {
   look?: Look | null;
   /** "Show initials instead" (Edit staff > Look): their round picture shows the initials, not a made-up look. */
   initials?: boolean;
+  /**
+   * "Include <role> default" unticked (Hire staff, Edit staff): the role's default text is not sent to their model,
+   * only their own text. Unset: the default is sent, as for everyone hired before this choice.
+   */
+  roleDefault?: false;
+  /** Their own text for the role (Customise): sent after the default, or in its place when the default is off. */
+  roleText?: string;
   /** "Allow files" (Edit staff): files are given to this hire's model even under 4B (src/filetools.ts FILES_MIN_B), at the owner's word. */
   files?: true;
 }
@@ -305,11 +383,55 @@ const examplesLine = (examples: string[]) => `Examples of how you sound (they sh
  */
 export function withFileTools(system: string): string {
   let out = system.replace(CODE_IN_CHAT, CODE_BY_TOOLS);
-  for (const r of ROLES) {
-    if (r.filesPrompt) out = out.replace(`. ${r.prompt}`, `. ${r.filesPrompt}`);
-    if (r.filesExamples && r.examples.length) out = out.replace(examplesLine(r.examples), examplesLine(r.filesExamples));
+  for (const role of ROLES) {
+    // The default as it is now (Settings, Global roles may have changed it). Text put in by a function: a "$" in a
+    // person's own words is not a pattern.
+    const r = roleDefault(role.id);
+    if (r.filesPrompt && r.prompt) out = out.replace(`. ${r.prompt}`, () => `. ${r.filesPrompt}`);
+    if (r.filesExamples?.length && r.examples.length) out = out.replace(examplesLine(r.examples), () => examplesLine(r.filesExamples!));
   }
   return out;
+}
+
+/** A hire's own text for the role, made sound: plain text, trimmed, no longer than a role's instructions. */
+export const cleanOwnRoleText = (v: unknown): string => lineOf(v);
+
+/**
+ * What a hire's model is told for their role, in the two pieces staffSystem sends: the job (the role's name, the
+ * default instructions unless the hire has them off, then the hire's own text) and the example lines (with the default
+ * only). Nothing else is sent for the role, so this is also what Preview shows.
+ */
+export function roleSays(roleId: unknown, o: { roleDefault?: unknown; roleText?: unknown } = {}): { job: string; examples: string } {
+  const role = roleOf(roleId);
+  if (role.id === 'default') return { job: '', examples: '' };
+  const on = o.roleDefault !== false;
+  const text = roleDefault(role.id);
+  const own = cleanOwnRoleText(o.roleText);
+  const first = `Your job: ${role.name.toLowerCase()}.${on && text.prompt ? ` ${text.prompt}` : ''}`;
+  return { job: own ? `${first}\n\n${own}` : first, examples: on && text.examples.length ? examplesLine(text.examples) : '' };
+}
+
+/**
+ * Preview (Hire staff, Edit staff, Global roles): the exact text a model is given for a role with these choices, and
+ * the text given in its place when the chat's model can save files itself (only when that differs).
+ */
+export function rolePreview(roleId: unknown, o: { roleDefault?: unknown; roleText?: unknown } = {}): { text: string; filesText?: string } {
+  const says = roleSays(roleId, o);
+  const text = [says.job, says.examples].filter(Boolean).join('\n\n');
+  // Only the role's own swaps: the line about saving code is not part of the role.
+  const files = withFileTools(text);
+  return { text, ...(files !== text ? { filesText: files } : {}) };
+}
+
+/**
+ * The role's instructions for a step of a job (src/jobrun/steps.ts): the hire's own choice when the step is their own
+ * role, else the role's default. No example lines: a step's answer has its own shape.
+ */
+export function stepRoleText(roleId: unknown, hire?: StaffMember | null): string {
+  const role = roleOf(roleId);
+  const text = roleDefault(role.id).prompt;
+  if (!hire || roleOf(hire.role).id !== role.id) return text;
+  return [hire.roleDefault === false ? '' : text, cleanOwnRoleText(hire.roleText)].filter(Boolean).join(' ');
 }
 
 /**
@@ -320,7 +442,8 @@ export function staffSystem(member: StaffMember, tone = ''): string {
   if (isPlain(member)) return '';
   const role = roleOf(member.role);
   const level = levelOfHire(member);
-  const lines = [BASE.replace('{name}', member.name), `Your job: ${role.name.toLowerCase()}. ${role.prompt}`, ...(level.style ? [level.style] : []), ...(role.examples.length ? [examplesLine(role.examples)] : [])];
+  const says = roleSays(role.id, member);
+  const lines = [BASE.replace('{name}', member.name), says.job, ...(level.style ? [level.style] : []), ...(says.examples ? [says.examples] : [])];
   if (tone) lines.push(`When asked to write a letter, article, post or message, ${tone[0].toLowerCase()}${tone.slice(1)}`);
   return lines.join('\n\n');
 }
@@ -572,12 +695,33 @@ export function salvageStaff(text: string): StaffMember[] {
   return out;
 }
 
+/**
+ * "Include <role> default" and the hire's own text, as asked for (a field not given is left as it is). Only a role
+ * with text keeps them: a hire who draws, films or is Default has neither. The default is kept only when off, and the
+ * own text only when there is some, so a hire with neither is stored as hires always were.
+ */
+function setRoleChoice(m: StaffMember, ask: { roleDefault?: unknown; roleText?: unknown }): void {
+  if (ask.roleDefault === false) m.roleDefault = false;
+  else if (ask.roleDefault !== undefined) delete m.roleDefault;
+  if (ask.roleText !== undefined) {
+    const own = cleanOwnRoleText(ask.roleText);
+    if (own) m.roleText = own;
+    else delete m.roleText;
+  }
+  if (!hasRoleText(m.role)) {
+    delete m.roleDefault;
+    delete m.roleText;
+  }
+}
+
 /** The most staff one PC keeps: a team is meant to be about 10; past this every page that lists them gets slow. */
 export const MAX_STAFF = 99;
 
 /** The roster, saved in the data folder as staff.json. Kept in memory, written whole through a temporary file. */
 export class Staff {
   private file: File = { staff: [], auditions: {} };
+  /** The roster as last read or saved: put back when a save fails. */
+  private saved: File | null = null;
   private dir: string;
 
   private constructor(dir: string) {
@@ -592,7 +736,7 @@ export class Staff {
     const file = join(dir, 'staff.json');
     let f: Partial<File> | null;
     try {
-      f = await readData<Partial<File> | null>(file, null, { leave: true });
+      f = await readData<Partial<File> | null>(file, null, { leave: true, kind: 'object' });
     } catch (e) {
       if (!(e instanceof DamagedFile)) throw e;
       const text = (await readHeld(file).catch(() => null)) ?? '';
@@ -603,17 +747,21 @@ export class Staff {
     if (f && typeof f === 'object' && !Array.isArray(f)) {
       s.file = { ...f, staff: Array.isArray(f.staff) ? f.staff.filter(m => m && typeof m.id === 'string').map(sound) : [], auditions: f.auditions && typeof f.auditions === 'object' ? f.auditions : {}, gone: Array.isArray(f.gone) ? f.gone.filter(x => typeof x === 'string') : [] };
     }
+    s.saved = structuredClone(s.file);
     return s;
   }
 
-  // A save that fails (a full disk) has already changed the roster in memory: it is read back from the file before the
-  // fault is passed on, so a refused hire, change or firing never shows as done (and comes undone at the next start).
+  // A save that fails (a full disk, the file held by another program) has already changed the roster in memory: the
+  // roster as last saved is put back before the fault is passed on, so a refused hire, change or firing never shows as
+  // done (and comes undone at the next start). It was read back from the file, which failed too while the file was held
+  // (the refused hire stayed listed) and waited 30 s for it (stress test STORE-S2j, 5 Dec 2026).
   private async save(): Promise<void> {
     try {
       await writeAtomic(join(this.dir, 'staff.json'), JSON.stringify(this.file, null, 1));
+      this.saved = structuredClone(this.file);
     } catch (e) {
-      this.file = (await Staff.load(this.dir).catch(() => null))?.file ?? this.file;
-      throw e;
+      if (this.saved) this.file = structuredClone(this.saved);
+      throw new Error(`The team could not be saved: ${plainFault(e)}. Nothing was changed.`);
     }
   }
 
@@ -633,7 +781,7 @@ export class Staff {
    * `taken`: whether an id still has something on disk (chats, a notebook) from someone who left before leavers were
    * listed; such an id is not given out either.
    */
-  async hire(name: unknown, role: unknown, level: unknown, model?: unknown, taken: (id: string) => boolean = () => false, look?: unknown): Promise<StaffMember> {
+  async hire(name: unknown, role: unknown, level: unknown, model?: unknown, taken: (id: string) => boolean = () => false, look?: unknown, own: { roleDefault?: unknown; roleText?: unknown } = {}): Promise<StaffMember> {
     if (this.file.staff.length >= MAX_STAFF) throw new Error(`${MAX_STAFF} staff is the most TOMLIN keeps. Fire someone before hiring another.`);
     const clean = String(name ?? '').trim().replace(/\s+/g, ' ').slice(0, 30);
     if (!clean) throw new Error('Give them a name first.');
@@ -643,16 +791,18 @@ export class Staff {
     const m: StaffMember = { id, name: clean, role: roleOf(role).id, level: levelOf(level).id, model: typeof model === 'string' && model ? model : null };
     const drawn = cleanLook(look);
     if (drawn) m.look = drawn;
+    setRoleChoice(m, own);
     this.file.staff.push(m);
     await this.save();
     return m;
   }
 
-  async change(id: string, change: { name?: unknown; role?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown; files?: unknown }): Promise<StaffMember | null> {
+  async change(id: string, change: { name?: unknown; role?: unknown; roleDefault?: unknown; roleText?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown; files?: unknown }): Promise<StaffMember | null> {
     const m = this.get(id);
     if (!m) return null;
     if (typeof change.name === 'string' && change.name.trim()) m.name = change.name.trim().replace(/\s+/g, ' ').slice(0, 30);
     if (change.role !== undefined) m.role = roleOf(change.role).id;
+    setRoleChoice(m, change);
     if (change.level !== undefined) m.level = levelOf(change.level).id;
     const modelWas = m.model ?? null;
     if (change.model !== undefined) m.model = typeof change.model === 'string' && change.model ? change.model : null;

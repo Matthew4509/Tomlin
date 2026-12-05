@@ -81,6 +81,9 @@ export const PERMIT_DOUBLE_MS = 1000;
 const KIND_WORDS: Record<string, string> = { files: 'your files', web: 'the web', screen: 'the screen', machine: 'the laptop helper', git: 'git', notes: 'notes', subagent: 'a subagent', focus: 'bringing a window to the front', input: 'clicking or typing', run: 'running a command', edit: 'editing a file', download: 'downloading a file' };
 
 /** Said on the card and under the answer when nobody answered the card in time. */
+/** Said under an answer once a card in it ran out: every later question in it is a no at once, not another wait. */
+export const PERMIT_REST_NO = 'As nobody was there to answer it, the questions after it in this answer were not asked: each was taken as a no.';
+
 export function permitTimedOut(kind: string, ms = PERMIT_WAIT_MS): string {
   const min = Math.round(ms / 60_000);
   return `No answer came to the question about ${KIND_WORDS[kind] ?? kind} within ${min} minute${min === 1 ? '' : 's'}, so it was taken as a no and the answer went on without it. Send again when you are here to answer.`;

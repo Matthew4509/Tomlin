@@ -1,3 +1,4 @@
+// @ts-check
 // The admin PC: unlocked, it manages the linked PCs (its key and who holds it). Then the page's start-up for Network
 // and This PC, which runs last, once every function of the files before it is on the page.
 // A plain script of the one page: it shares home.js's names (homeUi, setView, keepFocus, ...) and runs after it, in the

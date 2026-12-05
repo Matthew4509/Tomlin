@@ -1,3 +1,4 @@
+// @ts-check
 // Staff overview's office: the staff drawn as little people (public/look.js) in an office seen from above, where they
 // are and what they do read from Home's staff list every few seconds (src/home.ts doingOf, sent by src/server/team.ts).
 // Desks are the PCs: My PC first, then each linked PC. Typing, researching, drawing and a project step sit at their PC's
@@ -27,6 +28,7 @@
   /** The employee of the month's frame on the lounge wall. */
   const FRAME = { x: 815, y: 452, w: 80, h: 84 };
   /** Places round the kitchen table for a pizza. */
+  /** @type {[number, number, string][]} */
   const PIZZA = [[250, 588, 'south'], [295, 588, 'south'], [340, 588, 'south'], [250, 668, 'north'], [295, 668, 'north'], [340, 668, 'north'], [205, 625, 'east'], [405, 625, 'west']];
   /** How long a pizza (or the donuts) lasts on the table (seconds). */
   const PIZZA_SECONDS = 45;
@@ -42,11 +44,21 @@
   const SCOOPS = ['#fff1d6', '#ef8a91', '#8a5a3c', '#a5e0ad'];
   /** How long a delivered coffee is held (seconds). */
   const COFFEE_HELD = 120;
-  /** An energy drink lasts this long (seconds), and they walk this many times as fast meanwhile. */
-  const ENERGY_SECONDS = 60;
-  const ENERGY_PACE = 3;
-  /** On an energy drink now. */
-  const buzzing = p => (p.hyperUntil ?? 0) > world.time;
+  /**
+   * Energy drinks: each round is a level for a minute (the server keeps when each wears off: src/home.ts ENERGY_MOST).
+   * How many times as fast they walk at each level; at three cans they teleport from spot to spot instead.
+   */
+  const ENERGY_MOST = 3;
+  const ENERGY_PACES = [1, 3, 5, 5];
+  /** The cans each one in the office is on now (0 to 3), by the wall clock: it runs on while the page is hidden or shut. */
+  const energyLevel = () => Math.min(ENERGY_MOST, world.energy.ends.filter(e => e > Date.now() + world.energy.skew).length);
+  /** Seconds until the next can wears off (0: none running). */
+  const energyLeft = () => Math.max(0, Math.min(Infinity, ...world.energy.ends.map(e => e - Date.now() - world.energy.skew).filter(s => s > 0)) / 1000) || 0;
+  /** On an energy drink now: every hire in the office (not on holiday, not on the way out); never a visitor. */
+  const buzzing = p => energyLevel() > 0 && world.people.get(p?.id) === p && p.row?.doing !== 'off' && !p.leaving && !p.firing;
+  const energyPace = p => (buzzing(p) ? ENERGY_PACES[energyLevel()] : 1);
+  /** Teleporting: on three cans (less motion asked for: they still jump, with no flash). */
+  const teleporting = p => buzzing(p) && energyLevel() >= ENERGY_MOST;
   /** The gym in the lounge once bought: a treadmill and a weights bench, and the spots in front of them. */
   const GYM = [{ x: 778, y: 566, w: 70, h: 36 }, { x: 872, y: 566, w: 64, h: 36 }];
   /** What is always there to walk round (the frame and the kitchen), and the pieces bought for the boardroom and lounge. */
@@ -72,6 +84,7 @@
   /** Less motion asked for (Windows' animation setting): the flamingo and the TV picture keep still. */
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   /** Round the boardroom table; a pair of chairs bought is one seat each side (0 and 3, then 1 and 4, then 2 and 5). */
+  /** @type {[number, number, string][]} */
   const MEETING = [[790, 110, 'south'], [890, 110, 'south'], [990, 110, 'south'], [790, 285, 'north'], [890, 285, 'north'], [990, 285, 'north']];
   /** Where staff whose PC's owner is using it wait while the lounge is empty. */
   const WINDOW = { id: 'window', x: 1135, y: 606, face: 'east', area: 'lounge', words: 'looking out of the lounge window' };
@@ -116,11 +129,16 @@
 
   /** Every office starts empty: what is bought comes from the server (GET /api/office `rooms`). */
   const EMPTY = { boardroom: { table: false, chairs: 0, whiteboard: false, plants: false, clock: false, cooler: false }, lounge: { armchair: false, bookcase: false, sofa: false, tv: false, gym: false, arcade: false }, desks: { rocks: false, ducks: false, cactus: false }, rest: ['coffee', 'vending', 'lunch'], away: ['window'], deckchairs: 0, volleyball: false, flamingo: false, trophy: null };
-  const world = { desks: [], people: new Map(), staff: [], time: 0, selected: null, follow: null, seenAt: 0, first: true, grid: [], layout: '', pizzaUntil: 0, pizzaOn: false, food: 'pizza', rooms: EMPTY, roomsKey: '', purse: null, shop: [], awards: [], weekBoard: [], todayBoard: [], thoughts: [], monthName: '', monthKey: '', behind: null, installing: new Set(), ghosts: [], blocks: FIXED };
+  /** What the office holds now. The staff, desks and shop rows are the server's own, so their shapes are open here.
+   *  @type {{ desks: any[]; people: Map<string, any>; staff: any[]; grid: boolean[]; rooms: any; installing: Set<string>; [more: string]: any }} */
+  const world = { desks: [], people: new Map(), staff: [], time: 0, selected: null, follow: null, seenAt: 0, first: true, grid: [], layout: '', pizzaUntil: 0, pizzaOn: false, food: 'pizza', rooms: EMPTY, roomsKey: '', purse: null, shop: [], awards: [], weekBoard: [], todayBoard: [], thoughts: [], monthName: '', monthKey: '', behind: null, installing: new Set(), ghosts: [], blocks: FIXED, energy: { ends: [], skew: 0 }, energySeen: 0, flashes: [], fitting: [], serverRooms: null, tryOut: null };
   /** The pieces in the way now: the fixed ones and whatever is bought (kept in world.blocks: walkable runs often). */
   const blocksOf = () => [...FIXED, ...Object.entries(PIECES).filter(([k]) => k === 'table' ? world.rooms.boardroom.table : world.rooms.lounge[k]).map(([, b]) => b), ...(world.rooms.lounge.gym ? GYM : []), ...(world.rooms.boardroom.cooler ? [COOLER] : []), ...(world.rooms.boardroom.plants ? PLANTS.map(q => ({ x: q.x - 12, y: q.y - 12, w: 24, h: 24 })) : []), ...(world.rooms.trophy ? [TROPHY] : [])];
+  /** @type {any[]} */
   const views = [];
+  /** @type {HTMLCanvasElement | null} */
   let background = null;
+  /** @type {any} */
   let ownerLook = null;
 
   // ---- The floor: which squares can be walked on, and the way from one place to another ----
@@ -294,6 +312,12 @@
       const seat = MEETING[seatOrder()[boardroomThinkers().length + helper]];
       return { key: `help:${helper}`, x: seat[0], y: seat[1], face: seat[2], area: 'boardroom', helping: true, chair: true };
     }
+    // A piece just set up by the fitter: those with nothing to do go and try it a while, as many as it has places.
+    if (world.tryOut && world.time < world.tryOut.until && ['resting', 'nodesk', 'owner'].includes(s.doing) && !ready) {
+      const spots = tryOutSpots(world.tryOut.piece);
+      const i = world.staff.filter(x => ['resting', 'nodesk', 'owner'].includes(x.doing)).findIndex(x => x.id === s.id);
+      if (i >= 0 && i < spots.length) return { ...spots[i], key: `try:${world.tryOut.piece}:${i}`, trying: world.tryOut.piece };
+    }
     // Pizza on the kitchen table: everyone with nothing to do gathers round it (whoever works, works on).
     if (world.pizzaOn && ['resting', 'nodesk', 'owner'].includes(s.doing)) {
       const i = world.staff.filter(x => ['resting', 'nodesk', 'owner'].includes(x.doing)).findIndex(x => x.id === s.id);
@@ -446,17 +470,50 @@
    */
   function energyRun(p) {
     const spots = [...PIZZA, ...STRETCH, ...DECK, ...VOLLEY, ...BEACH, ...REST.filter(r => world.rooms.rest.includes(r.id)).map(r => [r.x, r.y])];
-    const there = p.run && p.targetKey === p.run.key && !p.path.length;
+    // Teleporting, they stay a moment at each spot (else they would blink every frame).
+    const there = p.run && p.targetKey === p.run.key && !p.path.length && world.time >= (p.run.stay ?? 0);
     if (!p.run || there) {
       let i = Math.floor(Math.random() * spots.length);
       if (i === p.run?.i) i = (i + 1 + Math.floor(Math.random() * (spots.length - 1))) % spots.length;
       const n = (p.run?.n ?? 0) + 1;
-      p.run = { n, i, key: `run:${n}`, x: spots[i][0], y: spots[i][1] };
-      if (there && Math.random() < 0.3) say(p, DASH_LINES[Math.floor(Math.random() * DASH_LINES.length)], 1.5);
+      p.run = { n, i, key: `run:${n}`, x: spots[i][0], y: spots[i][1], stay: 0 };
+      if (there && Math.random() < 0.3) say(p, (teleporting(p) ? BLINK_LINES : DASH_LINES)[Math.floor(Math.random() * (teleporting(p) ? BLINK_LINES : DASH_LINES).length)], 1.8);
     }
     return { key: p.run.key, x: p.run.x, y: p.run.y, face: 'south', area: 'run' };
   }
   const DASH_LINES = ['Lap two!', 'Beach! Now kitchen!', "Can't stop, won't stop!", 'Beep beep, coming through!', 'Last one there is a bug!', 'Sprint!'];
+  const BLINK_LINES = ['*zap*', 'Beach! Kitchen! Beach!', 'Who needs doors?', 'Did you see that?', 'Blink and you miss me!'];
+  /** How long a teleporting hire stays at each spot (seconds), and how long the flash shows. */
+  const BLINK_STAY = 1.1;
+  const FLASH_SECONDS = 0.45;
+  /** Three cans: they vanish where they stand and appear where they were going, with a flash at both ends. */
+  function blink(p) {
+    const [tx, ty] = p.path.at(-1);
+    if (!calm()) world.flashes.push({ x: p.x, y: p.y, at: world.time }, { x: tx, y: ty, at: world.time });
+    p.x = tx;
+    p.y = ty;
+    p.path = [];
+    if (p.run && p.targetKey === p.run.key) p.run.stay = world.time + BLINK_STAY * (0.7 + Math.random() * 0.6);
+  }
+  /** A teleport's flash: a green ring that grows and fades, with sparks (the can's colours). */
+  function drawFlashes(c) {
+    world.flashes = world.flashes.filter(f => world.time - f.at < FLASH_SECONDS);
+    for (const f of world.flashes) {
+      const t = (world.time - f.at) / FLASH_SECONDS;
+      c.save();
+      c.globalAlpha = 1 - t;
+      c.beginPath();
+      c.ellipse(f.x, f.y - 14, 10 + 26 * t, 14 + 30 * t, 0, 0, Math.PI * 2);
+      c.strokeStyle = '#5fd35f';
+      c.lineWidth = 4;
+      c.stroke();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + f.x;
+        line(c, f.x + Math.cos(a) * 14 * t, f.y - 14 + Math.sin(a) * 18 * t, f.x + Math.cos(a) * (14 + 22 * t), f.y - 14 + Math.sin(a) * (18 + 26 * t), '#f8d878', 3);
+      }
+      c.restore();
+    }
+  }
   /** On a break (in or walking to a deck chair) or on holiday (PC off): the two are never said the same way. */
   const breakOf = p => p?.target?.area === 'break';
 
@@ -517,9 +574,10 @@
   /** How many messages are kept, shown under the small office and in Watch's column, and may wait to be posted. */
   const THOUGHTS_KEPT = 30;
   const THOUGHTS_TILE = 4;
-  const THOUGHTS_FULL = 10;
+  const THOUGHTS_FULL = 3;
   const THOUGHTS_WAITING = 20;
   /** Messages waiting to be posted: they go into the chat one at a time, 1 to 2 seconds apart, as if typed. */
+  /** @type {any[]} */
   const chatQueue = [];
   let chatNextAt = 0;
   const CHAT_KEY = 'tomlin-office-chat';
@@ -535,8 +593,8 @@
     wake();
   };
   const chatMode = () => world.chatMode ?? (world.chatMode = app.chatMode());
-  /** Watch's Thoughts column (above the shop) and the Chat list in its header. */
-  const fullThoughts = el('section', { class: 'office-thoughts office-side-thoughts', 'aria-label': 'Thoughts' });
+  /** Watch's Thoughts: the latest three in a row under the office (the shop has the side to itself), and the Chat list in its header. */
+  const fullThoughts = el('section', { class: 'office-thoughts office-full-thoughts', 'aria-label': 'Thoughts' });
   const CHAT_WAYS = [['all', 'Everything', 'What they do, banter and chit-chat'], ['work', 'Work only', 'Only what they do'], ['off', 'Off', 'No office chat']];
   const chatPick = el('div', { class: 'g-shelves office-chat-pick', role: 'group', 'aria-label': 'Office chat' },
     ...CHAT_WAYS.map(([v, text, title]) => el('button', { class: 'g-shelf', type: 'button', 'data-chat': v, title, text, onclick: () => app.setChatMode(v) })));
@@ -551,13 +609,13 @@
   const thoughtsKey = () => `${world.thoughts.length}|${world.thoughts.at(-1)?.at ?? 0}|${chatMode()}|${Math.floor(Date.now() / 60000)}`;
   /** The latest `n` messages, newest at the bottom, each with its writer's small head; or why there are none. */
   function thoughtsParts(n, big = false) {
-    // In Watch, headed like the shop panel beside it; under the small office, a short title like the panel's others.
-    const head = big ? el('div', { class: 'office-thoughts-head' }, el('h3', { text: 'Thoughts' }), el('span', { class: 'hint', text: 'What they do and say' })) : el('b', { class: 'office-thoughts-title', text: 'Thoughts' });
+    // A short title; in Watch the messages sit side by side under the office, newest on the right.
+    const head = el('b', { class: 'office-thoughts-title', text: 'Thoughts' });
     if (chatMode() === 'off') return [head, el('p', { class: 'hint' }, 'The office chat is off. ', el('button', { class: 'btn quiet', type: 'button', text: 'Turn it on', onclick: () => app.setChatMode('all') }))];
     const list = world.thoughts.slice(-n).map(t => el('li', { class: `office-msg${Date.now() - t.at < 1500 ? ' new' : ''}${t.kind === 'work' ? ' work' : ''}` },
       app.avatar ? app.avatar(`staff:${t.id}`, t.who.slice(0, 2).toUpperCase()) : el('span'),
       el('div', { class: 'office-msg-body' }, el('div', {}, el('strong', { text: t.who }), el('span', { class: 'hint', text: ` ${ago(t.at)}` })), el('div', { text: t.text }))));
-    return [head, list.length ? el('ul', { class: 'office-msgs' }, ...list) : el('p', { class: 'hint', text: big ? 'Quiet for now.' : 'Quiet for now: what they do and say shows here.' })];
+    return [head, list.length ? el('ul', { class: `office-msgs${big ? ' office-msgs-row' : ''}` }, ...list) : el('p', { class: 'hint', text: big ? 'Quiet for now.' : 'Quiet for now: what they do and say shows here.' })];
   }
   /** Show general chit-chat: ticked is Everything, unticked Work only (Off is under Chat in Watch). */
   function chitTick() {
@@ -570,7 +628,7 @@
   function speakerIcon(on) {
     const ns = 'http://www.w3.org/2000/svg';
     const s = document.createElementNS(ns, 'svg');
-    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': 'true', focusable: 'false', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) s.setAttribute(k, v);
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: 18, height: 18, 'aria-hidden': 'true', focusable: 'false', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) s.setAttribute(k, String(v));
     const mk = (tag, attrs) => { const n = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
     s.append(mk('path', { d: 'M4 9h4l5-4v14l-5-4H4z', fill: 'currentColor' }));
     if (on) { s.append(mk('path', { d: 'M16 9a4 4 0 0 1 0 6' }), mk('path', { d: 'M18.5 6.5a8 8 0 0 1 0 11' })); } else s.append(mk('path', { d: 'M16 9l5 6M21 9l-5 6' }));
@@ -626,7 +684,7 @@
   const BANTER_GAP = 25;
   const KIND_GAP = 180;
   /** The others nearby: those at the same PC's desk first, three at most. */
-  const nearOf = p => present().filter(o => o !== p && o.row).sort((a, b) => ((b.row.pcId ?? '') === (p.row.pcId ?? '')) - ((a.row.pcId ?? '') === (p.row.pcId ?? ''))).slice(0, 3);
+  const nearOf = p => present().filter(o => o !== p && o.row).sort((a, b) => Number((b.row.pcId ?? '') === (p.row.pcId ?? '')) - Number((a.row.pcId ?? '') === (p.row.pcId ?? ''))).slice(0, 3);
   /** Office chat for something that happened to p: often one line out loud, some a reply or two, some nothing. Everything only. */
   function banter(p, e) {
     const B = window.officeBanter;
@@ -808,8 +866,14 @@
     for (const p of world.people.values()) {
       if (p.drag) continue;
       if (p.path.length) {
+        // Three cans: there at once, wherever it is.
+        if (teleporting(p)) {
+          blink(p);
+          arrived(p);
+          continue;
+        }
         // Work waiting: they hurry to the desk (or the boardroom); anywhere else, a stroll.
-        if (move(p, dt, (['desk', 'boardroom', 'run'].includes(p.target?.area) && !p.firing ? HURRY : WALK) * (buzzing(p) ? ENERGY_PACE : 1))) arrived(p);
+        if (move(p, dt, (['desk', 'boardroom', 'run'].includes(p.target?.area) && !p.firing ? HURRY : WALK) * energyPace(p))) arrived(p);
         continue;
       }
       // A rest spot is changed now and then (the target is worked out again).
@@ -818,12 +882,14 @@
     stepBoss(dt);
     stepCourier(dt);
     stepIt(dt);
+    stepFitter(dt);
     stepEnergy();
     for (const [id, p] of world.people) if (p.leaving && p.out) world.people.delete(id);
   }
 
   // ---- Fired: the boss comes in by the front door, says it, waits while a box is packed, watches them out ----
 
+  /** @type {any} */
   let boss = null;
   const BOSS_WORDS = { coming: 'The boss is coming over', talking: 'Being let go by the boss', packing: 'Packing a box: mug, plant, notebook', leaving: 'Leaving with a box' };
   function fire(id) {
@@ -881,18 +947,14 @@
 
   // ---- Pizza or donuts: a delivery comes in by the front door to the kitchen table; the idle gather round it ----
 
+  /** @type {any} */
   let courier = null;
-  /** Food being paid for right now: the table is taken from the press, so a second press is refused before it is paid for. */
-  let tableHeld = false;
+  // The kitchen table and what waits to be delivered (public/lib/officeshop.js): food is one at a time, and the table is
+  // taken from the press, so a second press is refused before it is paid for.
+  const table = officeTable(world, FOOD, () => courier);
   /** Waiting to be delivered, in turn: {kind: 'pizza'}, {kind: 'donuts'} or {kind: 'folder', who}. */
-  const deliveries = [];
-  /** Food on the table, or on its way there: one at a time. */
-  const tableBusy = () => tableHeld || world.pizzaOn || deliveries.some(d => FOOD[d.kind]) || !!FOOD[courier?.job.kind];
-  function orderFood(kind) {
-    if (tableBusy()) return false;
-    deliveries.push({ kind });
-    return true;
-  }
+  const deliveries = table.deliveries;
+  const orderFood = table.order;
   /** Where a delivery is handed over: the kitchen table, or beside the desk of whoever the folder is for. */
   /** Beside the next one on a coffee delivery's list who is still here (job.at moves on past anyone gone), or null. */
   function coffeeStop(job) {
@@ -981,7 +1043,9 @@
 
   // ---- IT: a PC linked while watched is carried in and set up; one removed is packed and carried out ----
 
+  /** @type {any} */
   let it = null;
+  /** @type {any[]} */
   const itJobs = [];
   const IT_SECONDS = 2.6;
   function stepIt(dt) {
@@ -1018,6 +1082,172 @@
     } else it = null;
   }
 
+  // ---- Furniture bought: a fitter carries it in and sets it up; until then it is not in the room (as AI Head Office
+  // Overview's office). A page opened later shows what was bought in place; only a purchase seen arriving is delivered. ----
+
+  /** @type {any} */
+  let fitter = null;
+  /** The lounge's resting spots and the piece each needs (as src/home.ts LOUNGE_SPOTS). */
+  const SPOT_PIECE = { nap: 'armchair', library: 'bookcase', chat: 'sofa', tv: 'tv', treadmill: 'gym', weights: 'gym', arcade: 'arcade' };
+  /** Seconds the fitter takes to set a piece up, and the free staff spend trying it out. */
+  const FIT_SECONDS = 3;
+  const TRY_SECONDS = 25;
+  /** The rooms as the server has them, less the pieces still waiting for the fitter. */
+  function lessFitting(rooms) {
+    if (!world.fitting.length) return rooms;
+    const r = structuredClone(rooms);
+    for (const id of world.fitting) {
+      if (id === 'chairs') r.boardroom.chairs = Math.max(0, r.boardroom.chairs - 2);
+      else if (id === 'deckchair') r.deckchairs = Math.max(0, r.deckchairs - 1);
+      else if (id === 'trophy') r.trophy = null;
+      else if (id in r.boardroom) r.boardroom[id] = false;
+      else if (id in r.lounge) r.lounge[id] = false;
+      else if (r.desks && id in r.desks) r.desks[id] = false;
+      else if (id in r) r[id] = false;
+    }
+    const has = spot => !SPOT_PIECE[spot] || r.lounge[SPOT_PIECE[spot]];
+    r.rest = r.rest.filter(has);
+    r.away = r.away.filter(has);
+    if (!r.away.length) r.away = ['window'];
+    return r;
+  }
+  /** What a new answer from the server added (pieces, a pair of chairs, a deck chair, the trophy case), in order. */
+  function newPieces(was, now) {
+    const out = [];
+    for (const id of ['table', 'whiteboard', 'plants', 'clock', 'cooler']) if (now.boardroom[id] && !was.boardroom[id]) out.push(id);
+    for (let n = was.boardroom.chairs; n < now.boardroom.chairs; n += 2) out.push('chairs');
+    for (const id of Object.keys(now.lounge)) if (now.lounge[id] && !was.lounge[id]) out.push(id);
+    for (const id of Object.keys(now.desks ?? {})) if (now.desks[id] && !was.desks?.[id]) out.push(id);
+    for (let n = was.deckchairs; n < now.deckchairs; n++) out.push('deckchair');
+    for (const id of ['volleyball', 'flamingo']) if (now[id] && !was[id]) out.push(id);
+    if (now.trophy && !was.trophy) out.push('trophy');
+    return out;
+  }
+  /** Where the fitter stands to set a piece up (beside where it goes). */
+  function fitSpot(id) {
+    const spots = {
+      table: [905, 300], chairs: [905, 300], whiteboard: [1090, 185], plants: [705, 85], clock: [905, 80], cooler: [705, 322],
+      armchair: [765, 660], bookcase: [735, 545], sofa: [1020, 645], tv: [1030, 575], gym: [860, 625], arcade: [1095, 540],
+      ducks: [270, 140], rocks: [270, 140], cactus: [270, 140],
+      flamingo: [FLAMINGO.x - 40, 892], volleyball: [NET.x - 25, 866],
+      deckchair: [(DECK[Math.max(0, Math.min(world.rooms.deckchairs, DECK.length - 1))] ?? DECK[0])[0], 826],
+      trophy: [TROPHY.x + TROPHY.w + 22, TROPHY.y + TROPHY.h / 2],
+    };
+    return spots[id] ?? [905, 610];
+  }
+  /** Beach gear: carried along the path outside to the sand, past the front door but never in by it. */
+  const BEACH_GEAR = new Set(['deckchair', 'volleyball', 'flamingo']);
+  const nearDoor = k => Math.hypot(k.x - DOOR[0], k.y - DOOR[1]) < 60;
+  /** A couple of the staff notice the fitter once there to be seen (never at the moment of buying): once per trip. */
+  function notice(k, lines) {
+    if (k.noticed) return;
+    k.noticed = true;
+    world.noticed = (world.noticed || 0) + 1;
+    present().filter(p => p.seed % 3 === 0).slice(0, 2).forEach((p, i) => say(p, lines[(p.seed + i + world.noticed) % lines.length], 3));
+  }
+  const BOX_SEEN = ["A delivery! What's in the box?", 'Is that for us?', 'Ooh, a box!'];
+  const BOX_AGAIN = ['Another box!', "There's more?"];
+  const BEACH_SEEN = ["Something's going up on the beach!", "What's that on the sand?", 'Beach delivery!'];
+  /** A piece in words, for the first cheer once it is set up, and its short name ("Trying the new sofa"). */
+  const PIECE_WORDS = { table: 'a boardroom table', chairs: 'new chairs', whiteboard: 'a whiteboard', plants: 'plants', armchair: 'an armchair', bookcase: 'a bookcase',
+    sofa: 'a sofa', tv: 'a TV', gym: 'a gym', arcade: 'an arcade machine', deckchair: 'a new deck chair', volleyball: 'a volleyball net', ducks: 'rubber ducks', rocks: 'pet rocks',
+    cactus: 'desk cacti', clock: 'a wall clock', cooler: 'a water cooler', flamingo: 'an inflatable flamingo', trophy: 'a trophy case' };
+  const PIECE_NAME = { table: 'table', chairs: 'chairs', whiteboard: 'whiteboard', plants: 'plants', armchair: 'armchair', bookcase: 'bookcase', sofa: 'sofa', tv: 'TV', gym: 'gym',
+    arcade: 'arcade machine', deckchair: 'deck chair', volleyball: 'volleyball net', ducks: 'rubber ducks', rocks: 'pet rocks', cactus: 'desk cacti', clock: 'wall clock',
+    cooler: 'water cooler', flamingo: 'flamingo', trophy: 'trophy case' };
+  const INSTALLED = ['Thanks, boss!', 'Nice!', 'Very smart!', "I'll try it out soon.", 'Ooh, fancy.', 'Best boss ever.'];
+  /** Where a piece just set up is tried out: the volleyball court, the newest deck chair, a lounge piece's own spot,
+   * the trophy case, or round the boardroom table; desk friends, the clock and the flamingo are only admired.
+   * @returns {any[]} */
+  function tryOutSpots(piece) {
+    if (['ducks', 'rocks', 'cactus', 'clock', 'flamingo'].includes(piece)) return [];
+    if (piece === 'trophy') return [[100, 378, 'west'], [100, 422, 'west'], [128, 386, 'west'], [128, 414, 'west'], [156, 400, 'west']].map(([x, y, face]) => ({ x, y, face, area: 'corridor' }));
+    if (piece === 'volleyball') return VOLLEY.map(([x, y, face]) => ({ x, y, face, area: 'volley' }));
+    if (piece === 'deckchair') {
+      const [x, y] = DECK[Math.max(0, Math.min(world.rooms.deckchairs, DECK.length) - 1)];
+      return [{ x, y, face: 'south', area: 'break' }];
+    }
+    const lounge = REST.filter(r => SPOT_PIECE[r.id] === piece).map(r => ({ x: r.x, y: r.y, face: r.face, area: r.area, rest: r }));
+    if (lounge.length) return lounge;
+    return MEETING.map(([x, y, face]) => ({ x, y, face, area: 'boardroom' }));
+  }
+  /** A piece bought: held out of the room until the fitter has carried it in and set it up. */
+  function callFitter(id) {
+    world.fitting.push(id);
+    // On the way out after the last piece: the fitter turns back for this one.
+    if (fitter?.phase === 'leaving') {
+      const [x, y] = fitSpot(world.fitting[0]);
+      Object.assign(fitter, { phase: 'coming', carry: 'parcel', noticed: false, trips: 0, path: route(fitter.x, fitter.y, x, y) });
+      say(fitter, 'One more for you!', 3);
+    }
+    if (fitter) return wake();
+    const look = app.look?.ready() ? { ...app.look.fromId('fitter', ''), top: 'mustard', headwear: 'cap', glasses: 'none' } : null;
+    const [x, y] = fitSpot(id);
+    fitter = { id: 'fitter', row: { name: 'Fitter', doing: 'courier' }, x: GONE[0], y: GONE[1], face: 'east', look, seed: 9, phase: 'coming', carry: 'parcel', bubble: '', bubbleUntil: 0, path: route(GONE[0], GONE[1], x, y) };
+    say(fitter, 'Delivery for the office!', 3);
+    wake();
+  }
+  function stepFitter(dt) {
+    const k = fitter;
+    if (!k) return;
+    // Seen coming: indoors as the fitter comes in by the front door; beach gear (or a second piece) once at the spot.
+    const piece = world.fitting[0];
+    const seen = BEACH_GEAR.has(piece) ? BEACH_SEEN : k.trips ? BOX_AGAIN : BOX_SEEN;
+    if (k.phase === 'coming' && !BEACH_GEAR.has(piece) && !k.trips && nearDoor(k)) notice(k, seen);
+    if (k.path.length && !move(k, dt, HURRY)) return;
+    if (k.phase === 'coming') {
+      notice(k, seen);
+      k.phase = 'working';
+      k.carry = null;
+      k.doneAt = world.time + FIT_SECONDS;
+      say(k, 'Setting it up…', FIT_SECONDS);
+      return;
+    }
+    if (k.phase === 'working') {
+      if (world.time < k.doneAt) return;
+      // In place: the piece shows, everyone in cheers, and the free go and try it out a while.
+      const done = world.fitting.shift();
+      applyRooms(lessFitting(world.serverRooms ?? world.rooms));
+      world.tryOut = { piece: done, until: world.time + TRY_SECONDS };
+      say(k, 'All set!', 2);
+      const start = Math.floor(Math.random() * INSTALLED.length);
+      present().forEach((p, i) => {
+        say(p, done === 'trophy' ? TROPHY_CHEER[(start + i) % TROPHY_CHEER.length] : i === 0 ? `Hey, we got ${PIECE_WORDS[done] ?? 'new furniture'}!` : INSTALLED[(start + i) % INSTALLED.length], 4);
+        if (p.target?.rest) p.restUntil = 0;
+        p.targetKey = '';
+      });
+      const first = present()[0];
+      if (first) think(first, done === 'trophy' ? 'A trophy case in the corridor: World\'s Best Boss!' : `The fitter set up ${PIECE_WORDS[done] ?? 'new furniture'}. Going to try it!`);
+      if (world.fitting.length) {
+        const [x, y] = fitSpot(world.fitting[0]);
+        Object.assign(k, { phase: 'coming', noticed: false, trips: (k.trips || 0) + 1, carry: 'parcel', path: route(k.x, k.y, x, y) });
+      } else {
+        k.phase = 'leaving';
+        k.path = route(k.x, k.y, GONE[0], GONE[1]);
+      }
+      return;
+    }
+    fitter = null;
+  }
+  /** A cardboard box, carried in by the fitter. */
+  function parcel(c, p) {
+    const dx = p.face === 'west' ? -14 : p.face === 'east' ? 14 : 0;
+    box(c, p.x + dx - 12, p.y - 6, 24, 18, 2, '#c99a62', INK, 1.5);
+    line(c, p.x + dx - 12, p.y + 1, p.x + dx + 12, p.y + 1, '#a87a46', 2);
+  }
+  /** What the rooms hold now: the walls and furniture are drawn again, and everyone works out afresh where to be. */
+  function applyRooms(rooms) {
+    const key = JSON.stringify(rooms);
+    if (key === world.roomsKey) return;
+    world.rooms = rooms;
+    world.roomsKey = key;
+    world.blocks = blocksOf();
+    background = null;
+    regrid();
+    // A spot taken away by a piece, a chair to sit in now.
+    for (const p of world.people.values()) if (!p.firing && !p.leaving) p.targetKey = '';
+  }
+
   // ---- Employee of the month (the server picks: most tokens written this month) and the weekly leaderboard ----
 
   function officeData(d) {
@@ -1026,22 +1256,15 @@
     if (d.damaged && d.damaged !== world.damaged) fullSay(d.damaged);
     world.damaged = d.damaged ?? '';
     world.shop = d.shop ?? [];
+    energyData(d.energy);
     // What is bought is part of the office: drawn in, walked round, places to sit, rest and think.
-    const rooms = d.rooms ?? world.rooms;
-    // The trophy case arrives with the purchase that finished everything: everyone in cheers (once, while watched).
-    if (rooms.trophy && !world.rooms.trophy && world.roomsKey) {
-      for (const p of world.people.values()) if (!p.out && !p.leaving && !p.firing) say(p, TROPHY_CHEER[p.seed % TROPHY_CHEER.length], 5);
+    // A piece bought since the last answer (here, or in another window) waits for the fitter to carry it in and set it
+    // up, the trophy case too; on the first answer everything bought is in place already.
+    if (d.rooms) {
+      if (world.serverRooms) for (const id of newPieces(world.serverRooms, d.rooms)) callFitter(id);
+      world.serverRooms = d.rooms;
     }
-    const key = JSON.stringify(rooms);
-    if (key !== world.roomsKey) {
-      world.rooms = rooms;
-      world.roomsKey = key;
-      world.blocks = blocksOf();
-      background = null;
-      regrid();
-      // Everyone works out again where to be (a spot taken away by a piece, a chair to sit in now).
-      for (const p of world.people.values()) if (!p.firing && !p.leaving) p.targetKey = '';
-    }
+    applyRooms(world.serverRooms ? lessFitting(world.serverRooms) : world.rooms);
     drawShop();
     world.awards = d.awards ?? [];
     world.weekBoard = d.week?.board ?? [];
@@ -1152,7 +1375,7 @@
     if (p.carry) items.push('a box of belongings');
     if (p.folders) items.push(p.folders === 1 ? 'a folder of project work' : `${p.folders} folders of project work`);
     if (p.coffee === 'have' && world.time < p.coffeeUntil) items.push('a coffee (your treat)');
-    if (buzzing(p)) items.push('an energy drink (your treat)');
+    if (buzzing(p)) items.push(energyLevel() > 1 ? `an energy drink, their ${['', '', 'second', 'third'][energyLevel()]} (your treat)` : 'an energy drink (your treat)');
     if (p.target?.pizza && still) items.push(FOOD[world.food].holding);
     else if (p.target?.rest?.id === 'weights' && still) items.push('a pair of dumbbells');
     else if (p.target?.rest?.id === 'treadmill' && still) items.push('a water bottle');
@@ -1186,7 +1409,8 @@
     const s = p.row;
     const t = p.target;
     if (p.firing) return BOSS_WORDS[p.firing];
-    if (t?.area === 'run') return 'On an energy drink: dashing about the office';
+    if (t?.area === 'run') return energyLevel() >= ENERGY_MOST ? 'On three energy drinks: teleporting about the office' : energyLevel() === 2 ? 'On two energy drinks: racing about the office' : 'On an energy drink: dashing about the office';
+    if (t?.trying) return p.path.length ? (t.trying === 'trophy' ? 'Off to admire the trophy case' : `Off to try the new ${PIECE_NAME[t.trying] ?? 'furniture'}`) : t.trying === 'trophy' ? 'Admiring the trophy case' : `Trying the new ${PIECE_NAME[t.trying] ?? 'furniture'}`;
     if (t?.pizza) return p.path.length ? FOOD[world.food].going : FOOD[world.food].having;
     if (t?.helping) {
       const lead = thinkersNow()[0]?.name ?? 'someone';
@@ -1218,6 +1442,7 @@
 
   // ---- Drawing ----
 
+  /** @param {string | null} [stroke] */
   function box(c, x, y, w, h, r, fill, stroke = INK, width = 2.5) {
     c.beginPath();
     c.roundRect(x, y, w, h, r);
@@ -1225,6 +1450,7 @@
     c.fill();
     if (stroke) { c.strokeStyle = stroke; c.lineWidth = width; c.stroke(); }
   }
+  /** @param {string | null} [stroke] */
   function oval(c, x, y, rx, ry, fill, stroke = INK, width = 2) {
     c.beginPath();
     c.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
@@ -1258,7 +1484,7 @@
     const cv = document.createElement('canvas');
     cv.width = W;
     cv.height = H;
-    const c = cv.getContext('2d');
+    const c = /** @type {CanvasRenderingContext2D} */ (cv.getContext('2d'));
     c.fillStyle = '#cbd6df';
     c.fillRect(0, 0, W, H);
     ROOMS.forEach((r, i) => {
@@ -1890,11 +2116,11 @@
 
   function drawPeople(c, full, view) {
     const ready = app.look?.ready();
-    const list = [...world.people.values(), ...(boss ? [boss] : []), ...(courier ? [courier] : []), ...(it ? [it] : [])].filter(p => !p.out || p.path.length).sort((a, b) => a.y - b.y);
+    const list = [...world.people.values(), ...(boss ? [boss] : []), ...(courier ? [courier] : []), ...(it ? [it] : []), ...(fitter ? [fitter] : [])].filter(p => !p.out || p.path.length).sort((a, b) => a.y - b.y);
     for (const p of list) {
       const walk = p.path.length > 0;
       const lifted = p.drag && p.drag.view === view;
-      // On an energy drink: buzzing on the spot (not when less motion is asked for), and legs going three times as fast.
+      // On an energy drink: buzzing on the spot (not when less motion is asked for), and legs going as fast as they walk.
       const buzz = buzzing(p) && !calm();
       const y = lifted ? p.y - 14 : p.y - (buzz && !walk ? Math.abs(Math.sin(world.time * 22 + p.seed)) * 2.5 : 0);
       if (world.selected === p.id) oval(c, p.x, p.y + 12, 22, 11, '#f8d878', null);
@@ -1914,12 +2140,13 @@
       } else if (look && !walk && (p.target?.area === 'stretch' || p.target?.area === 'volley' || p.target?.rest?.gym)) {
         // Stretching, at the gym, or on their toes at the volleyball net (facing the other side): hopping on the spot.
         app.look.sprite(c, look, p.x, y - Math.abs(Math.sin(world.time * 5 + p.seed)) * 6, p.target?.area === 'volley' ? p.face : 'south', { walk: true, time: world.time, seed: p.seed % 10 });
-      } else if (look) app.look.sprite(c, look, p.x, y, p.face, { walk, time: buzz ? world.time * ENERGY_PACE : world.time, seed: p.seed % 10 });
+      } else if (look) app.look.sprite(c, look, p.x, y, p.face, { walk, time: buzz ? world.time * energyPace(p) : world.time, seed: p.seed % 10 });
       else oval(c, p.x, y, 14, 18, PALETTE[p.seed % 6]);
       if (p.carry === 'coffee') coffeeTray(c, { ...p, y });
       else if (FOOD[p.carry]) pizzaBox(c, { ...p, y }, p.carry);
       else if (p.carry === 'folder') folderCarried(c, { ...p, y });
       else if (p.carry === 'pc') pcCarried(c, { ...p, y });
+      else if (p.carry === 'parcel') parcel(c, { ...p, y });
       else if (p.carry) carried(c, { ...p, y });
       else if (p.coffee === 'have' && world.time < p.coffeeUntil) coffeeHeld(c, { ...p, y });
       else if (buzzing(p)) energyHeld(c, { ...p, y });
@@ -2056,6 +2283,7 @@
     }
     drawPeople(c, full, view);
     if (world.rooms.volleyball && playing() >= 2) drawBall(c);
+    drawFlashes(c);
   }
 
   // ---- Frames: only while a view is on the screen ----
@@ -2096,14 +2324,12 @@
 
   /**
    * The line under the office: the person picked and what they do; nobody picked, under the small office, Thoughts (the
-   * office chat). Watch has Thoughts in its own column, above the shop.
+   * office chat). Watch has Thoughts in a row of its own under the office, the shop beside it.
    */
   function tell(v) {
     if (v.kind === 'full' && v.thoughtsTold !== thoughtsKey()) {
       v.thoughtsTold = thoughtsKey();
       fullThoughts.replaceChildren(...thoughtsParts(THOUGHTS_FULL, true));
-      // The newest message is at the bottom: kept in view.
-      fullThoughts.scrollTop = fullThoughts.scrollHeight;
     }
     const p = world.selected ? world.people.get(world.selected) : null;
     const key = p ? `${p.id}|${wordsOf(p)}|${p.row.pc ?? ''}|${holding(p)}` : `all|${world.staff.length}|${v.kind === 'tile' ? thoughtsKey() : ''}`;
@@ -2114,7 +2340,7 @@
       v.strip.replaceChildren(
         app.avatar ? app.avatar(`staff:${s.id}`, s.name.slice(0, 2).toUpperCase()) : el('span'),
         el('span', { class: 'office-who' }, el('span', { class: 'office-name' }, el('strong', { text: s.name }), el('span', { class: 'hint', text: ` · ${s.pc || 'My PC'}` })), el('span', { class: 'office-doing', text: wordsOf(p) }), el('span', { class: 'hint', text: `Holding: ${holding(p)}` })),
-        el('button', { class: 'btn quiet', type: 'button', text: 'Show everyone', onclick: () => { world.selected = null; v.told = ''; } }));
+        el('button', { class: 'btn quiet', type: 'button', text: 'Stop following', title: `The office shows everyone all the time: this stops following ${s.name}`, onclick: () => { world.selected = null; v.told = ''; } }));
       return;
     }
     const hint = world.staff.length ? themeWords.put(el('span', { class: 'hint' }), 'office-hint', 'Click on a staff to see what they are up to.') : themeWords.put(el('span', { class: 'hint' }), 'nobody-hired', 'Nobody hired yet.');
@@ -2245,6 +2471,7 @@
     });
   }
 
+  /** @param {HTMLDialogElement | null} [dialog] */
   function addView(kind, holder, dialog = null) {
     const canvas = el('canvas', { class: 'office-canvas', role: 'img', 'aria-label': 'The office: each hire as a little person, at their PC\'s desk when they work, in the boardroom when they think a long time (once it has a table), in the kitchen, the lounge, a deck chair or the volleyball net on the beach when they rest, on a towel on the beach when their PC is off. The list below says the same in words.' });
     const strip = el('div', { class: 'office-strip', 'aria-live': 'off' });
@@ -2299,7 +2526,7 @@
     coffee: { label: 'Coffee', title: 'A coffee delivery comes in by the front door and hands each of them a coffee, wherever they are, busy or not' },
     donuts: { label: 'Donuts', title: 'A box of donuts comes to the kitchen table; whoever has nothing to do gathers round it' },
     sandwiches: { label: 'Sandwiches', title: 'A platter of sandwiches comes to the kitchen table; whoever has nothing to do gathers round it' },
-    energy: { label: 'Energy drinks', title: "The kitchen's vending machine: a can for everyone in the office, and for a minute they walk and talk three times as fast (click the machine, or this card)" },
+    energy: { label: 'Energy drinks', title: "The kitchen's vending machine: a can for everyone in the office, each lasting a minute: one, they walk and talk three times as fast; two, five times; three, they teleport (click the machine)" },
     icecream: { label: 'Ice creams', title: 'A cool box of ice creams comes to the kitchen table; whoever has nothing to do gathers round it' },
     cake: { label: 'Cake', title: 'A celebration cake with three candles comes to the kitchen table; whoever has nothing to do gathers round it' },
     rocks: { label: 'Pet rocks', title: 'A pet rock with googly eyes on every seat of every desk, each with a name of its own (point at it to read it)', done: 'every seat has a pet rock now: point at one to read its name' },
@@ -2448,13 +2675,14 @@
   }
   /** The menu's sections: the treats, then the office by room, each a row of picture cards. */
   // Energy drinks have no card (rows of three): they come only from clicking the vending machine itself.
+  /** @type {[string, [string, string[]][]][]} */
   const SECTIONS = [['Treat the team', [['', ['pizza', 'coffee', 'donuts', 'sandwiches', 'icecream', 'cake']]]], ['Improve the office', [['Desks', ['rocks', 'ducks', 'cactus']], ['Boardroom', ['table', 'chairs', 'whiteboard', 'plants', 'clock', 'cooler']], ['Lounge', ['armchair', 'bookcase', 'sofa', 'tv', 'gym', 'arcade']], ['Beach', ['deckchair', 'volleyball', 'flamingo']]]]];
   /** Pizza is the boss's treat (free): on the menu beside the paid ones. */
   const PIZZA_ITEM = { id: 'pizza', name: 'Pizza', price: 0, room: 'treats', keeps: false, most: 0, have: 0, owned: false, waits: false };
   function tile(i) {
     const w = SHOP_WORDS[i.id] ?? { label: i.name, title: '' };
     const pic = el('canvas', { class: 'office-tile-pic', width: 128, height: 96, 'aria-hidden': 'true' });
-    const c = pic.getContext('2d');
+    const c = /** @type {CanvasRenderingContext2D} */ (pic.getContext('2d'));
     c.scale(1.28, 1.28);
     drawPic(c, i.id);
     const left = world.purse?.left ?? 0;
@@ -2484,46 +2712,8 @@
   }
   /** Who can enjoy a treat now: in the office, not leaving or being fired. */
   const present = () => [...world.people.values()].filter(p => !p.out && !p.leaving && !p.firing);
-  async function buyItem(item, button) {
-    // Nothing is paid for that cannot happen: nobody to buy a treat for, or the table taken.
-    if (item.room === 'treats' && !present().length) return fullSay('Nobody is in the office to buy for: hire someone first.');
-    if (FOOD[item.id] && tableBusy()) return fullSay(`Food is on the table, or on its way: buy ${item.the} once it is eaten.`);
-    if (item.id === 'coffee' && (courier?.job.kind === 'coffee' || deliveries.some(d => d.kind === 'coffee'))) return fullSay('A coffee delivery is on its way already: buy another once it has been round.');
-    button.disabled = true;
-    const holdsTable = !!FOOD[item.id];
-    if (holdsTable) tableHeld = true;
-    try {
-      const d = await api('/api/office/buy', { item: item.id });
-      if (holdsTable) tableHeld = false;
-      const hadTrophy = !!world.rooms.trophy;
-      officeData(d);
-      const left = `${num(d.purse?.left)} tokens left to spend.`;
-      if (item.id === 'coffee') {
-        deliveries.push({ kind: 'coffee', who: present().filter(p => p.row.doing !== 'off').map(p => p.id), at: 0 });
-        fullSay(`Coffee ordered (${num(item.price)} tokens): a coffee delivery comes in by the front door with one for each of them, wherever they are. ${left}`);
-      } else if (FOOD[item.id]) {
-        orderFood(item.id);
-        fullSay(`${item.name} ordered (${num(item.price)} tokens): ${item.id === 'cake' ? 'it comes' : 'they come'} in by the front door to the kitchen table. ${left}`);
-      } else {
-        const now = d.shop?.find(i => i.id === item.id);
-        const cheer = item.id === 'gym' ? ['A gym!', 'New treadmill!', 'Time to lift!'] : item.id === 'arcade' ? ['An arcade!', 'Bagsy first go!', 'High score time!'] : item.id === 'flamingo' ? ['A flamingo!', 'Look at it float!', 'Beach goals!'] : item.id === 'volleyball' ? ['Volleyball!', 'Game on!', 'Bagsy my team!'] : item.id === 'plants' ? ['Plants!', 'So green!', 'Fresh air at last!'] : item.room === 'desks' ? ['A desk buddy!', 'I shall name it…', 'Too cute!'] : item.room === 'beach' ? ['A deck chair!', 'Beach time!', 'Sun lounger!'] : ['New furniture!', 'Nice!', 'Very smart!'];
-        for (const p of present()) {
-          say(p, cheer[p.seed % 3], 4);
-          if (p.target?.rest) p.restUntil = 0;
-        }
-        const count = item.id === 'chairs' ? `, ${(now?.have ?? 0) * 2} of 6` : item.most > 1 ? `, ${now?.have ?? 0} of ${item.most}` : '';
-        fullSay(`${item.name} bought${count} (${num(item.price)} tokens): ${SHOP_WORDS[item.id]?.done ?? 'it is in the office now'}. ${left}`);
-      }
-      // The purchase that finished everything brings the trophy case.
-      if (!hadTrophy && d.rooms?.trophy) fullSay(`${fullSaid.textContent} That finishes everything: every piece is bought and the team has had every treat, so a trophy case now stands in the corridor (World's Best Boss).`);
-      wake();
-    } catch (e) {
-      fullSay(e.message);
-    } finally {
-      if (holdsTable) tableHeld = false;
-      button.disabled = false;
-    }
-  }
+  /** Buys a piece or a treat (public/lib/officeshop.js officeBuy), with this office as its surroundings. */
+  const buyItem = (item, button) => officeBuy(item, button, { table, courier: () => courier, api, world, FOOD, present, fullSay, officeData, num, wake, SHOP_WORDS, say, fullSaid });
   // ---- The vending machine: a coin buys everyone in an energy drink, and for a minute they buzz ----
 
   /** What they say on an energy drink, quickly, every couple of seconds; and when it wears off. */
@@ -2531,43 +2721,77 @@
     'Ten tabs! Twenty! Thirty!', 'Typing at the speed of light!', 'Ship it ship it ship it!', 'I just blinked twice. Productive!',
     'Bugs? Fixed. All of them. Probably.', 'My keyboard is smoking!', 'Meeting? Done. Next!', 'Wheeee!', 'Faster! Faster!',
     'Deadline? Bring it!', 'I could rewrite this in an hour. Easy.', 'Zoom zoom!', 'Is the floor moving or is it me?', 'Who needs sleep?'];
+  /** Two cans, and three (teleporting): their own lines. */
+  const BUZZ_LINES_2 = ['Now programming at 200 tk/s!', 'Two cans! I can hear colours!', 'My code compiles before I write it!', 'Double speed! Double bugs!',
+    'Who needs a debugger?', 'I answered that before you asked!', 'Is it Friday? It feels like Friday!'];
+  const BUZZ_LINES_3 = ['Now programming at 500 tk/s!', 'I can see the whole repo at once!', 'Context window? Infinite!', 'Zero latency! Zero!',
+    'I am the cluster now!', '1,000 tokens a second! 2,000!', "I fixed tomorrow's bugs already!", 'Am I here or in the kitchen? Yes!'];
   const CRASH_LINES = ['I need a nap.', 'Was I talking fast? Sorry.', 'Where did that minute go?', 'Never again. Until next time.', 'My hands are still buzzing.'];
-  const SIP_LINES = ['Ooh, energy drinks!', 'Thanks, boss! *glug*', 'Here we gooo!', 'I can feel it already!'];
+  /** Coming down a level (a can worn off, more still running). */
+  const DOWN_LINES = ['Back to running. Boring.', 'Lost my teleport. Still fast!', 'One can down, still going!', 'Slowing down… a bit.'];
+  /** What they say as each can is opened: the first, the second, the third. */
+  const SIP_LINES = [[], ['Ooh, energy drinks!', 'Thanks, boss! *glug*', 'Here we gooo!', 'I can feel it already!'],
+    ['Another one? Yes!', 'Second can! *glug glug*', 'Make it a double!'],
+    ['Third can… I can see through time!', 'Three cans! Hold on to something!', '*glug* …whoa, where am I?']];
+  /** How long each buzzing line stays up (seconds): long enough to read. */
+  const BUZZ_SAID = 2.4;
+  const pick = list => list[Math.floor(Math.random() * list.length)];
+  /**
+   * The cans run by the wall clock (the server's rounds): when the level goes up they drink, when one wears off they come
+   * down a level, at none they crash; meanwhile each says a line now and then, the level's own.
+   */
   function stepEnergy() {
-    for (const p of world.people.values()) {
-      if (!p.hyperUntil || p.leaving || p.out) continue;
-      if (world.time >= p.hyperUntil) {
-        p.hyperUntil = 0;
-        say(p, CRASH_LINES[p.seed % CRASH_LINES.length], 3);
-        // Worn off: straight back to what they were doing (not on to the next spot first).
+    const level = energyLevel();
+    const was = world.energySeen;
+    if (level !== was) {
+      world.energySeen = level;
+      const here = drinkers();
+      here.forEach((p, i) => {
+        if (level > was) say(p, SIP_LINES[level][(p.seed + i) % SIP_LINES[level].length], 2.5);
+        else say(p, level ? DOWN_LINES[(p.seed + i) % DOWN_LINES.length] : CRASH_LINES[p.seed % CRASH_LINES.length], 3);
+        p.hyperNext = world.time + 2.5 + Math.random() * 1.5;
+        // A new level: worked out again now (the idle start dashing, or teleporting); worn off: straight back to what
+        // they were doing (not on to the next spot first).
         p.run = null;
+        p.targetKey = '';
         if (!p.drag && !p.firing) retarget(p);
-        continue;
-      }
+      });
+      // The office chat says it too: the first in, at each level (what they say in the room is quick to miss).
+      const first = here[0];
+      if (first && level > was) {
+        if (level === 1) banter(first, { kind: 'vending' });
+        else think(first, level >= ENERGY_MOST ? 'Three energy drinks: now programming at 500 tk/s, and teleporting about the office!' : 'Two energy drinks: racing about the office!');
+      } else if (first && !level) think(first, CRASH_LINES[first.seed % CRASH_LINES.length]);
+      wake();
+    }
+    if (!level) return;
+    const lines = level >= ENERGY_MOST ? BUZZ_LINES_3 : level === 2 ? BUZZ_LINES_2 : BUZZ_LINES;
+    for (const p of world.people.values()) {
+      if (!buzzing(p) || p.out) continue;
       if (world.time > (p.hyperNext ?? 0)) {
-        say(p, BUZZ_LINES[Math.floor(Math.random() * BUZZ_LINES.length)], 1.3);
-        p.hyperNext = world.time + 2 + Math.random() * 2.5;
+        say(p, pick(lines), BUZZ_SAID);
+        p.hyperNext = world.time + BUZZ_SAID + 0.5 + Math.random() * 2.5;
       }
     }
   }
   /** Who gets a can: everyone in the office (the staff of a PC that is off are on holiday). */
   const drinkers = () => present().filter(p => p.row.doing !== 'off');
-  /** The cans are out: everyone here has one, says so, and buzzes for ENERGY_SECONDS. */
-  function drinkUp() {
-    drinkers().forEach((p, i) => {
-      p.hyperUntil = world.time + ENERGY_SECONDS;
-      p.hyperNext = world.time + 2 + Math.random() * 1.5;
-      say(p, SIP_LINES[(p.seed + i) % SIP_LINES.length], 2);
-      p.targetKey = '';
-    });
-    const first = drinkers()[0];
-    if (first) banter(first, { kind: 'vending' });
-    wake();
+  /** The office's energy drink rounds as the server has them (GET /api/office `energy`), by its clock. */
+  function energyData(e) {
+    if (!e || !Array.isArray(e.ends)) return;
+    world.energy = { ends: e.ends.filter(x => typeof x === 'number'), skew: typeof e.now === 'number' ? e.now - Date.now() : 0 };
+    // A page opened while they buzz: they are buzzing already, nobody opens a can.
+    if (!world.energyKnown) {
+      world.energyKnown = true;
+      world.energySeen = energyLevel();
+    }
   }
   const vendDlg = el('dialog', { class: 'vend-dlg', 'aria-labelledby': 'vend-title' });
   document.body.append(vendDlg);
   /** A price as a coin: 50K, 1M. */
   const coinOf = n => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}K`);
+  /** What the window says after a can, by the level it makes. */
+  const LEVEL_WORDS = ['', 'everyone in buzzes for a minute.', 'a second can each: five times as fast for a minute.', 'a third can each: they teleport for a minute.'];
   /** The machine itself, in a window: rows of cans behind the glass, a little display, the coin slot. */
   function openVending() {
     const energy = world.shop.find(i => i.id === 'energy');
@@ -2596,14 +2820,15 @@
         hireBtn.hidden = false;
         return show('NOBODY HERE', 'Hire someone first: then there is someone to drink it. Hire staff is below.');
       }
-      const still = Math.max(0, ...[...world.people.values()].map(p => (buzzing(p) ? p.hyperUntil - world.time : 0)));
-      if (still > 0) return show('STILL BUZZING', `They are on the last cans for ${Math.ceil(still)} s more. Try again after.`);
+      if (energyLevel() >= ENERGY_MOST) return show('THREE IS THE MOST', `They are on ${ENERGY_MOST} cans each and teleporting. The first wears off in ${Math.ceil(energyLeft())} s: try again after.`);
+      const level = energyLevel() + 1;
       if ((world.purse?.left ?? 0) < energy.price) return show('NOT ENOUGH TOKENS', `${num(energy.price - (world.purse?.left ?? 0))} more to go: every token your staff write adds to it.`);
       coin.disabled = true;
       coin.classList.add('dropping');
       try {
         const d = await api('/api/office/buy', { item: 'energy' });
-        officeData(d);
+        // The new can counts once it is out of the machine (below), not while it drops.
+        officeData({ ...d, energy: null });
         showBalance();
         show('THANK YOU', 'Cans coming out…');
         tray.replaceChildren(...drinkers().slice(0, 6).map((_, i) => {
@@ -2612,10 +2837,12 @@
           can.style.animationDelay = `${i * 0.12}s`;
           return can;
         }));
-        fullSay(free ? 'Energy drinks on the house: everyone in buzzes for a minute.' : `Energy drinks bought (${num(energy.price)} tokens): everyone in buzzes for a minute. ${num(d.purse?.left)} tokens left to spend.`);
+        const what = LEVEL_WORDS[Math.min(level, ENERGY_MOST)];
+        fullSay(free ? `Energy drinks on the house: ${what}` : `Energy drinks bought (${num(energy.price)} tokens): ${what} ${num(d.purse?.left)} tokens left to spend.`);
         setTimeout(() => {
           vendDlg.close();
-          drinkUp();
+          energyData(d.energy);
+          wake();
         }, 1300);
       } catch (e) {
         show('COIN RETURNED', e.message || 'TOMLIN did not answer: check it is still running, then try again.');
@@ -2628,27 +2855,40 @@
       el('div', { class: 'vend-top' }, el('span', { class: 'vend-brand', text: 'ENERGY' }), el('span', { class: 'vend-sub', text: 'Drinks for the whole team' })),
       el('div', { class: 'vend-body' }, cans, el('div', { class: 'vend-side' }, screen, coin, balance)),
       tray,
-      el('p', { class: 'vend-note', text: `Everyone in the office gets a can and, for a minute, walks and talks three times as fast.${awake ? ' Some are still buzzing from the last ones.' : ''}` }),
+      el('p', { class: 'vend-note', text: `Everyone in the office gets a can, and each can lasts a minute: one, they walk and talk three times as fast; two, five times; three, they teleport.${awake ? ` They are on ${energyLevel() === 1 ? 'one can' : `${energyLevel()} cans`} now.` : ''}` }),
       el('div', { class: 'vend-foot' }, hireBtn, el('button', { type: 'button', class: 'btn', text: 'Close', onclick: () => vendDlg.close() }))));
     vendDlg.showModal();
     coin.focus();
   }
-  const boardLine = el('p', { class: 'hint office-board' });
-  /** This week's leaderboard: tokens written since Monday, most first. */
+  const boardLine = el('div', { class: 'hint office-board' });
+  /** How many of the week's leaderboard show before it is opened (the rest behind Show all). */
+  const BOARD_SHOWN = 3;
+  /** This week's leaderboard: tokens written since Monday, most first; folded to the top three. */
   function drawBoard() {
     const rows = world.weekBoard;
     const now = world.awards.find(a => a.month === world.monthKey);
     undoAwardBtn.hidden = !now;
     // This month is still running: an award given earlier can fall behind, and saying so beats a wrong frame.
     const behind = now && world.behind ? ` ${now.name} was made employee of the month for ${world.monthName} at ${now.out.toLocaleString()} tokens written; ${world.behind.name} has written more since (${world.behind.out.toLocaleString()}). Award it again to update it, or Undo award.` : '';
-    boardLine.textContent = ((rows.length ? `This week's leaderboard (tokens written since Monday): ${rows.map((r, i) => `${i + 1}. ${r.name} ${r.out.toLocaleString()}`).join(' · ')}.` : '') + behind).trim();
+    const named = (list, from = 0) => list.map((r, i) => `${from + i + 1}. ${r.name} ${r.out.toLocaleString()}`).join(' · ');
+    const head = "This week's leaderboard (tokens written since Monday): ";
+    const parts = [];
+    if (rows.length > BOARD_SHOWN) {
+      // Folded: the top three, and Show all opens the rest (it stays as it was left while the window is open).
+      const was = boardLine.querySelector('details')?.open ?? false;
+      parts.push(el('details', { class: 'office-board-fold', open: was },
+        el('summary', {}, `${head}${named(rows.slice(0, BOARD_SHOWN))} `, el('span', { class: 'office-board-more', text: `Show all ${rows.length}` })),
+        el('p', { text: `${named(rows.slice(BOARD_SHOWN), BOARD_SHOWN)}.` })));
+    } else if (rows.length) parts.push(el('p', { text: `${head}${named(rows)}.` }));
+    if (behind) parts.push(el('p', { text: behind.trim() }));
+    boardLine.replaceChildren(...parts);
   }
   const fullBody = el('div', { class: 'office-full-body' });
-  full.append(fullHead, el('div', { class: 'office-full-main' }, fullBody, el('div', { class: 'office-side' }, fullThoughts, shopPanel)));
+  full.append(fullHead, el('div', { class: 'office-full-main' }, fullBody, el('div', { class: 'office-side' }, shopPanel)));
   syncChatPick();
   document.body.append(full);
   addView('full', fullBody, full);
-  fullBody.append(boardLine);
+  fullBody.append(fullThoughts, boardLine);
   full.addEventListener('close', wake);
 
   for (const holder of document.querySelectorAll('[data-office]')) {
@@ -2704,16 +2944,16 @@
         tell(v);
       }
     },
-    /** The energy drinks now (for checks): how many are buzzing, and the most seconds left. */
-    energyNow: () => ({ buzzing: [...world.people.values()].filter(buzzing).length, left: Math.max(0, ...[...world.people.values()].map(p => (p.hyperUntil ?? 0) - world.time)) }),
+    /** The energy drinks now (for checks): the cans each (0 to 3), how many are buzzing, seconds until the next wears off. */
+    energyNow: () => ({ level: energyLevel(), buzzing: [...world.people.values()].filter(buzzing).length, left: energyLeft() }),
     /** The person followed now (their id), or null. */
     picked: () => world.selected,
     /** Who is on a break in a deck chair now (ids): Staff overview's cards say so (a PC that is off says PC off). */
     breaks: () => [...world.people.values()].filter(breakOf).map(p => p.id),
     /** Where someone is in the office (units of the 1200 x 940 picture) and the words said for them. */
     where: id => {
-      const visitor = { boss, courier, it }[id];
-      if (['boss', 'courier', 'it'].includes(id)) return visitor ? { x: visitor.x, y: visitor.y, walking: visitor.path.length > 0, phase: visitor.phase } : null;
+      const visitor = { boss, courier, it, fitter }[id];
+      if (['boss', 'courier', 'it', 'fitter'].includes(id)) return visitor ? { x: visitor.x, y: visitor.y, walking: visitor.path.length > 0, phase: visitor.phase } : null;
       const p = world.people.get(id);
       return p ? { x: p.x, y: p.y, walking: p.path.length > 0, carrying: !!p.carry, words: wordsOf(p) } : null;
     },

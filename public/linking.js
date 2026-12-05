@@ -1,3 +1,4 @@
+// @ts-check
 // Linking other PCs: the link helper and its lines, "Can other PCs reach this one?", finding a PC on the home network
 // and typing its setup code, the linked PCs' cards, and opening Network, Add a PC, Cluster, Updates and This PC.
 // A plain script of the one page: it shares home.js's names (homeUi, setView, keepFocus, ...) and runs after it, in the
@@ -42,7 +43,7 @@ $('#node-fw-check').addEventListener('click', async () => {
   btn.disabled = false;
 });
 $('#node-fw-addr-copy').addEventListener('click', async e => {
-  const b = e.currentTarget;
+  const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
   try {
     await navigator.clipboard.writeText($('#node-fw-addr').textContent);
     b.textContent = 'Copied';
@@ -64,13 +65,11 @@ $('#node-fw-copy').addEventListener('click', async () => {
 
 // ---- Linking another PC: find it on the home network, type its setup code ----
 
+// STOCK_NAME (the names a PC has before anyone names it): public/lib/addsticks.js.
 /**
  * Just linked: what do you call it? Its own name is offered, or (another linked PC has that name) the computer's own
  * name. Saved as the name this PC shows for it everywhere (its window's Name and photo), so two never share one.
  */
-/** The names a PC has before anyone names it: a stick's, a node's, TOMLIN's own (each may have a number after it). */
-const STOCK_NAME = /^(USB node|Worker PC|TOMLIN)( \d+)?$/i;
-
 function askPcName(after, pc) {
   after.parentNode?.querySelector('.node-name-ask')?.remove();
   // A stock name ("USB node", "Worker PC") or one another PC has: its hardware's name is offered (src/pcmake.ts).
@@ -98,48 +97,7 @@ function askPcName(after, pc) {
   if (pc.twin) box.focus();
 }
 
-/**
- * Add my new sticks (Settings, Manage): the home network is scanned as Find PCs on my network does, and every PC started
- * from a stick minted here that is not linked yet (a stick minted again at an old address too) is added with the admin
- * key, one after another. A stick still called "USB node" is named after its hardware ("HP EliteDesk 800 G1 SFF
- * 24 GB"); a name another linked PC has already gets a number ("... 2"). A stick minted again on a PC this one knows (its
- * address or network card) takes that PC back, name and staff. `say` gets each step; the end line is returned.
- */
-async function addMySticks(say = () => {}) {
-  say('Looking for your sticks on the home network (a few seconds)…');
-  const { found } = await api('/api/remotes', { action: 'scan', port: Number($('#node-scan-port')?.value) || 8741 });
-  const fresh = found.filter(f => f.mine && !(f.linked && !f.broken));
-  if (!fresh.length) return found.some(f => f.mine) ? 'Every stick minted here that answered is linked already.' : 'No PC started from a stick minted here answered on your home network. Check that each is switched on and plugged into the network.';
-  const names = new Set(((await api('/api/nodes/others').catch(() => ({ pcs: [] }))).pcs ?? []).map(p => p.name.toLowerCase()));
-  const added = [];
-  const failed = [];
-  for (const [k, f] of fresh.entries()) {
-    say(`Adding ${k + 1} of ${fresh.length}: "${f.name}" at ${f.url.replace('http://', '')}…`);
-    try {
-      const { linked } = await api('/api/remotes', { action: 'add', url: f.url, adminKey: true });
-      // Minted again on a PC this one knows: it is that PC again, under its own name, with its staff.
-      if (linked.healed) {
-        const back = f.heals?.name ?? linked.name;
-        names.add(back.toLowerCase());
-        added.push(`"${back}" (minted again)`);
-        continue;
-      }
-      // Named after its hardware when it has a stock name (src/pcmake.ts), numbered when that name is taken.
-      const base = STOCK_NAME.test(linked.name) && linked.suggest ? linked.suggest : linked.name;
-      let name = base;
-      for (let n = 2; names.has(name.toLowerCase()); n++) name = `${base} ${n}`;
-      if (name !== linked.name) await api('/api/pc/profile', { id: linked.id, name }).catch(() => (name = linked.name));
-      names.add(name.toLowerCase());
-      added.push(`"${name}"`);
-    } catch (e) {
-      failed.push(`"${f.name}" at ${f.url.replace('http://', '')}: ${e.message}`);
-    }
-  }
-  await app.loadFaces?.();
-  refreshPcs();
-  refreshOthers();
-  return [added.length ? `Added ${added.length} stick${added.length === 1 ? '' : 's'}: ${added.join(', ')}. One that is behind this PC can now be updated with Update all.` : '', failed.length ? `Not added: ${failed.join(' ')}` : ''].filter(Boolean).join(' ');
-}
+// addMySticks (Add my new sticks, on Settings, Manage): public/lib/addsticks.js.
 
 /** Links a PC: true when linked; otherwise the fault is shown, and `needPin` says the PC asks for a link PIN. */
 /**
@@ -289,7 +247,7 @@ $('#link-help-check').addEventListener('click', async () => {
   const out = $('#link-help-out');
   btn.disabled = true;
   out.replaceChildren(el('p', { class: 'hint', role: 'status', text: 'Testing from here (up to half a minute)…' }));
-  const on = document.querySelector('input[name="link-help-on"]:checked')?.value;
+  const on = /** @type {HTMLInputElement | null} */ (document.querySelector('input[name="link-help-on"]:checked'))?.value;
   try {
     const r = await api('/api/remotes', { action: 'diagnose', nodeOn: on === 'yes' ? true : on === 'no' ? false : null, address: $('#link-help-addr').value, name: $('#link-help-name').value, port: Number($('#node-scan-port').value) || 8741 });
     out.replaceChildren(
@@ -321,12 +279,14 @@ function scanBusy() {
   return el('div', { class: 'scan-busy', 'aria-hidden': 'true' }, svg);
 }
 
+/** The Add button of a found PC started from a stick minted here: "Add all" presses each through onclickAdd.
+ *  @typedef {HTMLButtonElement & { onclickAdd: () => Promise<void> }} KeyAddButton */
 $('#node-scan').addEventListener('click', async () => {
   const line = $('#node-scan-line');
   const box = $('#node-found');
   $('#node-scan').disabled = true;
   line.textContent = 'Looking for TOMLIN on your home network (a few seconds)…';
-  line.parentNode.querySelector('.node-start')?.remove();
+  /** @type {ParentNode} */ (line.parentNode).querySelector('.node-start')?.remove();
   box.replaceChildren(scanBusy());
   try {
     const { found, own = [] } = await api('/api/remotes', { action: 'scan', port: Number($('#node-scan-port').value) || 8741 });
@@ -339,7 +299,7 @@ $('#node-scan').addEventListener('click', async () => {
     const mineNew = found.filter(f => f.mine && !(f.linked && !f.broken));
     const addAll = mineNew.length > 1 ? el('button', { class: 'btn primary', type: 'button', text: `Add all ${mineNew.length} made with your admin key`, onclick: async e => {
       e.currentTarget.disabled = true;
-      for (const b of [...box.querySelectorAll('[data-key-add]')]) if (!b.disabled) await b.onclickAdd();
+      for (const b of /** @type {KeyAddButton[]} */ ([...box.querySelectorAll('[data-key-add]')])) if (!b.disabled) await b.onclickAdd();
     } }) : null;
     const cardOf = f => {
       const code = el('input', { type: 'text', maxlength: '9', autocomplete: 'off', placeholder: 'ABCD-EFGH', required: '', 'data-setup-code': '', 'aria-label': `Setup code of ${f.name}, or a guest pass code` });
@@ -365,20 +325,23 @@ $('#node-scan').addEventListener('click', async () => {
       // again. A saved link known not to work says so, with the setup code box open.
       if (f.linked && !f.broken && f.state !== 'new') form.hidden = true;
       // Started from a stick minted with this PC's admin key: Add, no code; the code form stays for another admin's.
+      /** @type {KeyAddButton | null} */
       let keyAdd = null;
       if (f.mine && !(f.linked && !f.broken)) {
         form.hidden = true;
-        keyAdd = el('button', { class: 'btn primary', type: 'button', text: 'Add', 'data-key-add': '' });
-        keyAdd.onclickAdd = async () => {
-          keyAdd.disabled = true;
+        const add = /** @type {KeyAddButton} */ (el('button', { class: 'btn primary', type: 'button', text: 'Add', 'data-key-add': '' }));
+        keyAdd = add;
+        add.onclickAdd = async () => {
+          add.disabled = true;
           const ok = await linkPc(f.url, '', '', fault, null, true);
-          if (ok) keyAdd.replaceWith(el('span', { class: 'hint ok', text: '✓ Added' }));
-          else keyAdd.disabled = false;
+          if (ok) add.replaceWith(el('span', { class: 'hint ok', text: '✓ Added' }));
+          else add.disabled = false;
         };
-        keyAdd.addEventListener('click', () => void keyAdd.onclickAdd());
+        add.addEventListener('click', () => void add.onclickAdd());
       }
       // Installed on its own Debian with one of your install sticks (src/installkey.ts): it waits for your yes, one PC at
       // a time. Approved, it is on your list by its own key and Add links it with no code.
+      /** @type {HTMLElement | null} */
       let approve = null;
       if (f.install?.waiting) {
         form.hidden = true;
@@ -465,11 +428,12 @@ app.openUpdateInstall = () => {
  * zip, the download bar, Update now) is moved into `host` while the window is open, so an update never leaves the window
  * and there is no page to lose. `updateInstallBack` puts it where it was (called when the window closes).
  */
+/** @type {{ parent: ParentNode, next: ChildNode | null } | null} */
 let updateHome = null;
 app.updateInstallInto = async host => {
   const sec = $('#node-install');
   if (!sec) return;
-  if (!updateHome) updateHome = { parent: sec.parentNode, next: sec.nextSibling };
+  if (!updateHome) updateHome = { parent: /** @type {ParentNode} */ (sec.parentNode), next: sec.nextSibling };
   host.replaceChildren(sec);
   await drawInstall();
 };
@@ -480,37 +444,7 @@ app.updateInstallBack = () => {
   updateHome = null;
 };
 
-/**
- * "Find it on my network", for a linked PC that is not answering: the home network is scanned and the PC is asked over
- * its own link at each TOMLIN found, so only that PC can be taken; its new address is saved (src/findagain.ts). `say`
- * shows the outcome; `done` redraws. Also on the PC window (pcs.js).
- */
-function findAgainButton(p, say, done) {
-  // It answered but no longer knows this PC (a Bootable USB stick minted again has a new identity): the same search,
-  // called Repair. A stick this PC minted is linked again with the admin key; any other PC says to link it again.
-  const label = p.answered ? 'Repair' : 'Find it on my network';
-  const b = el('button', { class: 'btn primary', type: 'button', text: label, 'data-key': `find-again:${p.id}`, title: p.answered
-    ? `"${p.name}" answers but no longer knows this PC. If it was started from a stick you minted here (minted again, or started again with its links gone), Repair links it again with this PC's admin key: no setup code, and its staff stay on it.`
-    : `Looks for "${p.name}" on your home network, in case the router gave it another address, and connects to it again there. No setup code is needed: only that PC can answer on its link.` });
-  b.addEventListener('click', async () => {
-    b.disabled = true;
-    b.textContent = 'Looking…';
-    say(`Looking for "${p.name}" on your home network. This takes a few seconds.`, false);
-    // Repaired: the stick is linked again under a new PC id, so what is redrawn is that one, not the id gone now.
-    let now = p.id;
-    try {
-      const r = await api('/api/remotes', { action: 'find-again', id: p.id });
-      say(r.note ?? `"${p.name}" was found.`, false);
-      if (r.repaired && typeof r.linked?.id === 'string') now = r.linked.id;
-    } catch (err) {
-      say(err.message, true);
-    }
-    b.disabled = false;
-    b.textContent = label;
-    done?.(now);
-  });
-  return b;
-}
+// findAgainButton ("Find it on my network" and Repair, for a linked PC that is not answering): public/lib/findagain.js.
 app.findAgainButton = findAgainButton;
 
 /** What a linked PC is, from what it last reported: shown on hover of the (!) beside its name. */
@@ -631,6 +565,14 @@ function drawOthers(pcs) {
       p.updating ? el('div', { class: 'node-update' },
         el('span', { class: 'hint', role: 'status' }, el('span', { class: 'net-spin', 'aria-hidden': 'true' }), p.updating.kind === 'pull' ? `Updating this PC to ${p.updating.what} from it now.` : `Updating to ${p.updating.what} now.`),
         el('button', { class: 'btn', type: 'button', text: 'See progress', 'data-key': `updating:${p.id}`, onclick: () => app.showUpdate?.(p.updating.id) })) : null,
+      // "Update once it's done" waits for this PC: said here with Stop, or its last words (it gave up) with Clear.
+      p.updateLater && !p.updating ? el('div', { class: 'node-update' },
+        el('span', { class: 'hint', role: 'status' }, p.updateLater.ended ? null : el('span', { class: 'net-spin', 'aria-hidden': 'true' }), p.updateLater.words),
+        el('button', { class: 'btn', type: 'button', text: p.updateLater.ended ? 'Clear' : 'Stop', 'data-key': `update-later:${p.id}`, onclick: async e => {
+          e.target.disabled = true;
+          await api('/api/network/update-later-stop', { pc: p.id }).catch(err => sayHere($('#node-others-ask'), err.message));
+          refreshOthers();
+        } })) : null,
       p.ok && p.update && !p.updating ? el('div', { class: 'node-update' },
         el('span', { class: 'hint', text: `${pcVersionWords(p, true).line}.${p.update.why ? ` ${p.update.why.charAt(0).toUpperCase()}${p.update.why.slice(1)}.` : ''}` }),
         p.update.why ? null : el('button', { class: 'btn primary', type: 'button', text: pcVersionWords(p, true).button, 'data-key': `update:${p.id}`, onclick: async e => {
@@ -861,6 +803,14 @@ function openNodes() {
   refreshNodes();
   refreshOthers();
 }
+/** Guest passes: a page of their own (Settings, and the Guest passes card on Network). */
+function openGuests() {
+  setView('guests');
+  homeUi.drawn.passes = homeUi.drawn.passModels = homeUi.drawn.passSync = homeUi.drawn.passAsks = null;
+  return refreshNodes();
+}
+app.openGuests = openGuests;
+for (const b of document.querySelectorAll('[data-guests-open]')) b.addEventListener('click', () => openGuests());
 /** This PC: the models on it, the same list as in this PC's window (under Settings). */
 function openThisPc() {
   setView('thispc');
@@ -875,7 +825,7 @@ async function thisPcAt(name) {
   await openThisPc();
   const at = $(THISPC_PARTS[name] ?? '#node-on');
   at.scrollIntoView({ block: 'start' });
-  (at.matches('input') ? at : at.querySelector('input:not([hidden])') ?? at).focus?.({ preventScroll: true });
+  /** @type {HTMLElement} */ (at.matches('input') ? at : at.querySelector('input:not([hidden])') ?? at).focus?.({ preventScroll: true });
 }
 /**
  * Sharing and cluster permissions, opened from My PC's Permissions row and Manage PC and updates: the one set of ticks (on

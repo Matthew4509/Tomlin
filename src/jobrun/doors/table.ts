@@ -1,0 +1,67 @@
+// The table of the network door (src/jobrun/node.ts workerRoute): each door answered by its exact path, and the
+// handler that answers it. workerRoute looks a door up here after its own checks; doors matched by how their path
+// starts are still tried there, after this table.
+import * as guestpass from '../../guestpass.ts';
+import * as hostpin from '../../hostpin.ts';
+import { POWER_DOOR } from '../../poweroff.ts';
+import { PERM_DOOR } from '../../permset.ts';
+import { VIDEO_DOORS } from '../../videolink.ts';
+import { LOOP_DOOR } from '../loopask.ts';
+import type { Door } from './door.ts';
+import { appFiles, video } from './files.ts';
+import { hardwareRescan, hello, stats } from './hello.ts';
+import { agents, logDoor, result, stop, taken, usage } from './outbox.ts';
+import { ctxSet, downloads, driveJobs, free, load, modelRemove, modelsWhere, runSet } from './models.ts';
+import { askAnswer, back, claim, claimState, hostPin, ownerSetDoor, permSet, powerOff } from './owner.ts';
+import { passAnswer, passAsk, passesPut } from './passes.ts';
+import { peerCopyDoor, peerPingDoor, peerPut } from './peers.ts';
+import { loopAnswer, retired, toolResult, work } from './work.ts';
+
+export const DOORS: Record<string, Door> = {
+  '/worker/hello': hello,
+  '/worker/stats': stats,
+  '/worker/hardware-rescan': hardwareRescan,
+  [guestpass.ASK_DOOR]: passAsk,
+  '/worker/pass-answer': passAnswer,
+  '/worker/passes-put': passesPut,
+  '/worker/peer-put': peerPut,
+  '/worker/peer-ping': peerPingDoor,
+  '/worker/peer-copy': peerCopyDoor,
+  '/worker/ask-answer': askAnswer,
+  '/worker/back': back,
+  '/worker/owner-set': ownerSetDoor,
+  '/worker/claim': claim,
+  '/worker/claim-state': claimState,
+  [POWER_DOOR]: powerOff,
+  [PERM_DOOR]: permSet,
+  [hostpin.SET_DOOR]: hostPin,
+  [hostpin.DROP_DOOR]: hostPin,
+  '/worker/fetch-start': downloads,
+  '/worker/fetch-state': downloads,
+  '/worker/fetch-stop': downloads,
+  '/worker/dl-queue': downloads,
+  '/worker/dl-cancel': downloads,
+  '/worker/dl-again': downloads,
+  '/worker/dl-clear': downloads,
+  '/worker/drive-jobs': driveJobs,
+  '/worker/models-where': modelsWhere,
+  '/worker/run-set': runSet,
+  '/worker/model-remove': modelRemove,
+  '/worker/ctx-set': ctxSet,
+  '/worker/free': free,
+  '/worker/load': load,
+  ...Object.fromEntries(VIDEO_DOORS.map(path => [path, video])),
+  '/worker/update-list': appFiles,
+  '/worker/update-get': appFiles,
+  '/worker/switch': retired,
+  '/worker/run': work,
+  '/worker/draw': work,
+  '/worker/tool-result': toolResult,
+  [LOOP_DOOR]: loopAnswer,
+  '/worker/result': result,
+  '/worker/taken': taken,
+  '/worker/stop': stop,
+  '/worker/usage': usage,
+  '/worker/agents': agents,
+  '/worker/log': logDoor,
+};

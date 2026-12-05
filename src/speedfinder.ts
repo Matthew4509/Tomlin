@@ -167,7 +167,7 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
   const cand: (Setup & { quick: boolean })[] = [];
   const add = (quick: boolean, s: Setup) => cand.push({ ...s, quick });
   const guesser = m.guesser && guessersFor(m, pc.models).includes(m.guesser.id) ? m.guesser : null;
-  if (!r.draft && !guesser) left.push({ name: 'Guessing model', why: `needs a smaller ${family(m.name)} model on this PC (the finder never downloads one): not tried` });
+  if (!r.draft && !guesser) left.push({ name: 'Guessing model', why: `needs a smaller ${family(m.name)} model on this PC: not tried` });
   const draftRun = (extra: Partial<RunOptions>): RunOptions => ({ ...r, ...extra, draft: guesser!.id, ...(r.cache === 'f16' && guesser!.ctxBytes > BIG_DRAFT_CACHE ? { draftCache: 'q8_0' as const } : {}) });
   const threadRows = (quick: boolean, second: boolean) => {
     for (const t of second ? [pc.cores - 1] : [pc.cores]) {

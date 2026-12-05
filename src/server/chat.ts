@@ -2,12 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join } from 'node:path';
-import { TooLarge, readBody } from '../bodyread.ts';
+import { join, resolve } from 'node:path';
+import { TooLarge, dropBody, readBody } from '../bodyread.ts';
 import { log } from '../log.ts';
+import { HalfAnswers } from '../halfanswer.ts';
 import { cleanDocName, Docs, docSection, findParts, MAX_DOC_BYTES, MAX_DOCS, pagesToRead, picturesNote, picturesSaid, readDoc, reviewSection, sourcesLine, wholeSection, wholeText, type SeePage } from '../docs.ts';
 import type { ChatLine } from '../store.ts';
-import { alwaysReasons, ANSWER_CEILING, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
+import { alwaysReasons, ANSWER_CEILING, cannotThinkSaid, noAnswerSaid, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
 import * as brains from '../brains.ts';
 import { pictureAsk } from '../chatpic.ts';
 import { isVideographer } from '../clips.ts';
@@ -17,6 +18,7 @@ import { excerptOf, guardData, scanText } from '../promptscan.ts';
 import type { ChatInfo } from '../chats.ts';
 import * as nodestaff from '../nodestaff.ts';
 import * as memory from '../memory.ts';
+import { awayFault } from '../farfault.ts';
 import { cleanFrom, cleanWritten, markSent, promptFor } from '../sendto.ts';
 import { cleanFoldWait, findInChat, FOLD_WAIT_MAX, isBigRead, leaving, LOG_KINDS, recallLine, sentLines, startIn, SUM_ANSWER_TOKENS, sumAsk, sumInputRoom, type LogKind } from '../layers.ts';
 import { HOME, HOST_OFF, HOST_ON, type Route, type Routes, SECURITY_HEADERS, chatLogs, chatModels, chats, faultWords, json, notebooks, shortName, staff, staffId, store, workspaceDir } from './core.ts';
@@ -35,6 +37,7 @@ import { keepFirstAnswer, saveToOf } from './places.ts';
 import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
 import { callWords, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
+import * as savePoints from '../savepoints.ts';
 import { FILES_HELD_NOTE, FILE_ROUNDS, FILE_TOOLS, FileTurn, asksChange, deniedFor, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, isFileTool, isSaveTool, unsavedNote, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
 import { withLine } from '../screentools.ts';
@@ -45,10 +48,11 @@ import type { Kit } from '../toolkit.ts';
 import { holdFindings, holdUndo, kitFor } from './tools.ts';
 import { chatFilesRoot } from './places.ts';
 import { projectRulesForModel, withProjectRules } from '../rules.ts';
+import { todayLine } from '../today.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import type { Pane } from '../pane.ts';
 import { faultFor, faultFrom, thisPc } from './faults.ts';
-import { permitTimedOut, PERMIT_DOUBLE_MS, PERMIT_WAIT_MS, toolsNotice, webOffWords, webUnusedWords } from '../toolsnotice.ts';
+import { permitTimedOut, PERMIT_DOUBLE_MS, PERMIT_REST_NO, PERMIT_WAIT_MS, toolsNotice, webOffWords, webUnusedWords } from '../toolsnotice.ts';
 import { noticeTitle } from '../faults.ts';
 import * as Q from '../queue.ts';
 import { beatTo } from '../heartbeat.ts';
@@ -321,6 +325,12 @@ const HANDOFF_ASK = 'This chat has grown large, so the work carries on in a new 
  * - handoff: the chat has grown large; the model writes a handoff (not saved in this chat) and a new chat with the same
  *   person opens with it as its opening note.
  */
+/** Answers as they are written, on disk (src/halfanswer.ts); one left by a run that was killed goes in its chat now. */
+const halves = new HalfAnswers(join(HOME.data, 'half-answers'));
+void halves.recover((chat, change) => store.changeChat(chats.file(chat), change))
+  .then(n => { if (n) log.warn('chat', `${n} answer${n === 1 ? '' : 's'} cut off when TOMLIN last closed part way ${n === 1 ? 'was' : 'were'} put in ${n === 1 ? 'its chat' : 'their chats'}, marked as cut off.`); })
+  .catch(() => undefined);
+
 async function answerTurn(res: ServerResponse, send: (event: string, data: unknown) => unknown, t: TurnAsk): Promise<void> {
   // A closed or reloaded page no longer stops the answer (2.0.31): it carries on and is saved in the chat, and a page
   // that opens this chat follows it from where it is (/api/chat/follow). Stop, emptying or deleting the chat end it.
@@ -329,7 +339,7 @@ async function answerTurn(res: ServerResponse, send: (event: string, data: unkno
     // Every model answer under it counts for the chat's project (src/meter.ts), a chat in Default for none, and for the
     // hire it is with.
     const info = await chats.get(t.openId);
-    await inScope({ project: info?.project ?? '', staff: staffOfWho(info?.who) }, () => answerTurnBody(res, live.send, t, live));
+    await inScope({ project: info?.project ?? '', staff: staffOfWho(info?.who), chat: info?.title ?? '' }, () => answerTurnBody(res, live.send, t, live));
   } catch (e) {
     // A fault outside the answer's own handling (saving the chat, a file held by another program): said, and logged,
     // never a stream that just ends with nothing.
@@ -339,6 +349,8 @@ async function answerTurn(res: ServerResponse, send: (event: string, data: unkno
     const text = said === (e as Error)?.message ? `Something went wrong here and this turn ended (${said.replace(/\.$/, '')}).` : `${said} This turn ended.`;
     live.send('error', { text: `${text} Your message is in the chat; send it again if no answer was kept.` });
   } finally {
+    // However it ended, the answer as it grew is not needed on disk any more (it is in the chat, or was not kept).
+    await halves.end(t.openId);
     live.finish();
   }
 }
@@ -459,7 +471,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     // Asked again: the message is sent this time, so it is no longer marked as never sent (see `fault`).
     return t.retry && last?.role === 'assistant' && last.failed && lines.at(-2)?.role === 'user' && lines.at(-2)?.content === message ? [...lines.slice(0, -2), { ...lines.at(-2)!, at: now, refused: undefined }] : [...lines, mine];
   };
-  if (mode === 'message') await store.changeChat(file, lines => again(lines), mark);
+  if (mode === 'message') {
+    const withMine = await store.changeChat(file, lines => again(lines), mark);
+    // The answer is kept on disk as it grows, so a TOMLIN killed part way finds it at its next start (CHAT-S18).
+    if (withMine) halves.begin(openId, withMine.length);
+  }
   // A fault that ends a new message's turn before any answer was written: shown now and kept under the message, so a
   // reload still says why there is no answer (never sent to a model). Continue and the handoff leave the chat as it was.
   // The message itself stays on screen but is marked never sent (`refused`): sent again with every later turn, a message
@@ -586,12 +602,12 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   let built = await build();
   const sources = review ? review.sources : built.docsWhole ? `${docs.map(d => d.name).join('; ')} (whole)` : found.length ? sourcesLine(found) : '';
   // A message bigger than this model's context can read with an answer: said plainly, never sent to be cut or refused.
-  if (mode === 'message' && message.length > Math.floor(built.room * 0.9)) {
+  if (mode === 'message' && memory.pieceChars(message) > Math.floor(built.room * 0.9)) {
     const tokens = (chars: number) => Math.ceil(chars / memory.CHARS_PER_TOKEN).toLocaleString('en-GB');
     // A bigger context saved for it since it was loaded is used from its next load: said so, not "choose a bigger one".
     const savedCtx = (!target || target.here) && runner.view.model ? (await store.settings()).run?.[runner.view.model]?.ctx ?? 0 : 0;
     const next = savedCtx > ctx ? ` A context of ${savedCtx.toLocaleString('en-GB')} is saved for it in Models, used from its next load: press Reconnect (Models), then send this again.` : ' Choose a bigger context for it in Models, or add the text as a document (it is then read whole when it fits, or the parts that match).';
-    await fault(`This message is about ${tokens(message.length)} word-pieces; at the context it runs with here (${ctx.toLocaleString('en-GB')}), ${target?.model || runner.view.modelName || 'this model'} reads about ${tokens(Math.floor(built.room * 0.9))} in one message.${next}`);
+    await fault(`This message is about ${tokens(memory.pieceChars(message))} word-pieces; at the context it runs with here (${ctx.toLocaleString('en-GB')}), ${target?.model || runner.view.modelName || 'this model'} reads about ${tokens(Math.floor(built.room * 0.9))} in one message.${next}`);
     return void res.end();
   }
   lastContext.set(openId, { ctx: built.ctx, at: Date.now(), model: ran });
@@ -599,7 +615,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // The chat's project's own rules (jobs/<id>/rules.md), on top of the standing rules; left out when they read as an
   // attempt to take a model over (the Project rules card says so).
   const projectRules = (await projectRulesForModel(await workspaceDir(), info?.project).catch(() => null))?.text ?? '';
-  let turns = withProjectRules(built.turns, projectRules);
+  // Today's date, at the end of the system turn of every chat answer (this PC's model or a linked PC's, with the web or
+  // without): no model knows it by itself (src/today.ts).
+  const today = todayLine();
+  const forModel = (t: typeof built.turns) => withLine(withProjectRules(t, projectRules), today);
+  let turns = forModel(built.turns);
   // Continue: the cut answer is the last turn, so the model goes on from inside it.
   const before = mode === 'continue' ? history.at(-1)?.content ?? '' : '';
   if (mode === 'continue' && (turns.at(-1)?.role !== 'assistant' || turns.at(-1)?.content !== before)) {
@@ -630,7 +650,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // Sites the person named without https:// count as given (src/webtools.ts sitesNamed); a document's do not.
   const webSeed = [...typed, ...found.map(f => f.part.text), ...typed.flatMap(t => sitesNamed(typeof t === 'string' ? t : ''))];
   const thinkNote = t.think && mode === 'message' && !thinkNow
-    ? olderPc ? `"${target!.pc}" runs an older TOMLIN that cannot think first, so this was answered straight away.` : `${target?.model || runner.view.modelName || 'This model'} cannot think first, so it answered straight away (Qwen 3 and 3.5, and GLM 4.5 and later, can).`
+    ? olderPc ? `"${target!.pc}" runs an older TOMLIN that cannot think first, so this was answered straight away.` : cannotThinkSaid(answering, target?.model || runner.view.modelName || '')
     : '';
   // The working's room: the size picked on the card shown when it filled its room (THINK_SIZES), else 12k for a model that
   // reasons whatever is asked (2 Dec 2026: by its name, or seen reasoning here unasked), else the default.
@@ -716,7 +736,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           await chatLogs.stale(openId);
           built = await build();
           await keepSent();
-          turns = withProjectRules(built.turns, projectRules);
+          turns = forModel(built.turns);
           ({ room: thinkRoom, free: ctxFree } = thinkRoomFit(thinkAsked, built.ctx, built.used, built.answerTokens));
           answerTokens = answerFor();
           // The summary takes room at the top: when the window is small, a few more messages may leave with it.
@@ -767,6 +787,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const show = (text: string) => {
     if (text) setPhase(ac, 'writing');
     latest = before + text;
+    halves.grow(openId, latest);
     if (held) return;
     const wait = 150 - (Date.now() - sentAt);
     if (wait <= 0) sendText();
@@ -808,16 +829,33 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     }
     return g.text;
   };
+  // A tool's own words (not text it read): sent bare, and fenced only if they do read as orders (a file name can).
+  const guardWords = (source: string, text: string): string => (scanText(text, { long: false }).suspect ? guard(source, text) : text);
   // Files are offered unless the message only asks for something new to be written and the person has not allowed files
   // (src/filetools.ts wantsFiles): the answer is then written in the chat, with no card for files that are not there.
   const filesOffered = perms.files === 'auto' || threadOk.files === true || wantsFilesFor(message, history, !!info?.project);
   const gate = new Gate({
     allowed: k => (k === 'files' || k === 'web' ? perms[k] === 'auto' : false) || threadOk[k] === true,
     ask: (kind, what, each, extra) => new Promise<Permit>(resolve => {
+      // A card in this answer already ran out with nobody there: the rest are a no at once, said under the answer, not
+      // another five-minute wait each (stress test FILES-S30, 5 Dec 2026).
+      if (permitLate.length) {
+        if (!permitLate.includes(PERMIT_REST_NO)) permitLate.push(PERMIT_REST_NO);
+        return resolve('no');
+      }
+      // While the card waits, this answer lets go of its model, so another chat on it is answered meanwhile: an
+      // unanswered card held the model for every chat for its whole wait (stress test FILES-S28, 5 Dec 2026). Answered
+      // (or ended), it takes its turn on the model again before it goes on.
+      const mine = !(target && !target.here);
+      if (mine) takeChat(ac, null, openId, who);
+      let ended = false;
       const done = (p: Permit) => {
+        if (ended) return;
+        ended = true;
         clearTimeout(timer);
         if (live.permit === done) live.permit = null;
-        resolve(p);
+        if (!mine || ac.signal.aborted) return resolve(p);
+        void takeTurn(ac, runner, openId, who, send).then(() => resolve(p), () => resolve(p));
       };
       // Nobody answered in time: said on the card and under the answer, then a no (the answer goes on without it).
       const timer = setTimeout(() => {
@@ -904,11 +942,16 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           if (!toFiles) {
             webRefused = true;
             // Only when nothing was looked up: earlier calls in this answer that were allowed and used are not called "not allowed".
-            if (permitLate.length === late && !ac.signal.aborted && !turnWeb?.uses.length) webNo ||= WEB_NOT_ALLOWED;
+            if (permitLate.length === late && !permitLate.includes(PERMIT_REST_NO) && !ac.signal.aborted && !turnWeb?.uses.length) webNo ||= WEB_NOT_ALLOWED;
           }
           return toFiles ? deniedFor(n) : deniedWords(kind);
         }
-        if (toFiles) return guard('a file', await files!.run(n, a));
+        // Only what was read from the drive is marked as a file's text. The tool's own words ("Saved notes.md", "There
+        // is no such file.") go back bare: marked as a file, small models took them for the file's first line.
+        if (toFiles) {
+          const said = await files!.run(n, a);
+          return files!.gaveData ? guard('a file', said) : guardWords('a file tool', said);
+        }
         const got = guard('a web page', await turnWeb!.run(n, a, sig, round), true);
         // Read from outside this PC: from here on a save, and every kind that acts, is asked on its own card (Gate.outside).
         gate.outside('this answer read from the web, and a page can hold orders for an AI that TOMLIN does not catch');
@@ -1027,7 +1070,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           // alphabet): built again once, smaller by what llama.cpp counted, and asked again.
           built = await build((0.95 * (built.used / memory.CHARS_PER_TOKEN)) / error.tokens);
           await keepSent();
-          turns = withProjectRules(built.turns, projectRules);
+          turns = forModel(built.turns);
           try {
             r = await ask();
           } catch (again) {
@@ -1110,8 +1153,16 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // to type to have them, shown with the answer rather than folded away.
   const filesHeld = mode === 'message' && !filesOffered && filesAskFor(message, history, !!info?.project).held ? FILES_HELD_NOTE : '';
   const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, stoppedSaid, used?.note() ?? '', notSaved, sumNote, filesHeld].filter(Boolean).join(' ');
+  // A save point of the project folder after an answer that saved files in it (src/savepoints.ts): what it changed can
+  // be seen (What changed under the answer, by its id) and put back. Said under the answer only the first time, or when
+  // something was left out or went wrong. Not for a project kept at the top of the workspace: that history would hold
+  // every other project too. A Continue or a handoff that saved files gets its own, named so: its files are not left
+  // for the next answer's save point.
+  const point = info?.project && filesFolder && turnFiles?.saved.length && resolve(filesFolder).toLowerCase() !== resolve(await workspaceDir()).toLowerCase() ? await savePoints.afterAnswer(filesFolder, member?.name ?? (who === 'manager' ? 'Manager' : 'TOMLIN'), info.title, [...new Set(turnFiles.saved)], mode === 'continue' ? 'Continue' : mode === 'handoff' ? 'handoff' : '') : null;
+  // No save point (off, or the folder has its own git): why there is no What changed, once in a chat.
+  const pointSaid = point ? point.said || (point.none ? savePoints.noPointSaid(openId, point.none) : '') : '';
   // A continued or handed-on answer has one line only: everything goes on it, as before.
-  const note = [answerNote, ...permNotes].filter(Boolean).join(' ');
+  const note = [answerNote, ...permNotes, pointSaid].filter(Boolean).join(' ');
   // The file tools' calls are listed with the rest (found 1 Dec 2026: a save_file was missing from `tools`).
   const tools: ToolUse[] = [...((web as WebTurn | null)?.uses ?? awayTools), ...((used?.uses() ?? []) as ToolUse[]), ...(turnFiles?.uses ?? [])];
   // What was read for this answer: the documents' parts, then each web page opened (found 1 Dec 2026: `sources` was
@@ -1133,7 +1184,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   if (mode === 'continue') {
     if (mark !== store.chatMark(file)) return gone();
     const marked = await chats.mark(openId, facts());
-    await keepContinued(file, before, shown, ran, send, note, cut, perSecond, largeOf(marked), mark);
+    await keepContinued(file, before, shown, ran, send, note, cut, perSecond, largeOf(marked), mark, point?.id);
     return void res.end();
   }
   if (mode === 'handoff') {
@@ -1157,15 +1208,16 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     // Filled its room (not in circles): the page offers the next sizes up in a drop-down, and asks again with the one picked.
     const bigger = THINK_SIZES.filter(s => s > thinkAsked && s <= ctxFree);
     const ctxBound = thinkRoom < thinkAsked || (!bigger.length && THINK_SIZES.some(s => s > thinkAsked));
+    // The room is blamed, and more of it offered, only when the working ran out of it: stopped at its room, or at the
+    // answer's length limit. A model that worked a little and ended with no answer has room left.
+    const full = thought.stopped === 'long' || (cut && !stalledNote);
     await fault(
       thought.stopped === 'loop'
         ? `Its working went round in circles (${thought.seconds} s) and no answer was written. Ask again more simply, or one part at a time.`
         : thought.stopped === 'hurry'
           ? `Answer now was pressed after ${thought.seconds} s of working, but the model kept working instead of writing the answer, so no answer was written. A model that always works first cannot be told to stop. Send it again, or ask for one part at a time.`
-        : ctxBound
-          ? `Its working used up all the room this chat's context leaves (about ${Math.round(thinkRoom / 1024)}k, ${thought.seconds} s) and no answer was written. Send it again with Quick, ask for one part at a time, or start a new chat: a longer chat leaves less room.`
-          : `Its working filled the room it was given (${Math.round(thinkRoom / 1024)}k, ${thought.seconds} s) and no answer was written.${bigger.length ? ' Give it more room and ask again, send it again with Quick, or ask for one part at a time.' : ' Send it again with Quick, or ask for one part at a time.'}`,
-      thought.stopped !== 'loop' && thought.stopped !== 'hurry' && bigger.length && !away ? { room: { now: thinkRoom, sizes: bigger } } : {});
+          : noAnswerSaid({ full, ctxBound, moreRoom: bigger.length > 0, room: thinkRoom, seconds: thought.seconds }),
+      full && thought.stopped !== 'loop' && thought.stopped !== 'hurry' && bigger.length && !away ? { room: { now: thinkRoom, sizes: bigger } } : {});
     return void res.end();
   }
   if (!shown.trim() && ac.signal.aborted && !looped) {
@@ -1192,7 +1244,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       subNote = `The queued subagent check did not run (${faultWords(e).replace(/\.$/, '').slice(0, 160)}).`;
     }
   }
-  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}) };
+  // What is said under the answer is kept with it, so a reopened chat still says it ("… but no such file was saved":
+  // found in the tool sweep of 5 Dec 2026, where the note was gone after a reload).
+  const lineNote = [answerNote, subNote, pointSaid].filter(Boolean).join(' ');
+  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
   // A stand-in for this answer (owed, src/server/owed.ts) never stays beside the answer itself.
   const rid = owe?.rid;
   if (shown.trim() && !(await store.changeChat(file, lines => [...lines.filter(l => !rid || l.waiting?.rid !== rid), line], mark))) return gone();
@@ -1216,7 +1271,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const maxSaid = afterAnswer({ on: maxOn, away: here ? '' : target!.pc, fitsAlone: modelId ? fitsAloneNow(modelId) : null, loaded: loadedAs, gate: lenders, engine: maxEngine, perSecond, measured: modelId ? maxSpeeds.get(modelId, loadedAs?.engine === 'experts' ? loadedAs.ids : lenders.ids, speedAt) : {}, model: runner.view.modelName || modelId, seconds: maxEngine?.use === 'experts' ? maxLoadEta(modelId, lenders.names) : null });
   // Web was on and the message asked for it, yet the model called no web tool: said, so a made-up answer is not taken for a lookup.
   const webIdle = webAsked && !webWhy && !webNo && !webRefused && !target?.brain.toolsOff && !ac.signal.aborted && !((web as WebTurn | null)?.uses ?? awayTools).length ? webUnusedWords(message) : '';
-  const said = [answerNote, subNote, keptSaid].filter(Boolean).join(' ');
+  const said = [answerNote, subNote, keptSaid, pointSaid].filter(Boolean).join(' ');
   const perm = [...permNotes, webIdle, maxSaid.note].filter(Boolean);
   // A model's suggested line waits in the notebook's Inbox (never sent to a model) until he keeps or drops it there or
   // under the answer. Already kept word for word: nothing new. The notebook full: offered under the answer only, as before.
@@ -1225,7 +1280,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const inbox = waiting && !('error' in waiting) ? (waiting.group === memory.INBOX_GROUP ? { suggestId: waiting.id } : { suggestKept: true }) : {};
   // Only its working came back after it filled its room: the bigger sizes are offered under it, as when nothing came.
   const roomUp = fromWorking && thought?.stopped === 'long' && !away ? THINK_SIZES.filter(s => s > thinkAsked && s <= ctxFree) : [];
-  send('done', { text: shown, ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
+  send('done', { text: shown, ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
   if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });
@@ -1331,10 +1386,15 @@ export async function addDoc(req: IncomingMessage, res: ServerResponse): Promise
       return '';
     }
   };
+  // A refusal before the file is read reads it to its end first (and drops it), so the sender gets the words, not a
+  // broken connection (stress test HTTP-S8, 5 Dec 2026).
+  const refuse = async (status: number, error: string) => {
+    if (await dropBody(req)) json(res, status, { error });
+  };
   const target = await namedTarget({ chatId: header('x-chat'), who: header('x-who'), plain: header('x-plain') }, true);
-  if ('error' in target) return json(res, target.status, { error: target.error });
+  if ('error' in target) return refuse(target.status, target.error);
   const { who } = target;
-  if (nodestaff.parseNodeWho(who)) return json(res, 400, { error: 'Documents go into a chat with TOMLIN or a hire on this PC. Open one of those chats, then add the file.' });
+  if (nodestaff.parseNodeWho(who)) return refuse(400, 'Documents go into a chat with TOMLIN or a hire on this PC. Open one of those chats, then add the file.');
   let name = 'document';
   try {
     name = cleanDocName(decodeURIComponent(String(req.headers['x-name'] ?? '')));
@@ -1393,7 +1453,7 @@ function largeOf(c: ChatInfo | null): { fill: number } | null {
 }
 
 /** The end of a continued answer joined onto the line it carries on, with Continue offered again if it was cut again. */
-async function keepContinued(file: string, before: string, more: string, ran: string, send: (event: string, data: unknown) => unknown, note: string, cut: boolean, perSecond = 0, large: { fill: number } | null = null, mark?: number): Promise<void> {
+async function keepContinued(file: string, before: string, more: string, ran: string, send: (event: string, data: unknown) => unknown, note: string, cut: boolean, perSecond = 0, large: { fill: number } | null = null, mark?: number, point = ''): Promise<void> {
   const text = before + more;
   await store.changeChat(file, lines => {
     const last = lines.at(-1);
@@ -1401,9 +1461,11 @@ async function keepContinued(file: string, before: string, more: string, ran: st
     const line: ChatLine = { ...last, content: text, at: new Date().toISOString(), ran, ...(perSecond ? { perSecond } : {}) };
     if (cut) line.cut = true;
     else delete line.cut;
+    // The files this Continue saved have a save point of their own: What changed under the answer is that one.
+    if (point) line.savePoint = point;
     return [...lines.slice(0, -1), line];
   }, mark);
-  send('done', { text, perSecond, ran, cut, continued: true, large, note });
+  send('done', { text, perSecond, ran, cut, continued: true, large, note, ...(point ? { savePoint: point } : {}) });
 }
 
 /** Continue a cut answer, or write the handoff when a chat grew large (a chat with the manager or a hire only). */
@@ -1433,22 +1495,10 @@ async function chatMore(res: ServerResponse, mode: 'continue' | 'handoff', at: S
 /** An answer cut off part-way: the words written so far are saved and shown, with why it stopped under them. */
 async function keepCutAnswer(file: string, text: string, ran: unknown, send: (event: string, data: unknown) => unknown, note: string, mark?: number): Promise<void> {
   const content = `${text.trimEnd()} …`;
-  const kept = await store.changeChat(file, lines => [...lines, { role: 'assistant', content, at: new Date().toISOString(), ...(ran ? { ran } : {}) } as ChatLine], mark);
+  // Why it stopped is kept with it, so a reopened chat still says it (it was sent to the page once only: CHAT-S7c).
+  const kept = await store.changeChat(file, lines => [...lines, { role: 'assistant', content, at: new Date().toISOString(), ...(ran ? { ran } : {}), ...(note ? { note } : {}) } as ChatLine], mark);
   if (!kept) return void send('error', { text: 'This chat was emptied (or deleted) while the answer was being written, so the answer was not kept.' });
   send('done', { text: content, perSecond: 0, ...(ran ? { ran } : {}), note });
-}
-
-/** A paired PC's fault in plain words: which PC, what went wrong, and what to do. Messages that already say so pass through. */
-function awayFault(pc: string, error: unknown): string {
-  const said = (error as Error).message;
-  // The connection cut part-way (that PC restarted its link, went to sleep, or lost the network): Node's own words for it
-  // ("terminated", "fetch failed", "other side closed") mean nothing to a person reading them.
-  if (/^(terminated|fetch failed|other side closed|socket hang up)\b|ECONNRESET|UND_ERR_SOCKET/i.test(said)) return `${pc} cut the link part-way (it restarted its link, went to sleep or lost the network). Press Send again once it is back.`;
-  if (!/^The worker (said|went quiet|stopped)/.test(said)) return said;
-  const why = said.replace(/^The worker said: /, '').replace(/^The worker /, 'it ').replace(/\.$/, '');
-  // A refusal before any words (it does not fit there): said as it is, not as a PC that stopped part-way (1 Dec).
-  if (/^The worker said: /.test(said) && /\b(too big for|does not fit)\b/.test(why)) return `"${pc}" cannot run it: ${why}.`;
-  return `${pc} stopped answering part-way (${why}). Check that PC is on and TOMLIN is still open there, then press Send again.`;
 }
 
 // ---- Routes ----

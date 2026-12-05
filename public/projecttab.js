@@ -1,3 +1,4 @@
+// @ts-check
 // The Project tab on the right of the chat (index.html #panel-project): the open chat's project by name with Open
 // project, then its chats by kind of work (Writing, Code, Pictures, Videos, Agents), each kind by person, each person's
 // chats by title. A press on a chat opens it, as Recent chats does; the open one is marked. A short word beside a chat
@@ -99,8 +100,9 @@
   // The fold under the shot list: drawn when opened; open or closed is kept in this browser.
   $('#shot-project').open = store('shot-project-open') === '1';
   $('#shot-project').addEventListener('toggle', e => {
-    store('shot-project-open', e.target.open ? '1' : '0');
-    if (e.target.open) draw();
+    const fold = /** @type {HTMLDetailsElement} */ (e.target);
+    store('shot-project-open', fold.open ? '1' : '0');
+    if (fold.open) draw();
   });
   $('#subjects-fold').addEventListener('toggle', () => draw());
 }

@@ -1,3 +1,4 @@
+// @ts-check
 // Free up space: a window that lists the models used least on a PC (one per kind: chat, code, pictures, then more until
 // there is room), all that are installed, and the ones ticked to go. Opened from "Free up space" on the models lists
 // (This PC and a linked PC) and from the "not enough room" message when a model cannot be installed. The ranking is done
@@ -12,6 +13,7 @@
 
   const CAT_WORDS = { chat: 'Chat', code: 'Code', pictures: 'Pictures' };
   const dlg = $('#cleanup-dlg');
+  /** What the window shows now: the server's answer, where the copies are, what is ticked (null until first opened). @type {any} */
   let st = null;
 
   const ago = (at, now) => {
@@ -20,6 +22,15 @@
   };
   /** Models on more than one drive: each drive's free space ("C: 201.8 GB free of 476.0 GB; D: ..."), else ''. */
   const drivesWords = d => (d.drives?.length > 1 ? d.drives.map(x => `${x.drive} ${gbWords(x.free)} free of ${gbWords(x.total)}`).join('; ') : '');
+  /**
+   * The room on a PC as a sentence's end: its drive, and on a stick or Linux node that keeps models in memory, that
+   * memory too (removing a model held there frees memory, not the drive).
+   */
+  const roomWords = d => {
+    const drive = drivesWords(d) || (d.disk ? `${gbWords(d.disk.free)} free of ${gbWords(d.disk.total)}${d.mem ? ' on its drive' : ''}` : '');
+    const mem = d.mem ? `${gbWords(d.mem.free)} free of ${gbWords(d.mem.total)} in the memory it keeps models in` : '';
+    return [mem, drive].filter(Boolean).join(', and ');
+  };
   /** Whether removing `r` makes room on the drive a wanted model goes to (src/cleanup.ts onDrive, the same rule). */
   const onDrive = (r, drive) => !drive || !r.drive || r.drive === drive;
   const usedWords = (r, now) => (r.recorded ? `last used ${ago(r.sortAt, now)}` : r.sortAt ? `not used since install (${ago(r.sortAt, now)})` : 'not used since install');
@@ -84,7 +95,7 @@
   const hasCopy = r => (st.info?.copies?.[`${r.kind}:${r.id}`]?.held ?? 0) > 0;
   /** "Show models that have copies elsewhere": on, both lists show only those. Kept while the window stays open. */
   let copiesOnly = false;
-  /** The kinds shown in All installed: '' every one, else 'standard' (chat and code), 'images' or 'video'. */
+  /** The kinds shown in All installed: '' every one, else 'standard' (chat and code), 'images' or 'video'. @type {string | undefined} */
   let kindsShown = '';
   const KIND_GROUPS = [
     { key: 'standard', title: 'Standard', has: r => r.cat === 'chat' || r.cat === 'code', none: 'No chat or code models here.' },
@@ -92,7 +103,7 @@
     // Video models are not in this list yet: TOMLIN cannot remove them from a PC (they stay in their own folder).
     { key: 'video', title: 'Video', has: () => false, none: 'Video models are not listed here yet: TOMLIN cannot remove them.' },
   ];
-  for (const b of dlg.querySelectorAll('.cleanup-kinds button')) {
+  for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (dlg.querySelectorAll('.cleanup-kinds button'))) {
     b.addEventListener('click', () => {
       kindsShown = b.dataset.kinds;
       for (const x of dlg.querySelectorAll('.cleanup-kinds button')) x.setAttribute('aria-pressed', String(x === b));
@@ -126,7 +137,7 @@
 
   /** The right side, the numbers and the buttons, from what is ticked now. */
   function sync() {
-    for (const b of dlg.querySelectorAll('input[data-id]')) b.checked = st.sel.has(b.dataset.id);
+    for (const b of /** @type {NodeListOf<HTMLInputElement>} */ (dlg.querySelectorAll('input[data-id]'))) b.checked = st.sel.has(b.dataset.id);
     const picked = chosen();
     const wanted = st.data.wanted ? st.data.wanted.bytes : null;
     const free = st.data.disk ? st.data.disk.free : 0;
@@ -155,7 +166,7 @@
       const why = d.disk ? `${d.wanted.name} (${gbWords(d.wanted.bytes)}) has not got room on ${d.name}${d.drive ? ` (drive ${d.drive})` : ''}: ${gbWords(d.disk.free)} is free, and ${gbWords(d.spare)} is kept free after the install, so ${gbWords(d.short)} more is needed.` : `${d.wanted.name} is ${gbWords(d.wanted.bytes)}; how much room ${d.name} has is not known.`;
       lines.push(d.short > 0 || !d.disk ? `Insufficient room: ${why}` : `${d.wanted.name} (${gbWords(d.wanted.bytes)}) fits now: ${gbWords(d.disk.free)} is free.`);
     } else if (drivesWords(d)) lines.push(`${d.name}: ${drivesWords(d)}. A model frees room only on its own drive. Tick the models to remove; the ones used least are suggested.`);
-    else lines.push(d.disk ? `${d.name}: ${gbWords(d.disk.free)} free of ${gbWords(d.disk.total)}. Tick the models to remove; the ones used least are suggested.` : `${d.name}: the free space is not known. Tick the models to remove; the ones used least are suggested.`);
+    else lines.push(roomWords(d) ? `${d.name}: ${roomWords(d)}. Tick the models to remove; the ones used least are suggested.` : `${d.name}: the free space is not known. Tick the models to remove; the ones used least are suggested.`);
     if (d.wanted && !d.covers) lines.push('All the suggested models together would not make enough room: tick more from "All installed".');
     if (!d.canDelete) lines.push(d.why);
     $('#cleanup-head').replaceChildren(...lines.map((t, i) => el('p', { class: i === 0 && d.wanted && d.short > 0 ? 'fault-line' : 'hint', text: t })));
@@ -175,7 +186,7 @@
 
   /** The removal screen (like the update screen): the list steps aside while models go, then it says what was freed. */
   function showResult(on) {
-    for (const s of ['#cleanup-head', '.cleanup-bar', '.cleanup-cols']) dlg.querySelector(s).hidden = on;
+    for (const s of ['#cleanup-head', '.cleanup-bar', '.cleanup-cols']) /** @type {HTMLElement} */ (dlg.querySelector(s)).hidden = on;
     $('#cleanup-result').hidden = !on;
     $('#cleanup-close').disabled = on && busy;
   }
@@ -279,7 +290,8 @@
     await onChanged?.();
     const freedNow = gone.reduce((n, r) => n + r.bytes, 0);
     const room = wanted && st.data.short === 0 ? ` There is room for ${wanted.name} now: start the download again.` : '';
-    const left = drivesWords(st.data) ? ` ${st.data.name} now has ${drivesWords(st.data)}.` : st.data.disk ? ` ${st.data.name} now has ${gbWords(st.data.disk.free)} free of ${gbWords(st.data.disk.total)}.` : ` How much room ${st.data.name} has now is not known.`;
+    // Read again after the removal (load above asks that PC afresh), so the figures are what it says now.
+    const left = roomWords(st.data) ? ` ${st.data.name} now has ${roomWords(st.data)}.` : ` How much room ${st.data.name} has now is not known.`;
     const title = !gone.length ? `Nothing was ${remote ? 'removed' : 'deleted'}` : failed.length ? 'Finished, with problems' : 'Completed';
     busy = false;
     say('');
@@ -322,7 +334,7 @@
   // A question left open (Move, Remove) is called off with the window, so it is not waiting when the window opens again.
   dlg.addEventListener('close', () => {
     for (const id of ['cleanup-move', 'cleanup-ask']) {
-      const box = $(`#${id}`);
+      const box = /** @type {HTMLElement & { cancelAsk?: (() => void) | null }} */ ($(`#${id}`));
       if (box && !box.hidden && box.cancelAsk) {
         const cancel = box.cancelAsk;
         box.cancelAsk = null;

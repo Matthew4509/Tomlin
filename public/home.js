@@ -1,3 +1,4 @@
+// @ts-check
 // Home: the left rail (Home, the chats, the staff with their state, other PCs, set-up links) and the Home view (what is
 // waiting for you, what is working now, paused jobs, "Lets create a project" and the recent projects). Every line comes from /api/home, written by code
 // from the job files and the model states, never by a model. On a phone the rail is the first screen, like Teams.
@@ -6,7 +7,11 @@
 // linking.js (linking other PCs, their cards), update.js (Update this install) and adminpc.js (the admin PC, start-up).
 'use strict';
 
-const homeUi = { data: null, pcs: [], view: 'home', drawn: {}, pcMem: {}, dragging: null };
+/**
+ * The Home screen as drawn. `data` is the last /api/home answer and `pcs` the linked PCs (server shapes, open here).
+ * @type {{ data: any, pcs: any[], view: string, drawn: Record<string, any>, pcMem: Record<string, any>, dragging: any, [more: string]: any }}
+ */
+const homeUi = { data: null, pcs: [], view: 'home', drawn: {}, pcMem: {}, dragging: null, overviewAll: false };
 // "32 GB / 4 GB VRAM", "16 GB / 0 VRAM": the memory, then the graphics card's own (none when the graphics use the RAM).
 /** A backup disk in words: "931 GB, 412 GB free" (TB from 1 TB up). */
 const diskSize = n => (n >= 2 ** 40 ? `${(n / 2 ** 40).toFixed(1)} TB` : gb(n));
@@ -21,26 +26,8 @@ const memWords = (ram, vram) => `${Math.round(ram / 2 ** 30)} GB / ${vram ? `${M
 /** A PC's name as you gave it (the PC window), else its make and model, else `fallback`; and its make and model. */
 const pcName = (key, fallback) => app.pcProfileOf?.(key)?.name || app.pcProfileOf?.(key)?.model || fallback;
 const pcMake = key => (app.pcProfileOf?.(key)?.name ? app.pcProfileOf(key).model : '');
-/**
- * For each linked PC whose shown name another linked PC also has (two machines both called "Worker PC"): the words that
- * tell it apart, the computer's own name when the two differ there, else its address (with the port only when two
- * share an address too). A PC with a name of its own is not in the list.
- */
-function pcTwinWords(pcs = homeUi.pcs ?? []) {
-  const key = n => String(n ?? '').trim().toLowerCase();
-  const shown = pcs.map(p => key(pcName(p.id, p.name)));
-  const urlOf = url => { try { return new URL(url); } catch { return null; } };
-  const ips = pcs.map(p => urlOf(p.url)?.hostname ?? p.url);
-  const out = {};
-  for (const [i, p] of pcs.entries()) {
-    const twins = pcs.filter((x, j) => j !== i && shown[j] === shown[i]);
-    if (!twins.length) continue;
-    const own = String(p.computer ?? '').trim();
-    out[p.id] = own && key(own) !== shown[i] && twins.every(x => key(x.computer) !== key(own)) ? own
-      : ips.filter(x => x === ips[i]).length > 1 ? urlOf(p.url)?.host ?? p.url : ips[i];
-  }
-  return out;
-}
+/** The words that tell two linked PCs of one name apart, by id (public/lib/pcwords.js twinWords). */
+const pcTwinWords = (pcs = homeUi.pcs ?? []) => twinWords(pcs, pcName);
 /** A PC's name as every list shows it: 'here' or '' for this PC; a linked PC with a twin name gets its telling words. */
 app.pcLabel = id => {
   if (!id || id === 'here') return pcName('here', 'My PC');
@@ -54,7 +41,7 @@ app.pcLabel = id => {
  * panel shows it, so two PCs both called "Worker PC" read "Worker PC (DESKTOP-7Q4M2KD)"; `name` when the left panel does
  * not have that PC (this PC, a guest, one not read yet).
  */
-app.pcShown = (id, name) => (id && id !== 'here' && (homeUi.pcs ?? []).some(x => x.id === id) ? app.pcLabel(id) : name);
+app.pcShown = (id, name) => pcShownOf(id, name, homeUi.pcs ?? [], app.pcLabel);
 const shell = $('#shell');
 const phone = window.matchMedia('(max-width: 760px)');
 const PICTURE_RUNNING = ['queued', 'starting', 'drawing', 'decoding', 'finishing'];
@@ -73,6 +60,7 @@ function pageTicket() {
 }
 app.pageTicket = pageTicket;
 
+/** @param {string} view */
 function setView(view) {
   pageTurn++;
   // Leaving a Settings page shown from a window (Staff, Jobs, Files): its window closes with it.
@@ -86,7 +74,7 @@ function setView(view) {
   if (view !== 'rail' && view !== 'person' && view !== 'memory' && view !== 'agents' && !PAGE_VIEWS.includes(view)) store('view', view);
   if (view === 'home') $('#home').scrollTop = 0;
   // The Settings menu stays in the left panel on every page it opens, with this page marked (style.css).
-  for (const b of document.querySelectorAll('[data-setup]')) {
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-setup]'))) {
     if (b.dataset.setup === view) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
@@ -101,7 +89,7 @@ function setView(view) {
 app.showPanes = () => setView('chat');
 
 /** The page each view shows (the chat: its message box); Staff, Jobs and Files are windows shown as pages (asPage). */
-const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', storage: '#storage-page', help: '#help' };
+const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', guests: '#guests-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', roles: '#settings-roles', storage: '#storage-page', help: '#help' };
 /** Off for the first view at start: the page opens where it was, focus left alone. */
 let pageFocus = false;
 /**
@@ -142,9 +130,10 @@ const crumbName = view => (view === 'chat' ? 'Chat' : view === 'staff' ? 'Staff'
 // ---- Settings' pages: Staff, Jobs and Files open as pages beside the Settings menu, not as windows over it ----
 
 /** The pages the Settings menu stays beside, and the ones a window is shown in. */
-const SETUP_VIEWS = ['settings', 'models', 'storage', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'agents', 'memory'];
+const SETUP_VIEWS = ['settings', 'models', 'storage', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'guests', 'agents', 'memory', 'roles'];
 const PAGE_VIEWS = ['staff', 'jobs', 'files'];
 /** The window shown as a page now, its view, and the page Close goes back to. */
+/** @type {{ dlg: HTMLDialogElement | null, view: string, back: string, fromMenu: boolean }} */
 const asPage = { dlg: null, view: '', back: 'settings', fromMenu: false };
 
 /**
@@ -192,7 +181,7 @@ function showAsPage(dlg, view) {
     el('li', {}, el('button', { class: 'link', type: 'button', text: crumbName(asPage.back), onclick: () => dlg.close() })),
     el('li', { 'aria-current': 'page', text: crumbName(view) })));
   // A modal window still open over the page it leaves (the bell's) would cover it.
-  for (const d of document.querySelectorAll('dialog[open]')) if (d !== dlg && !host.contains(d)) d.close();
+  for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) if (d !== dlg && !host.contains(d)) d.close();
   asPage.dlg = dlg;
   asPage.view = view;
   if (!dlg.open) dlg.show();
@@ -216,18 +205,18 @@ setView(phone.matches ? 'rail' : store('view') === 'chat' ? 'chat' : 'home');
 pageFocus = true;
 // The staff list under "Staff" starts open; folding it is kept in this browser.
 $('#rail-staff-fold').open = store('staff-open') !== '0';
-$('#rail-staff-fold').addEventListener('toggle', e => store('staff-open', e.target.open ? '1' : '0'));
-// Home's right panel (Urgent, Staff overview) starts hidden, a strip with one arrow (and the number, when something
+$('#rail-staff-fold').addEventListener('toggle', e => store('staff-open', /** @type {HTMLDetailsElement} */ (e.target).open ? '1' : '0'));
+// Home's right panel (Urgent, Office, Tools) starts hidden, a strip with one arrow (and the number, when something
 // is urgent), as the chat's does; opened, it stays open in this browser until hidden again.
 $('#home-side-fold').open = store('home-waiting-open') === '1';
 $('#home-side').classList.toggle('folded', !$('#home-side-fold').open);
 $('#home-side-fold').addEventListener('toggle', e => {
-  $('#home-side').classList.toggle('folded', !e.target.open);
-  store('home-waiting-open', e.target.open ? '1' : '0');
+  $('#home-side').classList.toggle('folded', !/** @type {HTMLDetailsElement} */ (e.target).open);
+  store('home-waiting-open', /** @type {HTMLDetailsElement} */ (e.target).open ? '1' : '0');
 });
-// Its tabs, Urgent | Staff overview (the one picked is kept in this browser); To Do is hidden for now and skipped. A
+// Its tabs, Urgent | Office | Tools (the one picked is kept in this browser); To Do is hidden for now and skipped. A
 // tab never folds the panel: pressed while it is folded to its strip, it opens it on that tab.
-const homeTabs = [$('#tab-waiting'), $('#tab-home-staff'), $('#tab-home-todo')].filter(t => !t.hidden);
+const homeTabs = [$('#tab-waiting'), $('#tab-home-staff'), $('#tab-home-todo'), $('#tab-home-tools')].filter(t => !t.hidden);
 function homeTab(tab, focus = false) {
   for (const t of homeTabs) {
     const on = t === tab;
@@ -237,6 +226,8 @@ function homeTab(tab, focus = false) {
   }
   if (focus) tab.focus();
   store('home-side-tab', tab.id);
+  // Tools: the scratch pad and snippets come over from the chat's panel (notes.js).
+  app.placeTools?.();
 }
 /** Opens Home's right panel on a tab by its id (a drag over the To Do tab opens it: todo.js). */
 app.homeTab = id => {
@@ -267,16 +258,17 @@ for (const t of homeTabs) {
 
 // ---- Talking to someone ----
 
-/** The manager is the plain "who" last chosen (Standard, Professional, Friend), never a hire. */
+/** The manager is the plain "who" last chosen (Standard, Professional, Friend), never a hire. @returns {string} */
 function plainWho() {
   const list = app.models?.who ?? [];
   const kept = store('plain-who');
-  return list.some(w => w.id === kept) ? kept : list.find(w => !w.staff)?.id ?? 'standard';
+  return list.some(w => w.id === kept) ? /** @type {string} */ (kept) : list.find(w => !w.staff)?.id ?? 'standard';
 }
+/** @param {unknown} v */
 const keepPlain = v => {
-  if (v && !String(v).startsWith('staff:')) store('plain-who', v);
+  if (v && !String(v).startsWith('staff:')) store('plain-who', /** @type {string} */ (v));
 };
-$('#who').addEventListener('change', e => keepPlain(e.target.value));
+$('#who').addEventListener('change', e => keepPlain(/** @type {HTMLSelectElement} */ (e.target).value));
 
 async function talkTo(row) {
   // Someone asleep opens straight to their chat: Connect there loads their model (nothing loads by itself).
@@ -365,6 +357,7 @@ function pcDidWord(p) {
   return did.kind === 'off' ? 'Shutting down' : 'Updating';
 }
 
+/** @param {{ key: string, name: any, avatar: any, sub?: any, level?: any, inline?: boolean, artist?: boolean, state?: any, stateText?: any, activity?: any, activityWord?: any, busy?: any, count?: any, active?: any, title?: string, onClick?: any, onEdit?: any, editTitle?: any, mutable?: boolean, flag?: any, updating?: any }} row */
 function staffRow({ key, name, avatar, sub, level, inline = false, artist = false, state, stateText, activity, activityWord, busy, count, active, title, onClick, onEdit, editTitle, mutable = true, flag, updating }) {
   // Muted (right-click the row, or Mute all): a bell with a line and "Muted until …", a grey dot in place of the number.
   const muted = mutable ? app.mutedBy?.([key]) : null;
@@ -404,21 +397,27 @@ function drawRail() {
   const n = d.waiting.length;
   // A muted job or person's item still waits on Home, without a number; failed tests still count while "stuck still tells me" is on.
   const loud = d.waiting.filter(x => (x.kind === 'tests' && app.stuckTells?.()) || !app.mutedBy?.([`room:${x.job}`, x.staffId ? `staff:${x.staffId}` : null])).length;
-  $('#rail-count').hidden = !n;
-  $('#rail-count').classList.toggle('is-muted', !!n && !loud);
+  // Only a number on the logo: when all of it is muted there is no grey dot (it read as a stray mark on the logo); the
+  // logo's tooltip still says how many are waiting and muted.
+  $('#rail-count').hidden = !loud;
+  $('#rail-count').classList.remove('is-muted');
   $('#rail-count').textContent = loud ? String(loud) : '';
   $('#rail-home').title = `Home: ${n ? `${n} to review${n > loud ? ` (${n - loud} muted)` : ''}` : d.working ? 'work in progress' : 'nothing waiting'}`;
   $('#rail-count').setAttribute('aria-label', n > loud ? `${n} to review, ${n - loud} muted` : `${n} to review`);
   // The Home row says the same as the logo's number, in words.
-  $('#rail-home-count').hidden = !n;
-  $('#rail-home-count').classList.toggle('is-muted', !!n && !loud);
+  $('#rail-home-count').hidden = !loud;
+  $('#rail-home-count').classList.remove('is-muted');
   $('#rail-home-count').textContent = loud ? String(loud) : '';
-  $('#rail-home-count').setAttribute('aria-label', $('#rail-count').getAttribute('aria-label'));
+  $('#rail-home-count').setAttribute('aria-label', /** @type {string} */ ($('#rail-count').getAttribute('aria-label')));
   // The Waiting for you panel's own number: a folded panel still says something is waiting.
-  $('#home-waiting-count').hidden = !n;
-  $('#home-waiting-count').classList.toggle('is-muted', !!n && !loud);
+  // No grey dot here when all of it is muted: on the strip it read as a button, and pressing it folded the panel.
+  $('#home-waiting-count').hidden = !loud;
   $('#home-waiting-count').textContent = loud ? String(loud) : '';
-  $('#home-waiting-count').setAttribute('aria-label', $('#rail-count').getAttribute('aria-label'));
+  $('#home-waiting-count').setAttribute('aria-label', /** @type {string} */ ($('#rail-count').getAttribute('aria-label')));
+  // What the number says when held under the pointer (muted ones counted in words, never as a dot).
+  const dotSays = n > loud ? `${n} in Urgent${loud ? `, ${n - loud} of them muted` : ', all muted: their people or jobs are muted, so no number shows'}` : `${n} in Urgent`;
+  for (const id of ['#rail-count', '#rail-home-count', '#home-waiting-count']) $(id).title = dotSays;
+  $('#home-waiting-count').title = `${loud} in Urgent${n > loud ? ` (${n - loud} more muted)` : ''}`;
   $('#rail-home-sub').textContent = n ? `${n} waiting for you${n > loud ? ` (${n - loud} muted)` : ''}` : d.working ? 'Work in progress' : 'Nothing waiting';
   // The Home row is gone from the left panel (the logo is Home): what it said is in the logo's tooltip.
   $('#rail-home').title = `Home: ${$('#rail-home-sub').textContent.toLowerCase()}, and the jobs`;
@@ -627,7 +626,11 @@ async function changeCluster(change, box) {
 /** Short names for someone hired from the Cluster page's Start chat: the first one nobody has yet. */
 const CLUSTER_NAMES = ['Ada', 'Ben', 'Cleo', 'Dan', 'Eve', 'Finn', 'Gus', 'Hana', 'Ivy', 'Jon', 'Kit', 'Lena', 'Max', 'Nia', 'Otto', 'Pia'];
 
-/** A small drawn mark (stroked paths), for the Cluster page's tiles and its Shutdown button. */
+/**
+ * A small drawn mark (stroked paths), for the Cluster page's tiles and its Shutdown button.
+ * @param {string} d
+ * @param {number} [size]
+ */
 function clusterIcon(d, size = 16) {
   const NS = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(NS, 'svg');
@@ -642,6 +645,7 @@ const ICON_PC = 'M4 5h16v10H4zM9 19h6M12 15v4';
 const ICON_BOLT = 'M13 2 4 14h7l-1 8 9-12h-7z';
 
 /** GB in plain words for a PC's tile ("64 GB"), '' when not known. */
+/** @param {number} n */
 const clusterGb = n => (n ? `${Math.round(n / 2 ** 30)} GB` : '');
 
 /**
@@ -849,7 +853,7 @@ function drawCluster(pcs, cl) {
         ex.say('');
         await hireAndTalk(id);
       } else {
-        await hireAndTalk(pick.value);
+        await hireAndTalk(/** @type {HTMLSelectElement} */ (pick).value);
       }
     } catch (err) {
       ex?.say('');
@@ -966,8 +970,30 @@ function clusterPlainRow(members, ask) {
     el('span', { class: 'set-side' }, sw)));
 }
 
-/** A speech bubble: the chat button on each Staff overview card. */
-const CHAT_BUBBLE = 'M5 3h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4.3A2 2 0 0 1 3 15V5a2 2 0 0 1 2-2Z';
+/**
+ * The chat button on each Staff overview card: a round speech bubble drawn in outline, with three dots. (A filled
+ * square bubble with its tail down read as a flag, in the deep pink of the Vibe code theme most of all.)
+ */
+function chatBubble(size = 18) {
+  const s = svgIcon('', size);
+  s.replaceChildren();
+  s.setAttribute('fill', 'none');
+  s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '1.8');
+  s.setAttribute('stroke-linecap', 'round');
+  s.setAttribute('stroke-linejoin', 'round');
+  for (const d of ['M7.9 20A9 9 0 1 0 4 16.1L2 22Z', 'M8 12h.01', 'M12 12h.01', 'M16 12h.01']) {
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', d);
+    s.append(p);
+  }
+  return s;
+}
+
+/** How many hires Staff overview shows before "Show all". */
+const OVERVIEW_TOP = 5;
+/** Working first, then free, then asleep, then the rest (a PC in use by its owner, off); the list's order within each. */
+const overviewRank = s => (s.busy ? 0 : ({ available: 1, asleep: 2, owner: 3, offline: 4 })[staffActivity(s)] ?? 3);
 
 /**
  * Staff overview: a tab in Home's right panel and in the chat's. Each hire in two lines: their name, then their PC and
@@ -979,7 +1005,7 @@ function drawStaffOverview(counts) {
   const hw = app.status?.hardware;
   // On a break is the office's own (a deck chair after 10 minutes with nothing to do): asked of it each time.
   const breaks = app.office?.breaks?.() ?? [];
-  const sig = JSON.stringify([d.staff, counts, hw?.ram?.total ?? 0, homeUi.pcMem, breaks]);
+  const sig = JSON.stringify([d.staff, counts, hw?.ram?.total ?? 0, homeUi.pcMem, breaks, homeUi.overviewAll]);
   if (sig === homeUi.drawn.overview) return;
   homeUi.drawn.overview = sig;
   const follow = s => app.office?.select(s.id);
@@ -993,10 +1019,15 @@ function drawStaffOverview(counts) {
       app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name), activityDot(s.activity)) : el('span', { class: 'rail-avatar', 'aria-hidden': 'true' }, initials(s.name), activityDot(s.activity)),
       el('button', { class: 'so-name', type: 'button', title: hover, 'aria-label': `${s.name}, ${where}. ${hover.replace('\n', '. ')}. Show ${s.name} in the office.`, onclick: () => follow(s) },
         el('strong', { text: s.name }), el('span', { class: 'so-where', text: where })),
-      el('button', { class: 'icon-btn so-chat', type: 'button', title: `Chat with ${s.name}`, 'aria-label': `Chat with ${s.name}`, onclick: () => talkTo(s) }, svgIcon(CHAT_BUBBLE, 18)));
+      el('button', { class: 'icon-btn so-chat', type: 'button', title: `Chat with ${s.name}`, 'aria-label': `Chat with ${s.name}`, onclick: () => talkTo(s) }, chatBubble(18)));
   };
   const empty = () => el('li', { class: 'home-empty so-empty' }, themeWords.put(el('span'), 'nobody-hired', 'Nobody hired yet.'), el('button', { class: 'btn primary', type: 'button', text: 'Hire staff', onclick: () => app.openHire() }));
-  for (const list of [$('#home-staff-overview'), $('#side-staff')]) keepFocus(list, d.staff.length ? d.staff.map(card) : [empty()]);
+  // The five most active (working, then free), and Show all for the rest; Show fewer folds them away again.
+  const ordered = d.staff.map((s, i) => ({ s, i })).sort((a, b) => overviewRank(a.s) - overviewRank(b.s) || a.i - b.i).map(x => x.s);
+  const more = ordered.length - OVERVIEW_TOP;
+  const shown = more > 0 && !homeUi.overviewAll ? ordered.slice(0, OVERVIEW_TOP) : ordered;
+  const toggle = () => el('li', { class: 'so-more' }, el('button', { class: 'link', type: 'button', 'data-key': 'so-more', text: homeUi.overviewAll ? 'Show fewer' : `Show all (${ordered.length})`, title: homeUi.overviewAll ? `Back to the ${OVERVIEW_TOP} most active` : `${more} more, the least active last`, onclick: () => { homeUi.overviewAll = !homeUi.overviewAll; homeUi.drawn.overview = ''; drawStaffOverview(counts); } }));
+  for (const list of [$('#home-staff-overview'), $('#side-staff')]) keepFocus(list, d.staff.length ? [...shown.map(card), more > 0 ? toggle() : null] : [empty()]);
 }
 
 // ---- The hot desk: drag a hire onto another PC to move them there (where it has software for them) ----
@@ -1074,10 +1105,10 @@ function deskDrag(node, s) {
     // The PCs they could work on light up; the one they are on, or one that is off or in use by its owner, does not.
     // Of those, a PC where a model of theirs fits lights strongly, a tight fit lightly, and one with nothing for them
     // is dimmed; each says why in words on the card.
-    for (const c of document.querySelectorAll('.pc-card')) {
+    for (const c of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.pc-card'))) {
       const pc = c.dataset.pc;
       const here = (s.pcId ?? '') === pc;
-      const shut = c.querySelector('.sdot')?.dataset.activity === 'offline' || c.querySelector('.sdot')?.dataset.activity === 'owner' || c.dataset.backups === '1' || c.dataset.held === '1';
+      const shut = /** @type {HTMLElement | null} */ (c.querySelector('.sdot'))?.dataset.activity === 'offline' || /** @type {HTMLElement | null} */ (c.querySelector('.sdot'))?.dataset.activity === 'owner' || c.dataset.backups === '1' || c.dataset.held === '1';
       const f = here || shut ? null : deskFit(s, pc);
       const ok = !here && !shut && f?.drop !== false;
       c.classList.toggle('drop-ok', ok);
@@ -1186,7 +1217,7 @@ app.deskMove = (s, pc, name) => deskMove(s, pc, name);
 app.deskDragging = () => homeUi.dragging;
 
 /** The move window: the software on that PC for them (their own model first when it is there), or why there is none. */
-const moveDlg = $('#desk-move');
+const moveDlg = /** @type {HTMLDialogElement & { where: string, main?: any, redraw?: () => void }} */ ($('#desk-move'));
 // Counts the windows closed: a copy being followed stops when its window is closed (they are then not moved).
 const moveRun = { n: 0 };
 moveDlg.addEventListener('close', () => { moveRun.n++; });
@@ -1195,7 +1226,7 @@ const moveFit = (need, mem) => (!mem?.ram || !need ? null : need <= (mem.vram ??
 const moveNeed = bytes => (bytes + Math.min(bytes * 0.2, 1.5 * GB)) * 1.1 + 0.8 * GB;
 /** A model's name for matching: no case, no .gguf, no punctuation. */
 const moveNorm = x => String(x ?? '').toLowerCase().replace(/\.gguf$/, '').replace(/[^a-z0-9]/g, '');
-const moveCap = x => `${x.charAt(0).toUpperCase()}${x.slice(1)}${/[.!?]$/.test(x) ? '' : '.'}`;
+// moveCap and moveWays (the move window's reasons): public/lib/movewords.js.
 
 /** The suggested-list model (models.js POPULAR) whose file is named like this, with what Download on a linked PC needs; null if it is not there. */
 async function moveCatalog(stem) {
@@ -1209,9 +1240,11 @@ async function moveCatalog(stem) {
 }
 
 async function deskMove(s, pc, pcName) {
+  /** @type {any} */
   let net = null;
   // This PC's models as the network list gives them: each chat model's context cost (kv), for the room it leaves.
   let mineNet = [];
+  /** @type {any} */
   let cat = null;
   // Kept free besides a model sent there (src/carry.ts SPARE; the server says it with the network list).
   let spare = 2 * GB;
@@ -1300,10 +1333,7 @@ async function deskMove(s, pc, pcName) {
   // How a model of this PC gets there. "Copy file": onto its drive, kept across power-off, no transfer next time.
   // "Stream on demand": into its memory (a Bootable USB or Linux node), nothing written to its drive, gone at power-off
   // and copied again when next needed. `way(bytes)` gives why each cannot be done for a file of that size ('' when it can).
-  const way = bytes => ({
-    drive: net?.free != null && bytes + spare > net.free ? `Not enough room: its drive has ${gb(net.free)} free, and ${gb(bytes)} is needed with ${gb(spare)} kept free.` : '',
-    memory: net?.stream ? moveCap(net.stream) : !net ? `${pcName} did not say whether it can.` : net.memFree != null && bytes + spare > net.memFree ? `Not enough memory: the model is ${gb(bytes)}, and ${gb(net.memFree)} is free for models there with ${gb(spare)} kept free. Free a model there first.` : '',
-  });
+  const way = bytes => moveWays(net, bytes, spare, pcName);
   const ways = way(ownC?.bytes ?? 0);
   // The context that PC leaves room for with this model, from the model file's own layout (this PC's copy).
   const ctxOf = c => { const m = c ? mineNet.find(x => x.kind === 'chat' && x.id === c.id) : null; return m ? ctxRoomWords(m.bytes, m.kv, m.trained, mem?.ram) : ''; };
@@ -1314,6 +1344,7 @@ async function deskMove(s, pc, pcName) {
   const where = moveDlg.where;
   // The one thing Continue does: keep their model (it is there and fits), copy it there from this PC, or download it there.
   const notes = [];
+  /** @type {any} */
   let main = null;
   if (same && !wontFit(same)) main = { how: 'pick', model: same.id, uses };
   else if (ownC && net?.send) notes.push(`Copying ${uses} to ${pcName} is not offered: ${moveCap(net.send)}`);
@@ -1380,7 +1411,7 @@ async function deskMove(s, pc, pcName) {
     sendTiles = local.length;
     // The likeliest first: the same family as their model, then the biggest that fits.
     const fam = family(uses);
-    all.sort((a, b) => (family(plain(b.c)) === fam) - (family(plain(a.c)) === fam) || (b.c.bytes ?? 0) - (a.c.bytes ?? 0));
+    all.sort((a, b) => Number(family(plain(b.c)) === fam) - Number(family(plain(a.c)) === fam) || (b.c.bytes ?? 0) - (a.c.bytes ?? 0));
     for (const t of all.slice(0, 8)) {
       const fit = t.c.ramFit ?? moveFit(t.c.need, mem);
       modelTiles.push(tile(plain(t.c), t.c.bytes ? `${gb(t.c.bytes)} file, needs ${gb(t.c.need)}` : '', t.off || `${t.cost}${fit === 'tight' ? ', tight fit' : ''}`,
@@ -1399,7 +1430,7 @@ async function deskMove(s, pc, pcName) {
   // greyed with its reason.
   $('#desk-move-where').hidden = !(canChoose && (!!ownC || sendTiles > 0));
   for (const [k, say] of [['drive', 'Kept on its drive across power-off: no transfer next time.'], ['memory', 'Held in its memory, nothing written to its drive. Gone at power-off, and copied again when next needed.']]) {
-    const b = $(`#desk-move-${k}`);
+    const b = /** @type {HTMLButtonElement} */ ($(`#desk-move-${k}`));
     b.setAttribute('aria-checked', String(where === k));
     b.disabled = !!ways[k];
     b.classList.toggle('off', !!ways[k]);
@@ -1452,6 +1483,7 @@ async function moveAfter(run, start, who, pcName, uses, matches) {
   $('#desk-move-title').textContent = `In progress: ${uses} to ${pcName}`;
   const say = text => { const p = $('#desk-move-progress'); p.textContent = text; p.hidden = false; };
   // The time left, from the speed since the first reading (said once a few seconds of it are known).
+  /** @type {{ at: number, done: number } | null} */
   let since = null;
   const left = t => {
     if (!t.bytes || !t.done) return '';
@@ -1548,7 +1580,7 @@ async function moveGo(act, load = true) {
       const file = moveNorm(act.send);
       there = await moveAfter(run, { path: '/api/network/send', body: { pc, kind, model: act.send, ...(kind === 'chat' ? { hire: moved } : {}), ...(moveDlg.where === 'memory' && kind === 'chat' ? { where: 'memory' } : {}) } }, who, pcName, act.uses, c => c.id === `remote:${pc}:${act.send}` || moveNorm(c.id).endsWith(file));
     } else {
-      const c = JSON.parse(moveDlg.dataset.cat);
+      const c = JSON.parse(/** @type {string} */ (moveDlg.dataset.cat));
       there = await moveAfter(run, { path: '/api/network/fetch', body: { pc, kind: 'chat', repo: c.repo, rev: c.rev, name: c.name, what: c.what } }, who, pcName, act.uses, m => moveNorm(m.id).endsWith(moveNorm(c.name)) || moveNorm(m.name).includes(moveNorm(c.name)));
     }
     if (run !== moveRun.n) return;
@@ -1596,16 +1628,4 @@ const timeText = iso => {
   return (today ? TIME_ONLY : DAY_TIME).format(d);
 };
 
-/** Replaces a list's rows, keeping the keyboard on the same row (the list is redrawn every few seconds). */
-// A list asked every few seconds is drawn again only when what is on screen would change: a redraw in the middle of a
-// click loses the click, and a tooltip being read disappears. Compared with the live list, so anything changed in
-// place since (a button disabled while it works) is drawn fresh.
-function keepFocus(box, kids) {
-  // A part that is not drawn now is null (a note that only shows sometimes): left out, never read.
-  kids = kids.filter(Boolean);
-  if (kids.length && kids.every(k => k.outerHTML) && box.innerHTML === kids.map(k => k.outerHTML).join('')) return;
-  const key = document.activeElement?.closest?.('[data-key]')?.dataset.key;
-  const inside = box.contains(document.activeElement);
-  box.replaceChildren(...kids);
-  if (inside && key) box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
-}
+// keepFocus (a list drawn again with the keyboard kept on its row): public/lib/keepfocus.js.

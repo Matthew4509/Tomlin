@@ -1,3 +1,4 @@
+// @ts-check
 // Chats: "+ New chat" in the left panel (who with?); the previous chats in the Chats tab on the right of the chat,
 // under the project each belongs to (open one and carry on, rename, delete); the chat pane's title. Each chat is its own file on the server (/api/chats); pictures drawn in a chat belong to it,
 // and the Images pane shows "This chat" or "All chats" (images.js). Uses app.js's helpers (el, api, showChat,
@@ -8,7 +9,9 @@
  * `recent`: "Recent chats" in the left panel, from the server (src/chats.ts recentEntries); `openProjects`: the projects
  * unfolded there; `previews`: each project's picture time, icon and short description (src/previews.ts).
  */
+/** @type {{ list: any[], people: any[], current: string, all: boolean, open: any, projects: any[], recent: any[], openProjects: Set<string>, previews: Record<string, any>, [more: string]: any }} */
 const chatUi = { list: [], people: [], current: '', all: false, open: null, projects: [], recent: [], openProjects: new Set(), previews: {} };
+/** @type {(who: any) => string} */
 const kindOf = who => (String(who).startsWith('staff:') || String(who).startsWith('node:') ? who : 'manager');
 
 async function loadChats() {
@@ -118,7 +121,7 @@ function drawRecent() {
     // The picture: their window (New chat, Edit staff, Resume chat, their recent chats); the rest of the row opens the chat.
     const person = () => app.openPerson(c.who, c.name, { resume: c.id });
     b.title += `\nPress the picture: new chat, edit staff, resume chat`;
-    b.addEventListener('click', e => (e.target.closest('.rail-avatar') ? person() : openChat(c.id)));
+    b.addEventListener('click', e => (/** @type {Element} */ (e.target).closest('.rail-avatar') ? person() : openChat(c.id)));
     // A chat with a hire can be dragged onto a PC card, as their row under Staff can: it moves the person, not the
     // chat, so Staff can stay folded when its list is long.
     const hire = String(c.who ?? '').startsWith('staff:') ? homeUi.data?.staff?.find(x => x.id === String(c.who).slice(6)) : null;
@@ -195,6 +198,7 @@ async function pinProject(project, on) {
   }
 }
 /** A small menu under a … button: [words, what it does, danger] rows; Escape or a press elsewhere closes it. */
+/** @type {{ menu: HTMLElement, button: HTMLElement, close: () => void } | null} */
 let railMenuOpen = null;
 function railMenu(button, rows) {
   const was = railMenuOpen;
@@ -211,8 +215,8 @@ function railMenu(button, rows) {
     if (!menu.contains(e.target) && e.target !== button && !button.contains(e.target)) close();
   };
   const key = e => {
-    const items = [...menu.querySelectorAll('[role="menuitem"]')];
-    const at = items.indexOf(document.activeElement);
+    const items = /** @type {HTMLElement[]} */ ([...menu.querySelectorAll('[role="menuitem"]')]);
+    const at = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
     if (e.key === 'Escape') {
       close();
       button.focus();
@@ -236,7 +240,7 @@ function railMenu(button, rows) {
   document.addEventListener('pointerdown', away, true);
   document.addEventListener('keydown', key, true);
   railMenuOpen = { menu, button, close };
-  menu.querySelector('[role="menuitem"]')?.focus();
+  /** @type {HTMLElement | null} */ (menu.querySelector('[role="menuitem"]'))?.focus();
 }
 
 async function pinChat(c, on) {
@@ -251,7 +255,7 @@ async function pinChat(c, on) {
 }
 // "Recent chats" starts open; folding it is kept in this browser.
 $('#rail-recent-fold').open = store('recent-open') !== '0';
-$('#rail-recent-fold').addEventListener('toggle', e => store('recent-open', e.target.open ? '1' : '0'));
+$('#rail-recent-fold').addEventListener('toggle', e => store('recent-open', /** @type {HTMLDetailsElement} */ (e.target).open ? '1' : '0'));
 // See all: the All chats page.
 $('#rail-recent-all').addEventListener('click', () => app.openAllChats());
 
@@ -338,87 +342,16 @@ app.openAllChats = () => {
   drawAllChats();
 };
 // A new search or filter starts again from the top 60.
-$('#allchats-search').addEventListener('input', e => { allUi.q = e.target.value; allUi.shown = ALL_PAGE; drawAllChats(); });
-$('#allchats-project').addEventListener('change', e => { allUi.project = e.target.value; allUi.shown = ALL_PAGE; drawAllChats(); });
-$('#allchats-staff').addEventListener('change', e => { allUi.who = e.target.value; allUi.shown = ALL_PAGE; drawAllChats(); });
-$('#allchats-role').addEventListener('change', e => { allUi.role = e.target.value; allUi.shown = ALL_PAGE; drawAllChats(); });
+$('#allchats-search').addEventListener('input', e => { allUi.q = /** @type {HTMLInputElement} */ (e.target).value; allUi.shown = ALL_PAGE; drawAllChats(); });
+$('#allchats-project').addEventListener('change', e => { allUi.project = /** @type {HTMLSelectElement} */ (e.target).value; allUi.shown = ALL_PAGE; drawAllChats(); });
+$('#allchats-staff').addEventListener('change', e => { allUi.who = /** @type {HTMLSelectElement} */ (e.target).value; allUi.shown = ALL_PAGE; drawAllChats(); });
+$('#allchats-role').addEventListener('change', e => { allUi.role = /** @type {HTMLSelectElement} */ (e.target).value; allUi.shown = ALL_PAGE; drawAllChats(); });
 
 // ---- Which project a chat's work belongs to: Default (the chats by date) or one of the projects ----
 
-function drawChatProject(chat) {
-  // The chat pane's list and the pictures pane's (an artist's chat is shown there, and had no way to pick its project).
-  for (const [rowId, selId] of [['#chat-project-row', '#chat-project'], ['#image-project-row', '#image-project']]) {
-    const row = $(rowId);
-    row.hidden = !chat || chat.here === false;
-    if (row.hidden) continue;
-    const sel = $(selId);
-    const known = chatUi.projects.some(p => p.id === chat.project);
-    sel.replaceChildren(el('option', { value: '', text: 'Default' }), ...chatUi.projects.map(p => el('option', { value: p.id, text: p.name.length > 50 ? `${p.name.slice(0, 50)}…` : p.name })), el('option', { value: NEW_PROJECT, text: '+ New project…' }));
-    sel.value = known ? chat.project : '';
-  }
-}
-/** The last choice in a chat's project list: a window asks the name, the project is made and the chat put in it. */
-const NEW_PROJECT = '+new';
-const newProjectDlg = $('#project-new');
-$('#project-new-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  const chat = chatUi.open;
-  const say = $('#project-new-fault');
-  say.hidden = true;
-  if (!chat) return newProjectDlg.close();
-  try {
-    const made = await api('/api/projects/create', { name: $('#project-new-name').value, about: $('#project-new-about').value, fromChat: true });
-    await loadChats();
-    newProjectDlg.close();
-    await putInProject(chat, made.id);
-  } catch (err) {
-    say.textContent = err.message;
-    say.hidden = false;
-  }
-});
-$('#project-new-cancel').addEventListener('click', () => newProjectDlg.close());
-// Closed without a project made (Cancel, Escape): the list shows the chat's own project again.
-newProjectDlg.addEventListener('close', () => {
-  if (chatUi.open) drawChatProject(chatUi.open);
-});
-for (const projectList of [$('#chat-project'), $('#image-project')]) projectList.addEventListener('change', async () => {
-  const chat = chatUi.open;
-  if (!chat) return;
-  if (projectList.value === NEW_PROJECT) {
-    $('#project-new-name').value = '';
-    $('#project-new-about').value = '';
-    $('#project-new-fault').hidden = true;
-    newProjectDlg.showModal();
-    $('#project-new-name').focus();
-    return;
-  }
-  await putInProject(chat, projectList.value);
-});
-/** The chat into a project ('' = Default): its files move with it (the server says so), and the lists are drawn again. */
-async function putInProject(chat, project) {
-  try {
-    const r = await api('/api/chats/project', { id: chat.id, project });
-    // Another chat was opened while this one moved (its files move with it): that one stays the open chat. The lists
-    // still show where the moved chat went.
-    const still = chatUi.open?.id === chat.id;
-    if (still) chatUi.open = { ...chatUi.open, project: r.chat.project, saveTo: r.chat.saveTo };
-    chatUi.list = r.chats;
-    chatUi.recent = r.recent ?? [];
-    // Its project opens in Recent chats, so the chat is seen where it went.
-    if (project) chatUi.openProjects.add(project);
-    drawChats();
-    if (!still) return;
-    drawChatProject(chatUi.open);
-    // An artist's Character sets and @Name chips follow the chat into its new project at once.
-    void app.charSets?.load();
-    if (r.said) app.chatNote?.(r.said);
-  } catch (e) {
-    // Said, and the list put back, only in the chat it is about.
-    if (chatUi.open?.id !== chat.id) return;
-    app.chatNote?.(e.message);
-    drawChatProject(chat);
-  }
-}
+// The chat pane's Project list and the pictures pane's, the New project window and putting a chat in a project
+// (charsets.js uses putInProject too): public/lib/chatproject.js, wired here to this page.
+const { drawChatProject, putInProject } = chatProjectLists();
 /**
  * Where Save on a code block in the open chat puts the file (src/folders.ts): a chat in Default its own chats folder, a
  * chat in a project that project's folder, a writer's or artist's chat its specialists folder, named with the date and time.
@@ -493,15 +426,15 @@ function drawHead() {
   $('#chat-menu-open').hidden = !chat;
   // One pane at a time: an artist's chat is the pictures pane (what you type there is drawn as typed); anyone else's is
   // the chat. The pictures pane's head says whose chat it is, like the chat's.
-  const artist = person?.kind === 'image';
+  // The heading is who the chat is with, the chat's own title in the line under it (public/lib/picturewords.js picturesHead).
+  const head = picturesHead(chat, person);
+  const artist = head.artist;
   $('#panes').dataset.show = artist ? 'image' : 'chat';
-  // The heading is who the chat is with, as in a chat with anyone else (it was the prompt's first words, with the name
-  // only in the small line under it); the chat's own title follows in that line.
-  $('#image-title').textContent = artist ? person.name : chat?.title ?? 'Pictures';
-  $('#image-with').textContent = artist ? `${chat?.title ? `${chat.title} · ` : ''}${person.role.replace(/ · draws what you ask$/, '')} · ${person.model} on ${person.pc} · draws your words just as you type them` : '';
+  $('#image-title').textContent = head.title;
+  $('#image-with').textContent = head.under;
   $('#image-with').title = $('#image-with').textContent;
   $('#image-menu-open').hidden = !chat;
-  $('#img-prompt-label').textContent = artist ? `What should ${person.name.split(/\s+/)[0]} draw?` : 'What to draw';
+  $('#img-prompt-label').textContent = head.promptLabel;
   $('#draw-as-row').classList.toggle('in-chat', artist);
   drawSubjects();
   // A Videographer's chat: the clip choices under the box (clips.js).
@@ -516,7 +449,7 @@ function drawHead() {
  * to speak of. A PC whose TOMLIN is too old to share them is asked once (the bar says so while the chat is open).
  */
 // `chat`: the PC of the chat drawn in the chat pane; `person`: the one of the person page (a face on a PC card).
-const meters = { pc: '', who: '', timer: 0, asking: false, chat: { pc: '', who: '' }, person: null };
+const meters = { pc: '', who: '', timer: 0, asking: false, chat: { pc: '', who: '' }, person: /** @type {{ pc: string, who: string } | null} */ (null) };
 const chatOnScreen = () => !document.hidden && (!!$('#pane-chat').getClientRects().length || !!$('#person-page').getClientRects().length);
 async function askMeters() {
   const pc = meters.pc;
@@ -644,9 +577,9 @@ function subjectsFit() {
 subjectsWide.addEventListener('change', subjectsFit);
 $('#subjects-fold').addEventListener('toggle', e => {
   if (!subjectsWide.matches) return;
-  $('#subjects').classList.toggle('folded', !e.target.open);
+  $('#subjects').classList.toggle('folded', !/** @type {HTMLDetailsElement} */ (e.target).open);
   try {
-    localStorage.setItem(SIDE_OPEN_KEY, e.target.open ? '1' : '0');
+    localStorage.setItem(SIDE_OPEN_KEY, /** @type {HTMLDetailsElement} */ (e.target).open ? '1' : '0');
   } catch {
     // kept for this visit only
   }
@@ -923,6 +856,10 @@ function chatPreview(c, artist, shown) {
  * "Project - subject - time" with the project's short description under it; the whole row and its Resume chat open it
  * (`open(id)`), and Load more shows RECENT_SHOWN more. `preview()` says whether an artist's previews are shown; `empty()`
  * gives what an empty list says. Returns their chats, whether they draw, and draw(how many).
+ * @param {HTMLElement} list
+ * @param {string} who
+ * @param {string} name
+ * @param {{ preview: () => boolean, open: (id: string) => unknown, empty?: () => HTMLLIElement }} how
  */
 function personChatRows(list, who, name, { preview, open, empty }) {
   const theirs = chatUi.list.filter(c => c.who === who).sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
@@ -947,7 +884,7 @@ function personChatRows(list, who, name, { preview, open, empty }) {
     else if (theirs.length > shown) {
       rows.push(el('li', { class: 'person-chat-more' }, el('button', { class: 'link', type: 'button', text: `Load more (${theirs.length - shown} older)`, onclick: () => {
         draw(shown + RECENT_SHOWN);
-        list.querySelectorAll('.person-chat')[shown]?.focus();
+        /** @type {NodeListOf<HTMLElement>} */ (list.querySelectorAll('.person-chat'))[shown]?.focus();
       } })));
     }
     list.replaceChildren(...rows);
@@ -989,12 +926,13 @@ app.openPerson = async (who, name, opts = {}) => {
   (personResume ? $('#person-chats-resume') : $('#person-chats-start')).focus();
 };
 /** Redraws the person window's list (Show preview). */
+/** @type {((shown: number) => void) | null} */
 let personDraw = null;
 $('#person-chats-show').addEventListener('click', () => {
   personShowPreview = true;
   $('#person-chats-show').hidden = true;
   personDraw?.($('#person-chats-list').querySelectorAll('.person-chat').length || RECENT_SHOWN);
-  $('#person-chats-list').querySelector('.person-chat-pic, .person-chat')?.focus();
+  /** @type {HTMLElement | null} */ ($('#person-chats-list').querySelector('.person-chat-pic, .person-chat'))?.focus();
 });
 // Closing the window hides an artist's previews again.
 $('#person-chats').addEventListener('close', () => { personShowPreview = false; });
@@ -1007,7 +945,7 @@ $('#person-chats-resume').addEventListener('click', async () => {
   await openChat(personResume);
 });
 $('#person-chats-start').addEventListener('click', async e => {
-  const b = e.currentTarget;
+  const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
   $('#person-chats-fault').hidden = true;
   b.disabled = true;
   try {
@@ -1025,7 +963,7 @@ $('#person-chats-start').addEventListener('click', async e => {
 // ---- A face on a PC card in Home's left panel: that person's page in the middle panel ----
 
 /** Who the person page is for, what its head says, its own Show preview (off each time it opens) and its list's draw. */
-const pageUi = { who: '', name: '', info: {}, preview: false, draw: null };
+const pageUi = { who: '', name: '', info: {}, preview: false, draw: /** @type {((shown: number) => void) | null} */ (null) };
 /**
  * `who`'s page beside Home and the chat: their face, name, role, the PC they are on with its state word and their model;
  * New chat and Edit staff; then their recent chats. Nothing loads or starts until a chat is picked or New chat is pressed.
@@ -1056,9 +994,9 @@ function drawPersonPage() {
   // Name / role on one line, then the model, then the PC and its state.
   // The server says "no model given" in words when there is none: not "Model: no model given".
   $('#person-page-model').textContent = info.model && !/^no model/i.test(info.model) ? `Model: ${info.model}` : 'No model given';
-  $('#person-page-where').replaceChildren(
+  $('#person-page-where').replaceChildren(...[
     el('span', { text: info.pc ?? 'This PC' }),
-    info.word ? el('span', { class: 'person-page-word', 'data-activity': info.activity ?? '', text: info.word }) : null);
+    info.word ? el('span', { class: 'person-page-word', 'data-activity': info.activity ?? '', text: info.word }) : null].filter(Boolean));
   $('#person-page-start').textContent = artist ? 'New chat (draw)' : 'New chat';
   $('#person-page-edit').hidden = !(who.startsWith('staff:') && app.editStaff);
   // Memory: theirs for a hire, the team's for the host (a person on a linked PC keeps none here).
@@ -1094,7 +1032,7 @@ $('#person-page-show').addEventListener('click', () => {
   pageUi.preview = true;
   $('#person-page-show').hidden = true;
   pageUi.draw?.($('#person-page-list').querySelectorAll('.person-chat').length || RECENT_SHOWN);
-  $('#person-page-list').querySelector('.person-chat-pic, .person-chat')?.focus();
+  /** @type {HTMLElement | null} */ ($('#person-page-list').querySelector('.person-chat-pic, .person-chat'))?.focus();
 });
 
 // The window opens at once with the people already known, then is drawn again once the lists are read fresh (that took
@@ -1117,7 +1055,7 @@ function drawNewChatProject(want = pickUi.project) {
   pickUi.project = chatUi.projects.some(p => p.id === want) ? want : '';
   const now = chatUi.projects.find(p => p.id === pickUi.project);
   $('#new-chat-where-sum').textContent = `Project: ${now ? projectShort(now.name, 40) : 'Default'}`;
-  $('#new-chat-where-sum').parentElement.title = now ? `${now.name}${now.goal ? `: ${now.goal}` : ''}. What staff save goes into its folder.` : 'Default: no project. Saved files go into this chat\'s own folder.';
+  /** @type {HTMLElement} */ ($('#new-chat-where-sum').parentElement).title = now ? `${now.name}${now.goal ? `: ${now.goal}` : ''}. What staff save goes into its folder.` : 'Default: no project. Saved files go into this chat\'s own folder.';
   const all = projectsByUse();
   $('.new-chat-pfind').hidden = all.length <= 10;
   const words = ($('.new-chat-pfind').hidden ? '' : pickUi.q).toLowerCase().split(/\s+/).filter(Boolean);
@@ -1149,7 +1087,7 @@ function openNewChatProjectForm() {
   $('#new-chat-pname').focus();
 }
 $('#new-chat-pmore').addEventListener('click', () => { pickUi.all = !pickUi.all; drawNewChatProject(); });
-$('#new-chat-psearch').addEventListener('input', e => { pickUi.q = e.target.value; drawNewChatProject(); });
+$('#new-chat-psearch').addEventListener('input', e => { pickUi.q = /** @type {HTMLInputElement} */ (e.target).value; drawNewChatProject(); });
 $('#new-chat-pcancel').addEventListener('click', () => { $('#new-chat-pnew').hidden = true; });
 $('#new-chat-pnew').addEventListener('submit', async e => {
   e.preventDefault();
@@ -1167,7 +1105,7 @@ $('#new-chat-pnew').addEventListener('submit', async e => {
 });
 // Open or closed is kept in this browser.
 $('#new-chat-where').open = store('new-chat-where') === '1';
-$('#new-chat-where').addEventListener('toggle', e => store('new-chat-where', e.target.open ? '1' : '0'));
+$('#new-chat-where').addEventListener('toggle', e => store('new-chat-where', /** @type {HTMLDetailsElement} */ (e.target).open ? '1' : '0'));
 /** New chat with `project` picked (a project page's + New chat). */
 app.newChatIn = project => {
   pickUi.next = project;
@@ -1198,9 +1136,9 @@ $('#rail-new').addEventListener('click', async () => {
 $('#new-chat-search').addEventListener('input', () => drawPeople());
 // Filters beside the search: one at a time; pressing the one that is on goes back to All.
 function pickKind(kind) {
-  for (const b of document.querySelectorAll('.new-chat-kinds button')) b.setAttribute('aria-pressed', String(b.dataset.kind === kind));
+  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.new-chat-kinds button'))) b.setAttribute('aria-pressed', String(b.dataset.kind === kind));
 }
-for (const b of document.querySelectorAll('.new-chat-kinds button')) {
+for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.new-chat-kinds button'))) {
   b.addEventListener('click', () => {
     pickKind(b.getAttribute('aria-pressed') === 'true' && b.dataset.kind !== 'all' ? 'all' : b.dataset.kind);
     drawPeople();
@@ -1274,14 +1212,14 @@ const openStaff = (pick, close) => {
   close();
   app.editStaff?.(id, { pick });
 };
-const closeGear = () => { const g = $('#pane-chat .pane-settings'); if (g) g.open = false; };
+const closeGear = () => { const g = /** @type {HTMLDetailsElement} */ ($('#pane-chat .pane-settings')); if (g) g.open = false; };
 $('#chat-staff-change').addEventListener('click', () => openStaff(true, closeGear));
 // The gear's "Run auto test to find best settings?": the speed finder for the model this chat answers on (a hire's
 // model, on the PC they work on; else the model picked in this box). A hire with no model picked goes to Select model.
 $('#ctx-find').addEventListener('click', async () => {
   const id = $('#chat-staff-model').hidden ? '' : $('#chat-staff-model').dataset.id;
   if (!id) {
-    const ref = $('#pane-chat select.model')?.value ?? '';
+    const ref = /** @type {HTMLSelectElement} */ ($('#pane-chat select.model'))?.value ?? '';
     closeGear();
     return void app.openFinder?.(ref);
   }
@@ -1292,6 +1230,8 @@ $('#ctx-find').addEventListener('click', async () => {
   app.openFinder?.(m.model, { name: m.name, who: `staff:${id}` });
 });
 $('#chat-staff-edit').addEventListener('click', () => openStaff(false, closeGear));
+// Auto test beside Change model: the same speed finder as the line under the model box, which was easy to miss.
+$('#chat-staff-autotest').addEventListener('click', () => $('#ctx-find').click());
 $('#chat-menu-change').addEventListener('click', () => openStaff(true, () => $('#chat-menu').close()));
 $('#chat-menu-edit').addEventListener('click', () => openStaff(false, () => $('#chat-menu').close()));
 
@@ -1371,7 +1311,7 @@ function trashIcon() {
  */
 function focusAfterDelete() {
   const box = $('#chat-input');
-  const to = [box, document.querySelector('.rail-recent-row'), $('#rail-new')]
+  const to = [box, /** @type {HTMLButtonElement | null} */ (document.querySelector('.rail-recent-row')), $('#rail-new')]
     .find(x => x && x.offsetParent !== null && !x.disabled);
   to?.focus();
 }

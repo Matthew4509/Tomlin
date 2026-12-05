@@ -25,10 +25,15 @@ function waitForRestart(before) {
 }
 
 function keepSaid(lines, after) {
+  const title = el('h2', { id: 'keep-title', text: lines.title });
+  // A note to read ("Update Successful!", "Your data"): an X at the top right of its title line closes it, no OK at
+  // the foot (his ask, 5 Dec 2026). One with its own ending (`after`: TOMLIN starting again) keeps that instead.
+  const head = after ? title : el('div', { class: 'dlg-top' }, title,
+    el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => keepDlg.close() }));
   keepDlg.replaceChildren(el('div', { class: 'help-body' },
-    el('h2', { id: 'keep-title', text: lines.title }),
+    head,
     ...lines.text.map(t => el('p', { text: t })),
-    after ?? el('div', { class: 'team-actions' }, el('button', { class: 'btn primary', type: 'button', text: 'OK', onclick: () => keepDlg.close() }))));
+    ...(after ? [after] : [])));
   if (!keepDlg.open) keepDlg.showModal();
 }
 

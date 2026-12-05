@@ -119,6 +119,9 @@ export function cleanRun(raw: unknown): Run | null {
   return r;
 }
 
+/** agents.json's shape for its reader (src/atomic.ts DataShape): an object wrapped by another version is set aside, not wiped. */
+export const FILE_SHAPE = { kind: 'object', keys: ['jobs', 'runs', 'collected'] } as const;
+
 export function cleanFile(raw: unknown): AgentsFile {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const collected: Record<string, string[]> = {};

@@ -381,7 +381,10 @@ async function runSteps(id: string, review: boolean, send: Send, signal: AbortSi
       saved++;
       send('saved', { n: i, title: job.steps[i].title, files: result.files.map(f => f.path), summary: result.summary, tries: result.tries, worker: result.worker, ...(await jobView(kept.job)) });
     }
-    return { kind: 'error', text: `Stopped after ${jobs.MAX_STEPS} steps.`, saved };
+    // Said on the stream too: a run that hit its round guard closed it without a word (stress test JOBS-S4c).
+    const guard = `Stopped after ${jobs.MAX_STEPS} steps. Press LETS GO to carry on from where it stopped.`;
+    send('error', { text: guard });
+    return { kind: 'error', text: guard, saved };
   } catch (e) {
     send('error', { text: (e as Error).message });
     return { kind: 'error', text: (e as Error).message, saved };

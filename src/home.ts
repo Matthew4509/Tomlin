@@ -439,18 +439,27 @@ export const shopView = (bought: Bought[]) => SHOP.map(i => {
 });
 /** Where a kept piece stands, for "it stays in the lounge". */
 const PLACE: Record<ShopRoom, string> = { treats: 'in the kitchen', desks: 'on the desks', boardroom: 'in the boardroom', lounge: 'in the lounge', beach: 'on the beach' };
-/** How long a round of energy drinks lasts; the server sells no second round before then (the page's machine says the same). */
-export const ENERGY_SECONDS = 60;
 /**
- * Buying `item`: the purchase to keep, or why not (unknown, all bought already, its table first, not enough tokens, the
- * last energy drinks not worn off). `spentEarlier`: as kept in the records; `energyAt`: when the last round was sold, in ms.
+ * How long each round of energy drinks lasts, and how many rounds can run at once. Each round is a level: one can,
+ * three times as fast; two, faster still; three, they teleport. Each wears off a minute after it was drunk, so they
+ * come down one level at a time. The page's machine says the same.
  */
-export function buy(item: unknown, earned: number, bought: Bought[], now = new Date(), o: { spentEarlier?: number; energyAt?: number } = {}): { bought: Bought } | { error: string } {
+export const ENERGY_SECONDS = 60;
+export const ENERGY_MOST = 3;
+/** The rounds still running at `now` (their end times in ms, soonest first). */
+export const energyLive = (ends: readonly number[], now: number) => ends.filter(e => e > now).sort((a, b) => a - b);
+/**
+ * Buying `item`: the purchase to keep, or why not (unknown, all bought already, its table first, not enough tokens,
+ * three rounds of energy drinks running already). `spentEarlier`: as kept in the records; `energyEnds`: when each
+ * round sold wears off, in ms.
+ */
+export function buy(item: unknown, earned: number, bought: Bought[], now = new Date(), o: { spentEarlier?: number; energyEnds?: readonly number[] } = {}): { bought: Bought } | { error: string } {
   const i = SHOP.find(x => x.id === item);
   if (!i) return { error: 'That is not in the office shop. Pick something from the shop above the office.' };
-  if (i.id === 'energy' && o.energyAt !== undefined) {
-    const wait = Math.ceil(ENERGY_SECONDS - (now.getTime() - o.energyAt) / 1000);
-    if (wait > 0) return { error: `They are still buzzing from the last cans: try again in ${wait} s.` };
+  if (i.id === 'energy' && o.energyEnds) {
+    const live = energyLive(o.energyEnds, now.getTime());
+    const wait = live.length >= ENERGY_MOST ? Math.ceil((live[0] - now.getTime()) / 1000) : 0;
+    if (wait > 0) return { error: `They are still buzzing on ${ENERGY_MOST} cans each, the most there is: try again in ${wait} s, when the first can wears off.` };
   }
   const have = countOf(bought, i.id);
   if (i.keeps && have >= i.most) {

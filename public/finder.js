@@ -1,3 +1,4 @@
+// @ts-check
 // Find the fastest setup (src/server/finder.ts): one window for a chat model on this PC or on a linked PC. First what the
 // test would try and how long it takes (Quick or Full; other context sizes only when ticked), then each try as it is
 // timed, with Stop, then the list with the recommended one selected, "more info" on each, and Go with this config (or
@@ -5,7 +6,7 @@
 // after a hire. Uses app.js's helpers ($, el, api, app).
 'use strict';
 
-const finder = { t: null, size: 'quick', contexts: new Set(), preview: null, poll: 0, open: false };
+const finder = { t: /** @type {any} */ (null), size: 'quick', contexts: new Set(), preview: /** @type {any} */ (null), poll: 0, open: false };
 
 /** A hire's or a row's model as the finder takes it: this PC's model id, or "remote:<pc>:<model>". */
 function finderTarget(ref) {
@@ -56,7 +57,7 @@ async function finderPreview() {
     p = await finderAsk('preview', { size: finder.size, contexts: [...finder.contexts] });
   } catch (e) {
     box.textContent = e.message;
-    finderBox().querySelector('.finder').append(el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => finderBox().close() })));
+    /** @type {Element} */ (finderBox().querySelector('.finder')).append(el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => finderBox().close() })));
     return;
   }
   finder.preview = p;
@@ -79,10 +80,79 @@ async function finderPreview() {
       p.left.length ? el('ul', { class: 'finder-plan' }, ...p.left.map(l => el('li', {}, el('strong', { text: l.name || l.id || 'Another setup' }), l.why ? el('span', { class: 'hint', text: `: ${l.why}` }) : null))) : null,
       p.card ? el('p', { class: 'hint', text: 'The list may change a little once the model is loaded as it is now (what it really holds on the card is read first).' }) : null),
     p.smaller ? finderSmaller(p.smaller) : null,
+    p.guesser ? finderGuesser(p.guesser) : null,
+    p.drop ? finderDrop(p.drop) : null,
     p.contexts.length ? ctxs : null,
     p.last ? el('p', { class: 'hint' }, `Last test: ${new Date(p.last.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}. `, el('button', { class: 'link', type: 'button', text: 'Show its results', onclick: () => finderResults(p.last.run, p.undo) })) : null,
     el('p', { class: 'hint fault-line', id: 'finder-say', role: 'status' }),
     el('div', { class: 'team-actions' }, start, el('button', { class: 'btn finder-right', type: 'button', text: finder.t.ask ? 'Skip, open chat' : 'Close', onclick: () => finderBox().close() })));
+}
+
+/**
+ * A guessing model to download (src/server/guesserget.ts): offered when the model has none on that PC. Its Download
+ * button says the size; nothing is downloaded before it is pressed. The test then tries the model with it guessing.
+ */
+function finderGuesser(x) {
+  const box = el('section', { class: 'finder-smaller', 'aria-labelledby': 'finder-guesser-title' });
+  const say = el('p', { class: 'hint', role: 'status' });
+  const about = [
+    el('h3', { id: 'finder-guesser-title', text: x.name }),
+    el('p', { text: `${x.file} guesses the next few words, and ${finder.t.name} checks them all at once: when the guesses are right it writes faster, with the same words.` }),
+    el('p', { class: 'hint', text: 'How much faster depends on the model and the PC: the test measures it. If it is not faster, the test offers to delete it again.' }),
+  ];
+  const offer = () => box.replaceChildren(...about, el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: `Download… (${fGB(x.bytes)})`, onclick: confirm })), say);
+  function confirm() {
+    const go = el('button', { class: 'btn primary', type: 'button', text: `Download (${fGB(x.bytes)})`, onclick: async () => {
+      go.disabled = true;
+      try {
+        say.textContent = (await finderAsk('guesser', { yes: true, repo: x.repo, rev: x.rev, name: x.file, bytes: x.bytes })).said;
+        go.remove();
+      } catch (e) {
+        say.textContent = e.message;
+        go.disabled = false;
+      }
+    } });
+    box.replaceChildren(...about,
+      el('ul', { class: 'finder-info' },
+        el('li', {}, el('span', { class: 'hint', text: 'File: ' }), x.file),
+        el('li', {}, el('span', { class: 'hint', text: 'From: ' }), `${x.repo} on Hugging Face${x.licence ? ` (licence: ${x.licence})` : ''}`),
+        el('li', {}, el('span', { class: 'hint', text: 'Download size: ' }), fGB(x.bytes)),
+        el('li', {}, el('span', { class: 'hint', text: 'Downloads to: ' }), fWhere()),
+        el('li', {}, 'No hire changes. Once it is here, start the test: the rows with a guessing model use it.')),
+      el('div', { class: 'team-actions' }, go, el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: offer })),
+      say);
+    go.focus();
+  }
+  offer();
+  return box;
+}
+
+/**
+ * The guessing model the test downloaded did not make the model faster in the last test: delete it again (this PC), or
+ * keep it. On a linked PC it is deleted from Network, Free up space (that PC's app lock PIN is asked there).
+ */
+function finderDrop(x) {
+  const box = el('section', { class: 'finder-smaller', 'aria-labelledby': 'finder-drop-title' });
+  const say = el('p', { class: 'hint', role: 'status' });
+  const act = async (drop, btn) => {
+    btn.disabled = true;
+    try {
+      say.textContent = (await finderAsk('guesser-drop', { id: x.id, drop })).said;
+      box.querySelectorAll('button').forEach(b => b.remove());
+    } catch (e) {
+      say.textContent = e.message;
+      btn.disabled = false;
+    }
+  };
+  const del = el('button', { class: 'btn', type: 'button', text: `Delete it (${fGB(x.bytes)})`, onclick: () => act(true, del) });
+  const keepIt = el('button', { class: 'btn', type: 'button', text: 'Keep it', onclick: () => act(false, keepIt) });
+  box.append(
+    el('h3', { id: 'finder-drop-title', text: 'The guessing model did not help' }),
+    el('p', { text: `${x.name} was downloaded for this test, and it did not make ${finder.t.name} faster.` }),
+    finder.t.pc === 'here' ? el('div', { class: 'team-actions' }, del, keepIt)
+      : el('div', { class: 'team-actions' }, el('p', { class: 'hint', text: `To delete it, open Network, ${fWhere()}, Free up space.` }), keepIt),
+    say);
+  return box;
 }
 
 /**
@@ -144,6 +214,7 @@ const STATE_MARK = { done: '✓', failed: '✗', running: '…', waiting: '·', 
 async function finderWatch() {
   clearTimeout(finder.poll);
   if (!finder.open) return;
+  /** @type {any} */
   let job = null;
   try {
     job = (await finderAsk('state')).job;
@@ -245,7 +316,7 @@ function finderDone(said) {
     return void close.focus();
   }
   const { s, info } = got;
-  const leave = () => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); };
+  const leave = () => { for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) d.close(); };
   const fault = el('div', { class: 'fault', role: 'alert', hidden: true });
   const start = el('button', { class: 'btn primary', type: 'button', text: 'New chat', onclick: async () => {
     fault.hidden = true;
@@ -305,7 +376,7 @@ function finderResults(run, undo) {
   const back = undo ? el('button', { class: 'btn', type: 'button', text: 'Undo: back to the setup from before', onclick: async () => {
     try {
       say.textContent = (await finderAsk('undo')).said;
-      back.remove();
+      /** @type {HTMLButtonElement} */ (back).remove();
     } catch (e) {
       say.textContent = e.message;
     }
@@ -333,7 +404,7 @@ function finderResults(run, undo) {
  * Opens the window for a model: `ref` is this PC's model id or "remote:<pc>:<model>". `ask`: after a hire, worded as a
  * question (Skip keeps the settings it has). Resolves when the window closes.
  */
-app.openFinder = (ref, o = {}) => new Promise(done => {
+app.openFinder = (ref, o = {}) => /** @type {Promise<void>} */ (new Promise(done => {
   const t = finderTarget(ref);
   if (!t) return done();
   finder.t = { ...t, name: o.name ?? '', pcName: o.pcName ?? '', ask: o.ask === true, who: o.who ?? '', staff: o.who ? o.name ?? '' : '' };
@@ -348,7 +419,7 @@ app.openFinder = (ref, o = {}) => new Promise(done => {
   };
   box.showModal();
   finderPreview();
-});
+}));
 
 /** A "Find the fastest setup" button for a chat model (null when there is none: a picture model, or a PC's loaded one). */
 app.finderButton = (ref, o = {}) => (finderTarget(ref) ? el('button', { class: o.link ? 'link' : 'btn', type: 'button', text: 'Find the fastest setup', title: 'Starts this model a few different ways, times each, and recommends the fastest (about 5 to 25 minutes; nothing changes until you choose)', onclick: () => app.openFinder(ref, o) }) : null);

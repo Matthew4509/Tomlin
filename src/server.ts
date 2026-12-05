@@ -3,7 +3,7 @@
 // Listens on 127.0.0.1 only.
 // The parts live in src/server/ by area, each with its own routes; this file puts them together, guards every
 // request and sends it to the area that answers it.
-import { keepSocketsOpen } from './sockettimeouts.ts';
+import { cutSlowClients, keepSocketsOpen } from './sockettimeouts.ts';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -34,7 +34,8 @@ import { teamGet, teamPost } from './server/team.ts';
 import { hfGet, hfPost, resumeDownloads } from './server/hf.ts';
 import { modelHomeGet, modelHomePost } from './server/modelhome.ts';
 import { backupHomeGet, backupHomePost } from './server/backuphome.ts';
-import { noticesGet, noticesPost, tellChat } from './server/notices.ts';
+import { bringInBridgePrompts, noticesGet, noticesPost, tellChat } from './server/notices.ts';
+import { SNIPPETS_MAX as notesMax } from './notes.ts';
 import { thispcGet, thispcPost } from './server/thispc.ts';
 import { sitecheckGet, sitecheckPost } from './server/sitecheck.ts';
 import { usbGet, usbPost } from './server/usb.ts';
@@ -122,6 +123,16 @@ async function startOrLater(what: string, start: () => Promise<void>): Promise<v
 await startOrLater('The queue', startQueue);
 // Agents' standing jobs (src/server/agents.ts): their timer adds runs to the queue.
 await startOrLater('The agents', startAgents);
+// The Bridge's saved prompts into the prompt library (src/bridgeprompts.ts), before the Bridge starts: each comes in
+// once, so they are kept in TOMLIN's own data whether or not the Bridge is there. A fault here never stops the start.
+try {
+  const c = await bringInBridgePrompts();
+  if (c?.added || c?.merged) console.log(`The Bridge's prompts: ${c.added} brought into Snippets (global)${c.merged ? `, ${c.merged} matched ones already there` : ''}.`);
+  if (c?.left) console.warn(`The Bridge's prompts: ${c.left} wait for room in the prompt library (it holds ${notesMax} snippets); they come in at a later start.`);
+} catch (e) {
+  log.error('bridge-prompts', e);
+  console.warn(`${(e as Error).message} TOMLIN tries again at the next start.`);
+}
 // The Bridge part: projects, local copies, audits, git, live sites and prompts (/bridge/).
 if (!TEST_START) startBridge();
 
@@ -282,5 +293,7 @@ const started = () => {
   }
 };
 keepSocketsOpen(server);
+// A body that stalls or dribbles, and a reply never read, no longer hold a connection for ever (HTTP-S11, S13).
+cutSlowClients(server);
 if (server.listening) started();
 else server.listen(PORT, '127.0.0.1', started);

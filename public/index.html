@@ -78,6 +78,7 @@
       <li class="rail-group"><h3 class="rail-group-head" id="rail-group-staff">Staff and models</h3></li>
       <li><button class="link" type="button" data-setup="staff" data-about="Add someone to chat, write or draw, or change who you have."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg>Hire staff</button></li>
       <li><button class="link" type="button" data-setup="agents" data-about="Staff who work by themselves on a timer, and their reports."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9l1.3-4.5L12 5.5l3.7-1L17 9"/><path d="M3 10.5c6 1.3 12 1.3 18 0"/><circle cx="7.5" cy="16.5" r="3"/><circle cx="16.5" cy="16.5" r="3"/><path d="M10.5 16.5h3"/></svg>Agents</button></li>
+      <li><button class="link" type="button" data-setup="roles" data-about="Change what each role, like Coder or Writer, is told."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h4"/></svg>Global roles</button></li>
       <li><button class="link" type="button" data-setup="memory" data-about="The notebooks your staff read, the team's and each hire's."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/><path d="M9 8h6"/></svg>Memory</button></li>
       <li><button class="link" type="button" data-setup="models" data-about="Add or remove the AI models on this PC."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>Models</button></li>
       <li><button class="link" type="button" data-setup="thispc" data-about="Its models, node setup and what linked PCs may do."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>This PC</button></li>
@@ -88,7 +89,7 @@
       <li><button class="link" type="button" data-setup="manage" data-about="Update, rescan or shut down every linked PC at once."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/></svg>Manage</button></li>
       <li><button class="link" type="button" data-setup="cluster" data-about="Put linked PCs together for models too big for one PC."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="4" width="7" height="6" rx="1"/><rect x="8.5" y="14" width="7" height="6" rx="1"/><path d="M10 7h4M7 10l3 4M17 10l-3 4"/></svg>Cluster</button></li>
       <li><button class="link" type="button" data-setup="storage" data-about="Choose which drive keeps models and backups."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="6" rx="1.5"/><rect x="3" y="13" width="18" height="6" rx="1.5"/><path d="M7 8h.01M7 16h.01"/></svg>Network Storage</button></li>
-      <li><button class="link" type="button" data-setup="guestpass" data-about="Let someone else's PC use your models for a while."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12" stroke-dasharray="2 2"/></svg>Create a guest pass</button></li>
+      <li><button class="link" type="button" data-setup="guestpass" data-about="Let someone else's PC use your models for a while."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12" stroke-dasharray="2 2"/></svg>Guest passes</button></li>
       <li><button class="link" type="button" data-setup="remote" data-about="Coming soon: your TOMLIN OS uses this PC's models." disabled title="Coming soon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Allow remote connections</button></li>
       <li class="rail-group" hidden><h3 class="rail-group-head" id="rail-group-work">Work</h3></li>
       <li hidden><button class="link" type="button" data-setup="jobs" data-about="Plan big work as small steps, then run them."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m4 6 1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>Jobs</button></li>
@@ -154,13 +155,15 @@
     <div id="home-ask-say" hidden></div>
   </form>
   </div>
-  <aside class="home-side" id="home-side" aria-label="Urgent and staff overview">
+  <aside class="home-side" id="home-side" aria-label="Urgent, office and tools">
     <details class="home-side-fold" id="home-side-fold" open>
-      <summary class="home-side-sum" id="home-side-sum" title="Show or hide what is urgent and the staff overview"><span class="subjects-arrow home-side-open" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></span><span class="home-side-tabs" role="tablist" aria-label="Urgent and staff overview"><button class="side-tab" type="button" role="tab" id="tab-waiting" aria-controls="home-panel-waiting" aria-selected="true"><span id="home-waiting-title">Urgent</span></button><span class="side-tab-bar" aria-hidden="true">|</span><button class="side-tab" type="button" role="tab" id="tab-home-staff" aria-controls="home-panel-staff" aria-selected="false" tabindex="-1">Staff overview</button><span class="side-tab-bar" aria-hidden="true" hidden>|</span><button class="side-tab" type="button" role="tab" id="tab-home-todo" hidden aria-controls="home-panel-todo" aria-selected="false" tabindex="-1">To Do<span class="rail-count todo-count" id="home-todo-count" hidden></span></button></span><span class="rail-count" id="home-waiting-count" hidden></span><span class="home-side-busy" id="home-working-count" hidden></span><span class="home-side-close" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span></summary>
+      <summary class="home-side-sum" id="home-side-sum" title="Show or hide Urgent, the office and your tools"><span class="subjects-arrow home-side-open" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></span><span class="home-side-tabs" role="tablist" aria-label="Urgent, office and tools"><button class="side-tab" type="button" role="tab" id="tab-waiting" aria-controls="home-panel-waiting" aria-selected="true"><span id="home-waiting-title">Urgent</span></button><span class="side-tab-bar" aria-hidden="true">|</span><button class="side-tab" type="button" role="tab" id="tab-home-staff" aria-controls="home-panel-staff" aria-selected="false" tabindex="-1">Office</button><span class="side-tab-bar" aria-hidden="true" hidden>|</span><button class="side-tab" type="button" role="tab" id="tab-home-todo" hidden aria-controls="home-panel-todo" aria-selected="false" tabindex="-1">To Do<span class="rail-count todo-count" id="home-todo-count" hidden></span></button><span class="side-tab-bar" aria-hidden="true">|</span><button class="side-tab" type="button" role="tab" id="tab-home-tools" aria-controls="home-panel-tools" aria-selected="false" tabindex="-1">Tools</button></span><span class="rail-count" id="home-waiting-count" hidden></span><span class="home-side-busy" id="home-working-count" hidden></span><span class="home-side-close" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span></summary>
       <div class="side-panel" role="tabpanel" id="home-panel-staff" aria-labelledby="tab-home-staff" hidden>
         <div class="office" data-office="home"></div>
         <ul class="staff-overview" id="home-staff-overview"></ul>
       </div>
+      <!-- Tools: the scratch pad and Snippets (global), the same ones as the chat's Tools tab, moved here while this tab shows (notes.js). -->
+      <div class="side-panel" role="tabpanel" id="home-panel-tools" aria-labelledby="tab-home-tools" hidden></div>
       <div class="side-panel todo" role="tabpanel" id="home-panel-todo" aria-labelledby="tab-home-todo" hidden>
         <div id="home-todo"><p class="home-empty">Loading…</p></div>
         <div id="home-todo-ask" hidden></div>
@@ -233,42 +236,13 @@
   </section>
   </div>
   <div class="net-sec" id="net-sec-guests" data-sec="guests" hidden>
-  <section class="set-part" id="guest-passes" aria-labelledby="node-passes-title">
-    <h3 id="node-passes-title">Guest passes</h3>
+  <section class="set-part" aria-labelledby="net-guests-title">
+    <h3 id="net-guests-title">Guest passes</h3>
     <div class="set-card">
       <div class="set-row">
         <span class="set-tile"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 5v14" stroke-dasharray="2 2"/></svg></span>
-        <span class="set-txt"><b id="pass-on-label">Guest passes</b><span class="set-about" id="pass-on-line">Off. Turn on to let users access your network with a passcode.</span></span>
-        <span class="set-side pass-side"><span class="info"><button class="info-mark" type="button" aria-label="About guest passes" aria-describedby="node-pass-tip">!</button><span class="info-tip" role="tooltip" id="node-pass-tip">A guest pass lets another PC use the models you tick, on the PCs you tick (this PC when it is a node, and the nodes linked to it), and pull TOMLIN updates where "Let linked PCs pull TOMLIN updates from here" is on. Nothing else: no copies, backups, settings, runners or cluster. Its staff and chats stay on that PC. Each node keeps its own copy, so a pass works while this PC is off, and ends on its date even on a node this PC cannot reach. The owner of each node can see what a guest runs there.</span></span><label class="set-sw"><input type="checkbox" role="switch" id="pass-on" aria-labelledby="pass-on-label"><i aria-hidden="true"></i></label></span>
-      </div>
-      <p class="hint set-block" id="pass-on-said" role="status" hidden></p>
-      <div class="set-block" id="pass-area" hidden>
-        <div class="net-actions"><button class="btn primary" type="button" id="node-pass-create" aria-expanded="false" aria-controls="node-pass-new">New guest pass</button></div>
-        <p class="hint" id="node-pass-none">No guest passes yet.</p>
-        <div id="node-pass-ask" hidden></div>
-        <div id="node-pass-list"></div>
-        <div id="node-pass-asks"></div>
-        <div class="node-line" id="node-line-box" hidden>
-          <p class="hint" id="node-line"></p>
-          <label class="check"><input type="checkbox" id="node-host-first"> Host goes first: work from this PC's own (admin) links runs before guests' (first come among each)</label>
-          <div class="node-caps">
-            <label class="field"><span>A guest's answer, up to (tokens)</span><input id="node-cap-answer" type="number" min="256" max="32000" step="256"></label>
-            <label class="check"><input type="checkbox" id="node-cap-answer-none"> No limit on a guest's answer</label>
-            <label class="field"><span>A guest's prompt, up to (characters)</span><input id="node-cap-prompt" type="number" min="1000" max="200000" step="1000"></label>
-            <label class="check"><input type="checkbox" id="node-cap-prompt-none"> No limit on a guest's prompt (with both on No limit, a guest's tools are not held to a number of rounds either)</label>
-            <label class="check"><input type="checkbox" id="node-cap-web"> Web use: guests may search and read web pages through this PC</label>
-            <label class="check"><input type="checkbox" id="node-cap-tools"> Their own tools: a guest's model may use the tools of the guest's own app</label>
-          </div>
-        </div>
-        <div id="node-pass-sync" role="status"></div>
-        <div class="node-pass-made" id="node-pass-made" role="status" hidden></div>
-        <div class="net-pass-form" id="node-pass-new" hidden>
-          <label class="field"><span>Name of person this is for</span><input id="node-pass-label" type="text" maxlength="40" autocomplete="off"></label>
-          <label class="field"><span>Length</span><select id="node-pass-length"><option value="day">1 day</option><option value="week" selected>1 week</option><option value="none">No limit</option></select></label>
-          <fieldset class="node-pass-pick"><legend>PCs and the models a guest may use on each</legend><div id="node-pass-nodes"></div></fieldset>
-          <div class="team-actions"><button class="btn primary" type="button" id="node-pass-make">Make pass</button></div>
-          <p class="hint" id="node-pass-said" role="status"></p>
-        </div>
+        <span class="set-txt"><b>Let someone else's PC use your models</b><span class="set-about" id="net-guests-line">Each pass has its own code and end date.</span></span>
+        <span class="set-side"><button class="btn" type="button" data-guests-open>Open</button></span>
       </div>
     </div>
   </section>
@@ -324,6 +298,51 @@
     </div>
   </section>
   </div>
+</section>
+
+<section class="nodes" id="guests-page" data-crumb="Guest passes" aria-labelledby="guests-title">
+  <button class="btn quiet back nodes-back" type="button" data-back>&#8249; Chats and staff</button>
+  <div class="home-head">
+    <h2 id="guests-title">Guest passes</h2>
+  </div>
+  <section class="set-part" id="guest-passes" aria-labelledby="guests-title">
+    <div class="set-card">
+      <div class="set-row">
+        <span class="set-tile"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 5v14" stroke-dasharray="2 2"/></svg></span>
+        <span class="set-txt"><b id="pass-on-label">Guest passes</b><span class="set-about" id="pass-on-line">Off. Turn on to let users access your network with a passcode.</span></span>
+        <span class="set-side pass-side"><button class="btn primary" type="button" id="node-pass-create" aria-expanded="false" aria-controls="node-pass-new" hidden>New guest pass</button><span class="info"><button class="info-mark" type="button" aria-label="About guest passes" aria-describedby="node-pass-tip">!</button><span class="info-tip" role="tooltip" id="node-pass-tip">A guest pass lets another PC use the models you tick, on the PCs you tick (this PC when it is a node, and the nodes linked to it), and pull TOMLIN updates where "Let linked PCs pull TOMLIN updates from here" is on. Nothing else: no copies, backups, settings, runners or cluster. Its staff and chats stay on that PC. Each node keeps its own copy, so a pass works while this PC is off, and ends on its date even on a node this PC cannot reach. The owner of each node can see what a guest runs there.</span></span><label class="set-sw"><input type="checkbox" role="switch" id="pass-on" aria-labelledby="pass-on-label"><i aria-hidden="true"></i></label></span>
+      </div>
+      <p class="hint set-block" id="pass-on-said" role="status" hidden></p>
+      <div class="set-block" id="pass-area" hidden>
+        <div id="node-pass-ask" hidden></div>
+        <div class="net-pass-form" id="node-pass-new" hidden>
+          <label class="field"><span>Name of person this is for</span><input id="node-pass-label" type="text" maxlength="40" autocomplete="off"></label>
+          <label class="field"><span>Length</span><select id="node-pass-length"><option value="day">1 day</option><option value="week" selected>1 week</option><option value="none">No limit</option></select></label>
+          <fieldset class="node-pass-pick"><legend>PCs and the models a guest may use on each</legend><div id="node-pass-nodes"></div></fieldset>
+          <div class="team-actions"><button class="btn primary" type="button" id="node-pass-make">Make pass</button></div>
+          <p class="hint" id="node-pass-said" role="status"></p>
+        </div>
+        <div class="node-pass-made" id="node-pass-made" role="status" hidden></div>
+        <p class="hint" id="node-pass-none">No guest passes yet.</p>
+        <div id="node-pass-list"></div>
+        <details class="net-more pass-expired-fold" id="node-pass-expired-fold" hidden><summary id="node-pass-expired-sum">Expired</summary><div id="node-pass-expired"></div></details>
+        <div id="node-pass-asks"></div>
+        <div class="node-line" id="node-line-box" hidden>
+          <p class="hint" id="node-line"></p>
+          <label class="check"><input type="checkbox" id="node-host-first"> Host goes first: work from this PC's own (admin) links runs before guests' (first come among each)</label>
+          <div class="node-caps">
+            <label class="field"><span>A guest's answer, up to (tokens)</span><input id="node-cap-answer" type="number" min="256" max="32000" step="256"></label>
+            <label class="check"><input type="checkbox" id="node-cap-answer-none"> No limit on a guest's answer</label>
+            <label class="field"><span>A guest's prompt, up to (characters)</span><input id="node-cap-prompt" type="number" min="1000" max="200000" step="1000"></label>
+            <label class="check"><input type="checkbox" id="node-cap-prompt-none"> No limit on a guest's prompt (with both on No limit, a guest's tools are not held to a number of rounds either)</label>
+            <label class="check"><input type="checkbox" id="node-cap-web"> Web use: guests may search and read web pages through this PC</label>
+            <label class="check"><input type="checkbox" id="node-cap-tools"> Their own tools: a guest's model may use the tools of the guest's own app</label>
+          </div>
+        </div>
+        <div class="pass-sync" id="node-pass-sync" role="status"></div>
+      </div>
+    </div>
+  </section>
 </section>
 
 <section class="nodes" id="thispc" data-crumb="This PC" aria-labelledby="thispc-title">
@@ -771,6 +790,14 @@
   <div class="help-body page-body set-page" id="settings-perms-body"></div>
 </section>
 
+<section class="models-page app-page" id="settings-roles" data-crumb="Global roles" aria-labelledby="settings-roles-title">
+  <div class="home-head">
+    <button class="btn quiet back" type="button" data-back>&#8249; Chats and staff</button>
+    <h2 id="settings-roles-title">Global roles</h2>
+  </div>
+  <div class="help-body page-body set-page" id="roles-body"></div>
+</section>
+
 <section class="models-page app-page" id="storage-page" data-crumb="Network Storage" aria-labelledby="storage-title">
   <div class="home-head">
     <button class="btn quiet back" type="button" data-back>&#8249; Chats and staff</button>
@@ -951,7 +978,7 @@
         <details class="pane-settings">
           <summary class="btn quiet gear" title="Model settings" aria-label="Model settings"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M19.14 12.94a7.5 7.5 0 0 0 .05-.94 7.5 7.5 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.3 7.3 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54a7.3 7.3 0 0 0-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.5 7.5 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.7 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54a7.3 7.3 0 0 0 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"/></svg></summary>
           <div class="settings-box">
-            <div class="staff-model-row" id="chat-staff-model" hidden><span class="staff-model-words" id="chat-staff-model-words"></span><span class="team-actions"><button class="btn primary" type="button" id="chat-staff-change">Change model</button><button class="btn" type="button" id="chat-staff-edit">Edit staff</button></span></div>
+            <div class="staff-model-row" id="chat-staff-model" hidden><span class="staff-model-words" id="chat-staff-model-words"></span><span class="team-actions"><button class="btn primary" type="button" id="chat-staff-change">Change model</button><button class="btn" type="button" id="chat-staff-autotest" title="Starts this model a few different ways, times each, and recommends the fastest settings. It starts only when you press Start the test.">Auto test</button><button class="btn" type="button" id="chat-staff-edit">Edit staff</button></span></div>
             <label class="field model-field"><span>Model</span><select class="model"></select></label>
             <div class="ctx-find" id="ctx-find-row"><button class="link" type="button" id="ctx-find" title="Starts this model a few different ways, times each, and recommends the fastest. It starts only when you press Start the test, and nothing changes until you choose.">Run auto test to find best settings?</button></div>
             <label class="check live-stats-row"><input type="checkbox" id="live-stats"> Enable live stats (Shows tk/s under each answer)</label>
@@ -1021,7 +1048,7 @@
           </details>
           <p class="hint clip-lowdisk" id="clip-lowdisk" role="status" hidden></p>
         </div>
-        <button class="box-save" type="button" id="prompt-save" title="Save to prompts (global)" aria-label="Save to prompts (global)"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></svg></button>
+        <button class="box-save" type="button" id="prompt-save" title="Save to the prompt library" aria-label="Save to the prompt library"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></svg></button>
         <div class="chat-actions">
           <div class="chat-options" id="chat-options">
             <button class="btn quiet chat-options-open" type="button" id="chat-options-open" aria-haspopup="true" aria-expanded="false" aria-controls="chat-options-menu" title="How this chat answers: Quick or Think, Web, Max">Options</button>
@@ -1290,18 +1317,36 @@
             </div>
           </details>
           <details class="side-fold" id="snippets-fold" data-fold="snippets" open>
-            <summary class="side-sum"><h2 id="snippets-title">Snippets (global)</h2><span class="hint side-state" id="snippets-count"></span></summary>
+            <summary class="side-sum"><h2 id="snippets-title">Snippets (global)</h2><span class="hint side-state" id="snippets-count"></span><button class="btn side-browse" type="button" id="snippet-browse" title="The prompt library: every global snippet, with Copy on each">Browse</button></summary>
             <div class="side-body">
               <form id="snippet-form" class="snippet-form">
-                <label class="sr-only" for="snippet-new">New snippet</label>
-                <textarea id="snippet-new" rows="3" maxlength="4000" spellcheck="true" placeholder="A prompt or a note to keep"></textarea>
-                <div class="snippet-btns">
+                <label class="sr-only" for="snippet-new">New global snippet</label>
+                <textarea id="snippet-new" rows="3" maxlength="20000" spellcheck="true" placeholder="A prompt or a note to keep, for every chat"></textarea>
+                <div class="snippet-btns snippet-save-row">
                   <button class="btn primary" type="submit">Save</button>
-                  <button class="btn" type="button" id="snippet-browse" title="Every snippet, with Copy on each">Browse</button>
                 </div>
               </form>
               <p class="hint snippet-note" id="snippet-note" role="status" hidden></p>
             </div>
+          </details>
+          <!-- Shown when the open chat is in a project: that project's own snippets (notes.js). -->
+          <details class="side-fold" id="psnippets-fold" data-fold="psnippets" open hidden>
+            <summary class="side-sum"><h2 id="psnippets-title">Snippets (project)</h2><span class="hint side-state" id="psnippets-count"></span><button class="btn side-browse" type="button" id="psnippet-browse" title="The prompt library: this project's snippets, with Copy on each">Browse</button></summary>
+            <div class="side-body">
+              <form id="psnippet-form" class="snippet-form">
+                <label class="sr-only" for="psnippet-new">New snippet for this project</label>
+                <textarea id="psnippet-new" rows="3" maxlength="20000" spellcheck="true" placeholder="A prompt or a note to keep, for this project's chats"></textarea>
+                <div class="snippet-btns snippet-save-row">
+                  <button class="btn primary" type="submit">Save</button>
+                </div>
+              </form>
+              <p class="hint snippet-note" id="psnippet-note" role="status" hidden></p>
+            </div>
+          </details>
+          <!-- The open chat's project: its newest save points, each with What changed (recentside.js). -->
+          <details class="side-fold" id="changes-fold" data-fold="changes" open>
+            <summary class="side-sum"><h2 id="changes-title">Recent changes</h2><span class="hint side-state" id="changes-state" role="status"></span></summary>
+            <div class="side-body side-changes" id="changes-body"></div>
           </details>
       </div>
       <!-- A Videographer's chat: their shot list in place of the tools (shots.js). -->
@@ -1706,11 +1751,12 @@
 
 <dialog id="prompt-save-dlg" aria-labelledby="prompt-save-title">
   <div class="help-body">
-    <h2 id="prompt-save-title">Save to prompts (global)</h2>
+    <h2 id="prompt-save-title">Save to the prompt library</h2>
     <form id="prompt-save-form" class="prompt-save-form">
+      <label class="field"><span>Keep it in</span><select id="prompt-save-where"><option value="">Snippets (global)</option></select></label>
       <label class="field"><span>Subject (optional)</span><input id="prompt-save-subject" type="text" maxlength="80" autocomplete="off" list="prompt-subjects" placeholder="e.g. blog"></label>
       <datalist id="prompt-subjects"></datalist>
-      <label class="field"><span>Prompt</span><textarea id="prompt-save-text" rows="6" maxlength="4000" required spellcheck="true"></textarea></label>
+      <label class="field"><span>Prompt</span><textarea id="prompt-save-text" rows="6" maxlength="20000" required spellcheck="true"></textarea></label>
       <div class="fault" id="prompt-save-fault" role="alert" hidden></div>
       <div class="team-actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" id="prompt-save-cancel">Cancel</button></div>
     </form>
@@ -1719,8 +1765,11 @@
 
 <dialog id="snippets-dlg" aria-labelledby="snippets-dlg-title">
   <div class="help-body snippets-browse">
-    <h2 id="snippets-dlg-title">Snippets (global)</h2>
-    <label class="field"><span>Find</span><input id="snippets-find" type="search" autocomplete="off" placeholder="Words or a subject"></label>
+    <h2 id="snippets-dlg-title">Prompt library</h2>
+    <div class="snippets-find-row">
+      <label class="field"><span>Show</span><select id="snippets-scope"></select></label>
+      <label class="field"><span>Find</span><input id="snippets-find" type="search" autocomplete="off" placeholder="Words, a name or a subject"></label>
+    </div>
     <p class="hint snippet-note" id="snippets-dlg-note" role="status" hidden></p>
     <div class="snippet-groups" id="snippet-groups"></div>
     <form method="dialog"><button class="btn" type="submit">Close</button></form>
@@ -1802,7 +1851,7 @@
   <div class="help-body">
     <div class="dlg-top">
       <h2 id="profile-top">Profile</h2>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <div class="fault" id="profile-fault" hidden></div>
     <div id="profile-body"></div>
@@ -1893,7 +1942,7 @@
   <div class="help-body jobs-body">
     <div class="dlg-top">
       <h2 id="jobs-title">Jobs: plan, then one step at a time</h2>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <div class="fault" id="jobs-fault" hidden></div>
     <div id="jobs-ask" hidden></div>
@@ -2033,7 +2082,7 @@
   <div class="help-body">
     <div class="dlg-top">
       <div><h2 id="project-title">Advanced / job planner</h2><span class="hint" id="project-step"></span></div>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <div class="fault" id="project-fault" role="alert" hidden></div>
     <div id="project-body"></div>
@@ -2093,6 +2142,7 @@
           <label class="field hs-sub"><span>Sub-role</span><select id="hs-subrole"></select></label>
         </fieldset>
         <p class="hint" id="hs-role-line"></p>
+        <div id="hs-role-own"></div>
         <dl class="hs-sum">
           <dt>Computer</dt><dd id="hs-sum-pc"></dd>
           <dt>Model</dt><dd id="hs-sum-model"></dd>
@@ -2134,7 +2184,7 @@
 
 <dialog id="cluster-measured-dlg" class="pc-dlg cluster-measured-dlg" aria-labelledby="cluster-measured-title">
   <div class="help-body">
-    <div class="dlg-top"><h2 id="cluster-measured-title">Measured cluster examples</h2><form method="dialog"><button class="btn" type="submit">Close</button></form></div>
+    <div class="dlg-top"><h2 id="cluster-measured-title">Measured cluster examples</h2><form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form></div>
     <div id="cluster-measured-body"><p class="hint">Reading the measured runs…</p></div>
   </div>
 </dialog>
@@ -2152,7 +2202,7 @@
   <div class="help-body">
     <div class="dlg-top">
       <h2 id="pc-title">My PC</h2>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <div id="pc-body"></div>
     <div id="pc-ask" hidden></div>
@@ -2216,7 +2266,7 @@
   <div class="help-body">
     <div class="dlg-top">
       <h2 id="claude-title">Connect Claude</h2>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <p class="hint">Copy and paste this prompt into Claude. It can then split tasks and manage your network.</p>
     <h3>The prompt</h3>
@@ -2232,7 +2282,7 @@
   <div class="help-body">
     <div class="dlg-top">
       <h2 id="net-title">Models on my other PCs</h2>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <p class="hint" id="net-said" role="status"></p>
     <h3>Linked PCs</h3>
@@ -2254,7 +2304,7 @@
     <div class="dlg-top">
       <div class="pp-head"><h2 id="pp-title">Project</h2><p class="hint" id="pp-about"></p></div>
       <span class="pp-acts" id="pp-acts"></span>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <p class="hint fault" id="pp-said" role="status" hidden></p>
     <div class="pp-cols">
@@ -2295,10 +2345,9 @@
   <div class="help-body">
     <div class="dlg-top">
       <h2 id="upds-title">Updating linked PCs</h2>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <p class="hint" id="upds-said" role="status"></p>
-    <h3>Linked PCs</h3>
     <div class="pcg" id="upds-grid"></div>
     <p class="hint upds-safe">Safe to close this page, the update continues in the background</p>
   </div>
@@ -2306,13 +2355,12 @@
 
 <dialog id="upd-dlg" class="small-dlg" aria-labelledby="upd-title">
   <div class="help-body upd-body">
-    <h2 id="upd-title">Updating</h2>
+    <div class="dlg-top"><h2 id="upd-title">Updating</h2><button class="btn quiet dlg-x" type="button" id="upd-x" title="Close" aria-label="Close">✕</button></div>
     <ol class="upd-steps" id="upd-steps" aria-label="Steps"></ol>
     <p class="hint" id="upd-line" role="status" aria-live="polite"></p>
     <p class="hint" id="upd-keep">Safe to close this window: the update carries on. The turning wheel on the PC in the left panel shows it is still going; press that PC to see these steps again.</p>
     <div class="team-actions">
       <button class="btn quiet" type="button" id="upd-stop">Stop</button>
-      <button class="btn primary" type="button" id="upd-close" hidden>Close</button>
     </div>
   </div>
 </dialog>
@@ -2321,7 +2369,7 @@
   <div class="help-body">
     <div class="dlg-top">
       <h2 id="calc-title">What can this PC run?</h2>
-      <form method="dialog"><button class="btn" type="submit">Close</button></form>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <form class="calc-hw" id="calc-hw">
       <label class="field"><span>PC</span><select id="calc-preset">
@@ -2350,16 +2398,30 @@
 </dialog>
 
 
+<script src="lib/el.js"></script>
+<script src="lib/addsticks.js"></script>
 <script src="lib/cast.js"></script>
+<script src="lib/chatfaces.js"></script>
+<script src="lib/chatproject.js"></script>
+<script src="lib/chatstreams.js"></script>
 <script src="lib/chatwords.js"></script>
 <script src="lib/cleanupmath.js"></script>
+<script src="lib/codesave.js"></script>
 <script src="lib/copyleft.js"></script>
+<script src="lib/faultbox.js"></script>
 <script src="lib/ctxroom.js"></script>
+<script src="lib/findagain.js"></script>
+<script src="lib/keepfocus.js"></script>
 <script src="lib/memoryfull.js"></script>
+<script src="lib/movewords.js"></script>
+<script src="lib/nodepage.js"></script>
+<script src="lib/officeshop.js"></script>
 <script src="lib/pcwords.js"></script>
+<script src="lib/permissionrows.js"></script>
 <script src="lib/picturewords.js"></script>
 <script src="lib/projectfolder.js"></script>
 <script src="lib/projectgroups.js"></script>
+<script src="lib/putbackwords.js"></script>
 <script src="lib/recipefields.js"></script>
 <script src="lib/sayonce.js"></script>
 <script src="lib/setupcode.js"></script>
@@ -2394,7 +2456,9 @@
 <script src="projectpage.js"></script>
 <script src="sendto.js"></script>
 <script src="notes.js"></script>
+<script src="recentside.js"></script>
 <script src="mute.js"></script>
+<script src="roles.js"></script>
 <script src="usb.js"></script>
 <script src="remote.js"></script>
 <script src="manage.js"></script>

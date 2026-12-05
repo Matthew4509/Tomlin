@@ -13,6 +13,22 @@ import type { ToolBox } from '../engine.ts';
 export const TOOL_WAIT_MS = 15 * 60_000;
 /** A guest's call is waited for 2 minutes only (guest audit P2-3: 12 calls of 15 minutes held this PC's model for hours). */
 export const GUEST_TOOL_WAIT_MS = 2 * 60_000;
+/**
+ * A call is waited on only while the asking PC still follows the answer: with nobody following for this long (longer
+ * than the 2 minutes that PC takes to come back after its connection drops), it went away for good (it was restarted,
+ * or turned off), so no result can come. The whole answer is then ended, as Stop would end it, and this PC's line moves:
+ * an answer waiting on calls for a PC that had restarted held a linked PC's line for hours (5 Dec 2026), 15 minutes a
+ * call over up to 24 rounds.
+ */
+export const TOOL_GONE_MS = 150_000;
+/** How often a waiting call looks whether the asking PC still follows. */
+const GONE_LOOK_MS = 5_000;
+
+/** Whether the asking PC still follows the answer, and how the answer is ended when it is gone. */
+export interface Asker {
+  present: () => boolean;
+  giveUp: () => void;
+}
 /** The most tools one answer may offer, and the biggest definition, argument and result taken over the link. */
 export const MAX_DEFS = 48;
 export const MAX_DEF_CHARS = 12_000;
@@ -60,17 +76,32 @@ export function cleanWire(v: unknown): WireTools | null {
 export class ToolWaits {
   private waits = new Map<string, (result: string) => void>();
 
-  /** Waits for the result of one call: it comes, or the answer is stopped, or the time runs out. */
-  wait(key: string, signal: AbortSignal, ms = TOOL_WAIT_MS): Promise<string> {
+  /**
+   * Waits for the result of one call: it comes, or the answer is stopped, or the time runs out, or (`asker` given) the
+   * asking PC has followed the answer no more for TOOL_GONE_MS: then the answer is given up (asker.giveUp).
+   */
+  wait(key: string, signal: AbortSignal, ms = TOOL_WAIT_MS, asker?: Asker, goneMs = TOOL_GONE_MS): Promise<string> {
     return new Promise<string>(resolve => {
       const end = (text: string) => {
         clearTimeout(timer);
+        clearInterval(look);
         signal.removeEventListener('abort', onAbort);
         this.waits.delete(key);
         resolve(text);
       };
       const onAbort = () => end('The answer was stopped before this tool finished.');
       const timer = setTimeout(() => end('The tool did not give a result in time (the PC that asked did not answer).'), ms);
+      let awaySince = 0;
+      const look = asker
+        ? setInterval(() => {
+            if (asker.present()) return void (awaySince = 0);
+            awaySince ||= Date.now();
+            if (Date.now() - awaySince < goneMs) return;
+            end('The PC that asked went away while this tool waited for it, so the answer was ended.');
+            asker.giveUp();
+          }, Math.min(GONE_LOOK_MS, Math.max(50, Math.floor(goneMs / 4))))
+        : undefined;
+      look?.unref?.();
       this.waits.set(key, end);
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
@@ -94,7 +125,7 @@ export class ToolWaits {
  * The model's PC: a tool box whose calls go back to the asking PC. `prefix` is "link|rid|", so one asking PC's answers
  * never meet another's. Calls by a name that was not offered are answered here, in words, and not sent.
  */
-export function nodeBox(wire: WireTools, send: (event: string, data: Record<string, unknown>) => void, waits: ToolWaits, prefix: string, waitMs = TOOL_WAIT_MS): ToolBox {
+export function nodeBox(wire: WireTools, send: (event: string, data: Record<string, unknown>) => void, waits: ToolWaits, prefix: string, waitMs = TOOL_WAIT_MS, asker?: Asker, goneMs = TOOL_GONE_MS): ToolBox {
   const offered = new Set(wire.defs.map(nameOf));
   const parallel = new Set(wire.parallel);
   let n = 0;
@@ -105,7 +136,7 @@ export function nodeBox(wire: WireTools, send: (event: string, data: Record<stri
     run: async (name, args, signal, round) => {
       if (!offered.has(name)) return `There is no tool called "${name}".`;
       const id = `${round}-${++n}`;
-      const wait = waits.wait(prefix + id, signal, waitMs);
+      const wait = waits.wait(prefix + id, signal, waitMs, asker, goneMs);
       send('tool', { id, name, args: String(args).slice(0, MAX_ARGS_CHARS), round });
       return wait;
     },

@@ -24,7 +24,8 @@ import { cleanPin, hashSecret } from '../lock.ts';
 import { cleanBackupName, NUDGE_CHECKS } from '../owner.ts';
 import type { Remote } from '../store.ts';
 import { d, sleep } from './shared.ts';
-import { hello, helloHooks, lastHello, onHomeNetwork, remoteStatus } from './links.ts';
+import { asksTo, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
+import * as ub from '../updatebusy.ts';
 import { keyIdHeld, ownPinTaken, pinTyped } from './hostpins.ts';
 import { pullHere } from './node.ts';
 import type { Hello } from '../jobrun.ts';
@@ -32,6 +33,7 @@ import { streamRoomWhy, streamWhy, whereOf } from '../memmodels.ts';
 import { cacheBytes, modelShape } from '../gguf.ts';
 import * as linux from '../linuxupdate.ts';
 import { log } from '../log.ts';
+import { carried, cleanKept, followFetch, keptDue, plainAsk, type CarriedKind, type CarriedMeta, type KeptAsk } from './comeback.ts';
 
 // ---- Copies between linked PCs (src/carry.ts): this PC's side ----
 
@@ -74,7 +76,8 @@ export function wireFor(r: Remote): carry.Wire {
       } catch (e) {
         if (stop?.aborted) throw new Error('Stopped.');
         // The network dropped for a moment: twice more, a few seconds apart, before it counts.
-        if (++tries > 2) throw new Error(`"${r.name}" could not be reached at ${r.url} (${(e as Error).message}). Press it again to carry on from where it stopped.`);
+        // `unreached`: the link was lost, not refused, so what was asked may wait for that PC to come back (src/jobrun/comeback.ts).
+        if (++tries > 2) throw Object.assign(new Error(`"${r.name}" could not be reached at ${r.url} (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true });
         await sleep(3000);
       }
     }
@@ -91,7 +94,12 @@ export function wireFor(r: Remote): carry.Wire {
     async getPiece(path, body) {
       const { res, id } = await call(path, body);
       if (!res.ok || !(res.headers.get('content-type') ?? '').startsWith('application/octet-stream')) throw fault(await said(res, id), res.status);
-      const piece = link.openBytes(link.toHost(keys), Buffer.from(await res.arrayBuffer()), `piece|${id}`);
+      // That PC went off while its piece was still coming: the link was lost, as when it does not answer at all.
+      const sealed = await res.arrayBuffer().catch(e => {
+        if (carry.transferStop.getStore()?.aborted) throw new Error('Stopped.');
+        throw Object.assign(new Error(`"${r.name}" stopped answering part way through a piece (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true });
+      });
+      const piece = link.openBytes(link.toHost(keys), Buffer.from(sealed), `piece|${id}`);
       if (!piece) throw new Error(`a piece from "${r.name}" could not be opened (changed on the way), so it was refused. Press it again to carry on.`);
       return piece;
     },
@@ -149,6 +157,78 @@ function pieceRefused(r: Remote, keys: Buffer, o: { why: link.PieceWhy; said: Re
 export const forgetSealRefused = () => sealRefusedInRow.clear();
 
 export const transfers = new carry.Transfers();
+
+// ---- Asks carried on when their PC went off and came back, or this PC started again (src/jobrun/comeback.ts) ----
+
+/** What one of the carried doors would start now, or why it cannot (as the door answers it). `keep: false`: not carried on. */
+type Plan = { status: number; body: { error: string } } | { meta: CarriedMeta; run: carry.TransferRun; keep?: boolean };
+const PLANS: Record<CarriedKind, (b: Record<string, unknown>, again?: boolean) => Promise<Plan>> = { copy: b => copyPlan(b), send: b => sendPlan(b), move: b => movePlan(b), fetch: (b, again) => fetchPlan(b, again), runner: b => runnerPlan(b) };
+
+/** The asks still going (data folder): read when this PC starts, so they are picked up again. */
+const KEPT_FILE = 'asks-carried.json';
+const keptChange = (change: (now: KeptAsk[]) => KeptAsk[]) => d.store.updateJson<unknown>(KEPT_FILE, [], now => change(cleanKept(now))).then(() => undefined, e => log.warn('transfer', `the list of asks to carry on could not be saved: ${(e as Error).message}`));
+let keptN = 0;
+
+/** Whether a linked PC answers its hello now; 'gone' when it is not linked any more. */
+async function answersNow(pc: string, signal: AbortSignal): Promise<boolean | 'gone'> {
+  const r = (await d.store.settings()).remotes.find(x => x.id === pc);
+  if (!r) return 'gone';
+  return hello(r, 4000, signal).then(() => true, () => false);
+}
+
+/**
+ * The run of a kept ask: written to the file while it goes (taken out when it ends: done, failed, stopped or given up),
+ * and carried on when its PC went off and came back. `run` null: picked up after a restart of this PC.
+ */
+function keptRun(ask: KeptAsk, run: carry.TransferRun | null): carry.TransferRun {
+  const go = carried({
+    pcName: ask.pcName,
+    run,
+    ...(run ? {} : { since: ask.at }),
+    answers: signal => answersNow(ask.pc, signal),
+    again: async () => {
+      const p = await PLANS[ask.kind](ask.b, true);
+      return 'status' in p ? p.body.error : p.run;
+    },
+  });
+  return async (progress, signal) => {
+    if (run) await keptChange(now => [...now.filter(x => x.id !== ask.id), ask]);
+    try {
+      return await go(progress, signal);
+    } finally {
+      await keptChange(now => now.filter(x => x.id !== ask.id));
+    }
+  };
+}
+
+/** One of the carried doors: its plan is started as a transfer, kept so it is carried on. */
+async function begin(kind: CarriedKind, b: Record<string, unknown>) {
+  const plan = await PLANS[kind](b);
+  if ('status' in plan) return plan;
+  const ask: KeptAsk = { id: `k${Date.now().toString(36)}${++keptN}`, kind, what: plan.meta.what, pc: plan.meta.pc, pcName: plan.meta.pcName, b: plainAsk(b), at: Date.now() };
+  const t = transfers.start(plan.meta, plan.keep === false ? plan.run : keptRun(ask, plan.run));
+  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+}
+
+/** The asks that were going when this PC stopped: each is a transfer again (waiting for its PC first when that is off). */
+export async function resumeKept(): Promise<number> {
+  const { due, old } = keptDue(cleanKept(await d.store.readJson<unknown>(KEPT_FILE, [])), Date.now());
+  let n = 0;
+  for (const ask of old) log.warn('transfer', `${ask.kind} of "${ask.what}" with "${ask.pcName}" was asked more than a day ago and is not carried on.`);
+  const dropped = new Set(old.map(x => x.id));
+  for (const ask of due) {
+    const t = transfers.start({ kind: ask.kind, what: ask.what, pc: ask.pc, pcName: ask.pcName }, keptRun(ask, null));
+    if ('error' in t) dropped.add(ask.id);
+    else n++;
+  }
+  if (dropped.size) await keptChange(now => now.filter(x => !dropped.has(x.id)));
+  return n;
+}
+
+/** Shortly after this PC starts (its links are up by then), the asks that were going are picked up. */
+export function startKeptAsks(): void {
+  setTimeout(() => void resumeKept().catch(e => log.warn('transfer', `the asks to carry on could not be read: ${(e as Error).message}`)), 15_000).unref();
+}
 
 /**
  * The update going to linked PC `pc` now (Update it, Fast update), or this PC taking one from it (a pull): its id, so
@@ -240,7 +320,10 @@ const sendableRunners = () => [...d.runner.runtimes.idsOf('llama', 'cuda'), ...d
 const GBs = (n: number) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 
 /** Starts a copy of a linked PC's shared model to this PC. */
-export async function copyFrom(b: Record<string, unknown>) {
+export const copyFrom = (b: Record<string, unknown>) => begin('copy', b);
+
+/** What copyFrom starts, checked now: asked again when that PC went off and came back. */
+async function copyPlan(b: Record<string, unknown>): Promise<Plan> {
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Close this window and open it again.' } };
   const kind = b.kind === 'image' ? 'image' : 'chat';
@@ -252,12 +335,11 @@ export async function copyFrom(b: Record<string, unknown>) {
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`.replace(/\.\.$/, '.') } };
   const w = wireFor(r);
   const dest = destFor(kind, model, r.name);
-  const t = transfers.start({ kind: 'copy', what: shared!.name, pc: r.id, pcName: r.name }, async (progress, signal) => {
+  return { meta: { kind: 'copy', what: shared!.name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
     await carry.pull(w, { kind, model, dest, progress, signal });
     d.carry.onInstalled();
     return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${r.name}". ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
-  });
-  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+  } };
 }
 
 /**
@@ -285,7 +367,10 @@ export function destFor(kind: 'chat' | 'image', model: string, from: string) {
 }
 
 /** Starts sending one of this PC's models to a linked PC (installed in its models folder). */
-export async function sendTo(b: Record<string, unknown>) {
+export const sendTo = (b: Record<string, unknown>) => begin('send', b);
+
+/** What sendTo starts, checked now. A stream into that PC's memory is not carried on (a restart there empties it; it is streamed again when needed). */
+async function sendPlan(b: Record<string, unknown>): Promise<Plan> {
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Close this window and open it again.' } };
   const kind = carry.carryKind(b.kind);
@@ -310,15 +395,14 @@ export async function sendTo(b: Record<string, unknown>) {
   const w = wireFor(r);
   // A hire to put on it once it has arrived (the move window): done here, so the window may be closed while it copies.
   const hire = kind === 'chat' && typeof b.hire === 'string' && d.staff.get(b.hire) ? b.hire : '';
-  const t = transfers.start({ kind: 'send', what: name, pc: r.id, pcName: r.name }, async (progress, signal) => {
+  return { meta: { kind: 'send', what: name, pc: r.id, pcName: r.name }, keep: where !== 'memory', run: async (progress, signal) => {
     const sent = await carry.push(w, { kind, model, name, files, progress, signal, ...(where === 'memory' ? { where } : {}) });
     const moved = hire ? await moveHireThere(r, files[0].name, hire) : '';
     if (moved) return `${name} is on "${r.name}" now.${moved}`;
     if (where === 'memory') return sent ? `${name} is in the memory of "${r.name}" now, with nothing written to its drive. It is gone when "${r.name}" is turned off, and is copied again when next needed.` : `${name} was on "${r.name}" already: nothing was sent.`;
     if (kind === 'video') return sent ? `${name} is on "${r.name}" now, checked: a Videographer there can make clips with it once it has the video runner (Models, Model runners).` : `${name} was on "${r.name}" already: nothing was sent.`;
     return sent ? `${name} is on "${r.name}" now. This PC can use it.` : `${name} was on "${r.name}" already: nothing was sent.`;
-  });
-  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+  } };
 }
 
 /**
@@ -590,7 +674,10 @@ export async function heldAfterStream(ask: () => Promise<{ models: { id: string 
  * files as they were: a stop, a dropped link, no room there, a wrong size or a range that differs. Nothing is ever asked
  * to be deleted on the other PC, so its app lock PIN is not involved.
  */
-export async function moveTo(b: Record<string, unknown>) {
+export const moveTo = (b: Record<string, unknown>) => begin('move', b);
+
+/** What moveTo starts, checked now. */
+async function movePlan(b: Record<string, unknown>): Promise<Plan> {
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Close this window and open it again.' } };
   const kind = b.kind === 'image' ? 'image' : 'chat';
@@ -607,7 +694,7 @@ export async function moveTo(b: Record<string, unknown>) {
   const name = kind === 'image' ? (d.pictureModels().find(m => m.id === model)?.name.replace(/\s*\(.*\)$/, '') ?? model) : (d.chatList().find(m => m.id === model)?.name ?? model);
   const total = files.reduce((n, f) => n + f.bytes, 0);
   const w = wireFor(r);
-  const t = transfers.start({ kind: 'move', what: name, pc: r.id, pcName: r.name }, async (progress, signal) => {
+  return { meta: { kind: 'move', what: name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
     progress({ stage: 'send', done: 0, bytes: total });
     await carry.push(w, { kind, model, name, files, progress, signal });
     progress({ stage: 'check', done: 0, bytes: total });
@@ -616,8 +703,7 @@ export async function moveTo(b: Record<string, unknown>) {
     const gone = await d.removeModel!(kind, model);
     if (gone.status !== 200) return `${name} is on "${r.name}" now, copied and checked, but it stays on this PC: ${String(gone.body.error ?? 'it could not be removed')} Delete it here when you are ready.`;
     return `${name} is on "${r.name}" now, checked byte for byte, and removed from this PC (${GBs(total)} freed).`;
-  });
-  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+  } };
 }
 
 /**
@@ -661,7 +747,10 @@ export async function copiesOn(b: Record<string, unknown>) {
  * downloads it itself, from the internet, into its own models folder; nothing passes through this PC. Followed here as a transfer (Models on my other PCs
  * shows it, with Stop), asking that PC how far it is every 2 seconds.
  */
-export async function fetchOn(b: Record<string, unknown>) {
+export const fetchOn = (b: Record<string, unknown>) => begin('fetch', b);
+
+/** What fetchOn starts, checked now. `again`: that PC went off and came back, so it is asked how the download stands first. */
+async function fetchPlan(b: Record<string, unknown>, again = false): Promise<Plan> {
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
   const pc = (await netPcs()).find(x => x.id === r.id)!;
@@ -671,25 +760,7 @@ export async function fetchOn(b: Record<string, unknown>) {
   const ask = image ? { kind: 'image', id: String(b.id ?? '') } : { kind: 'chat', repo: String(b.repo ?? ''), rev: String(b.rev ?? ''), name: String(b.name ?? '') };
   const what = String(b.what ?? '').slice(0, 120) || (image ? ask.id : ask.name) || 'A model';
   const w = wireFor(r);
-  const num = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
-  const t = transfers.start({ kind: 'fetch', what, pc: r.id, pcName: r.name }, async (progress, signal) => {
-    await w.ask('/worker/fetch-start', ask);
-    signal.addEventListener('abort', () => void w.ask('/worker/fetch-stop', ask).catch(() => undefined), { once: true });
-    for (;;) {
-      if (signal.aborted) throw new Error('Stopped.');
-      const s = await w.ask('/worker/fetch-state', ask).catch(() => null);
-      if (s) {
-        // In that PC's downloads list behind others: said, and followed until its turn comes.
-        progress({ done: num(s.got), bytes: num(s.bytes), wait: s.state === 'waiting' ? `waiting its turn in ${r.name}'s downloads list` : '' });
-        if (s.state === 'done') return `${what} is on "${r.name}" now, downloaded there. This PC can use it.`;
-        if (s.state === 'failed') throw new Error(`"${r.name}": ${String(s.error || 'the download stopped there.')}`);
-        if (s.state === 'stopped') throw new Error(`it was stopped on "${r.name}".`);
-        if (s.state === 'none') throw new Error(`"${r.name}" is no longer downloading ${what} (it may have started again). Download it again.`);
-      }
-      await sleep(2000);
-    }
-  });
-  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+  return { meta: { kind: 'fetch', what, pc: r.id, pcName: r.name }, run: (progress, signal) => followFetch(w, { ask, what, pcName: r.name, progress, signal, again }) };
 }
 
 /**
@@ -715,7 +786,10 @@ export async function loadOn(b: Record<string, unknown>) {
  * Sends the CUDA runner to a linked PC with an NVIDIA card: downloaded here first when its zips are not here (checked,
  * then kept for the next PC), sent in sealed pieces, then checked and unpacked there (src/runnerpush.ts).
  */
-export async function runnerTo(b: Record<string, unknown>) {
+export const runnerTo = (b: Record<string, unknown>) => begin('runner', b);
+
+/** What runnerTo starts, checked now. */
+async function runnerPlan(b: Record<string, unknown>): Promise<Plan> {
   const id = String(b.id ?? '');
   const pin = d.runner.runtimes.pins[id];
   // A runner that PC pins and this one does not (the crash notice suggests from that PC's own list): this PC has nothing to send.
@@ -729,7 +803,7 @@ export async function runnerTo(b: Record<string, unknown>) {
   const w = wireFor(r);
   const rt = d.runner.runtimes;
   const total = pin.parts.reduce((n, p) => n + p.bytes, 0);
-  const t = transfers.start({ kind: 'runner', what: pin.name, pc: r.id, pcName: r.name }, async (progress, signal) => {
+  return { meta: { kind: 'runner', what: pin.name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
     if (!rt.zipsHerePin(id)) {
       progress({ stage: 'get', done: 0, bytes: total });
       await rt.fetchZipsPin(id, p => progress({ done: p.got, bytes: p.bytes }), signal);
@@ -739,8 +813,7 @@ export async function runnerTo(b: Record<string, unknown>) {
     const sent = await runnerpush.pushRunner(w, { id, files, progress, signal });
     if (sent === 'had') return `"${r.name}" has ${pin.name} already.`;
     return `${pin.name} is on "${r.name}" now, checked and unpacked: the next model loaded there uses it. Its files stay on this PC (${GBs(total)}) for another PC; Remove takes them away.`;
-  });
-  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+  } };
 }
 
 /** Whether linked PC `r` last said it holds this PC's host PIN (src/hostpin.ts). */
@@ -840,14 +913,15 @@ export async function powerOffOn(b: Record<string, unknown>) {
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   try {
     const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r));
-    const a = await wireFor(r).ask('/worker/power-off', sent);
+    const a = await wireFor(r).ask('/worker/power-off', b.anyway === true ? { ...sent, anyway: true } : sent);
     await ownPinTaken(sent, r);
     return { status: 200, body: { said: String(a.said ?? `"${r.name}" is turning off.`) } };
   } catch (e) {
     const { status, said, data } = e as { status?: number; said?: string; data?: Record<string, unknown> };
     // Its app lock PIN is asked on this page and checked there (a wrong one is counted there, per link).
     if (data?.needPin === true) return { status: 403, body: { error: said || (e as Error).message, needNodePin: true } };
-    if (said && status) return { status, body: { error: said } };
+    // Busy with work for linked PCs: the page offers Shut down anyway.
+    if (said && status) return { status, body: { error: said, ...(data?.busy === true ? { busy: true } : {}) } };
     return { status: status === 400 || status === 404 ? status : 409, body: { error: (e as Error).message } };
   }
 }
@@ -955,17 +1029,18 @@ export async function freeOn(b: Record<string, unknown>) {
 /**
  * The speed finder on a linked PC (its own tries, on its own models, run there): preview, start, state, stop, apply or
  * undo, and the first-run runner test (runner-check-start|state|stop: src/server/runnercheck.ts, no model named), passed on with only the model id, the size, the context sizes ticked and a row id from that PC's own last test;
- * and the smaller file that PC offered (smaller: its repo, file name and size, with his yes), which that PC downloads itself.
+ * and the smaller file or guessing model that PC offered (smaller, guesser: its repo, file name and size, with his yes),
+ * which that PC downloads itself, and its delete offer for a guesser that did not win (guesser-drop: its id, drop or keep).
  */
 export async function tuneOn(b: Record<string, unknown>) {
   const action = String(b.action ?? '');
-  if (!['preview', 'start', 'state', 'stop', 'apply', 'undo', 'smaller'].includes(action) && !['runner-check-start', 'runner-check-state', 'runner-check-stop', 'runner-test-start', 'runner-test-state', 'runner-test-stop'].includes(action)) return { status: 400, body: { error: 'No such speed test step.' } };
+  if (!['preview', 'start', 'state', 'stop', 'apply', 'undo', 'smaller', 'guesser', 'guesser-drop'].includes(action) && !['runner-check-start', 'runner-check-state', 'runner-check-stop', 'runner-test-start', 'runner-test-state', 'runner-test-stop'].includes(action)) return { status: 400, body: { error: 'No such speed test step.' } };
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
   const pc = (await netPcs()).find(x => x.id === r.id)!;
   const why = runset.tuneWhy(pc);
   if (why && action !== 'state' && action !== 'stop') return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
-  const ask = { model: String(b.model ?? ''), size: b.size === 'full' ? 'full' : 'quick', contexts: Array.isArray(b.contexts) ? b.contexts.map(Number).filter(Number.isFinite).slice(0, 6) : [], row: String(b.row ?? ''), ...(action.startsWith('runner-test-') ? { runner: String(b.runner ?? '').slice(0, 40) } : {}), ...(action === 'smaller' ? { yes: b.yes === true, repo: String(b.repo ?? ''), name: String(b.name ?? ''), bytes: Number(b.bytes) || 0 } : {}) };
+  const ask = { model: String(b.model ?? ''), size: b.size === 'full' ? 'full' : 'quick', contexts: Array.isArray(b.contexts) ? b.contexts.map(Number).filter(Number.isFinite).slice(0, 6) : [], row: String(b.row ?? ''), ...(action.startsWith('runner-test-') ? { runner: String(b.runner ?? '').slice(0, 40) } : {}), ...(action === 'smaller' || action === 'guesser' ? { yes: b.yes === true, repo: String(b.repo ?? ''), name: String(b.name ?? ''), bytes: Number(b.bytes) || 0 } : {}), ...(action === 'guesser-drop' ? { id: String(b.id ?? '').slice(0, 300), drop: b.drop === true } : {}) };
   try {
     return { status: 200, body: { ...(await wireFor(r).ask(`/worker/tune-${action}`, ask)), pc: r.id, pcName: r.name } };
   } catch (e) {
@@ -1010,7 +1085,152 @@ export async function backupTo(b: Record<string, unknown>) {
 /** This copy's app files with their hashes, kept between updates (hashing 300 MB takes a few seconds). */
 const ownHashes = new Map<string, { key: string; sha: string }>();
 
-/** Sends this PC's TOMLIN to a linked PC that runs an older one; it starts the new version by itself. */
+// ---- Work in progress on a linked PC that an update would interrupt (src/updatebusy.ts) ----
+
+/** Each of that PC's doors is given this long to say what runs there; one that is slower is not listed. */
+const BUSY_ASK_MS = 4000;
+const soon = <T>(p: Promise<T>): Promise<T | null> => Promise.race([p.catch(() => null), new Promise<null>(ok => void setTimeout(() => ok(null), BUSY_ASK_MS).unref())]);
+const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+
+/**
+ * What is in progress on linked PC `r` now, in words (empty: nothing known). From its hello `h` (asked just now), the
+ * doors it already has (its downloads list, its speed test and runner tests, its agents), and what this PC itself
+ * knows: the transfers between the two, and the answers it waits for from it. No new door: a PC that does not say
+ * something has it left out.
+ */
+export async function busyOn(r: Remote, h: Hello): Promise<string[]> {
+  let w: carry.Wire | null = null;
+  try {
+    w = wireFor(r);
+  } catch {
+    // A link from before links were encrypted: only what its hello says.
+  }
+  const admin = r.role !== 'guest' && !h.guest;
+  const ask = (word: string, path: string) => (w && admin && h.can.includes(word) ? soon(w.ask(path, {})) : null);
+  const [dl, tune, test, check, agents] = await Promise.all([
+    ask('dl-queue', '/worker/dl-queue'),
+    ask('tune', '/worker/tune-state'),
+    ask('tune', '/worker/tune-runner-test-state'),
+    ask('tune', '/worker/tune-runner-check-state'),
+    admin ? soon(workerPost(r, '/worker/agents', { action: 'list' }, AbortSignal.timeout(BUSY_ASK_MS)).then(res => (res.ok ? (res.json() as Promise<unknown>) : null))) : null,
+  ]);
+  const job = obj(obj(tune).job);
+  const run = job.run && typeof job.run === 'object' ? (job.run as Record<string, unknown>) : null;
+  const runs = Array.isArray(obj(agents).runs) ? (obj(agents).runs as unknown[]).map(obj) : [];
+  return ub.inProgress({
+    line: h.line ?? null,
+    loading: h.loading ?? null,
+    models: [...h.models, ...(h.held ?? [])],
+    downloads: Array.isArray(obj(dl).lines) ? (obj(dl).lines as unknown[]).map(obj).map(x => ({ name: String(x.name ?? ''), state: String(x.state ?? ''), got: Number(x.got) || 0, bytes: Number(x.bytes) || 0 })) : null,
+    transfers: transfers.view().filter(t => t.pc === r.id),
+    asks: asksTo(r.id),
+    speedTest: job.name && (!run || run.state === 'running') ? String(job.name) : null,
+    runnerTest: obj(obj(test).test).state === 'running' || obj(obj(check).job).state === 'running',
+    agentRuns: runs.filter(x => x.state === 'running').map(x => String(x.name ?? 'an agent')),
+  });
+}
+
+const behindWhy = (r: Remote, h: Hello) => update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
+/** That PC asks for something typed on this page before an update (its own PIN, with no key of this PC held there). */
+const asksTyped = async (h: Hello) => h.usb !== true && h.can.includes('update-pin') && !('hostPin' in (await pinTyped({}, false, h.hostKey ?? '')));
+
+/**
+ * "Update once it's done": the asks kept on this PC, one per linked PC, in memory only (a restart of TOMLIN here drops
+ * them: Update it is pressed again). Each PC is looked at every 30 seconds, and its update starts when nothing is in
+ * progress there; after 24 hours the ask gives up and says so.
+ */
+const laters = new Map<string, ub.Later>();
+let laterTimer: ReturnType<typeof setInterval> | null = null;
+let laterLooking = false;
+
+/** The waiting ask for linked PC `pc`, with its words for that PC's card; null when there is none. */
+export function updateWaiting(pc: string): { since: number; doing: string[]; ended: boolean; words: string } | null {
+  const l = laters.get(pc);
+  return l ? { since: l.since, doing: l.doing, ended: !!l.ended, words: ub.laterWords(l) } : null;
+}
+
+async function laterRound(): Promise<void> {
+  if (laterLooking) return;
+  laterLooking = true;
+  try {
+    for (const l of [...laters.values()]) {
+      if (l.ended) continue;
+      const r = (await d.store.settings()).remotes.find(x => x.id === l.pc);
+      if (!r) {
+        laters.delete(l.pc);
+        continue;
+      }
+      let look: ub.Look;
+      try {
+        const h = await hello(r, 5000);
+        const why = behindWhy(r, h);
+        const items = why === '' ? await busyOn(r, h) : [];
+        look = why === null ? { state: 'current' } : why ? { state: 'cannot', why } : items.length ? { state: 'busy', items } : { state: 'free' };
+      } catch {
+        look = { state: 'off' };
+      }
+      // Stopped, or started by hand, while that PC was asked.
+      if (laters.get(l.pc) !== l || updatingTo(l.pc)) continue;
+      const step = ub.laterStep(l, look, Date.now());
+      if (step.act === 'wait') l.doing = step.doing;
+      else if (step.act === 'end') {
+        if (step.drop) laters.delete(l.pc);
+        else {
+          l.ended = step.said;
+          log.warn('transfer', step.said);
+        }
+      } else {
+        // Asked as Update it is: checked once more there, so work that began in between holds it again.
+        const got = await updatePc({ pc: l.pc }).catch(e => ({ status: 500, body: { error: (e as Error).message } }));
+        const body = got.body as { error?: string; busy?: string[] };
+        if (got.status === 200) laters.delete(l.pc);
+        else if (Array.isArray(body.busy)) l.doing = body.busy;
+        else {
+          l.ended = `${l.pcName} had nothing in progress any more, but its update could not start: ${body.error ?? 'no reason was given'} Press Update it to try again.`;
+          log.warn('transfer', l.ended);
+        }
+      }
+    }
+  } finally {
+    laterLooking = false;
+    if (laterTimer && ![...laters.values()].some(l => !l.ended)) {
+      clearInterval(laterTimer);
+      laterTimer = null;
+    }
+  }
+}
+
+/** POST /api/network/update-later { pc }: the update is asked for once nothing is in progress on that PC. */
+export async function updateLater(b: Record<string, unknown>) {
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more.' } };
+  let h: Hello;
+  try {
+    h = await hello(r, 5000);
+  } catch (e) {
+    return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
+  }
+  const why = behindWhy(r, h);
+  if (why === null) return { status: 409, body: { error: `"${r.name}" already runs this PC's TOMLIN.` } };
+  if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
+  if (updatingTo(r.id)) return { status: 409, body: { error: `"${r.name}" is being updated now.` } };
+  // Its PIN would have to be kept until that PC is done, and a PIN is never kept.
+  if (await asksTyped(h)) return { status: 409, body: { error: `"${r.name}" asks its own PIN for an update, and TOMLIN never keeps a PIN to use later. Press Update now anyway and type it, or press Update it again once that PC is done.` } };
+  laters.set(r.id, { pc: r.id, pcName: r.name, since: Date.now(), doing: await busyOn(r, h), ended: '' });
+  laterTimer ??= setInterval(() => void laterRound().catch(e => log.warn('transfer', `the PCs waiting for an update could not be looked at: ${(e as Error).message}`)), ub.LATER_EVERY_MS);
+  laterTimer.unref();
+  return { status: 200, body: { waiting: updateWaiting(r.id) } };
+}
+
+/** POST /api/network/update-later-stop { pc }: Stop on a waiting ask (or its last words cleared). */
+export function updateLaterStop(b: Record<string, unknown>) {
+  return { status: 200, body: { stopped: laters.delete(String(b.pc ?? '')) } };
+}
+
+/**
+ * Sends this PC's TOMLIN to a linked PC that runs an older one; it starts the new version by itself. Not started while
+ * work is in progress there that it would interrupt (said, with what it is), unless `anyway` is sent with it.
+ */
 export async function updatePc(b: Record<string, unknown>) {
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more.' } };
@@ -1020,7 +1240,7 @@ export async function updatePc(b: Record<string, unknown>) {
   } catch (e) {
     return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
   }
-  const why = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
+  const why = behindWhy(r, h);
   if (why === null) return { status: 409, body: { error: `"${r.name}" already runs TOMLIN ${h.version || d.version}${h.build && h.build === d.build() ? `, the same files as this PC (build ${update.shortBuild(h.build)})` : ''}.` } };
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   // The version sent is the one this copy runs, but the files are read from its folder: a folder changed since this
@@ -1046,6 +1266,12 @@ export async function updatePc(b: Record<string, unknown>) {
   const pin = 'appPin' in typed ? typed.appPin : '';
   const hostPin = 'hostPin' in typed ? typed.hostPin : '';
   if (hostPin && !(h.can.includes(hostpin.CAN) && h.hostPin)) return { status: 409, body: { error: `"${r.name}" holds no host PIN from this PC: type its own app lock PIN to update it.`, needNodePin: true } };
+  // Work in progress there that the update would end: said before any PIN is asked or anything is sent, with what it
+  // is. The page then offers Update now anyway (this again with `anyway`) and Update once it's done (updateLater).
+  if (b.anyway !== true) {
+    const items = await busyOn(r, h);
+    if (items.length) return { status: 409, body: { error: ub.busyWords(r.name, items), busy: items, pcName: r.name, canWait: !(await asksTyped(h)) } };
+  }
   if (asksPin) {
     if (!pin && !hostPin) return { status: 409, body: { error: `Type the app lock PIN of "${r.name}" (the one that opens TOMLIN there) to update it.`, needNodePin: true } };
     try {
@@ -1064,7 +1290,7 @@ export async function updatePc(b: Record<string, unknown>) {
     const mine = d.build();
     if (mine && sent !== mine) throw new Error(`this PC's folder changed after TOMLIN started here (its files are no longer build ${update.shortBuild(mine)}, the one that runs), so nothing was sent. Close TOMLIN on this PC and start it again, then press Update it.`);
     const before = h.up?.since ?? null;
-    const push = (list: update.AppFile[]) => update.pushUpdate(w, { version: d.version, root: d.update.root, files: list, ...(asksPin ? (hostPin ? { hostPin } : { pin }) : {}), ...(signed ? { signed } : {}), progress, signal, waiting: busy => progress({ wait: busy }) });
+    const push = (list: update.AppFile[]) => update.pushUpdate(w, { version: d.version, root: d.update.root, files: list, ...(asksPin ? (hostPin ? { hostPin } : { pin }) : {}), ...(signed ? { signed } : {}), progress, signal, waiting: busy => progress({ wait: busy }), ...(b.anyway === true ? { anyway: true } : {}) });
     // An older PC refuses a copy that names a file it does not know (nothing is kept there yet): a PC from before
     // 2.0.50 the welcome page. The same copy again without it (update.retryFor), until it is taken or refused for
     // another reason.
@@ -1093,6 +1319,8 @@ export async function updatePc(b: Record<string, unknown>) {
     }
     throw new Error(`the new version is in "${folder}" on "${r.name}", but it has not answered for 3 minutes. Look at that PC: its TOMLIN window says what happened.`);
   });
+  // Started by hand while an ask waited for that PC: the ask is done.
+  if (!('error' in t)) laters.delete(r.id);
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
 }
 
@@ -1272,6 +1500,8 @@ const projectsDone = () => d.store.readJson<Record<string, ProjectsDone>>(DONE_F
 interface BackupSet {
   files: git.WorkFile[];
   more: boolean;
+  /** Ticked projects whose folder is not there now: no backup is made while any is (it would record them as emptied). */
+  missing: string[];
   /** The whole set: the same now as at the last backup = nothing to send. */
   sig: string;
   parts: Record<string, { name: string; dir: string; sig: string; files: number; bytes: number; left: { path: string; bytes: number }[]; how: 'git' | 'folder'; note?: string }>;
@@ -1284,16 +1514,18 @@ async function backupSet(): Promise<BackupSet> {
   const files = [...ws.files];
   let more = ws.more;
   const parts: BackupSet['parts'] = {};
+  const missing: string[] = [];
   const { dirs } = await chosen();
   const names = pb.namesOf(dirs);
   for (const dir of dirs) {
     const name = names.get(pb.keyOf(dir))!;
     const got = await pb.projectFiles(dir);
+    if (got.missing) missing.push(name);
     more ||= got.more;
     for (const f of got.files) files.push({ ...f, path: `${pb.PREFIX}/${name}/${f.path}` });
     parts[pb.keyOf(dir)] = { name, dir, sig: pb.signatureOf(got.files), files: got.files.length, bytes: got.files.reduce((n, f) => n + f.bytes, 0), left: got.left, how: got.how, note: got.note };
   }
-  return { files, more, sig: git.signature(files), parts };
+  return { files, more, missing, sig: git.signature(files), parts };
 }
 
 /** The set's files with their git ids (those unchanged since the last time from the kept list). */
@@ -1308,6 +1540,7 @@ async function hashed(set: BackupSet, signal: AbortSignal) {
 async function sendProjects(r: Remote, progress: (p: Partial<Pick<carry.Transfer, 'done' | 'bytes'>>) => void, signal: AbortSignal): Promise<string> {
   const w = wireFor(r);
   const set = await backupSet();
+  if (set.missing.length) throw new Error(`Not backed up: the folder of ${set.missing.map(n => `"${n}"`).join(', ')} is not there now (a drive unplugged, or it was moved). Plug it in, or untick it under Project backups, then back up again.`);
   const { more } = set;
   const { out, unread } = await hashed(set, signal);
   const ids = [...new Set(out.map(f => f.id))];
@@ -1435,6 +1668,8 @@ export function startProjectBackups(): void {
       const keeping = (await netPcs(true)).filter(pc => !carry.projectsWhy(pc));
       if (!keeping.length) return;
       const set = await backupSet();
+      // A ticked project whose folder is not there: no backup this round (it would be recorded as emptied); tried again next time.
+      if (set.missing.length) return;
       const pcs = carry.backupOrder(keeping.filter(pc => !roomOn(pc, setBytes(set))));
       if (!pcs.length) return;
       const done = await projectsDone();

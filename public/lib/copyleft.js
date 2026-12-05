@@ -12,4 +12,29 @@ function dlLeft(t) {
   return left < 90 ? 'about a minute left' : left < 5400 ? `about ${Math.round(left / 60)} min left` : `about ${(left / 3600).toFixed(1)} h left`;
 }
 
-if (typeof globalThis !== 'undefined') Object.assign(globalThis, { dlLeft });
+/** What keeps a PC on for each kind of copy between PCs (src/jobrun/copies.ts). */
+const DL_WHY = /** @type {Record<string, string>} */ ({ backup: 'backup in progress', projects: 'backup in progress', restore: 'backup in progress', update: 'update in progress', pull: 'update in progress', bring: 'update in progress' });
+/** @param {{ kind: string }} t */
+const dlWhy = t => DL_WHY[t.kind] ?? 'copy in progress';
+
+/**
+ * Which PCs must stay on for what is going now, and why: a copy between PCs (`copies`) needs this PC and the other one;
+ * a download from the internet (`open`) needs only the PC downloading it.
+ * @param {{ kind: string; pcName: string }[]} copies
+ * @param {{ pc?: string; pcName: string }[]} open
+ * @returns {string[]}
+ */
+function dlStayOn(copies, open) {
+  /** @type {Map<string, string>} */
+  const why = new Map();
+  /** @param {string} name @param {string} w */
+  const add = (name, w) => { if (!why.has(name)) why.set(name, w); };
+  for (const t of copies) {
+    add('This PC', dlWhy(t));
+    add(t.pcName, dlWhy(t));
+  }
+  for (const x of open) add(x.pcName === 'This PC' || x.pc === 'here' ? 'This PC' : x.pcName, 'download in progress');
+  return [...why].map(([name, w]) => `${name} (${w})`);
+}
+
+if (typeof globalThis !== 'undefined') Object.assign(globalThis, { dlLeft, dlWhy, dlStayOn });

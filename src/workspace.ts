@@ -14,6 +14,8 @@ export const TEXT_EXT = new Set(['.md', '.txt', '.html', '.htm', '.css', '.js', 
   '.java', '.c', '.h', '.cpp', '.cs', '.go', '.rs', '.rb', '.kt', '.swift', '.vue', '.scss', '.ini', '.sh', '.ps1']);
 export const MAX_BYTES = 1 << 20;
 const MAX_LISTED = 500;
+/** How many files list_files looks at to pick the newest MAX_LISTED: past it the walk stops and says there are more (FILES-S13). */
+const MAX_SEEN = 25_000;
 // A project three folders deep keeps its specialists' work two deeper (src/folders.ts): clients/acme/site/specialists/writer,
 // and a character's pictures three deeper: clients/acme/site/specialists/characters/Ember/card.json (seven parts).
 const MAX_DEPTH = 6;
@@ -37,10 +39,12 @@ export const isDeviceName = (name: string): boolean => RESERVED.test(name.trim()
 
 export function cleanPath(input: unknown, mustBeText = true): string | null {
   const raw = String(input ?? '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  if (!raw || raw.length > MAX_PATH_CHARS ||/[\0<>:"|?*]/.test(raw)) return null;
+  // Control characters are refused here too, as is one name over 255 characters (below): Windows refused them with a raw fault (FILES-S7).
+  // eslint-disable-next-line no-control-regex
+  if (!raw || raw.length > MAX_PATH_CHARS || /[\0-\x1f\x7f<>:"|?*]/.test(raw)) return null;
   const parts = raw.split('/');
   if (parts.some(p => !p || p === '.' || p === '..' || p.startsWith('.') || /[ .]$/.test(p))) return null;
-  if (parts.length > MAX_DEPTH + 1) return null;
+  if (parts.length > MAX_DEPTH + 1 || parts.some(p => p.length > 255)) return null;
   // Windows' device names (CON, AUX, NUL, COM1, LPT1 ...), with or without an extension, are not files: a save made a file
   // that Explorer could not open or delete (found by the flows soak, aux.md and CON.txt).
   if (parts.some(p => RESERVED.test(p))) return null;
@@ -233,9 +237,22 @@ export async function list(root: string): Promise<Entry[]> {
   return (await listAll(root)).files;
 }
 
-/** The text files in the workspace, newest first, at most MAX_LISTED; `more` is true when there are others past them. */
-export async function listAll(root: string): Promise<{ files: Entry[]; more: boolean }> {
+/**
+ * The text files in the workspace, newest first, at most MAX_LISTED; `more` is true when there are others past them.
+ * `folder`: only that folder of the workspace and the folders in it (paths still from the top); `missing` when it is
+ * not a folder there. A model asked about one folder had to pick it out of the whole list, and most counted wrong
+ * (tool sweep, 5 Dec 2026).
+ */
+export async function listAll(root: string, folder = ''): Promise<{ files: Entry[]; more: boolean; missing?: boolean }> {
   const out: Entry[] = [];
+  const want = folder.replace(/\\/g, '/').replace(/^(?:\.?\/)+|\/+$/g, '');
+  let start = root;
+  if (want && want !== '.') {
+    const probe = await inside(root, `${want}/x`, false);
+    const s = probe ? await stat(dirname(probe)).catch(() => null) : null;
+    if (!probe || !s?.isDirectory() || want.split('/').some(p => p.startsWith('.') || p === 'node_modules')) return { files: [], more: false, missing: true };
+    start = dirname(probe);
+  }
   let more = false;
   const walk = async (dir: string, depth: number): Promise<void> => {
     let names: import('node:fs').Dirent[];
@@ -251,8 +268,9 @@ export async function listAll(root: string): Promise<{ files: Entry[]; more: boo
       if (d.isDirectory()) {
         if (depth < MAX_DEPTH) await walk(full, depth + 1);
       } else if (d.isFile() && TEXT_EXT.has(extname(d.name).toLowerCase())) {
-        // Past the limit, one more file is enough to say there are more: none of them is looked at.
-        if (out.length >= MAX_LISTED) {
+        // Up to MAX_SEEN are looked at, so the newest MAX_LISTED of them are listed (the first 500 found were not the
+        // newest); past it, one more file is enough to say there are more.
+        if (out.length >= MAX_SEEN) {
           more = true;
           return;
         }
@@ -261,8 +279,9 @@ export async function listAll(root: string): Promise<{ files: Entry[]; more: boo
       }
     }
   };
-  await walk(root, 0);
-  return { files: out.sort((a, b) => b.at.localeCompare(a.at)), more };
+  await walk(start, 0);
+  const sorted = out.sort((a, b) => b.at.localeCompare(a.at));
+  return { files: sorted.slice(0, MAX_LISTED), more: more || sorted.length > MAX_LISTED };
 }
 
 export async function read(root: string, given: unknown): Promise<{ path: string; text: string } | { error: string }> {

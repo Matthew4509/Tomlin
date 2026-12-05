@@ -1,6 +1,7 @@
 // Chat models from Hugging Face: search, sizes, the downloads list (one at a time, in order: src/dlqueue.ts); and models
 // in another folder.
 import { readFileSync, renameSync, statSync } from 'node:fs';
+import { plainFault } from '../plainfault.ts';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
@@ -80,10 +81,11 @@ function dlSet(list: DQ.DlItem[]): void {
 }
 const dlItem = (id: string) => dlNow().find(x => x.id === id);
 
-/** A Get being looked up (before it is in the list). */
-let hfStarting = false;
+/** Gets being looked up (before they are in the list): each waits for the one before it (getHf). */
+let hfStarting = 0;
+let hfAdding: Promise<unknown> = Promise.resolve();
 /** A chat model is downloading into the models folder now, or waits to (that folder is not changed meanwhile). */
-export const hfBusy = () => hfStarting || dlNow().some(x => (x.state === 'running' || x.state === 'waiting') && x.to === 'models');
+export const hfBusy = () => hfStarting > 0 || dlNow().some(x => (x.state === 'running' || x.state === 'waiting') && x.to === 'models');
 /**
  * The download the Models page follows, as it always had it: the one running into the models folder, else the last one
  * that ended there; with how many wait in the list.
@@ -189,7 +191,8 @@ function dlPump(): void {
       }
     } catch (e) {
       state = ac.signal.aborted ? (run.why === 'cancel' ? 'cancelled' : 'stopped') : 'failed';
-      error = ac.signal.aborted ? '' : (e as Error).message;
+      // In plain words: a dropped connection said only its one network word (DL-S12, 5 Dec 2026).
+      error = ac.signal.aborted ? '' : plainFault(e);
     }
     if (dlRun === run) dlRun = null;
     dlSet(dlNow().map(y => (y.id === x.id ? { ...y, state, error, got: x.got, ended: new Date().toISOString() } : y)));
@@ -225,16 +228,24 @@ export function clearDl(): void {
  * Adds one chat model to this PC's downloads list (Download on the Models page, a linked main PC's Download to that PC,
  * or the Model store filled from the Network page). It starts at once when nothing else runs, else waits its turn.
  * Refused when it is in the list already, and when its drive has not got room for it and for the ones before it.
+ * Adds run one at a time: one asked for while another is looked up (a second or two) waits for it and is then checked
+ * against the list as it is, so the same model is never added twice and the room counts the one before it. It was
+ * refused before ("A download is being added"), so a linked main PC sending several at once lost all but the first
+ * (16 of 19 on 4 Dec 2026).
  */
-export async function getHf(repo: string, rev: string, name: string, place: { to?: DQ.DlTo; drive?: string; by?: string } = {}): Promise<{ status: number; json: unknown }> {
+export function getHf(repo: string, rev: string, name: string, place: { to?: DQ.DlTo; drive?: string; by?: string } = {}): Promise<{ status: number; json: unknown }> {
+  hfStarting++;
+  const turn = hfAdding.then(() => addHf(repo, rev, name, place)).finally(() => void hfStarting--);
+  hfAdding = turn.catch(() => undefined);
+  return turn;
+}
+
+async function addHf(repo: string, rev: string, name: string, place: { to?: DQ.DlTo; drive?: string; by?: string }): Promise<{ status: number; json: unknown }> {
   const to: DQ.DlTo = place.to === 'store' ? 'store' : 'models';
   const drive = to === 'store' ? String(place.drive ?? '').toUpperCase() : '';
   if (to === 'store' && !(jobsHere()[drive] ?? []).includes('store')) return { status: 400, json: { error: `Drive ${drive || '?'} is not part of Main model storage on this PC. Add it under Network Storage first.` } };
   const already = DQ.sameOpen(dlNow(), { repo, name, to, drive });
   if (already) return { status: 409, json: { error: `${name} is in the downloads list already (${DQ.dlWords(already)}).` } };
-  // Taken before the look-up (a second or two): a second Get pressed meanwhile is told to wait, never added beside it.
-  if (hfStarting) return { status: 409, json: { error: 'A download is being added. Wait a moment, then try again.' } };
-  hfStarting = true;
   try {
     const found = await lookUpHf(`https://huggingface.co/${repo}/tree/${rev}`);
     const m = found.models.find(x => x.name === name);
@@ -255,8 +266,6 @@ export async function getHf(repo: string, rev: string, name: string, place: { to
     return { status: 200, json: { ...hfView(), id: item.id, place: DQ.placeOf(dlNow(), item.id) } };
   } catch (error) {
     return { status: 400, json: { error: hfSaid(error) } };
-  } finally {
-    hfStarting = false;
   }
 }
 

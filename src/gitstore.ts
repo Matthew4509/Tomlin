@@ -236,7 +236,7 @@ export interface Commit {
   message: string;
 }
 
-/** The newest commit on the branch, or null for an empty repository. */
+/** The newest commit on the branch, or null for an empty repository (or a branch file that cannot be read). */
 export async function headOf(repo: string): Promise<string | null> {
   try {
     const id = (await readFile(join(repo, ...BRANCH.split('/')), 'utf8')).trim();
@@ -244,6 +244,41 @@ export async function headOf(repo: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * For save points only (a project's own history; a linked PC's backup store is never mended, it is left as it is): the
+ * branch's newest commit, mended when the branch file is empty, cut short or gone while commits are kept (the history
+ * restarted silently, FILES-S19), or names a commit that cannot be read (every later answer said "No save point was
+ * kept (unexpected end of file)", FILES-S20). The branch is then pointed at the newest commit that reads. Null for an
+ * empty repository.
+ */
+export async function mendedHead(repo: string): Promise<string | null> {
+  const id = await headOf(repo);
+  if (id && (await readCommit(repo, id).then(() => true, () => false))) return id;
+  const found = await newestReadable(repo, new Set(id ? [id] : []));
+  if (found) await writeFile(join(repo, ...BRANCH.split('/')), `${found}\n`).catch(() => undefined);
+  return found;
+}
+
+/**
+ * The newest commit in the repository that can be read, found by looking at every object (only when the branch or its
+ * newest commit is damaged). Null when there is none.
+ */
+export async function newestReadable(repo: string, skip: ReadonlySet<string> = new Set()): Promise<string | null> {
+  let best: { id: string; at: number } | null = null;
+  let looked = 0;
+  const top = join(repo, 'objects');
+  for (const dir of await readdir(top).catch(() => [] as string[])) {
+    if (!/^[0-9a-f]{2}$/.test(dir)) continue;
+    for (const rest of await readdir(join(top, dir)).catch(() => [] as string[])) {
+      const id = dir + rest;
+      if (!isId(id) || skip.has(id) || ++looked > 50_000) continue;
+      const c = await readCommit(repo, id).catch(() => null);
+      if (c && (!best || c.at >= best.at)) best = { id, at: c.at };
+    }
+  }
+  return best?.id ?? null;
 }
 
 export async function readCommit(repo: string, id: string): Promise<Commit> {
@@ -283,18 +318,20 @@ async function commitNow(repo: string, files: Entry[], message: string, now: num
 
 /**
  * The newest commits, newest first (at most `max`). The history stops at a commit whose older history was let go
- * (trimRepo), and at a parent that is not here any more.
+ * (trimRepo), and at a parent that is not here any more. `mend` (save points only): the head is mended first
+ * (mendedHead), and an older commit that cannot be read ends the list there instead of failing it whole (one unreadable
+ * older record emptied Recent changes and stopped the 3-day trim, FILES-S32). Without it (a linked PC's backup store,
+ * which is left as it is) anything else unreadable is a fault, as before.
  */
-export async function logOf(repo: string, max = 30): Promise<Commit[]> {
+export async function logOf(repo: string, max = 30, mend = false): Promise<Commit[]> {
   const cut = await shallowOf(repo);
   const out: Commit[] = [];
-  for (let id = await headOf(repo); id && out.length < max;) {
+  for (let id = mend ? await mendedHead(repo) : await headOf(repo); id && out.length < max;) {
     let c: Commit;
     try {
       c = await readCommit(repo, id);
     } catch (e) {
-      // An older commit swept away: the history ends here. The newest one unreadable is a fault, said as before.
-      if (out.length && !(await hasObject(repo, id))) break;
+      if (out.length && (mend || !(await hasObject(repo, id)))) break;
       throw e;
     }
     out.push(c);

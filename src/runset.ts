@@ -215,3 +215,24 @@ export function autoCache<R extends { cache: 'f16' | 'q8_0' | 'q4_0'; kvRam?: bo
     why: `the f16 context cache would take ${gb(o.f16Bytes)} of the card's ${gb(o.cardBytes)}, so it starts with q8_0 (${gb(o.f16Bytes * 17 / 32)}, answers as good)`,
   };
 }
+
+/** The context size a big one is weighed against in bigContextNote: the largest the roomy default picks. */
+export const ROOMY_MAX = 32768;
+
+/**
+ * Words for a context so big that it costs writing speed, '' when it does not. A model bigger than the card is started
+ * with the same settings at every context size (only -c changes), and llama.cpp's own fit fills the card: the context
+ * cache is set aside on the card first, whole, at load, so a bigger context leaves that much less room for the model's
+ * weights, which go to RAM and the processors. Measured on a 12 GB card with a 33.8 GiB mixture-of-experts model: 21-25
+ * tok/s at 32,768 and about 5 at 262,144, the same with a short chat as with a long one. Keeping the cache in RAM was
+ * about 4 times slower still, and q8_0 gave little back. `bytesAt`: the cache's bytes at a context, as this load keeps
+ * it (after autoCache). Said only when the model spills off the card and the bigger context takes 1 GB more of it.
+ */
+export function bigContextNote(o: { ctx: number; place: string; kvRam?: boolean; modelBytes: number; cardBytes: number; bytesAt: (ctx: number) => number }): string {
+  if (o.ctx <= ROOMY_MAX || o.cardBytes <= 0 || o.kvRam || o.place !== 'auto') return '';
+  const now = o.bytesAt(o.ctx);
+  const roomy = o.bytesAt(ROOMY_MAX);
+  if (!now || o.modelBytes + now <= o.cardBytes || now - roomy < 2 ** 30) return '';
+  const n = (v: number) => v.toLocaleString('en-GB');
+  return `At ${n(o.ctx)} the context takes ${gb(now)} of the card's ${gb(o.cardBytes)} (${gb(roomy)} at ${n(ROOMY_MAX)}), so that much more of the model runs from RAM: it writes slower however full the chat is (4 to 5 times slower at 262,144 than at 32,768 on a 12 GB card). Keep ${n(ROOMY_MAX)} unless you need more.`;
+}

@@ -15,6 +15,10 @@ STATE=/var/lib/tomlin-node
 UNIT=/etc/systemd/system/tomlin-node-installed.service
 say() { printf '%s\n' "$*"; }
 
+# First, before anything else: what TOMLIN does and does not do to the drive.
+say "TOMLIN never formats or partitions a drive. Installing Debian is yours to do, and it can wipe the drive it goes on: back up first."
+say "This installer only adds TOMLIN to the Debian already on this PC (in $MEDIUM and $STATE)."
+say ""
 [ "$(id -u)" = 0 ] || { say "Run it as root: sudo sh $0"; exit 1; }
 grep -q '^ID=debian' /etc/os-release 2>/dev/null || { say "This installs on Debian only."; exit 1; }
 if grep -qw 'tomlin.node=1' /proc/cmdline 2>/dev/null || [ -d /run/live/medium ]; then

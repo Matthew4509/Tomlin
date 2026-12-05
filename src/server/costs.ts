@@ -65,7 +65,9 @@ readings.used = (model, u) => {
 
 const FILE = 'power.json';
 type PowerFile = { pcs?: Record<string, unknown>; prices?: unknown };
-const readPower = () => store.readJson<PowerFile>(FILE, {});
+/** power.json as an object: one holding null, a list or a number (a hand edit) reads as empty, not a code error at every hire (stress test STORE-S2e). */
+const asPower = (v: unknown): PowerFile => (v && typeof v === 'object' && !Array.isArray(v) ? (v as PowerFile) : {});
+const readPower = async () => asPower(await store.readJson<PowerFile>(FILE, {}));
 
 /** A hire's tokens so far (any PC that answered for them) and what the same tokens would cost on each API. */
 export async function staffUsage(id: string): Promise<{ tally: Tally; last: string; apis: Costs['apis'] }> {
@@ -151,6 +153,8 @@ async function pcView(id: string, quick = false): Promise<{ status: number; body
       update: why === null ? null : { why, mine: VERSION, build: update.shortBuild(BUILD), other: !!h && update.standing(h, VERSION, BUILD) === 'other' },
       // An update going there now (or this PC taking one from it): "Updating" and See progress, not Update it again.
       updating: here ? null : jobRoutes.updatingTo(key),
+      // "Update once it's done" waits for that PC (src/updatebusy.ts): said in its window, with Stop.
+      updateLater: here ? null : jobRoutes.updateWaiting(key),
       pull: pullWhy === null || !h ? null : { why: pullWhy, mine: VERSION, build: update.shortBuild(BUILD), other: !update.newer(h.version, VERSION) },
       // Whether this PC may turn that PC off from its window: it knows how (can), its owner's tick is on (allowed), and it is not asleep or away.
       off: here || !h ? null : { can: Array.isArray(h.can) && h.can.includes('power-off'), allowed: h.allow?.off === true, away: !!h.away },
@@ -249,7 +253,7 @@ export const costsPost: Routes = {
     const fault = powerFault(b);
     if (fault) return json(res, 400, { error: fault });
     const power: Power = cleanPower(b);
-    await store.updateJson<PowerFile>(FILE, {}, now => ({ ...now, pcs: { ...(now.pcs ?? {}), [id]: power } }));
+    await store.updateJson<PowerFile>(FILE, {}, was => { const now = asPower(was); return { ...now, pcs: { ...(now.pcs ?? {}), [id]: power } }; });
     const r = await pcView(id);
     return json(res, r.status, r.body);
   },
@@ -276,7 +280,7 @@ export const costsPost: Routes = {
   '/api/pc/prices': async ({ res, b }) => {
     // {apis, id}: the APIs compared with and their prices (US$ per million tokens); {reset: true} puts the checked ones back.
     const prices: ApiPrice[] = b.reset === true ? API_PRICES : cleanPrices(b.apis);
-    await store.updateJson<PowerFile>(FILE, {}, now => ({ ...now, prices }));
+    await store.updateJson<PowerFile>(FILE, {}, was => ({ ...asPower(was), prices }));
     const r = await pcView(String(b.id ?? 'here'));
     return json(res, r.status, r.body);
   },

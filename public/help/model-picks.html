@@ -18,7 +18,7 @@
 <!--nav-top--><nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Help</a></li><li><a href="index.html#group-models">Models</a></li><li aria-current="page">Which model to pick</li></ol></nav><!--/nav-top-->
 <article>
 <h1>Which model to pick</h1>
-<p class="lead">Chat, picture and picture-to-text models, with sizes and measured speeds.</p>
+<p class="lead">Chat, web and tools, picture and picture-to-text models, with sizes and measured speeds.</p>
 <h2 id="help-chat">Chat models</h2>
     <div class="table-wrap"><table class="help-table">
       <thead><tr><th scope="col">Pick for</th><th scope="col">Model</th><th scope="col">Download</th><th scope="col">Measured</th><th scope="col">Good to know</th></tr></thead>
@@ -30,6 +30,19 @@
         <tr><th scope="row">Avoid without a graphics card</th><td>12B "dense" models, e.g. Mistral Nemo 12B</td><td>7.5 GB</td><td>32 GB desktop, CPU only: first word 51 s, 2.1 tokens a second</td><td>Every word reads the whole file, so a CPU crawls.</td></tr>
       </tbody>
     </table></div>
+<h2 id="help-web-tools">Web and tools on a modest PC</h2>
+    <p>For a hire that looks things up on the web and saves or changes files, these did best of the models under 20B we tested (4 December 2026, 16 jobs each: web look-ups, saving and changing files, and jobs of several steps). They were run at their larger 8-bit size on a PC with a 12 GB graphics card; the 4-bit size in the Download column is about half and suits a PC with 8 to 16 GB of RAM or a smaller card. Without a graphics card expect a few words a second.</p>
+    <div class="table-wrap"><table class="help-table">
+      <thead><tr><th scope="col">Pick for</th><th scope="col">Model</th><th scope="col">Download (4-bit)</th><th scope="col">Measured</th><th scope="col">Good to know</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Best all round</th><td>Qwen 3.5 9B</td><td>5.3 GB</td><td>15 of 16 jobs; 34 tokens a second (8-bit, 12 GB card)</td><td>Did every web and file job, sums right without Think. Answers from the search results more than from opening the page.</td></tr>
+        <tr><th scope="row">Most careful</th><td>Ornith 1.5 9B</td><td>5.4 GB</td><td>15 of 16 jobs; 34 tokens a second (8-bit, 12 GB card)</td><td>Opens the page before it names it and reads its own changes back to check. Always works it out first, so each answer takes a few seconds longer.</td></tr>
+        <tr><th scope="row">Fastest</th><td>LFM 2.5 8B-A1B</td><td>4.8 GB</td><td>14 of 16 jobs; 171 tokens a second (4-bit, 12 GB card)</td><td>Only 1B of it works on each word, so it is quick even on a CPU. Asks before changing a file that is already there, so say "go ahead" in the message.</td></tr>
+        <tr><th scope="row">Smallest that still copes</th><td>Qwen 3.5 4B</td><td>2.6 GB</td><td>14 of 16 jobs; 56 tokens a second (8-bit, 12 GB card)</td><td>Right on the web and with files; turn Think on for sums (it got one wrong without it).</td></tr>
+        <tr><th scope="row">Next step up</th><td>Gemma 4 12B</td><td>6.6 GB</td><td>13.5 of 16 jobs; 5 tokens a second (8-bit, bigger than the card)</td><td>Calls tools (Gemma 3 could not), but sometimes writes a plan instead of saving. Use the 4-bit file on a smaller PC.</td></tr>
+      </tbody>
+    </table></div>
+    <p>A hire needs Allow files (or a model of 4B or more) to save files, and the Web switch on in the chat to look things up. The full results are kept with the project's test notes.</p>
 <h2 id="help-images">Picture models</h2>
     <div class="table-wrap"><table class="help-table">
       <thead><tr><th scope="col">Pick for</th><th scope="col">Model</th><th scope="col">Download</th><th scope="col">Measured</th><th scope="col">Good to know</th></tr></thead>

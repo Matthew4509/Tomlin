@@ -35,7 +35,8 @@ export async function loadJob(id: unknown): Promise<Job | null> {
   const r = await ws.read(await d.workspaceDir(), jobs.planPath(id));
   if ('error' in r) return null;
   try {
-    const job = JSON.parse(r.text) as Job;
+    // A byte-order mark at the start (a plan saved by another editor) is not part of it (stress test JOBS-S6c2).
+    const job = JSON.parse(r.text.charCodeAt(0) === 0xfeff ? r.text.slice(1) : r.text) as Job;
     return job && job.id === id && Array.isArray(job.steps) ? job : null;
   } catch {
     return null;

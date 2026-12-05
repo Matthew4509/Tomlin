@@ -6,15 +6,15 @@ import { streamChat, type ChatTurn } from '../engine.ts';
 import * as brains from '../brains.ts';
 import sharp from 'sharp';
 import { nickname } from '../nicknames.ts';
-import { LEVEL_CHOICES, LEVELS, ROLES, IMAGE_TIERS, levelOfSize, paramsB, sizeB, modelsOf, modelLeft, nowModel, staffSystem, cleanAnswer, levelOfHire, roleOf, drawAsChange, isPlain, makesVideo, workKind, matchModel, matchImageModel, runChecks, type Audition, type StaffMember } from '../staff.ts';
-import { staffState as homeState, activityOf, awardBehind, awardPeriods, bookAfter, buy, cleanAwards, cleanBook, doingOf, DOING_WORDS, purseOf, roomsOf, SHOP, shopView, undoAward, winnerOf, type Award } from '../home.ts';
+import { LEVEL_CHOICES, LEVELS, ROLES, IMAGE_TIERS, levelOfSize, paramsB, sizeB, modelsOf, modelLeft, nowModel, staffSystem, rolePreview, hasRoleText, cleanAnswer, levelOfHire, roleOf, drawAsChange, isPlain, makesVideo, workKind, matchModel, matchImageModel, runChecks, type Audition, type StaffMember } from '../staff.ts';
+import { staffState as homeState, activityOf, awardBehind, awardPeriods, bookAfter, buy, cleanAwards, cleanBook, doingOf, DOING_WORDS, ENERGY_SECONDS, energyLive, purseOf, roomsOf, SHOP, shopView, undoAward, winnerOf, type Award } from '../home.ts';
 import { DamagedFile, markMended, readData, updateData, writeAtomic } from '../atomic.ts';
 import * as mute from '../mute.ts';
 import * as nodestaff from '../nodestaff.ts';
 import * as memory from '../memory.ts';
 import { hereKey, pcKey, quantOf, TEST_PROMPT, TEST_TOKENS, type ModelInfo, type Sample, type Snap, type Summary as SpeedSummary } from '../speed.ts';
 import { onShow, sameFiles } from '../models.ts';
-import { HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, staff, staffId, store } from './core.ts';
+import { HOME, HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, staff, staffId, store } from './core.ts';
 import { gbShort as gb } from '../bytes.ts';
 import { shownName } from '../pcprofile.ts';
 import { toolGroupOf, chat, chatList, chatPlace, connectChat, images, lastUsed, main, runnerFor, runners } from './panes.ts';
@@ -22,6 +22,7 @@ import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats,
 import { answeringNow, hireModelOf, offHost, setWho, whoList } from './people.ts';
 import { fileStem, hireModelShort, sameFileHere } from '../hiremodel.ts';
 import { jobRoutes } from './jobs.ts';
+import { resetRoleDefault, rolesView, saveRoleDefault } from '../roles.ts';
 
 /** Whether any hire of this PC still uses this model (first choice, fallback, or a backup picked in a chat). */
 const usedByHire = (ref: string): boolean => staff.list().some(m => m.model === ref || m.fallback === ref || m.cover?.ref === ref);
@@ -131,7 +132,7 @@ async function staffView(o: { known?: boolean } = {}) {
     // The PCs as each said last, not asked now: the page asks again for the full list (public/hire.js).
     known: o.known === true,
     here,
-    roles: ROLES.map(({ id, name, hint, examples, kind }) => ({ id, name, hint, examples, kind: kind ?? 'chat' })),
+    roles: ROLES.map(({ id, name, hint, examples, kind }) => ({ id, name, hint, examples, kind: kind ?? 'chat', ...(hasRoleText(id) ? { text: true } : {}) })),
     levels: LEVEL_CHOICES.map(({ id, name, size, suggest }) => ({ id, name, size, suggest, imageSuggest: IMAGE_TIERS[id].suggest, imageSize: IMAGE_TIERS[id].size })),
     connected: chat.view.state === 'connected' ? chat.view.model : null,
     // For Hire staff (public/hire.js): every model a new hire can start on, with the short name the name box offers (src/nicknames.ts).
@@ -732,8 +733,11 @@ async function changeOffice(change: (was: OfficeRaw) => OfficeRaw | undefined): 
   }
   return false;
 }
-/** When this server last sold energy drinks (ms): they are free and not saved, so the limit is kept here. */
-let energySoldAt: number | undefined;
+/**
+ * When each round of energy drinks sold wears off (ms): they are free and not saved, so the rounds are kept here. The
+ * page reads them by the wall clock, so a page opened later (or hidden meanwhile) knows how many cans are still running.
+ */
+let energyEnds: number[] = [];
 /** Each hire on the team with the tokens they wrote from `from` to today, most first. */
 function board(from: string, today: string) {
   const names = new Map(staff.list().map(m => [m.id, m.name]));
@@ -759,10 +763,14 @@ async function officeView() {
     // Damaged with no good copy: said in words, with no purse to show and the rooms left as the page has them.
     ...(kept ? { purse: purseOf(byStaff.totalWritten(), bought, book.spentEarlier), rooms: roomsOf(bought, book.trophy) } : { purse: null, damaged: OFFICE_HURT }),
     shop: shopView(bought),
+    // The energy drink rounds running now, and this server's clock (the page allows for a PC whose clock differs).
+    energy: { ends: energyLive(energyEnds, Date.now()), now: Date.now() },
   };
 }
 
 export const teamGet: Routes = {
+  // Settings, Global roles: each role's default text now, the built-in one, and what a model is given (src/roles.ts).
+  '/api/roles': async ({ res }) => json(res, 200, rolesView()),
   '/api/staff': async ({ res, url }) => json(res, 200, await staffView({ known: url.searchParams.get('known') === '1' })),
   '/api/office': async ({ res }) => json(res, 200, await officeView()),
   '/api/staff/wake': async ({ res, url }) => json(res, 200, await wakeView(url.searchParams.get('who') ?? '')),
@@ -774,6 +782,18 @@ export const teamGet: Routes = {
 
 /** POST requests answered here, by path (the body is read already). */
 export const teamPost: Routes = {
+  // {id, text: {prompt, examples, filesPrompt?, filesExamples?}} changes a role's default; {id, reset: true} puts back TOMLIN's own.
+  '/api/roles': async ({ res, b }) => {
+    try {
+      if (b.reset === true) await resetRoleDefault(HOME.data, b.id);
+      else await saveRoleDefault(HOME.data, b.id, b.text);
+    } catch (error) {
+      return json(res, 400, { error: faultWords(error) });
+    }
+    return json(res, 200, rolesView());
+  },
+  // Preview (Hire staff, Edit staff): the exact text a model is given for this role with these choices; nothing is saved.
+  '/api/roles/preview': async ({ res, b }) => json(res, 200, rolePreview(b.role, { roleDefault: b.roleDefault, roleText: b.roleText })),
   '/api/office/award': async ({ res }) => {
     // Employee of the month: whoever wrote the most tokens this month so far (awarded again, it is decided again).
     const p = awardPeriods();
@@ -809,9 +829,9 @@ export const teamPost: Routes = {
         said = { error: 'Nobody is in the office to buy for: hire someone first.' };
         return undefined;
       }
-      said = buy(b.item, byStaff.totalWritten(), book.bought, new Date(), { spentEarlier: book.spentEarlier, energyAt: energySoldAt });
+      said = buy(b.item, byStaff.totalWritten(), book.bought, new Date(), { spentEarlier: book.spentEarlier, energyEnds });
       if (!('bought' in said)) return undefined;
-      if (said.bought.item === 'energy') energySoldAt = Date.now();
+      if (said.bought.item === 'energy') energyEnds = [...energyLive(energyEnds, Date.now()), Date.now() + ENERGY_SECONDS * 1000];
       // Something free leaves nothing to keep: it could only fill the treat list.
       return said.bought.price ? { ...was, ...bookAfter(book, said.bought) } : undefined;
     });
@@ -835,7 +855,7 @@ export const teamPost: Routes = {
           const ok = ref.kind === 'remote' ? (await store.settings()).remotes.some(r => r.id === ref.pc) && (kind !== 'video' || !!videoModel(ref.model)) : ref.kind === 'here' && (kind === 'video' ? !!videoModel(ref.id) : image ? images.has(ref.id) : chatList().some(x => x.id === ref.id));
           if (!ok) return json(res, 400, { error: `That is not a ${kind === 'video' ? 'video' : image ? 'picture' : 'chat'} model on this PC or a linked PC. Pick again from the list.` });
         }
-        const made = await staff.hire(b.name, b.role, b.level, b.model,id => had.has(`staff:${id}`) || [memory.scopeFile(`staff:${id}`), memory.oldScopeFile(`staff:${id}`)].some(f => existsSync(join(store.dir, f))), b.look);
+        const made = await staff.hire(b.name, b.role, b.level, b.model,id => had.has(`staff:${id}`) || [memory.scopeFile(`staff:${id}`), memory.oldScopeFile(`staff:${id}`)].some(f => existsSync(join(store.dir, f))), b.look, { roleDefault: b.roleDefault, roleText: b.roleText });
         hired = made.id;
         // {drawAs: true}: the new artist becomes "Draw as" (as the Hire window sets it); only someone who draws can be.
         const drawAs = drawAsChange(b.drawAs, made, (await store.settings()).imageAs);

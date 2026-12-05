@@ -106,7 +106,7 @@ export class MuteStore {
 
   async get(): Promise<Mutes> {
     if (!this.cache) {
-      const raw = (await readData<Partial<Mutes> | null>(join(this.dir, 'mute.json'), null)) ?? {};
+      const raw = (await readData<Partial<Mutes> | null>(join(this.dir, 'mute.json'), null, { kind: 'object' })) ?? {};
       this.cache = sweep({ all: raw.all ?? null, items: raw.items ?? {}, stuckTells: raw.stuckTells !== false });
     }
     return this.cache;

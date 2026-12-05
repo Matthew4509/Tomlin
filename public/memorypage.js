@@ -1,3 +1,4 @@
+// @ts-check
 // The memory editor, a page in the middle panel (src/memory.ts on the server; each notebook is a plain .md file in the
 // data folder, src/notebookfile.ts). Left: the notebooks, the team's and each hire's, with how full each is. Middle:
 // one notebook, as a List (entries in their groups: Edit, Move, Delete, drag to reorder) or as Text (the whole file in
@@ -13,7 +14,7 @@
   const NOBODY = 'Nobody is hired yet: the team notebook is read by everyone you hire.';
   const NOBODY_READS = 'Nobody on the team reads memory yet (the Default role reads none): the team notebook is read by everyone else you hire.';
   const num = x => Number(x).toLocaleString('en-GB');
-  const mp = { scope: 'team', who: 'manager', view: 'list', books: [], book: null, back: 'chat', opened: new Set(), undo: null, q: '', found: null, folder: '', mark: '', text: null, picked: new Set() };
+  const mp = { scope: 'team', who: 'manager', view: 'list', books: /** @type {any[]} */ ([]), book: /** @type {any} */ (null), back: 'chat', opened: new Set(), undo: /** @type {any} */ (null), q: '', found: /** @type {any[] | null} */ (null), folder: '', mark: '', text: /** @type {any} */ (null), picked: new Set() };
   const page = $('#memory-page');
   const say = (t, bad = false) => {
     $('#memory-said').textContent = t ?? '';
@@ -72,7 +73,7 @@
    * `mark`: an entry to bring into view (from Search). `inbox`: open at the Inbox group.
    */
   app.openMemory = async (scope = 'team', o = {}) => {
-    for (const d of document.querySelectorAll('dialog[open]')) if (!d.classList.contains('as-page')) d.close();
+    for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) if (!d.classList.contains('as-page')) d.close();
     mp.back = o.back ?? (homeUi.view && homeUi.view !== 'memory' ? homeUi.view : mp.back);
     mp.view = 'list';
     mp.mark = o.mark ?? '';
@@ -194,7 +195,7 @@
       // Its width set from the script: the page allows no style written into the page itself.
       el('div', { class: 'rd-bar', role: 'img', 'aria-label': `${fullWords(f).replace('%', ' per cent')} full` }, el('div', { class: 'rd-fill' })),
       el('span', { class: 'hint', text: `${num(f.entries)} of ${num(f.maxEntries)} entries, ${num(f.chars)} of ${num(f.maxChars)} characters` }));
-    bar.querySelector('.rd-fill').style.width = `${p}%`;
+    /** @type {HTMLElement} */ (bar.querySelector('.rd-fill')).style.width = `${p}%`;
     return bar;
   }
 
@@ -213,7 +214,7 @@
     });
     list.addEventListener('drop', e => {
       e.preventDefault();
-      const target = e.target.closest?.('.mem-line');
+      const target = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('.mem-line'));
       if (mp.dragging) dropAt(mp.dragging, g, target?.dataset.id ?? '');
     });
     for (const l of lines) list.append(drawLine(l, inbox));
@@ -435,7 +436,7 @@
     const name = scope => mp.books.find(b => b.scope === scope)?.name ?? scope;
     const rows = (mp.found ?? []).map(f => el('li', { class: 'nb-line' }, el('button', { class: 'link mem-found', type: 'button', onclick: () => {
       mp.q = '';
-      $('#memory-search').value = '';
+      /** @type {HTMLInputElement} */ ($('#memory-search')).value = '';
       mp.mark = f.id;
       pick(f.scope);
     } }, el('span', { class: 'mem-found-where', text: `${name(f.scope)} · ${f.group}` }), el('span', { class: 'nb-text mem-text mem-fold', text: f.text }))));
@@ -493,7 +494,7 @@
     el('input', { id: 'memory-search', type: 'search', placeholder: 'Search every notebook', 'aria-label': 'Search every notebook', autocomplete: 'off' }),
     iconBtn('add', 'Add entry', () => {
       mp.q = '';
-      $('#memory-search').value = '';
+      /** @type {HTMLInputElement} */ ($('#memory-search')).value = '';
       mp.view = 'list';
       mp.adding = true;
       drawMain();
@@ -511,7 +512,7 @@
   let searchTimer = 0;
   $('#memory-search').addEventListener('input', e => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => search(e.target.value), 250);
+    searchTimer = setTimeout(() => search(/** @type {HTMLInputElement} */ (e.target).value), 250);
   });
 
   async function openOnPc(folder) {

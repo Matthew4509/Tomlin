@@ -1,10 +1,12 @@
+// @ts-check
 // The app lock (src/applock.ts): the padlock in the top bar, the "Create a new PIN" window, the full-page lock screen,
 // and the App lock part of the bell window. The server refuses everything while locked; this page only shows it.
 // A1: the lock is a PIN (a number pad) or a password (a text box), chosen by the person. A2: 10 recovery codes, shown
 // once, each of which sets a new PIN or password once from the lock screen.
 'use strict';
 
-const appLockUi = { view: null, booted: false, lastTouch: 0 };
+/** `view` is the last /api/applock answer (a server shape, open here; null until the first one). */
+const appLockUi = { view: /** @type {any} */ (null), booted: false, lastTouch: 0 };
 const lockWord = kind => (kind === 'password' ? 'password' : 'PIN');
 
 /** A box for the lock's PIN (digits; a number pad on a touch screen) or password (anything, any length). */
@@ -70,7 +72,7 @@ app.workHere = [];
 /** The lock screen over everything (every other part of the page is hidden, open windows are closed). `keepPages`: a page shown in the app stays open behind it, hidden. */
 function showAppLock(view, keepPages = false) {
   app.lockShown = true;
-  for (const d of document.querySelectorAll('dialog[open]')) if (!keepPages || !d.classList.contains('as-page')) d.close();
+  for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) if (!keepPages || !d.classList.contains('as-page')) d.close();
   document.body.classList.add('app-locked');
   $('#applock').hidden = false;
   const wait = view?.waitMinutes ?? 0;
@@ -158,6 +160,7 @@ $('#applock-ask').addEventListener('click', async () => {
  * in. While the update restarts TOMLIN it does not answer; once it answers with a new version (or the same version with
  * other files: its build id changed) the page loads again. A build id not read yet ('' just after start) is not a change.
  */
+/** @type {{ version: string, build: string } | null} */
 let lockSeen = null;
 setInterval(async () => {
   const was = appLockUi.view;
@@ -413,7 +416,7 @@ function recoverShown(on) {
   $('#applock-recover').hidden = !on;
   $('#applock-recover-fault').hidden = true;
   if (!on) return void $('#applock-open-pin').focus();
-  $('#applock-recover-kind').querySelector(`[data-kind="${appLockUi.view?.kind ?? 'pin'}"]`)?.click();
+  /** @type {HTMLElement | null} */ ($('#applock-recover-kind').querySelector(`[data-kind="${appLockUi.view?.kind ?? 'pin'}"]`))?.click();
   $('#applock-code-a').value = '';
   $('#applock-code-b').value = '';
   $('#applock-code-a').focus();
@@ -480,7 +483,7 @@ function showCodes(codes, locks) {
   };
   const plain = v => String(v).toUpperCase().replace(/[\s-]+/g, '');
   appLockUi.showingCodes = true;
-  return new Promise(done => {
+  return new Promise(/** @param {(value?: void) => void} done */ done => {
     dlg.oncancel = e => e.preventDefault();
     $('#codes-form').onsubmit = e => {
       e.preventDefault();
@@ -529,7 +532,7 @@ app.appLockBox = () => {
   const tag = on => el('span', { class: `set-tag${on ? '' : ' off'}`, text: on ? 'On' : 'Off' });
   if (!v.on) {
     return app.setPart('Lock', app.setCard(app.setRow({ icon: 'lock', name: 'App lock', about: 'A PIN that locks chats, jobs and files on this PC', side: [tag(false), app.setButton('Set a PIN…', () => {
-      document.querySelector('dialog.mute-dlg[open], #settings[open]')?.close();
+      /** @type {HTMLDialogElement | null} */ (document.querySelector('dialog.mute-dlg[open], #settings[open]'))?.close();
       openAppLockNew();
     }, { main: true })] })));
   }

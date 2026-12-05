@@ -111,10 +111,12 @@ function drawNetTransfers(list) {
       : null;
     // Waiting its turn: a few run at a time (src/carry.ts Transfers.AT_ONCE), the rest start as those finish.
     const queued = working && t.queued ? 'Waiting its turn: it starts when one of the others finishes.' : working && t.kind === 'fetch' && t.wait ? `Pending: ${t.wait}.` : null;
-    const line = (queued ?? sent ?? runner ?? moveLine ?? (working ? (t.bytes ? `${netSize(t.done)} of ${netSize(t.bytes)}` : 'Starting…') : t.state === 'done' ? t.said : `${t.state === 'stopped' ? 'Stopped' : 'Did not finish'}: ${t.said}`)) + netEta(t);
+    // Its PC went off part way: it waits for it (a day at most) and carries on by itself when that PC answers again.
+    const away = working && !t.queued && t.away ? `Waiting for "${t.pcName}" to come back${t.bytes ? ` (${netSize(t.done)} of ${netSize(t.bytes)} so far)` : ''}. It carries on by itself when that PC is on again; Stop ends it.` : null;
+    const line = away ?? (queued ?? sent ?? runner ?? moveLine ?? (working ? (t.bytes ? `${netSize(t.done)} of ${netSize(t.bytes)}` : 'Starting…') : t.state === 'done' ? t.said : `${t.state === 'stopped' ? 'Stopped' : 'Did not finish'}: ${t.said}`)) + netEta(t);
     // Waiting on the other PC (comparing, starting, checking, unpacking): the bar can sit full or empty for a minute, so a
     // turning wheel shows it is still at work.
-    const waitingThere = working && !queued && (!t.bytes || t.done >= t.bytes);
+    const waitingThere = working && !queued && (away || !t.bytes || t.done >= t.bytes);
     return el('div', { class: 'net-row' },
       el('span', { class: 'net-name' }, el('strong', { text: verb(t) })),
       // A pull going (this PC taking an update): its steps screen again (it may have been closed).
@@ -368,7 +370,6 @@ function drawUpd(t, shown) {
   const over = failed || (t.state === 'done' && shown >= UPD_STEPS.length);
   $('#upd-keep').hidden = over;
   $('#upd-stop').hidden = over || shown >= 2;
-  $('#upd-close').hidden = !over;
 }
 
 function updBar(frac) {
@@ -411,7 +412,7 @@ app.openUpdate = transfer => {
     await api('/api/network/stop', { id: t.id }).catch(() => undefined);
     $('#upd-stop').disabled = false;
   };
-  $('#upd-close').onclick = () => updDlg.close();
+  $('#upd-x').onclick = () => updDlg.close();
   drawUpd(t, shown);
   if (!updDlg.open) updDlg.showModal();
   // The PC's card turns its wheel at once (and stops when the window is closed on an update that has ended).

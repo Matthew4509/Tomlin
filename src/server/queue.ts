@@ -43,7 +43,7 @@ async function change(fn: (q: Queue) => void): Promise<Queue> {
     const q = Q.cleanQueue(raw);
     fn(q);
     return q;
-  });
+  }, 1, Q.FILE_SHAPE);
   return now;
 }
 const find = (q: Queue, id: string) => q.items.find(x => x.id === id);
@@ -108,7 +108,7 @@ async function pump(): Promise<void> {
   if (pumping) return;
   pumping = true;
   try {
-    const q = Q.cleanQueue(await readData(FILE, Q.EMPTY));
+    const q = Q.cleanQueue(await readData(FILE, Q.EMPTY, Q.FILE_SHAPE));
     now = q;
     if (q.paused) return;
     const lanes = new Map<string, { lanes: string[]; name: string }>();

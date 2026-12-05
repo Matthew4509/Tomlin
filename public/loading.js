@@ -1,3 +1,4 @@
+// @ts-check
 // The loading screen: while the open chat's model loads, the chat area says which model, what it is doing (reading
 // from the drive, sending to a lending PC, placing it on the card), how far it has got and how long it should take.
 // The figures come from the server (src/loadeta.ts, in /api/status): the estimate is the model's size over this PC's
@@ -5,8 +6,9 @@
 // bytes are read from the drive. Its look is in style.css (the page allows no styles from scripts). A big model on a
 // hard disk takes minutes: this says so, so nobody gives up on it.
 (() => {
-  const log = document.getElementById('chat-log');
-  if (!log) return;
+  const found = document.getElementById('chat-log');
+  if (!found) return;
+  const log = found;
 
   const box = document.createElement('div');
   box.className = 'load-screen big';

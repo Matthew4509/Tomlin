@@ -134,6 +134,9 @@ export function cleanItem(raw: unknown): QItem | null {
   return it;
 }
 
+/** queue.json's shape for its reader (src/atomic.ts DataShape): an object wrapped by another version is set aside, not wiped. */
+export const FILE_SHAPE = { kind: 'object', keys: ['items', 'paused'] } as const;
+
 export function cleanQueue(raw: unknown): Queue {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const items = (Array.isArray(r.items) ? r.items : []).map(cleanItem).filter((x): x is QItem => !!x);

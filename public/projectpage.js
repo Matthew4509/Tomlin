@@ -10,7 +10,7 @@
 {
   const dlg = $('#pp-dlg');
   /** `work` is the /api/project/work answer, `preview` the /api/preview one, `cards` the project's cast cards. */
-  const ui = { id: '', work: /** @type {any} */ (null), preview: /** @type {any} */ (null), cards: /** @type {any[]} */ ([]) };
+  const ui = { id: '', work: /** @type {any} */ (null), preview: /** @type {any} */ (null), cards: /** @type {any[]} */ ([]), recent: /** @type {any} */ (null), recentSaid: '', shown: POINTS_STEP };
 
   const ago = iso => {
     const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
@@ -59,9 +59,64 @@
   /** Files opens text files only: a code file that is not text (a picture, a sound) is listed, not opened. */
   const TEXT = /\.(md|txt|html?|css|js|mjs|jsx|ts|tsx|json|csv|xml|ya?ml|py|php|sql|toml|java|c|h|cpp|cs|go|rs|rb|kt|swift|vue|scss|ini|sh|ps1)$/i;
 
+  /**
+   * Recent changes (src/savepoints.ts): the project's newest save points, each with who, where and when and the files
+   * it changed, and What changed under each (line by line, with Put back). The tick keeps save points for this project
+   * or stops them; stopped, the history made so far is kept.
+   */
+  function recentPart() {
+    const r = ui.recent;
+    const head = 'Recent changes';
+    const where = 'a save point after each answer that changed files';
+    if (!r) return el('section', { class: 'pp-part', 'aria-label': head }, el('div', { class: 'pp-part-head' }, el('h4', { text: head }), el('span', { class: 'hint', text: where })), el('p', { class: 'hint', text: 'Reading the save points…' }));
+    if (r.state === 'own') return el('section', { class: 'pp-part', 'aria-label': head }, el('div', { class: 'pp-part-head' }, el('h4', { text: head })),
+      el('p', { class: 'hint', text: `${r.why || 'This folder has its own git history, so TOMLIN keeps no save points in it.'} Use your own git tools to see and undo changes.` }));
+    if (r.state === 'packed') return el('section', { class: 'pp-part', 'aria-label': head }, el('div', { class: 'pp-part-head' }, el('h4', { text: head })),
+      el('p', { class: 'hint', text: 'Git packed this history (git gc), and TOMLIN cannot read a packed history yet, so it keeps no save points here and changes nothing in it. The earlier save points are safe: git, GitHub Desktop or VS Code show them.' }));
+    const tick = el('input', { type: 'checkbox', id: 'pp-points-on', checked: r.state !== 'off' });
+    tick.addEventListener('change', async () => {
+      tick.disabled = true;
+      try {
+        ui.recent = await api('/api/savepoints/switch', { project: ui.id, on: tick.checked });
+        ui.recentSaid = '';
+        say(tick.checked ? 'Save points are on for this project.' : 'Save points are off for this project. The ones made so far are kept.');
+      } catch (e) {
+        say(e.message);
+      }
+      draw();
+    });
+    const kindWord = { new: 'new', changed: 'changed', gone: 'removed', left: 'no longer kept' };
+    // After a Put back the list is read again (it made save points of its own, which go on top), and what it said is
+    // written above them: the box it was pressed in is drawn anew.
+    const putBackDone = async (/** @type {string} */ said) => {
+      const id = ui.id;
+      const next = await api('/api/savepoints/recent', { project: id }).catch(() => null);
+      if (ui.id !== id) return;
+      if (next) ui.recent = next;
+      ui.recentSaid = said;
+      draw();
+      $('#pp-points-said')?.scrollIntoView({ block: 'nearest' });
+    };
+    const point = p => el('li', { class: 'pp-point' },
+      el('div', { class: 'pp-point-line' }, el('span', { text: p.message.split('\n')[0] }), el('span', { class: 'pp-file-at', text: ago(new Date(p.at).toISOString()) })),
+      el('p', { class: 'hint', text: p.files.length ? p.files.slice(0, 6).map(f => `${f.path} (${kindWord[f.kind]})`).join(', ') + (p.files.length > 6 ? ` and ${p.files.length - 6} more` : '') : 'No file changed.' }),
+      typeof whatChanged === 'function' && p.files.length ? whatChanged({ project: ui.id }, p.id, putBackDone) : null);
+    return el('section', { class: 'pp-part', 'aria-label': head },
+      el('div', { class: 'pp-part-head' }, el('h4', { text: head }), el('span', { class: 'hint', text: where }),
+        el('label', { class: 'check', title: 'Each save point is kept 3 days, then let go (the newest one always stays)' }, tick, el('span', { text: 'Keep save points' }))),
+      // A history made before the folder was seen to be inside the person's git repository: shown, no longer added to.
+      r.why ? el('p', { class: 'hint', text: r.why }) : null,
+      r.state === 'off' ? el('p', { class: 'hint', text: r.points.length ? POINTS_OFF_WORDS : POINTS_OFF_WORDS.replace(/ The save points below stay\.$/, '') }) : null,
+      ui.recentSaid ? el('p', { class: 'hint', id: 'pp-points-said', role: 'status', text: ui.recentSaid }) : null,
+      r.points.length ? el('ul', { class: 'pp-points' }, ...r.points.slice(0, ui.shown).map(point))
+        : el('p', { class: 'hint', text: r.state === 'off' ? 'No save points.' : 'No save points from the last 3 days: one comes after an answer that saves a file here.' }),
+      // The server gives the newest 20: all of them can be reached here, ten at a time.
+      r.points.length > ui.shown ? el('button', { class: 'btn quiet', type: 'button', text: `Show ${Math.min(POINTS_STEP, r.points.length - ui.shown)} earlier ones`, onclick: () => { ui.shown += POINTS_STEP; draw(); } }) : null);
+  }
+
   function workPart(w) {
     if (w.top) return [el('p', { class: 'hint', text: 'This project is kept at the top of the workspace, so its files are not told apart from everyone else\'s. Open Files to see them.' })];
-    const out = [];
+    const out = [recentPart()];
     if (ui.cards?.length) out.push(el('section', { class: 'pp-part', 'aria-label': 'Characters and locations' },
       el('div', { class: 'pp-part-head' }, el('h4', { text: 'Characters and locations' }), el('span', { class: 'hint', text: 'specialists\\characters\\ and locations\\ · use @Name in a picture, clip or shot' })),
       el('div', { class: 'pp-pics' }, ...ui.cards.map(c => el('figure', { class: 'pp-card', title: `${c.kind === 'character' ? 'Character' : 'Location'}: ${c.words || c.name}` },
@@ -116,6 +171,9 @@
   app.openProjectPage = async id => {
     ui.id = id;
     ui.work = null;
+    ui.recent = null;
+    ui.recentSaid = '';
+    ui.shown = POINTS_STEP;
     say('');
     draw();
     if (!dlg.open) dlg.showModal();
@@ -123,6 +181,8 @@
       ui.work = await api(`/api/project/work?id=${encodeURIComponent(id)}`);
       // Its characters and locations (src/server/cards.ts), shown above its work; none for a project at the top.
       ui.cards = ui.work.top ? [] : (await api(`/api/cards?project=${encodeURIComponent(id)}`).catch(() => ({ cards: [] }))).cards;
+      // Its save points (Recent changes); none for a project at the top.
+      ui.recent = ui.work.top ? null : await api('/api/savepoints/recent', { project: id }).catch(e => ({ state: 'none', points: [], fault: e.message }));
     } catch (e) {
       say(e.message);
     }

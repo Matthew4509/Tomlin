@@ -20,7 +20,7 @@ globalThis.TOMLIN_HELP = {
     { id: 'installing', group: 'start', title: 'Installing TOMLIN', blurb: 'Unzip, Install TOMLIN.cmd, Repair install, start on start up.' },
 
     { id: 'models', group: 'models', title: 'Installing models', blurb: 'The Models page, what fits this PC, the model files you have and the runners.' },
-    { id: 'model-picks', group: 'models', title: 'Which model to pick', blurb: 'Chat, picture and picture-to-text models, with sizes and measured speeds.' },
+    { id: 'model-picks', group: 'models', title: 'Which model to pick', blurb: 'Chat, web and tools, picture and picture-to-text models, with sizes and measured speeds.' },
     { id: 'pictures', group: 'models', title: 'Getting a good picture', blurb: 'Draft, Mid or High, people, icons, cartoons and weak spots.' },
     { id: 'videos', group: 'models', title: 'Making videos', blurb: 'The Videographer: video models that fit, short clips, the Videos shelf and clips on a linked PC.' },
 
@@ -69,7 +69,7 @@ globalThis.TOMLIN_HELP = {
   // The old single page's section names, and where each is now: a link or a person's habit that uses one still lands.
   aliases: {
     'help-title': 'index.html', 'help-part-one': 'first-steps.html', 'help-part-two': 'network-roles.html', 'help-part-more': 'jobs.html',
-    'help-models': 'models.html', 'help-chat': 'model-picks.html#help-chat', 'help-images': 'model-picks.html#help-images', 'help-vision': 'model-picks.html#help-vision',
+    'help-models': 'models.html', 'help-chat': 'model-picks.html#help-chat', 'help-web-tools': 'model-picks.html#help-web-tools', 'help-images': 'model-picks.html#help-images', 'help-vision': 'model-picks.html#help-vision',
     'help-tips': 'pictures.html', 'help-staff': 'hiring.html', 'help-todo': 'todo.html', 'help-office': 'office.html', 'help-saving': 'saving.html',
     'help-nodes': 'adding-pc.html', 'help-move': 'moving-staff.html', 'help-backups': 'backups.html', 'help-copies': 'copying-models.html',
     'help-git': 'git.html', 'help-scan': 'scanning.html', 'help-jobs': 'jobs.html', 'help-queue': 'queue.html', 'help-think': 'quick-think.html',

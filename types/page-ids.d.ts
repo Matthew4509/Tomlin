@@ -152,6 +152,10 @@ interface PageIds {
   'calc-title': HTMLElementTagNameMap['h2'];
   'calc-vram': HTMLElementTagNameMap['input'];
   'calc-vram-row': HTMLElementTagNameMap['label'];
+  'changes-body': HTMLElementTagNameMap['div'];
+  'changes-fold': HTMLElementTagNameMap['details'];
+  'changes-state': HTMLElementTagNameMap['span'];
+  'changes-title': HTMLElementTagNameMap['h2'];
   'chat-ask': HTMLElementTagNameMap['div'];
   'chat-avatar': HTMLElementTagNameMap['button'];
   'chat-clear': HTMLElementTagNameMap['button'];
@@ -199,6 +203,7 @@ interface PageIds {
   'chat-send': HTMLElementTagNameMap['button'];
   'chat-software': HTMLElementTagNameMap['span'];
   'chat-speed': HTMLElementTagNameMap['span'];
+  'chat-staff-autotest': HTMLElementTagNameMap['button'];
   'chat-staff-change': HTMLElementTagNameMap['button'];
   'chat-staff-edit': HTMLElementTagNameMap['button'];
   'chat-staff-model': HTMLElementTagNameMap['div'];
@@ -407,6 +412,8 @@ interface PageIds {
   'gallery-box': HTMLElementTagNameMap['section'];
   'gallery-title': HTMLElementTagNameMap['h3'];
   'guest-passes': HTMLElementTagNameMap['section'];
+  'guests-page': HTMLElementTagNameMap['section'];
+  'guests-title': HTMLElementTagNameMap['h2'];
   'help': HTMLElementTagNameMap['section'];
   'help-frame': HTMLElementTagNameMap['iframe'];
   'help-open': HTMLElementTagNameMap['button'];
@@ -429,6 +436,7 @@ interface PageIds {
   'home-name-field': HTMLElementTagNameMap['label'];
   'home-panel-staff': HTMLElementTagNameMap['div'];
   'home-panel-todo': HTMLElementTagNameMap['div'];
+  'home-panel-tools': HTMLElementTagNameMap['div'];
   'home-panel-waiting': HTMLElementTagNameMap['div'];
   'home-paused': HTMLElementTagNameMap['div'];
   'home-paused-box': HTMLElementTagNameMap['section'];
@@ -498,6 +506,7 @@ interface PageIds {
   'hs-profile-title': HTMLElementTagNameMap['h3'];
   'hs-random': HTMLElementTagNameMap['button'];
   'hs-role-line': HTMLElementTagNameMap['p'];
+  'hs-role-own': HTMLElementTagNameMap['div'];
   'hs-roles': HTMLElementTagNameMap['div'];
   'hs-search': HTMLElementTagNameMap['input'];
   'hs-see-staff': HTMLElementTagNameMap['button'];
@@ -753,6 +762,8 @@ interface PageIds {
   'net-backups': HTMLElementTagNameMap['div'];
   'net-dlg': HTMLElementTagNameMap['dialog'];
   'net-grid': HTMLElementTagNameMap['div'];
+  'net-guests-line': HTMLElementTagNameMap['span'];
+  'net-guests-title': HTMLElementTagNameMap['h3'];
   'net-head-said': HTMLElementTagNameMap['p'];
   'net-hw-scan': HTMLElementTagNameMap['button'];
   'net-join-guest': HTMLElementTagNameMap['button'];
@@ -882,6 +893,9 @@ interface PageIds {
   'node-pass-ask': HTMLElementTagNameMap['div'];
   'node-pass-asks': HTMLElementTagNameMap['div'];
   'node-pass-create': HTMLElementTagNameMap['button'];
+  'node-pass-expired': HTMLElementTagNameMap['div'];
+  'node-pass-expired-fold': HTMLElementTagNameMap['details'];
+  'node-pass-expired-sum': HTMLElementTagNameMap['summary'];
   'node-pass-label': HTMLElementTagNameMap['input'];
   'node-pass-length': HTMLElementTagNameMap['select'];
   'node-pass-list': HTMLElementTagNameMap['div'];
@@ -893,7 +907,6 @@ interface PageIds {
   'node-pass-said': HTMLElementTagNameMap['p'];
   'node-pass-sync': HTMLElementTagNameMap['div'];
   'node-pass-tip': HTMLElementTagNameMap['span'];
-  'node-passes-title': HTMLElementTagNameMap['h3'];
   'node-pc-find': HTMLElementTagNameMap['input'];
   'node-pc-status': HTMLElementTagNameMap['select'];
   'node-peer-a': HTMLElementTagNameMap['select'];
@@ -1048,7 +1061,15 @@ interface PageIds {
   'prompt-save-subject': HTMLElementTagNameMap['input'];
   'prompt-save-text': HTMLElementTagNameMap['textarea'];
   'prompt-save-title': HTMLElementTagNameMap['h2'];
+  'prompt-save-where': HTMLElementTagNameMap['select'];
   'prompt-subjects': HTMLElementTagNameMap['datalist'];
+  'psnippet-browse': HTMLElementTagNameMap['button'];
+  'psnippet-form': HTMLElementTagNameMap['form'];
+  'psnippet-new': HTMLElementTagNameMap['textarea'];
+  'psnippet-note': HTMLElementTagNameMap['p'];
+  'psnippets-count': HTMLElementTagNameMap['span'];
+  'psnippets-fold': HTMLElementTagNameMap['details'];
+  'psnippets-title': HTMLElementTagNameMap['h2'];
   'queue-photos': HTMLElementTagNameMap['dialog'];
   'queue-photos-done': HTMLElementTagNameMap['button'];
   'queue-photos-grid': HTMLElementTagNameMap['div'];
@@ -1102,6 +1123,7 @@ interface PageIds {
   'report-text': HTMLElementTagNameMap['textarea'];
   'report-text-row': HTMLElementTagNameMap['label'];
   'report-title': HTMLElementTagNameMap['h2'];
+  'roles-body': HTMLElementTagNameMap['div'];
   'runner-check-dlg': HTMLElementTagNameMap['dialog'];
   'scan-agree': HTMLElementTagNameMap['input'];
   'scan-cancel': HTMLElementTagNameMap['button'];
@@ -1153,6 +1175,8 @@ interface PageIds {
   'settings-perms-title': HTMLElementTagNameMap['h2'];
   'settings-remote': HTMLElementTagNameMap['section'];
   'settings-remote-title': HTMLElementTagNameMap['h2'];
+  'settings-roles': HTMLElementTagNameMap['section'];
+  'settings-roles-title': HTMLElementTagNameMap['h2'];
   'settings-tiles': HTMLElementTagNameMap['div'];
   'settings-title': HTMLElementTagNameMap['h2'];
   'settings-usb': HTMLElementTagNameMap['section'];
@@ -1186,6 +1210,7 @@ interface PageIds {
   'snippets-dlg-title': HTMLElementTagNameMap['h2'];
   'snippets-find': HTMLElementTagNameMap['input'];
   'snippets-fold': HTMLElementTagNameMap['details'];
+  'snippets-scope': HTMLElementTagNameMap['select'];
   'snippets-title': HTMLElementTagNameMap['h2'];
   'sources': HTMLElementTagNameMap['dialog'];
   'sources-fault': HTMLElementTagNameMap['div'];
@@ -1221,6 +1246,7 @@ interface PageIds {
   'subjects-title': HTMLElementTagNameMap['h2'];
   'tab-home-staff': HTMLElementTagNameMap['button'];
   'tab-home-todo': HTMLElementTagNameMap['button'];
+  'tab-home-tools': HTMLElementTagNameMap['button'];
   'tab-project': HTMLElementTagNameMap['button'];
   'tab-staff': HTMLElementTagNameMap['button'];
   'tab-tools': HTMLElementTagNameMap['button'];
@@ -1244,7 +1270,6 @@ interface PageIds {
   'tone': HTMLElementTagNameMap['select'];
   'tone-hint': HTMLElementTagNameMap['p'];
   'tone-row': HTMLElementTagNameMap['label'];
-  'upd-close': HTMLElementTagNameMap['button'];
   'upd-dlg': HTMLElementTagNameMap['dialog'];
   'upd-keep': HTMLElementTagNameMap['p'];
   'upd-line': HTMLElementTagNameMap['p'];
@@ -1253,6 +1278,7 @@ interface PageIds {
   'upd-steps': HTMLElementTagNameMap['ol'];
   'upd-stop': HTMLElementTagNameMap['button'];
   'upd-title': HTMLElementTagNameMap['h2'];
+  'upd-x': HTMLElementTagNameMap['button'];
   'updates-page': HTMLElementTagNameMap['section'];
   'updates-title': HTMLElementTagNameMap['h2'];
   'upds-dlg': HTMLElementTagNameMap['dialog'];

@@ -29,6 +29,7 @@ import { plainNow } from './plainlinks.ts';
 import { DRAW_REFS_CAN } from '../drawrefs.ts';
 import type { Brain, Hello } from '../jobrun.ts';
 import { cleanLoading, loadingWords } from '../loadline.ts';
+import type { AskNow } from '../updatebusy.ts';
 
 /** A node's "running since" and how long that PC has been on, as it said (2.0.39 on). */
 function upOf(raw: unknown): Hello['up'] {
@@ -391,6 +392,23 @@ export const RECONNECT_MS = 2 * 60_000;
 export type Lost = Error & { lost: { pc: string; name: string; rid: string } };
 export const lostOf = (e: unknown): Lost['lost'] | null => (e as Partial<Lost>)?.lost ?? null;
 
+/**
+ * The answers this PC is waiting for from each linked PC now, each with what it is for: an update of that PC would end
+ * them, so "Update it" names them first (src/updatebusy.ts).
+ */
+const asksNow = new Map<string, Set<AskNow>>();
+export const asksTo = (pc: string): AskNow[] => [...(asksNow.get(pc) ?? [])];
+function askBegins(pc: string): () => void {
+  const s = scope.getStore();
+  const ask: AskNow = { chat: s?.chat ?? '', job: !!s?.project && s?.chat === undefined, agent: !s?.project && s?.queue === true };
+  const set = asksNow.get(pc) ?? new Set<AskNow>();
+  asksNow.set(pc, set.add(ask));
+  return () => {
+    set.delete(ask);
+    if (!set.size && asksNow.get(pc) === set) asksNow.delete(pc);
+  };
+}
+
 export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel, stage?: (text: string) => void): Brain {
   /** One ask, waiting while the model there answers someone else (up to 10 minutes, or Stop). */
   // Woken once for each answer (set back at its start): each reconnect try does not wait for another wake-on-LAN round.
@@ -459,6 +477,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     // While a load it announced is under way, its silence is that load: not "asleep or off the network".
     const watch = setInterval(() => quiet() >= wake.SILENT_WARN_MS && stage?.(Date.now() < loadingUntil ? wake.loadingQuietWords(r.name, loadingUntil - Date.now()) : wake.silentWords(r.name, quiet())), 15_000);
     const cutBy = (e: unknown) => (quiet() >= wake.SILENT_WARN_MS && nodestaff.cutWords(r.name, (e as Error).message) !== (e as Error).message ? new Error(`${wake.silentWords(r.name, quiet())} The link then closed. Press Send again once it is awake.`) : e);
+    const askEnds = askBegins(r.id);
     try {
       // A new answer may wake that PC again (once for the answer, its reconnect tries included).
       woken = false;
@@ -545,6 +564,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
         }
       }
     } finally {
+      askEnds();
       clearInterval(watch);
       loop?.close();
       signal.removeEventListener('abort', stop);
