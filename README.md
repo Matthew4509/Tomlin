@@ -207,6 +207,10 @@ The same eleven foxes in TOMLIN's gallery, one per model, as the app shows them 
 
 <img src="screenshots/fox-gallery.webp" width="860" alt="TOMLIN's picture gallery: the eleven sitting foxes from the table above, one per model, in one row under the picture on show">
 
+All fourteen foxes on this page in the gallery with **Show all** pressed, four across (a narrower window):
+
+<img src="screenshots/fox-gallery-grid.webp" width="600" alt="TOMLIN's picture gallery with Show all pressed: fourteen foxes from the tables on this page, four across, under the picture on show">
+
 **The same model on two PCs**, the snow fox prompt above at 1024×1024 (25 and 26 November 2026):
 
 | Model | Main PC (Quadro P2000, 5 GB) | Big PC (RTX 3060, 12 GB) |
