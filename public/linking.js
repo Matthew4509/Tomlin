@@ -324,6 +324,9 @@ $('#node-scan').addEventListener('click', async () => {
       // Linked before: the link may have broken since (the other PC removed it, or was set up again), so it can be linked
       // again. A saved link known not to work says so, with the setup code box open.
       if (f.linked && !f.broken && f.state !== 'new') form.hidden = true;
+      // Too old for the encrypted link (updating it is the next step), or a linked PC found at a new address (Repair).
+      if (f.old || f.moves) form.hidden = true;
+      const repair = f.moves ? findAgainButton({ id: f.moves.id, name: f.moves.name, url: f.url, label: 'Repair' }, (words, bad) => { fault.textContent = words; fault.classList.toggle('ok', !bad); }, () => { refreshOthers(); refreshPcs(); }) : null;
       // Started from a stick minted with this PC's admin key: Add, no code; the code form stays for another admin's.
       /** @type {KeyAddButton | null} */
       let keyAdd = null;
@@ -371,9 +374,15 @@ $('#node-scan').addEventListener('click', async () => {
       // What this PC is there, in one line: its admin, a guest (until when), a guest whose pass expired, or nothing yet.
       return el('article', { class: 'node-card' },
         el('div', { class: 'node-head' }, el('span', { class: 'set-tile node-pic', 'aria-hidden': 'true' }, clusterIcon(ICON_PC, 22)), el('strong', { text: f.name }), el('span', { class: 'hint', text: f.url.replace('http://', '') })),
-        f.broken ? el('span', { class: 'hint', text: 'Linked before, but that link no longer works. Type its setup code (shown on that PC under Network) and press Link again.' })
+        f.old ? el('span', { class: 'hint', text: f.old })
+          : f.moves ? el('span', { class: 'hint', text: f.moves.text })
+          : f.fix ? el('span', { class: 'hint', text: f.fix })
+          : f.broken ? el('span', { class: 'hint', text: 'Linked before, but that link no longer works. Type its setup code (shown on that PC under Network) and press Link again.' })
           : f.install ? el('span', { class: 'hint', text: f.install.waiting ? 'Installed with your install stick: approve it to add it to your network.' : `Installed with an install stick, but not listed: ${f.install.why}.` })
           : el('span', { class: `hint${f.state === 'admin' || f.state === 'guest' ? ' ok' : ''}`, text: f.mine && !f.linked ? (f.heals?.text ?? `Made with your admin key${f.usb ? ' (a Bootable USB stick)' : ''}: press Add`) : f.stateText ?? (f.linked ? 'You are already connected (admin)' : 'Network found: enter the code') }),
+        // Another system on the box of a linked PC (Windows and a Bootable USB stick at one address): said, beside its own line.
+        f.shares ? el('span', { class: 'hint', text: f.shares.text }) : null,
+        repair,
         keyAdd,
         approve,
         f.state === 'expired' ? passAskBox(f) : null,
@@ -473,10 +482,10 @@ function drawOthers(pcs) {
     const guestEnd = p.role === 'guest' && p.passEnd ? (p.passEnd.state === 'expired' ? 'Guest: the pass ended. Ask the host for more time: press Find PCs on my network above.' : 'Guest: that PC no longer lets this one in.') : null;
     const asGuest = p.role === 'guest' ? ` (guest${p.expires ? `, until ${new Date(p.expires).toLocaleDateString()}` : ''}${p.caps ? `; answers up to ${p.caps.answer} tokens, prompts up to ${p.caps.prompt} characters` : ''})` : '';
     const inLine = p.ok && p.line && (p.line.running || p.line.waiting) ? ` Line there: ${p.line.running} running, ${p.line.waiting} waiting.` : '';
-    const state = guestEnd ?? (away ? `Logged off since ${away}: "I need to log off for now"` : p.ok ? `${p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : p.loadWord || 'Asleep: no model loaded'}${asGuest}${inLine}` : p.answered ? `Not linked any more: ${p.error} Press Repair.` : p.relink ? `Not linked any more: ${p.error} Find it again above, then Link again.` : 'Off: not answering');
+    const state = guestEnd ?? (away ? `Logged off since ${away}: "I need to log off for now"` : p.ok ? `${p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : p.loadWord || 'Asleep: no model loaded'}${asGuest}${inLine}` : p.sameBox ? `Off: "${p.sameBox}" runs on that PC now (another system at the same address)` : p.answered ? `Not linked any more: ${p.error} Press Repair.` : p.relink ? `Not linked any more: ${p.error} Find it again above, then Link again.` : 'Off: not answering');
     const back = away ? el('button', { class: 'btn primary', type: 'button', text: 'Start it again', 'data-key': `back:${p.id}` }) : null;
     // Off: perhaps the router gave it another address. Found on the home network over its own link (src/findagain.ts).
-    const findAgain = !p.ok && !p.relink && !guestEnd ? findAgainButton(p, msg => sayHere($('#node-others-ask'), msg), () => {
+    const findAgain = !p.ok && !p.relink && !p.sameBox && !guestEnd ? findAgainButton(p, msg => sayHere($('#node-others-ask'), msg), () => {
       refreshOthers();
       refreshPcs();
     }) : null;

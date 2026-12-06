@@ -1,4 +1,5 @@
 // This PC and the linked ones: memory now, the Nodes page, reading speeds and the calculator.
+import * as picmemory from '../picmemory.ts';
 import { open, readFile, rm, stat } from 'node:fs/promises';
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -329,6 +330,8 @@ export async function deleteModelHere(kind: unknown, id: string): Promise<{ stat
   }
   chatModels.forget();
   lastUsed.forget(id);
+  // A picture model held in memory: its record goes with its files (src/picmemory.ts).
+  if (kind === 'image') picmemory.forget(chatModels.memory, id);
   return { status: 200, body: { ok: true, said: `${got.name} was deleted from this PC.` } };
 }
 

@@ -7,6 +7,7 @@ import { cleanSource, ignoreSources, sourceName, writeSource } from '../sources.
 import * as folders from '../folders.ts';
 import * as ws from '../workspace.ts';
 import { cleanProjectFolder } from '../jobs.ts';
+import * as externals from '../externalstore.ts';
 import { type WorkFile, playPage, sortWork } from '../projectwork.ts';
 import type { ChatInfo } from '../chats.ts';
 import type { Picture } from '../gallery.ts';
@@ -17,12 +18,28 @@ import { images } from './panes.ts';
 /** A project's folder in the workspace ('' when it is kept at the top), or null when there is no such project. */
 export async function projectFolder(id: string | undefined): Promise<string | null> {
   if (!id) return null;
+  // A project in an existing folder outside the workspace (src/externalstore.ts) has no folder in the workspace: null, so
+  // a place that does not know about it refuses ("not in this workspace") rather than writing in the workspace's top.
+  if (externals.get(id)) return null;
   const job = await jobRoutes.loadJob(id);
   // Cleaned as the job's own steps clean it (jobRoot): plan.json is a file in the workspace, so a folder written into it
   // ("..", a path to somewhere else) must never become the folder a chat's file tools work in.
   if (job) return (job.folder ? cleanProjectFolder(job.folder) : null) ?? '';
   // Saved on Home and not planned yet: its folder is in its project file.
   return (await jobRoutes.projectInfo(id))?.folder ?? null;
+}
+
+/**
+ * Where a project's files are: its existing folder outside the workspace when the owner chose one (checked again now, so
+ * this throws in plain words when it cannot be used any more), else its folder in the workspace ('' = the workspace's top).
+ * Null when there is no such project.
+ */
+export async function projectWhere(id: string | undefined): Promise<{ root: string; folder: string; external: boolean } | null> {
+  if (!id) return null;
+  const ext = externals.get(id);
+  if (ext) return { root: externals.use(ext), folder: '', external: true };
+  const folder = await projectFolder(id);
+  return folder === null ? null : { root: await workspaceDir(), folder, external: false };
 }
 
 /**
@@ -33,6 +50,8 @@ export async function projectFolder(id: string | undefined): Promise<string | nu
  */
 export async function chatFilesRoot(project: string | undefined, chatId?: string): Promise<string> {
   const dir = await workspaceDir();
+  const where = await projectWhere(project);
+  if (where?.external) return where.root;
   const sub = await projectFolder(project);
   // A chat not found (gone meanwhile): the chats folder, never the whole workspace.
   const own = sub === null && chatId ? ((await chats.folderOf(chatId)) ?? 'chats') : null;
@@ -45,8 +64,11 @@ export async function chatFilesRoot(project: string | undefined, chatId?: string
 const roleOfChat = (c: ChatInfo) => (staffId(c.who) ? staff.get(c.who.slice(6))?.role ?? 'default' : c.who === 'manager' ? 'pm' : 'default');
 
 /** Where Save on a code block in this chat puts the file, and whether its name starts with the date and time. */
-export async function saveToOf(c: ChatInfo): Promise<{ dir: string; stamped: boolean } | null> {
+export async function saveToOf(c: ChatInfo): Promise<{ dir: string; stamped: boolean; external?: string } | null> {
   const folder = await chats.folderOf(c.id);
+  // A project in an existing folder: its path (the page's Save is for the workspace and says so); folders.saveTo for the rest.
+  const where = await projectWhere(c.project).catch(() => null);
+  if (where?.external) return { ...folders.saveTo({ chatFolder: folder ?? '', projectFolder: '', role: roleOfChat(c) }), external: where.root };
   return folders.saveTo({ chatFolder: folder ?? '', projectFolder: await projectFolder(c.project), role: roleOfChat(c) });
 }
 
@@ -67,7 +89,7 @@ export async function moveChatFiles(c: ChatInfo): Promise<string> {
   const stuck = [...under.links];
   for (const m of plan.move) {
     const a = await ws.inside(root, m.from, false);
-    const b = await ws.inside(root, m.to, false);
+    const b = await ws.inside(to.external ?? root, m.to, false);
     if (!a || !b) {
       stuck.push(m.from);
       continue;
@@ -91,7 +113,7 @@ export async function moveChatFiles(c: ChatInfo): Promise<string> {
     const dir = await ws.inside(root, `${rel}/x`, false);
     if (dir) await rmdir(dirname(dir)).catch(() => undefined);
   }
-  const where = (to.dir || 'the workspace folder').replace(/\//g, '\\');
+  const where = (to.external ? [to.external, to.dir].filter(Boolean).join('\\') : to.dir || 'the workspace folder').replace(/\//g, '\\');
   const here = from.replace(/\//g, '\\');
   return [
     moved ? `${moved} file${moved === 1 ? '' : 's'} from this chat moved into ${where}.` : '',
@@ -201,19 +223,20 @@ export const folderOpener = {
  */
 export async function handInTo(project: string, prompt: string, file: string | null, output: string, kind: 'picture' | 'clip' | 'voice' = 'picture'): Promise<{ path: string } | { error: string }> {
   try {
-    const folder = await projectFolder(project);
-    if (folder === null) return { error: 'that project is not in this workspace any more' };
+    const where = await projectWhere(project);
+    if (!where) return { error: 'that project is not in this workspace any more' };
+    const folder = where.folder;
     if (!file) return { error: kind === 'clip' ? 'the clip file is not on the Videos shelf' : kind === 'voice' ? 'the voice-over is not on the Voice shelf' : 'the picture file is not in the gallery' };
     const ext = extname(output).toLowerCase();
     const first = kind === 'clip' ? folders.clipPath(folder, prompt, ext || '.webm') : kind === 'voice' ? folders.voicePath(folder, prompt, ext || '.wav') : folders.picturePath(folder, prompt, ext || '.png');
-    const at = await ws.inside(await workspaceDir(), first, false);
+    const at = await ws.inside(where.root, first, false);
     if (!at) return { error: 'its folder is outside the workspace' };
     // Two pictures of one prompt kept in the same minute have the same name: the second gets " 2", never written over.
     const rel = folders.freeName(first, r => existsSync(join(dirname(at), r.split('/').pop()!)));
     const dest = join(dirname(at), rel.split('/').pop()!);
     await mkdir(dirname(dest), { recursive: true });
     await copyFile(file, dest, constants.COPYFILE_EXCL);
-    if (kind === 'picture') await handInSource(file, dest, folder ? join(await workspaceDir(), folder) : await workspaceDir());
+    if (kind === 'picture') await handInSource(file, dest, folder ? join(where.root, folder) : where.root);
     return { path: rel };
   } catch (e) {
     return { error: (e as Error).message };
@@ -275,7 +298,7 @@ async function saveAnswer(c: ChatInfo, prompt: string, text: string): Promise<{ 
   try {
     const to = await saveToOf(c);
     if (!to) return { error: 'that project is not in this workspace any more' };
-    const root = await workspaceDir();
+    const root = to.external ?? (await workspaceDir());
     const first = folders.answerPath(to.dir, prompt);
     let rel = first;
     for (let n = 2; await ws.read(root, rel).then(r => !('error' in r)); n++) rel = first.replace(/\.md$/, ` ${n}.md`);
@@ -294,9 +317,16 @@ export const placesGet: Routes = {
     // ?id=<project>: its project page (public/projectpage.js): the files in its folder by kind (src/projectwork.ts),
     // with paths from the workspace's top, as /api/files/read and /api/files/picture take them.
     const id = url.searchParams.get('id') ?? '';
-    const folder = await projectFolder(id);
-    if (folder === null) return json(res, 404, { error: 'That project is not in this workspace any more.' });
+    const there = await projectWhere(id);
+    if (!there) return json(res, 404, { error: 'That project is not in this workspace any more.' });
     const name = await projectName(id);
+    // An existing folder outside the workspace: its files by kind, with paths from that folder (the Files window reads the workspace only).
+    if (there.external) {
+      const found = (await ws.list(there.root)).slice(0, 2000).map(f => ({ path: f.path, bytes: f.bytes, at: f.at }));
+      const work = sortWork(found);
+      return json(res, 200, { id, name, folder: there.root, external: there.root, top: false, play: null, work: { code: work.code, pictures: work.pictures, writing: work.writing, videos: work.videos, chats: work.chats, more: work.more } });
+    }
+    const folder = there.folder;
     // Kept at the top of the workspace: its files are everyone's, so none are listed as its own.
     if (!folder) return json(res, 200, { id, name, folder: '', top: true, work: sortWork([]), play: null });
     const root = await workspaceDir();
@@ -316,9 +346,10 @@ export const placesGet: Routes = {
   },
   '/api/project/handed': async ({ res, url }) => {
     // ?id=<project>: the work its specialists handed in, newest first (src/folders.ts).
-    const folder = await projectFolder(url.searchParams.get('id') ?? '');
-    if (folder === null) return json(res, 404, { error: 'That project is not in this workspace any more.' });
-    const root = await workspaceDir();
+    const there = await projectWhere(url.searchParams.get('id') ?? '');
+    if (!there) return json(res, 404, { error: 'That project is not in this workspace any more.' });
+    const folder = there.folder;
+    const root = there.root;
     const all = await ws.list(root);
     const inIt = all.filter(f => !folder || f.path.startsWith(`${folder}/`)).map(f => ({ ...f, path: folder ? f.path.slice(folder.length + 1) : f.path }));
     return json(res, 200, { folder, handed: folders.handedIn(inIt) });
@@ -334,7 +365,7 @@ export const placesPost: Routes = {
     let project = typeof b.project === 'string' ? b.project : '';
     if (!project && p.chat) project = (await chats.get(p.chat).catch(() => null))?.project ?? '';
     if (!project) return json(res, 400, { error: 'Pick a project: this picture was drawn in a chat with no project.' });
-    if ((await projectFolder(project)) === null) return json(res, 404, { error: 'That project is not in this workspace any more. Pick another.' });
+    if (!(await projectWhere(project))) return json(res, 404, { error: 'That project is not in this workspace any more. Pick another.' });
     const already = await savedIn(p, project);
     if (already) return json(res, 200, { picture: p, saved: { ...already, already: true } });
     if (p.kept === false) await images.gallery.keep(p.id, true);
@@ -348,10 +379,11 @@ export const placesPost: Routes = {
     // folder, in Windows Explorer. Only a folder named here, inside the project: no path is taken from the page.
     const project = typeof b.project === 'string' ? b.project : '';
     const part = typeof b.part === 'string' && b.part in PART_DIRS ? b.part : null;
-    const folder = project ? await projectFolder(project) : null;
-    if (folder === null) return json(res, 404, { error: 'That project is not in this workspace any more.' });
+    const there = project ? await projectWhere(project) : null;
+    if (!there) return json(res, 404, { error: 'That project is not in this workspace any more.' });
+    const folder = there.folder;
     if (part === null) return json(res, 400, { error: 'Open which folder? The project\'s, or its pictures, writing, videos or chats.' });
-    const root = await workspaceDir();
+    const root = there.root;
     const rel = [folder, ...PART_DIRS[part]].filter(Boolean).join('/');
     const at = rel ? await ws.inside(root, `${rel}/x`, false) : join(root, 'x');
     if (!at) return json(res, 400, { error: "That project's folder is outside the workspace, so it is not opened." });
@@ -364,9 +396,9 @@ export const placesPost: Routes = {
     // {project}: that project's specialists\images folder in Windows Explorer. Only a project's own folder, inside the
     // workspace: no path is taken from the page.
     const project = typeof b.project === 'string' ? b.project : '';
-    const folder = project ? await projectFolder(project) : null;
-    if (folder === null) return json(res, 404, { error: 'That project is not in this workspace any more.' });
-    const at = await ws.inside(await workspaceDir(), `${folders.projectImages(folder)}/x`, false);
+    const there = project ? await projectWhere(project) : null;
+    if (!there) return json(res, 404, { error: 'That project is not in this workspace any more.' });
+    const at = await ws.inside(there.root, `${folders.projectImages(there.folder)}/x`, false);
     if (!at) return json(res, 400, { error: "That project's pictures folder is outside the workspace, so it is not opened." });
     const dir = dirname(at);
     if (!existsSync(dir)) return json(res, 404, { error: `No pictures have been saved to ${await projectName(project)} yet.` });
@@ -387,10 +419,10 @@ export const placesPost: Routes = {
     const text = typeof b.text === 'string' ? b.text.replace(/\r\n?/g, '\n').trim() : '';
     if (!text) return json(res, 400, { error: 'The scratch pad is empty: type the note first, then Save note.' });
     const project = String(b.project ?? '');
-    const folder = project ? await projectFolder(project) : null;
-    if (project && folder === null) return json(res, 404, { error: 'That project is not in this workspace any more. Pick another, or Notes.' });
-    const path = folders.notePath(text, folder);
-    const r = await ws.save(await workspaceDir(), path, `${text}\n`);
+    const there = project ? await projectWhere(project) : null;
+    if (project && !there) return json(res, 404, { error: 'That project is not in this workspace any more. Pick another, or Notes.' });
+    const path = folders.notePath(text, there ? there.folder : null);
+    const r = await ws.save(there ? there.root : await workspaceDir(), path, `${text}\n`);
     if ('error' in r) return json(res, 400, { error: `The note was not saved: ${r.error}` });
     return json(res, 200, { path: r.path, where: r.path.slice(0, r.path.lastIndexOf('/')).replace(/\//g, '\\') });
   },
@@ -401,11 +433,12 @@ export const placesPost: Routes = {
     if (!c) return json(res, 404, { error: 'That chat is not here any more.' });
     const text = typeof b.text === 'string' ? b.text.replace(/\r\n?/g, '\n').trim() : '';
     if (!text) return json(res, 400, { error: 'This chat has no messages yet: there is nothing to save.' });
-    const folder = c.project ? await projectFolder(c.project) : null;
-    if (c.project && folder === null) return json(res, 404, { error: 'This chat\'s project is not in this workspace any more. Pick another project in the chat\'s top bar, or Default, then Save again.' });
+    const there = c.project ? await projectWhere(c.project) : null;
+    const folder = there ? there.folder : null;
+    if (c.project && !there) return json(res, 404, { error: 'This chat\'s project is not in this workspace any more. Pick another project in the chat\'s top bar, or Default, then Save again.' });
     const own = folder === null ? await chats.folderOf(c.id) : '';
     if (own === null) return json(res, 404, { error: 'That chat is not here any more.' });
-    const root = await workspaceDir();
+    const root = there ? there.root : await workspaceDir();
     const first = folders.wholeChatPath({ chatFolder: own, projectFolder: folder, title: c.title });
     let rel = first;
     for (let n = 2; n < 1000 && (await ws.read(root, rel).then(r => !('error' in r))); n++) rel = first.replace(/\.txt$/, ` ${n}.txt`);

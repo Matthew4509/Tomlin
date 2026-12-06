@@ -367,6 +367,9 @@ function drawGuestPasses(sh) {
     if (!homeUi.nodeSaving) {
       $('#node-host-first').checked = sh.hostFirst !== false;
       $('#node-at-once').value = String(sh.atOnce ?? 1);
+      /** @type {HTMLSelectElement} */ ($('#node-free-unused')).value = String(sh.freeUnused ?? 10);
+      /** @type {HTMLSelectElement} */ ($('#node-free-unused')).disabled = sh.usbNode === true;
+      $('#node-free-unused-line').textContent = sh.usbNode === true ? 'This is a Bootable USB node: a dedicated worker, it never frees a model for being unused.' : $('#node-free-unused-line').dataset.text ??= $('#node-free-unused-line').textContent;
       // 0 is no limit: the box is empty and off, and its No limit tick on.
       for (const [k, dflt] of [['answer', 2000], ['prompt', 32000]]) {
         const v = sh.guestCaps?.[k] ?? dflt;
@@ -552,6 +555,7 @@ $('#node-pass-create').addEventListener('click', e => {
   if (!form.hidden) $('#node-pass-label').focus();
 });
 $('#node-host-first').addEventListener('change', e => nodeShare({ hostFirst: /** @type {HTMLInputElement} */ (e.target).checked }));
+$('#node-free-unused').addEventListener('change', e => nodeShare({ freeUnused: Number(/** @type {HTMLSelectElement} */ (e.target).value) }));
 $('#node-at-once').addEventListener('change', e => nodeShare({ atOnce: Number(/** @type {HTMLSelectElement} */ (e.target).value) }));
 // What guests may do here: the two sizes (No limit sends 0), web through this PC, and the tools of their own app.
 const saveGuestCaps = () => nodeShare({ guestCaps: {

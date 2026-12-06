@@ -132,6 +132,15 @@ const timesIn = (text: string, find: string): number => {
 const NAMES = new Set(FILE_TOOLS.map(t => t.function.name));
 export const isFileTool = (name: string) => NAMES.has(name);
 
+/**
+ * Whether an earlier answer of the chat used the file tools (a save it kept, or a file call it listed). Such a chat keeps
+ * the files line and the file tools on every later turn, whatever the message says: a system turn and tool list that
+ * change from turn to turn make a remote runner read the whole prompt again each time. Offering a tool is not allowing
+ * it: the card, and the read-only gate for a message without change words, still apply when a call is made.
+ */
+export const hadFileTools = (lines: { role: string; filesSaved?: string; tools?: { name: string }[] }[]): boolean =>
+  lines.some(l => l.role === 'assistant' && (!!l.filesSaved || (Array.isArray(l.tools) && l.tools.some(u => !!u && isFileTool(u.name)))));
+
 /** Rounds of calls before the answer is asked for with the tools off: a change is a list, a read or two and a save. */
 export const FILE_ROUNDS = 6;
 
@@ -233,6 +242,16 @@ const CLAIM_BEFORE = new RegExp(`\\b(?:saved|created|wrote|written)\\b(?:[^\\n.!
 const CLAIM_AFTER = new RegExp(`(?:\`|\\*\\*)?(${CLAIM_NAME})(?:\`|\\*\\*)?(?:\\s+file)?\\s+(?:has been|have been|was|were|is now|is)\\s+(?:successfully\\s+)?(?:saved|created|written)\\b`, 'gi');
 const NAME_IN = new RegExp(`(?:^|[\\s\`"'(*])(${CLAIM_NAME})(?=$|[\\s\`"'),.;:!?*])`, 'gi');
 
+/** Words that take a claim back or deny it: "I shouldn't have claimed", "I didn't save", "unable to create", "my mistake". */
+const RETRACT = /\b(?:shouldn'?t|should not|didn'?t|did not|can'?t|cannot|can not|couldn'?t|could not|won'?t|wasn'?t|was not|weren'?t|were not|isn'?t|is not|hasn'?t|has not|haven'?t|have not|hadn'?t|had not|never|not|unable|incorrect(?:ly)?|wrongly|falsely|mistake|mistakenly|claim(?:ed|ing|s)?|pretend(?:ed)?)\b/i;
+
+/** Whether the sentence that holds the claim at `at` says it with a retraction or a no before it ("I shouldn't have claimed that I created x.txt"). */
+function retracted(text: string, at: number): boolean {
+  const before = text.slice(0, at);
+  const cut = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('!'), before.lastIndexOf('?'), ...[...before.matchAll(/\.(?!\w)/g)].map(m => m.index ?? -1));
+  return RETRACT.test(before.slice(cut + 1));
+}
+
 /**
  * The file names an answer says it saved, created or wrote (as written, without duplicates). A small model can say
  * "Saved clock.html" with no save_file call at all, and nothing then says otherwise (LFM2.5-8B on a stick, 1 Dec, 2.2.18).
@@ -244,8 +263,8 @@ export function savedClaims(text: string): string[] {
     const name = n.replace(/^[.\/\\]+/, '');
     if (name && !out.some(x => x.toLowerCase() === name.toLowerCase())) out.push(name);
   };
-  for (const m of t.matchAll(CLAIM_BEFORE)) for (const n of m[0].matchAll(NAME_IN)) add(n[1]);
-  for (const m of t.matchAll(CLAIM_AFTER)) add(m[1]);
+  for (const m of t.matchAll(CLAIM_BEFORE)) if (!retracted(t, m.index ?? 0)) for (const n of m[0].matchAll(NAME_IN)) add(n[1]);
+  for (const m of t.matchAll(CLAIM_AFTER)) if (!retracted(t, m.index ?? 0)) add(m[1]);
   return out;
 }
 
@@ -293,13 +312,23 @@ export const wantsFilesFor = (message: string, lines: { role: string; content: s
 export const FILES_HELD_NOTE = 'Answered here from the text in your message, without the file tools. To let it open or save files, add "use files" to your message.';
 
 /**
+ * FILES_LINE with the folder's full path in it ("in the folder this chat works in (C:\Users\you\test)"), so the model
+ * knows where it is working; `own`: a chat in Default, whose folder is its own. No path: the line as it was.
+ */
+export function filesLine(folder = '', own = false): string {
+  if (!folder) return FILES_LINE;
+  return FILES_LINE.replace('in the folder this chat works in:', `in the folder this chat works in (${own ? "this chat's own folder, " : ''}${folder}):`);
+}
+
+/**
  * The turns with FILES_LINE at the end of the system turn (one is put first when there is none), and a hire's lines that
  * send code to a block for the Save button turned to save_file (src/staff.ts withFileTools).
  */
-export function withFilesLine<T extends { role: string; content: string }>(turns: T[]): T[] {
+export function withFilesLine<T extends { role: string; content: string }>(turns: T[], folder = '', own = false): T[] {
+  const line = filesLine(folder, own);
   const i = turns.findIndex(t => t.role === 'system');
-  if (i < 0) return [{ role: 'system', content: FILES_LINE } as T, ...turns];
-  return turns.map((t, j) => (j === i ? { ...t, content: t.content ? `${withFileTools(t.content)}\n\n${FILES_LINE}` : FILES_LINE } : t));
+  if (i < 0) return [{ role: 'system', content: line } as T, ...turns];
+  return turns.map((t, j) => (j === i ? { ...t, content: t.content ? `${withFileTools(t.content)}\n\n${line}` : line } : t));
 }
 
 /** What a file call is doing, for the answer's place while it runs. */
@@ -405,17 +434,19 @@ export class FileTurn {
       const { files, more, missing } = await ws.listAll(this.root, folder);
       if (missing) return `There is no folder called ${folder.slice(0, 200)} here. Call list_files without a folder to see every file.`;
       this.okNow = true;
-      if (!files.length) return folder ? `There are no text or code files in ${folder.slice(0, 200)}.` : 'There are no text or code files in this folder yet.';
+      // The full path of the folder the files are in, first: the model knows where it is working.
+      const head = `Folder: ${folder ? join(this.root, ...folder.split(/[\\/]/).filter(Boolean)) : this.root}\n`;
+      if (!files.length) return `${head}(empty)`;
       this.dataNow = true;
       // Past the list's limit the count is not known: said as more files, so the model does not take the list as all.
       const past = more ? `There are more files in this folder than the ${files.length} listed here: read one by its path with read_file.` : '';
       let out = '';
       for (const [i, f] of files.entries()) {
         const line = `${f.path} (${f.bytes.toLocaleString('en-GB')} bytes)\n`;
-        if (out.length + line.length > this.perCall) return `${out}(and ${more ? 'over ' : ''}${files.length - i} more)`;
+        if (head.length + out.length + line.length > this.perCall) return `${head}${out}(and ${more ? 'over ' : ''}${files.length - i} more)`;
         out += line;
       }
-      return past ? `${out}${past}` : out.trimEnd();
+      return `${head}${past ? `${out}${past}` : out.trimEnd()}`;
     }
     if (name === 'read_file') {
       const r = await ws.read(this.root, a.path);

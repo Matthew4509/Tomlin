@@ -87,6 +87,8 @@ export class Registry {
   private busy = 0;
   /** models/ folders of other copies of TOMLIN beside this one: a whole file there is used where it is. */
   copies: () => string[] = () => [];
+  /** Where a file streamed into this PC's memory lies (src/picmemory.ts), or null: a PC that holds none there. Read last: a drive copy wins. */
+  inMemory: (file: string) => string | null = () => null;
 
   /**
    * `dir`: where model files go (models/image, models/helpers and models/video inside it). `registryDir`: the folder of
@@ -118,7 +120,7 @@ export class Registry {
   }
 
   /** Where a file of `model` is (or will be). Files shared between models (TAESD) are kept once. */
-  filePath(model: RegistryModel, f: RegistryFile): string {
+  filePath(model: RegistryModel, f: RegistryFile, memory = true): string {
     const rel = this.relPath(model, f);
     const own = this.ownPath(model, f);
     if (sizeOf(own) === f.bytes) return own;
@@ -127,6 +129,9 @@ export class Registry {
       // A copy keeps TOMLIN's layout (image/...); a folder of loose files has them at the top.
       for (const there of [join(dir, ...rel), join(dir, this.fileName(f))]) if (sizeOf(there) === f.bytes) return there;
     }
+    // Last: a whole file held in this PC's memory (never asked for a copy to the drive, which passes memory = false).
+    const held = memory ? this.inMemory(this.fileName(f)) : null;
+    if (held && sizeOf(held) === f.bytes) return held;
     return own;
   }
 
@@ -192,7 +197,7 @@ export class Registry {
         if (ac.signal.aborted) throw new Error('Stopped.');
         for (const f of model.files) {
           const url = f.url ?? hfUrl(f.repo!, f.rev!, f.path!);
-          await fetchChecked(url, this.filePath(model, f), f.bytes, f.sha256, p => {
+          await fetchChecked(url, this.filePath(model, f, false), f.bytes, f.sha256, p => {
             state.got = before2 + p.got;
             state.checking = p.checking;
           }, ac.signal);

@@ -6,7 +6,7 @@ import { TooLarge, readBody } from '../bodyread.ts';
 import { callWords, cleanWebAsk, WEB_ROUNDS, WEB_TOOLS, WebTurn } from '../webtools.ts';
 import { webGuard } from '../promptscan.ts';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { cpus, networkInterfaces, totalmem } from 'node:os';
+import { cpus, freemem, networkInterfaces, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import * as share from '../share.ts';
@@ -174,7 +174,7 @@ function clusterHello(local: string | undefined): { borrows: string[]; via: stri
 export const shareListening = () => !!shareServer;
 
 export function shareView() {
-  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: carry.cleanAllow(shareState.allow), kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), plainLinks: share.NODE_PLAIN_LINKS, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
+  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: carry.cleanAllow(shareState.allow), kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), usbNode: !!usbStick || shareState.usbNode === true, plainLinks: share.NODE_PLAIN_LINKS, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
 }
 
 /** Requests for more time from guests on passes made here (the node's own), for this PC's page. */
@@ -816,7 +816,6 @@ const loopWaits = new LoopWaits();
  * models. `by` holds the names, for the Nodes page.
  */
 const loadedForPc: nodestaff.LoadedFor = new Map();
-const UNUSED_DROP_MS = nodestaff.CHAT_DROP_MS;
 function loadedFor(id: string, pc: string, link: string, fresh: boolean) {
   const had = loadedForPc.get(id);
   if (had) {
@@ -887,6 +886,23 @@ function keptDiskNow(): { total: number; free: number } | null {
   return keptDisk;
 }
 
+/** The room on the disk that holds the models folder, as last read (read again in the background, at most every 15 s; null until the first read is in). */
+let modelsRoom: { total: number; free: number } | null = null;
+let modelsRoomAt = 0;
+let modelsRoomReading = false;
+function modelsRoomNow(dir: string): { total: number; free: number } | null {
+  if (!modelsRoomReading && Date.now() - modelsRoomAt > 15_000) {
+    modelsRoomReading = true;
+    void carry.diskOf(dir).then(x => {
+      modelsRoom = x;
+      modelsRoomAt = Date.now();
+    }, () => undefined).finally(() => {
+      modelsRoomReading = false;
+    });
+  }
+  return modelsRoom;
+}
+
 /** The room in the memory folder streamed models are kept in (src/memmodels.ts), as last read: read again in the background, at most every 10 s. */
 let memRoom: { total: number; free: number } | null = null;
 let memRoomAt = 0;
@@ -930,7 +946,7 @@ async function sharedNow(): Promise<nodestaff.SharedModel[]> {
     runOf: id => {
       const m = chats.find(x => x.id === id);
       const run = d.runOf(s, id);
-      return { draft: run.draft ?? '', guessers: m ? runset.guessersFor(m, chats) : [], cache: run.cache, kvRam: run.kvRam === true };
+      return { draft: run.draft ?? '', guessers: m ? runset.guessersFor(m, chats) : [], cache: run.cache, kvRam: run.kvRam === true, read: m?.reading?.perSecond, trained: m?.trained ?? undefined, runner: run.runner ?? '' };
     },
     // A model not loaded is not busy (busy() with no runner would mean "anything, anywhere").
     busy: id => {
@@ -1076,7 +1092,22 @@ async function ctxSetHere(b: Record<string, unknown>, by: string): Promise<{ sta
   if (!CONTEXT_SIZES.includes(asked)) return { status: 400, json: { error: 'That is not a context size TOMLIN offers.' } };
   const s = await d.store.settings();
   const run = d.runOf(s, id);
-  const plan = planWebContext({ current: run.ctx, contexts: CONTEXT_SIZES, trained: model.trained ?? null, fits: ctx => d.fit(id, { ...run, ctx }).level === 'ok', want: asked });
+  const fits = (ctx: number) => d.fit(id, { ...run, ctx }).level === 'ok';
+  // `exact` (a linked PC's chat settings, can word 'ctx-exact'): that size itself, larger or smaller, when it fits and the
+  // model was trained for it. Without it, only ever larger (the web's ask).
+  if (b.exact === true) {
+    const trained = model.trained ?? 0;
+    if (trained > 0 && asked > Math.max(8192, trained) && asked !== run.ctx) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${model.name} on "${shareState.name}" was trained for ${trained.toLocaleString('en-GB')} tokens at most, so ${asked.toLocaleString('en-GB')} was not set.` } };
+    if (asked !== run.ctx && !fits(asked)) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${asked.toLocaleString('en-GB')} tokens would not fit in the memory free on "${shareState.name}", so ${model.name} stays at ${run.ctx.toLocaleString('en-GB')}.` } };
+    if (asked === run.ctx) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${model.name} on "${shareState.name}" already runs with ${run.ctx.toLocaleString('en-GB')} tokens.` } };
+    await d.store.saveSettings({ run: { [id]: { ...run, ctx: asked } } });
+    noted(`"${by}" set the context for ${model.name} on this PC to ${asked} (it was ${run.ctx}).`);
+    const q = d.runnerFor(id);
+    const let_ = !!q && q.view.state === 'connected' && !d.busy(q);
+    if (let_) await q!.disconnect();
+    return { status: 200, json: { changed: true, exact: true, ctx: asked, was: run.ctx, letGo: let_, said: `${model.name} on "${shareState.name}": context ${asked.toLocaleString('en-GB')} tokens (it was ${run.ctx.toLocaleString('en-GB')}). ${let_ ? 'It was loaded there and not answering, so it was let go: its next answer starts with this.' : 'It uses this from its next load.'}` } };
+  }
+  const plan = planWebContext({ current: run.ctx, contexts: CONTEXT_SIZES, trained: model.trained ?? null, fits, want: asked });
   if (!plan.change) return { status: 200, json: { changed: false, ctx: run.ctx, said: plan.limit || `${model.name} on "${shareState.name}" already runs with ${run.ctx.toLocaleString('en-GB')} tokens.` } };
   await d.store.saveSettings({ run: { [id]: { ...run, ctx: plan.ctx } } });
   noted(`"${by}" set the context for ${model.name} on this PC to ${plan.ctx} (it was ${run.ctx}), for the web.`);
@@ -1579,7 +1610,7 @@ const nodeSide = {
   get powerOffNode() { return powerOffNode; },
   get permNode() { return permNode; },
   workerJson, saveShare, keepOf, lockOf, noted, sharedNow, stickApps, LINUX_DOOR, line, GUEST_CAN, installedAt,
-  keptDiskNow, memRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere,
+  keptDiskNow, memRoomNow, modelsRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere,
   loadedForPc, ownerSet, claimAsk, claimView, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, loadHere,
   usbAdminCheck, notOnPass, lineTurn, lineOld, lineNotStarted, workerDraw, modelChat, runFor, projectOf, webFor,
   hostToolsFor, callsTools, boxFor, askOpts, usedHere, toolWaits, loopWaits, guard, nodePairKey, usePairNonce,
@@ -1594,8 +1625,9 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     if (req.headers.origin) return workerJson(res, 403, { error: 'Web pages cannot use this worker.' });
     const p = new URL(req.url ?? '/', 'http://worker').pathname;
     if (req.method === 'POST' && p === '/worker/pair') return await pair(req, res, ip, nodeSide);
-    // Only enough to be found on the home network: that this is TOMLIN, its name, whether it asks for a PIN.
-    if (req.method === 'GET' && p === '/worker/whoami') return workerJson(res, 200, { app: 'smart-manager', name: shareState.name, version: d.version, pin: shareState.pinOn, link: link.LINK_VERSION, ...whoamiExtra() });
+    // Only enough to be found on the home network: that this is TOMLIN, its name, whether it asks for a PIN. Its id (no
+    // secret: it is in every hello, and only the link's keys prove it) tells apart two systems on one box at one address.
+    if (req.method === 'GET' && p === '/worker/whoami') return workerJson(res, 200, { app: 'smart-manager', name: shareState.name, version: d.version, pin: shareState.pinOn, link: link.LINK_VERSION, id: shareState.id, ...whoamiExtra() });
     // The link is named by its token's fingerprint: the token itself never crosses the network after linking.
     const named = /^Link ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
     const who = share.pairedByHash(shareState, named);
@@ -1909,7 +1941,7 @@ export async function setShare(b: Record<string, unknown>) {
   // whether or not this PC is a node itself (a host makes passes for the nodes it is linked to).
   const removeHere = typeof b.peerRemoveHere === 'string' && !!b.peerRemoveHere;
   const peerChange = (!!b.peerIntroduce && typeof b.peerIntroduce === 'object') || (!!b.peerRemove && typeof b.peerRemove === 'object') || removeHere;
-  const passChange = peerChange || (b.passMake && typeof b.passMake === 'object') || (typeof b.passRemove === 'string' && !!b.passRemove) || (!!b.passAnswer && typeof b.passAnswer === 'object');
+  const passChange = peerChange || (b.passMake && typeof b.passMake === 'object') || (typeof b.passRemove === 'string' && !!b.passRemove) || (!!b.passFolders && typeof b.passFolders === 'object') || (!!b.passAnswer && typeof b.passAnswer === 'object');
   if (passChange && !pinChecked && d.appLockOn()) {
     const ok = await d.appPinCheck(b.appPin);
     if ('error' in ok) return { status: ok.status, body: { error: ok.error, needAppPin: true } };
@@ -1955,6 +1987,14 @@ export async function setShare(b: Record<string, unknown>) {
     shareState.passes = r.passes;
     shareState.paired = r.paired;
     if (gone && !gone.by) ownChanged = true;
+  }
+  // Use existing folders (src/externalfolder.ts): the owner switches it on for a pass made here and names the folders a
+  // guest may pick inside; PIN-checked above like the other pass changes. Kept on this PC only (never sent to a node).
+  if (b.passFolders && typeof b.passFolders === 'object') {
+    const a = b.passFolders as Record<string, unknown>;
+    const r = guestpass.setFolders(shareState.passes ?? [], a.id, a);
+    if ('error' in r) return { status: 404, body: r };
+    shareState.passes = r.passes;
   }
   if (ownChanged) shareState.passGen = guestpass.nextGen(shareState.passGen);
   // A guest's request answered: on a pass made here, here; on a pass this PC made for a node, on that node (sent now).
@@ -2006,6 +2046,7 @@ export async function setShare(b: Record<string, unknown>) {
     if (!was && shareState.allow.lend === true) void checkSpeed('ticked');
   }
   if ('lendIdle' in b) shareState.lendIdle = cleanLendIdle(b.lendIdle);
+  if ('freeUnused' in b) shareState.freeUnused = nodestaff.cleanFreeUnused(b.freeUnused);
   if ('plainLinks' in b) shareState.plainLinks = b.plainLinks === true;
   if ('guestCaps' in b) shareState.guestCaps = nodeline.cleanCaps(b.guestCaps);
   if ('hostFirst' in b) shareState.hostFirst = b.hostFirst !== false;
@@ -2098,6 +2139,10 @@ export function startNode(): void {
     memDir: () => d.carry.memDir?.() ?? null,
     chatHas: d.carry.chatHas,
     pictureDest: d.carry.pictureDest,
+    pictureMemDest: d.carry.pictureMemDest,
+    onPictureHeld: d.carry.onPictureHeld,
+    onPictureDrive: d.carry.onPictureDrive,
+    freeMemory: d.carry.freeMemory,
     videoDest: d.carry.videoDest,
     // Read each time: the folder other PCs' backups are kept in can be changed while TOMLIN runs (src/server/backuphome.ts).
     get keptRoot() { return d.carry.keptRoot; },
@@ -2243,14 +2288,18 @@ export function startNode(): void {
   let pictureUsedAt = Date.now();
   setInterval(() => {
     const v = d.imagePane.view;
+    // When a model loaded for a linked PC is let go for being unused (src/nodestaff.ts unusedRule); read only while one is loaded.
+    const rule = loadedForPc.size || pictureFor
+      ? nodestaff.unusedRule({ stick: !!usbStick || shareState.usbNode === true, freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), nobodyThere: ((p) => (p ? nobodyThere(p, cleanLendIdle(shareState.lendIdle)) : null))(offPresence.now()), freeBytes: freemem(), totalBytes: totalmem() })
+      : null;
     if (v.state !== 'connected' || drawing || d.imageBusy()) pictureUsedAt = Date.now();
     let dropped = false;
     // Drawing, but not for a linked PC: someone at this PC uses it now, so it is theirs (src/nodestaff.ts pictureVerdict).
-    const picture = pictureFor ? nodestaff.pictureVerdict({ id: pictureFor.id, model: v.model, state: v.state, drawing, busyHere: d.imageBusy(), idleMs: Date.now() - pictureFor.at, dropMs: PICTURE_DROP_MS }) : null;
+    const picture = pictureFor ? nodestaff.pictureVerdict({ id: pictureFor.id, model: v.model, state: v.state, drawing, busyHere: d.imageBusy(), idleMs: Date.now() - pictureFor.at, dropMs: v.state === 'connected' ? rule?.ms ?? Infinity : PICTURE_DROP_MS }) : null;
     if (pictureFor && picture === 'keep') pictureFor.at = Date.now();
     else if (picture === 'gone' || picture === 'theirs') pictureFor = null;
     else if (pictureFor && picture === 'drop') {
-      noted(`Dropping ${v.modelName ?? pictureFor.id}: loaded for a linked PC, and no linked PC used it for ${PICTURE_DROP_MS / 60_000} minutes.`);
+      noted(`Dropping ${v.modelName ?? pictureFor.id}: loaded for a linked PC, and ${rule?.why ?? 'it was unused'}.`);
       pictureFor = null;
       dropped = true;
       void d.imagePane.disconnect().catch(() => undefined);
@@ -2263,12 +2312,12 @@ export function startNode(): void {
     for (const [id, v] of loadedForPc) {
       const r = d.runnerFor(id);
       // Answering, but not for a linked PC: someone at this PC uses it now, so it is theirs (src/nodestaff.ts chatVerdict).
-      const verdict = nodestaff.chatVerdict({ state: r?.view.state ?? 'disconnected', lending: lending.has(id), busyHere: !!r && d.busy(r), testing: d.finderTesting?.() === id, idleMs: Date.now() - v.at });
+      const verdict = nodestaff.chatVerdict({ state: r?.view.state ?? 'disconnected', lending: lending.has(id), busyHere: !!r && d.busy(r), testing: d.finderTesting?.() === id, idleMs: Date.now() - v.at, dropMs: rule?.ms ?? Infinity });
       if (verdict === 'keep') v.at = Date.now();
       else if (verdict === 'gone' || verdict === 'theirs') loadedForPc.delete(id);
       else if (verdict === 'drop' && r) {
         loadedForPc.delete(id);
-        noted(`Dropping ${r.view.modelName ?? id}: loaded for a linked PC, and no linked PC used it for ${UNUSED_DROP_MS / 60_000} minutes.`);
+        noted(`Dropping ${r.view.modelName ?? id}: loaded for a linked PC, and ${rule?.why ?? 'it was unused'}.`);
         void r.disconnect().catch(() => undefined);
       }
     }

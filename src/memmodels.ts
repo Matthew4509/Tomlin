@@ -10,6 +10,8 @@ const GB = (n: number) => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} G
 
 /** In a node's hello `can`: it keeps a model sent with where: 'memory' in RAM. */
 export const MEMORY_CAN = 'carry-memory';
+/** In a node's hello `can`: it also keeps a PICTURE model (all its files) sent with where: 'memory' in RAM. An older TOMLIN says MEMORY_CAN only. */
+export const PICTURE_MEMORY_CAN = 'carry-memory-image';
 
 /** The folder the stick's start script mounts for it (tools/usbnode/start.sh setup: a tmpfs of most of the RAM). */
 export const MOUNTED = '/run/tomlin-node/models';
@@ -78,6 +80,14 @@ export function streamWhy(pc: StreamPc): string {
   return '';
 }
 
+/** Why a PICTURE model cannot be streamed into that PC's memory ('' when it can): as streamWhy, and it must know picture models too. */
+export function pictureStreamWhy(pc: StreamPc): string {
+  const why = streamWhy(pc);
+  if (why) return why;
+  if (!pc.can.includes(PICTURE_MEMORY_CAN)) return `"${pc.name}" runs a TOMLIN that cannot hold a picture model in memory: update it there first`;
+  return '';
+}
+
 /**
  * Why `bytes` of model cannot be streamed into that PC's memory now ('' when they can, or it is not known): no room in
  * its memory folder with `spare` kept free, or no room to run it once there. The second is the node's own load check
@@ -85,9 +95,11 @@ export function streamWhy(pc: StreamPc): string {
  * the model loaded with its context (calc.ts chatNeed), the models loaded there now counted as let go. Without it a
  * stick took GLM-4.7-Flash (17.5 GB) into its memory and then refused to run it, needing 19.6 GB (1 Dec, 2.2.18).
  */
-export function streamRoomWhy(pc: StreamPc, bytes: number, spare: number): string {
+export function streamRoomWhy(pc: StreamPc, bytes: number, spare: number, kind: 'chat' | 'image' = 'chat'): string {
   const free = pc.memModels?.free;
-  if (free !== undefined && bytes + spare > free) return `"${pc.name}" has ${GB(free)} of memory free for models, and it needs ${GB(bytes)} with ${GB(spare)} kept free besides`;
+  if (free !== undefined && free !== null && bytes + spare > free) return `"${pc.name}" has ${GB(free)} of memory free for models, and it needs ${GB(bytes)} with ${GB(spare)} kept free besides`;
+  // A picture model is read where it lies: its files in the memory folder are all it needs (no chat context to add).
+  if (kind === 'image') return '';
   const mem = (pc.memory && typeof pc.memory === 'object' ? pc.memory : {}) as { ram?: { total?: unknown; used?: unknown } | null; held?: unknown };
   const ram = { total: Number(mem.ram?.total), used: Number(mem.ram?.used) };
   if (!(ram.total > 0) || !Number.isFinite(ram.used)) return '';

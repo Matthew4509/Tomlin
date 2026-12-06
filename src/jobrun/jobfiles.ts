@@ -5,6 +5,7 @@ import { join, sep } from 'node:path';
 import * as jobs from '../jobs.ts';
 import type { Job } from '../jobs.ts';
 import * as ws from '../workspace.ts';
+import * as externals from '../externalstore.ts';
 import * as home from '../home.ts';
 import * as memory from '../memory.ts';
 import * as seats from '../seats.ts';
@@ -16,7 +17,11 @@ import { teamOf, teamWords } from './sizing.ts';
 import type { Brain, StepResult } from '../jobrun.ts';
 
 /** The folder a job's files are in: its project folder inside the workspace (made when missing), or the workspace. */
-export async function jobRoot(job: { folder?: string } | null | undefined): Promise<string> {
+export async function jobRoot(job: { folder?: string; id?: string } | null | undefined): Promise<string> {
+  // An existing folder the owner chose for this project (src/externalstore.ts): looked at again each time, as it may have
+  // gone or become a link to somewhere not allowed. Never read from the plan, which is only a file in the workspace.
+  const ext = job?.id ? externals.get(job.id) : null;
+  if (ext) return externals.use(ext);
   const w = await d.workspaceDir();
   const f = job?.folder ? jobs.cleanProjectFolder(job.folder) : null;
   if (!f) return w;

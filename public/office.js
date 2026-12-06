@@ -288,7 +288,8 @@
     const atDesk = ['typing', 'working', 'drawing', 'researching', 'arriving', 'waiting'].includes(s.doing) || (s.doing === 'thinking' && (!longThink || !table)) || (s.doing === 'resting' && idle < SIT_IDLE) || ready;
     if (p.leaving) return { key: 'gone', x: GONE[0], y: GONE[1], face: 'west', area: 'gone' };
     // On an energy drink nobody with nothing to do stays put: they dash about the office and the beach.
-    if (buzzing(p) && ['resting', 'nodesk', 'owner'].includes(s.doing) && !ready) return energyRun(p);
+    // On three cans even the one ready at their desk joins in: they are back there in a blink when work comes.
+    if (buzzing(p) && ['resting', 'nodesk', 'owner'].includes(s.doing) && (!ready || teleporting(p))) return energyRun(p);
     if (s.doing === 'off') {
       const i = world.staff.filter(x => x.doing === 'off').findIndex(x => x.id === s.id);
       const [x, y] = BEACH[i % BEACH.length];
@@ -483,34 +484,91 @@
   }
   const DASH_LINES = ['Lap two!', 'Beach! Now kitchen!', "Can't stop, won't stop!", 'Beep beep, coming through!', 'Last one there is a bug!', 'Sprint!'];
   const BLINK_LINES = ['*zap*', 'Beach! Kitchen! Beach!', 'Who needs doors?', 'Did you see that?', 'Blink and you miss me!'];
-  /** How long a teleporting hire stays at each spot (seconds), and how long the flash shows. */
-  const BLINK_STAY = 1.1;
-  const FLASH_SECONDS = 0.45;
-  /** Three cans: they vanish where they stand and appear where they were going, with a flash at both ends. */
-  function blink(p) {
-    const [tx, ty] = p.path.at(-1);
-    if (!calm()) world.flashes.push({ x: p.x, y: p.y, at: world.time }, { x: tx, y: ty, at: world.time });
-    p.x = tx;
-    p.y = ty;
+  /** How long a teleporting hire stays at each spot (seconds) before the next portal. */
+  const BLINK_STAY = 1.4;
+  /**
+   * A trip through the portals, in seconds from its start: both whirlpools open (they stand at the first), they spin
+   * down into it, come up out of the other, then both close.
+   */
+  const PORT_OPEN = 0.6;
+  const PORT_IN = 0.45;
+  const PORT_OUT = 0.45;
+  const PORT_CLOSE = 0.6;
+  const PORT_THROUGH = PORT_OPEN + PORT_IN + PORT_OUT;
+  const FLASH_SECONDS = PORT_THROUGH + PORT_CLOSE;
+  /** Three cans: a whirlpool opens where they stand and where they are going, and they go through. */
+  function startPort(p) {
+    const to = p.path.at(-1);
+    p.port = { from: [p.x, p.y], to, at: world.time };
     p.path = [];
-    if (p.run && p.targetKey === p.run.key) p.run.stay = world.time + BLINK_STAY * (0.7 + Math.random() * 0.6);
+    world.flashes.push({ x: p.x, y: p.y, at: world.time }, { x: to[0], y: to[1], at: world.time });
   }
-  /** A teleport's flash: a green ring that grows and fades, with sparks (the can's colours). */
+  /** A trip through the portals going on: they move across while out of sight, and arrive once they are out. */
+  function stepPort(p) {
+    const age = world.time - p.port.at;
+    if (age >= PORT_OPEN + PORT_IN) [p.x, p.y] = p.port.to;
+    if (age < PORT_THROUGH) return;
+    p.port = null;
+    if (p.run && p.targetKey === p.run.key) p.run.stay = world.time + BLINK_STAY * (0.7 + Math.random() * 0.6);
+    arrived(p);
+  }
+  /** How big a person is drawn: smaller as they spin down into a portal, growing as they come up out of the other. */
+  function portScale(p) {
+    if (!p.port) return 1;
+    const age = world.time - p.port.at;
+    if (age < PORT_OPEN) return 1;
+    if (age < PORT_OPEN + PORT_IN) return 1 - (age - PORT_OPEN) / PORT_IN;
+    return Math.min(1, (age - PORT_OPEN - PORT_IN) / PORT_OUT);
+  }
+  /**
+   * A portal: a whirlpool on the floor, where they stand and where they are going. It opens out from a point as it
+   * starts to spin, holds while they go through, then winds closed. Dark purple at its heart, three green and gold
+   * arms turning into the middle, a pale rim. Less motion asked for: it opens and closes but does not spin.
+   */
   function drawFlashes(c) {
     world.flashes = world.flashes.filter(f => world.time - f.at < FLASH_SECONDS);
+    const still = calm();
     for (const f of world.flashes) {
-      const t = (world.time - f.at) / FLASH_SECONDS;
+      const age = world.time - f.at;
+      const open = Math.max(0, Math.min(1, age / PORT_OPEN, (FLASH_SECONDS - age) / PORT_CLOSE));
+      const rx = 34 * open;
+      const ry = 13 * open;
+      if (rx < 1) continue;
+      const cx = f.x;
+      const cy = f.y + 12;
+      const turn = still ? 0 : world.time * 7;
       c.save();
-      c.globalAlpha = 1 - t;
+      // The pool itself: darker towards the middle.
+      const pool = c.createRadialGradient(cx, cy, 0, cx, cy, rx);
+      pool.addColorStop(0, 'rgba(30, 10, 60, 0.95)');
+      pool.addColorStop(0.6, 'rgba(90, 40, 160, 0.85)');
+      pool.addColorStop(1, 'rgba(150, 90, 230, 0.35)');
+      c.fillStyle = pool;
       c.beginPath();
-      c.ellipse(f.x, f.y - 14, 10 + 26 * t, 14 + 30 * t, 0, 0, Math.PI * 2);
-      c.strokeStyle = '#5fd35f';
-      c.lineWidth = 4;
-      c.stroke();
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 + f.x;
-        line(c, f.x + Math.cos(a) * 14 * t, f.y - 14 + Math.sin(a) * 18 * t, f.x + Math.cos(a) * (14 + 22 * t), f.y - 14 + Math.sin(a) * (18 + 26 * t), '#f8d878', 3);
+      c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      c.fill();
+      // Three arms winding in towards the middle as it turns.
+      c.lineCap = 'round';
+      for (let arm = 0; arm < 3; arm++) {
+        c.beginPath();
+        for (let s = 0; s <= 1.0001; s += 0.05) {
+          const a = turn + (arm * Math.PI * 2) / 3 + s * Math.PI * 2.4;
+          const r = 1 - s * 0.92;
+          const x = cx + Math.cos(a) * rx * r;
+          const y = cy + Math.sin(a) * ry * r;
+          if (s === 0) c.moveTo(x, y);
+          else c.lineTo(x, y);
+        }
+        c.strokeStyle = arm === 1 ? `rgba(248, 216, 120, ${0.9 * open})` : `rgba(95, 211, 95, ${0.9 * open})`;
+        c.lineWidth = 2.5;
+        c.stroke();
       }
+      // A pale rim.
+      c.beginPath();
+      c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      c.strokeStyle = `rgba(200, 170, 255, ${0.8 * open})`;
+      c.lineWidth = 2;
+      c.stroke();
       c.restore();
     }
   }
@@ -574,7 +632,7 @@
   /** How many messages are kept, shown under the small office and in Watch's column, and may wait to be posted. */
   const THOUGHTS_KEPT = 30;
   const THOUGHTS_TILE = 4;
-  const THOUGHTS_FULL = 3;
+  const THOUGHTS_FULL = 12;
   const THOUGHTS_WAITING = 20;
   /** Messages waiting to be posted: they go into the chat one at a time, 1 to 2 seconds apart, as if typed. */
   /** @type {any[]} */
@@ -593,7 +651,7 @@
     wake();
   };
   const chatMode = () => world.chatMode ?? (world.chatMode = app.chatMode());
-  /** Watch's Thoughts: the latest three in a row under the office (the shop has the side to itself), and the Chat list in its header. */
+  /** Watch's Thoughts: a column of its own between the office and the shop (each scrolls on its own), and the Chat list in its header. */
   const fullThoughts = el('section', { class: 'office-thoughts office-full-thoughts', 'aria-label': 'Thoughts' });
   const CHAT_WAYS = [['all', 'Everything', 'What they do, banter and chit-chat'], ['work', 'Work only', 'Only what they do'], ['off', 'Off', 'No office chat']];
   const chatPick = el('div', { class: 'g-shelves office-chat-pick', role: 'group', 'aria-label': 'Office chat' },
@@ -609,13 +667,13 @@
   const thoughtsKey = () => `${world.thoughts.length}|${world.thoughts.at(-1)?.at ?? 0}|${chatMode()}|${Math.floor(Date.now() / 60000)}`;
   /** The latest `n` messages, newest at the bottom, each with its writer's small head; or why there are none. */
   function thoughtsParts(n, big = false) {
-    // A short title; in Watch the messages sit side by side under the office, newest on the right.
-    const head = el('b', { class: 'office-thoughts-title', text: 'Thoughts' });
+    // In Watch, headed like the shop beside it; under the small office, a short title.
+    const head = big ? el('div', { class: 'office-thoughts-head' }, el('h3', { text: 'Thoughts' }), el('span', { class: 'hint', text: 'What they do and say' })) : el('b', { class: 'office-thoughts-title', text: 'Thoughts' });
     if (chatMode() === 'off') return [head, el('p', { class: 'hint' }, 'The office chat is off. ', el('button', { class: 'btn quiet', type: 'button', text: 'Turn it on', onclick: () => app.setChatMode('all') }))];
     const list = world.thoughts.slice(-n).map(t => el('li', { class: `office-msg${Date.now() - t.at < 1500 ? ' new' : ''}${t.kind === 'work' ? ' work' : ''}` },
       app.avatar ? app.avatar(`staff:${t.id}`, t.who.slice(0, 2).toUpperCase()) : el('span'),
       el('div', { class: 'office-msg-body' }, el('div', {}, el('strong', { text: t.who }), el('span', { class: 'hint', text: ` ${ago(t.at)}` })), el('div', { text: t.text }))));
-    return [head, list.length ? el('ul', { class: `office-msgs${big ? ' office-msgs-row' : ''}` }, ...list) : el('p', { class: 'hint', text: big ? 'Quiet for now.' : 'Quiet for now: what they do and say shows here.' })];
+    return [head, list.length ? el('ul', { class: 'office-msgs' }, ...list) : el('p', { class: 'hint', text: big ? 'Quiet for now.' : 'Quiet for now: what they do and say shows here.' })];
   }
   /** Show general chit-chat: ticked is Everything, unticked Work only (Off is under Chat in Watch). */
   function chitTick() {
@@ -674,8 +732,11 @@
     if (!chatQueue.length || now < chatNextAt) return;
     world.thoughts.push({ ...chatQueue.shift(), at: now });
     if (world.thoughts.length > THOUGHTS_KEPT) world.thoughts.shift();
-    // On energy drinks the chat runs as fast as they talk.
-    chatNextAt = now + ([...world.people.values()].some(buzzing) ? 250 + Math.random() * 250 : 1000 + Math.random() * 1000);
+    // On energy drinks the chat runs as fast as they talk; with lines piling up it speeds up too, so it never trails far
+    // behind what is happening (or drops the line a reply answers when the queue is full).
+    const waiting = chatQueue.length;
+    const gap = [...world.people.values()].some(buzzing) || waiting >= 8 ? 250 : waiting >= 3 ? 500 : 1000;
+    chatNextAt = now + gap + Math.random() * gap;
     for (const v of views) tell(v);
   }
   setInterval(postThought, 250);
@@ -852,7 +913,7 @@
     // enough): the same rule as a new list.
     if (world.time - lookedAt > 1) {
       lookedAt = world.time;
-      for (const p of world.people.values()) if (!p.path.length && !p.drag && !p.leaving && !p.firing) {
+      for (const p of world.people.values()) if (!p.path.length && !p.drag && !p.leaving && !p.firing && !p.port) {
         // A game of volleyball runs a while from when they reach the net; then the player rests before the next one.
         if (p.target?.area !== 'volley') p.volleyUntil = 0;
         else if (!p.volleyUntil) p.volleyUntil = world.time + VOLLEY_GAME + Math.random() * VOLLEY_GAME;
@@ -865,11 +926,15 @@
     }
     for (const p of world.people.values()) {
       if (p.drag) continue;
+      // Going through a portal: that finishes first.
+      if (p.port) {
+        stepPort(p);
+        continue;
+      }
       if (p.path.length) {
-        // Three cans: there at once, wherever it is.
-        if (teleporting(p)) {
-          blink(p);
-          arrived(p);
+        // Three cans: through a portal, once their turn to start has come (until then they run like the rest).
+        if (teleporting(p) && world.time >= (p.portFrom ?? 0)) {
+          startPort(p);
           continue;
         }
         // Work waiting: they hurry to the desk (or the boardroom); anywhere else, a stroll.
@@ -2118,6 +2183,24 @@
     const ready = app.look?.ready();
     const list = [...world.people.values(), ...(boss ? [boss] : []), ...(courier ? [courier] : []), ...(it ? [it] : []), ...(fitter ? [fitter] : [])].filter(p => !p.out || p.path.length).sort((a, b) => a.y - b.y);
     for (const p of list) {
+      // Going through a portal: spinning down into it, or rising out of the other (smaller the further in).
+      const sink = portScale(p);
+      if (sink <= 0.03) continue;
+      if (sink < 1) {
+        c.save();
+        c.translate(p.x, p.y + 12);
+        c.rotate((1 - sink) * (calm() ? 0 : 5));
+        c.scale(sink, sink);
+        c.globalAlpha = 0.4 + 0.6 * sink;
+        c.translate(-p.x, -(p.y + 12));
+      }
+      drawPerson(c, full, view, p, ready);
+      if (sink < 1) c.restore();
+    }
+  }
+  /** One person (a hire or a visitor), as drawPeople places them. */
+  function drawPerson(c, full, view, p, ready) {
+    {
       const walk = p.path.length > 0;
       const lifted = p.drag && p.drag.view === view;
       // On an energy drink: buzzing on the spot (not when less motion is asked for), and legs going as fast as they walk.
@@ -2281,9 +2364,10 @@
       const k = Math.floor(world.time * 5) % 4;
       box(c, a.x + 9 + k * 5, a.y + 10 + (k % 2) * 6, 5, 4, 1, '#ffffff', null);
     }
+    // Portals first: a hire stands in one as they arrive.
+    drawFlashes(c);
     drawPeople(c, full, view);
     if (world.rooms.volleyball && playing() >= 2) drawBall(c);
-    drawFlashes(c);
   }
 
   // ---- Frames: only while a view is on the screen ----
@@ -2330,6 +2414,8 @@
     if (v.kind === 'full' && v.thoughtsTold !== thoughtsKey()) {
       v.thoughtsTold = thoughtsKey();
       fullThoughts.replaceChildren(...thoughtsParts(THOUGHTS_FULL, true));
+      // The newest message is at the bottom: kept in view.
+      fullThoughts.scrollTop = fullThoughts.scrollHeight;
     }
     const p = world.selected ? world.people.get(world.selected) : null;
     const key = p ? `${p.id}|${wordsOf(p)}|${p.row.pc ?? ''}|${holding(p)}` : `all|${world.staff.length}|${v.kind === 'tile' ? thoughtsKey() : ''}`;
@@ -2492,14 +2578,15 @@
   const full = el('dialog', { class: 'office-full', 'aria-labelledby': 'office-full-title' });
   const awardBtn = el('button', { class: 'btn', type: 'button', text: 'Award employee of the month', title: 'Most tokens written this month wins (a 20% off voucher)', onclick: () => award(awardBtn) });
   const undoAwardBtn = el('button', { class: 'btn', type: 'button', text: 'Undo award', title: "Takes this month's award off again", hidden: true, onclick: () => undoLastAward(undoAwardBtn) });
-  const pizzaBtn = el('button', { class: 'btn', type: 'button', text: 'Buy them pizza', title: 'A pizza comes to the kitchen; whoever has nothing to do gathers round it', onclick: () => {
+  /** A pizza to the kitchen for whoever has nothing to do (the shop's pizza card). */
+  const buyPizza = () => {
     if (orderFood('pizza')) wake();
     else fullSay('A pizza is on its way, or on the table already.');
-  } });
+  };
   const purseLine = el('p', { class: 'office-purse' });
   const fullHead = el('div', { class: 'office-full-head' },
     el('div', { class: 'office-full-title' }, el('h2', { id: 'office-full-title', text: 'Staff overview' }), purseLine),
-    el('span', { class: 'office-full-tools' }, el('span', { class: 'office-chat-label' }, el('span', { text: 'Chat' }), chatPick), awardBtn, undoAwardBtn, pizzaBtn, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => full.close() })));
+    el('span', { class: 'office-full-tools' }, el('span', { class: 'office-chat-label' }, el('span', { text: 'Chat' }), chatPick), awardBtn, undoAwardBtn, el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => full.close() })));
   const fullSaid = el('p', { class: 'hint office-said', 'aria-live': 'polite' });
   /** What the window has to say (a purchase, an award, why not): at the foot of the menu, where the buying is done. */
   const fullSay = words => {
@@ -2687,16 +2774,16 @@
     drawPic(c, i.id);
     const left = world.purse?.left ?? 0;
     const count = i.most > 1 ? (i.id === 'chairs' ? `${i.have * 2} of 6` : `${i.have} of ${i.most}`) : '';
-    // What the card says under the name: bought, its table first, the price, and how far off it is.
+    // What the card says under the name: bought, or the price, how many are bought and its table first.
     const lines = i.owned ? [count ? `✓ All ${i.id === 'chairs' ? 6 : i.most}` : '✓ Bought']
-      : [i.price ? `${num(i.price)}${w.each ? ` ${w.each}` : ''}` : 'Free', count && `${count} bought`, i.waits ? 'Table first' : i.price > left ? `${num(i.price - left)} more to go` : ''].filter(Boolean);
+      : [i.price ? `${num(i.price)}${w.each ? ` ${w.each}` : ''}` : 'Free', count && `${count} bought`, i.waits && 'Table first'].filter(Boolean);
     const body = [pic, el('span', { class: 'office-tile-name', text: w.label }), ...lines.map((t, k) => el('span', { class: k ? 'office-tile-note' : 'office-tile-price', text: t }))];
     const said = `${w.label}. ${lines.join('. ')}. ${w.title}`;
     if (i.owned && i.id === 'arcade') return el('button', { class: 'office-tile owned', type: 'button', title: `${i.name}: bought. Click to play`, 'aria-label': `${said} Click to play.`, onclick: () => app.arcade?.open() }, ...body, el('span', { class: 'office-tile-note', text: 'Play' }));
     if (i.owned) return el('div', { class: 'office-tile owned', title: `${i.name}: bought. ${w.title}`, role: 'img', 'aria-label': said }, ...body);
     // Short of tokens or before its table: still pressable, and the shop says why (a greyed card explains nothing).
     const short = i.waits || i.price > left;
-    return el('button', { class: `office-tile${short ? ' short' : ''}`, type: 'button', title: `${w.title}${i.price ? ` (${num(i.price)} tokens)` : ''}`, 'aria-label': said, onclick: e => (i.id === 'pizza' ? pizzaBtn.click() : buyItem(i, e.currentTarget)) }, ...body);
+    return el('button', { class: `office-tile${short ? ' short' : ''}`, type: 'button', title: `${w.title}${i.price ? ` (${num(i.price)} tokens)` : ''}`, 'aria-label': said, onclick: e => (i.id === 'pizza' ? buyPizza() : buyItem(i, e.currentTarget)) }, ...body);
   }
   function drawShop() {
     const p = world.purse;
@@ -2750,6 +2837,8 @@
         if (level > was) say(p, SIP_LINES[level][(p.seed + i) % SIP_LINES[level].length], 2.5);
         else say(p, level ? DOWN_LINES[(p.seed + i) % DOWN_LINES.length] : CRASH_LINES[p.seed % CRASH_LINES.length], 3);
         p.hyperNext = world.time + 2.5 + Math.random() * 1.5;
+        // The third can: they run about at first, then start going through portals one after another, not all at once.
+        p.portFrom = level >= ENERGY_MOST && level > was ? world.time + 1.5 + Math.min(i, 8) * 1.1 + Math.random() * 0.8 : 0;
         // A new level: worked out again now (the idle start dashing, or teleporting); worn off: straight back to what
         // they were doing (not on to the next spot first).
         p.run = null;
@@ -2855,15 +2944,13 @@
       el('div', { class: 'vend-top' }, el('span', { class: 'vend-brand', text: 'ENERGY' }), el('span', { class: 'vend-sub', text: 'Drinks for the whole team' })),
       el('div', { class: 'vend-body' }, cans, el('div', { class: 'vend-side' }, screen, coin, balance)),
       tray,
-      el('p', { class: 'vend-note', text: `Everyone in the office gets a can, and each can lasts a minute: one, they walk and talk three times as fast; two, five times; three, they teleport.${awake ? ` They are on ${energyLevel() === 1 ? 'one can' : `${energyLevel()} cans`} now.` : ''}` }),
+      el('p', { class: 'vend-note', text: `Gift the team an energy drink to thank them for their hard work.${awake ? ` They are on ${energyLevel() === 1 ? 'one can' : `${energyLevel()} cans`} now.` : ''}` }),
       el('div', { class: 'vend-foot' }, hireBtn, el('button', { type: 'button', class: 'btn', text: 'Close', onclick: () => vendDlg.close() }))));
     vendDlg.showModal();
     coin.focus();
   }
   const boardLine = el('div', { class: 'hint office-board' });
-  /** How many of the week's leaderboard show before it is opened (the rest behind Show all). */
-  const BOARD_SHOWN = 3;
-  /** This week's leaderboard: tokens written since Monday, most first; folded to the top three. */
+  /** This week's leaderboard: tokens written since Monday, most first; folded away behind See staff token leaderboard. */
   function drawBoard() {
     const rows = world.weekBoard;
     const now = world.awards.find(a => a.month === world.monthKey);
@@ -2871,24 +2958,23 @@
     // This month is still running: an award given earlier can fall behind, and saying so beats a wrong frame.
     const behind = now && world.behind ? ` ${now.name} was made employee of the month for ${world.monthName} at ${now.out.toLocaleString()} tokens written; ${world.behind.name} has written more since (${world.behind.out.toLocaleString()}). Award it again to update it, or Undo award.` : '';
     const named = (list, from = 0) => list.map((r, i) => `${from + i + 1}. ${r.name} ${r.out.toLocaleString()}`).join(' · ');
-    const head = "This week's leaderboard (tokens written since Monday): ";
     const parts = [];
-    if (rows.length > BOARD_SHOWN) {
-      // Folded: the top three, and Show all opens the rest (it stays as it was left while the window is open).
+    if (rows.length) {
+      // Folded away: nothing of it shows until it is opened (it stays as it was left while the window is open).
       const was = boardLine.querySelector('details')?.open ?? false;
       parts.push(el('details', { class: 'office-board-fold', open: was },
-        el('summary', {}, `${head}${named(rows.slice(0, BOARD_SHOWN))} `, el('span', { class: 'office-board-more', text: `Show all ${rows.length}` })),
-        el('p', { text: `${named(rows.slice(BOARD_SHOWN), BOARD_SHOWN)}.` })));
-    } else if (rows.length) parts.push(el('p', { text: `${head}${named(rows)}.` }));
+        el('summary', { text: 'See staff token leaderboard' }),
+        el('p', { text: `This week (tokens written since Monday): ${named(rows)}.` })));
+    }
     if (behind) parts.push(el('p', { text: behind.trim() }));
     boardLine.replaceChildren(...parts);
   }
   const fullBody = el('div', { class: 'office-full-body' });
-  full.append(fullHead, el('div', { class: 'office-full-main' }, fullBody, el('div', { class: 'office-side' }, shopPanel)));
+  full.append(fullHead, el('div', { class: 'office-full-main' }, fullBody, fullThoughts, el('div', { class: 'office-side' }, shopPanel)));
   syncChatPick();
   document.body.append(full);
   addView('full', fullBody, full);
-  fullBody.append(fullThoughts, boardLine);
+  fullBody.append(boardLine);
   full.addEventListener('close', wake);
 
   for (const holder of document.querySelectorAll('[data-office]')) {

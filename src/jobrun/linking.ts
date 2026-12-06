@@ -22,7 +22,7 @@ import { lanAddresses, lanList, shareState } from './node.ts';
 import * as usbadmin from '../usbadmin.ts';
 import * as adminkey from '../adminkey.ts';
 import { suggestName } from '../pcmake.ts';
-import { healTarget, healWords, ownStick } from '../stickheal.ts';
+import { healTarget, healWords, ownStick, sharedWords, systemAt, wasStick, whoamiId } from '../stickheal.ts';
 import { PcProfileStore, shownName } from '../pcprofile.ts';
 import * as wake from '../wake.ts';
 import { readArp } from '../findagain.ts';
@@ -49,7 +49,13 @@ export async function relinkOwnStick(r: Remote): Promise<boolean> {
   }
   if (!ownStick(who, usb)) return false;
   // Still linked as it was (removed meanwhile, or already linked again by Repair): nothing to do.
-  if (!(await d.store.settings()).remotes.some(x => x.id === r.id && x.url === r.url)) return false;
+  const all = (await d.store.settings()).remotes;
+  const now = all.find(x => x.id === r.id && x.url === r.url);
+  if (!now) return false;
+  // Only a link that was a stick's: the box may also start Windows with its own TOMLIN at that address, whose link the
+  // stick refuses while it runs, and that link is not the stick's to take. Nor when the stick that answers is another
+  // link here already (its own id says so).
+  if (!wasStick(now, usb) || systemAt(all.filter(x => x.url === r.url), who, x => wasStick(x, usb))?.id !== r.id) return false;
   const a = await remotes({ action: 'add', url: r.url, adminKey: true });
   if (a.status !== 200) {
     console.log(`"${r.name}" is a stick of this PC's that lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? a.status)}`);
@@ -128,13 +134,18 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     const key = own ? Buffer.alloc(0) : await link.pairKey(code, pin);
     const myName = shareState.name !== share.DEFAULT_SHARE.name ? shareState.name : 'TOMLIN';
     const { ask, priv } = own ? link.adminHostAsk(own, shareState.id, myName) : link.hostAsk(key, shareState.id, myName, !!pin);
-    // Linked before at this address with working keys: proved, so the new link takes over the old one there.
-    const oldKeys = link.keysOf(s.remotes.find(r => r.url === url)?.key);
+    // Linked before at this address with working keys: proved, so the new link takes over the old one there. One box can
+    // hold two links at one address (Windows with its own TOMLIN, and a Bootable USB stick): the one of the system that
+    // answers (its own id, else its kind).
+    const records = usb ?? usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
+    const isStick = (r: Remote) => wasStick(r, records) || seen.get(r.id)?.usb === true;
+    const there = await systemThere(s.remotes.filter(r => r.url === url), about, isStick, url);
+    const oldKeys = link.keysOf(there?.key);
     const proof = oldKeys ? link.takeOverProof(oldKeys, ask.pub) : undefined;
     // The same PC at a new address (a router that gave it another one): this PC does not know yet which link it is, so
     // it proves each link it holds; the node takes over the one it knows (and keeps its restore points). Each proof
     // opens only with that link's own keys, so the other nodes' links are not given away.
-    const proofs = s.remotes.filter(r => r.url !== url).map(r => link.keysOf(r.key)).filter((k): k is Buffer => !!k).slice(0, 16).map(k => link.takeOverProof(k, ask.pub));
+    const proofs = s.remotes.filter(r => r !== there).map(r => link.keysOf(r.key)).filter((k): k is Buffer => !!k).slice(0, 16).map(k => link.takeOverProof(k, ask.pub));
     let res: Response;
     try {
       res = await fetch(`${url}/worker/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: pairBody({ ...ask, ...(proof ? { proof } : {}) }, proofs), signal: AbortSignal.timeout(15_000) });
@@ -158,8 +169,12 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // A stick of this admin's minted again on a box this PC knows (the same address, or the same network card: its
     // MAC, read from the ARP table now that it has answered): that linked PC is taken over, not left as a second card.
     const ip = own ? wake.ipOf(url) : null;
-    const healed = own ? healTarget(now, url, ip && !now.some(r => r.url === url) ? await wake.lookupMac(ip) : null, id) : undefined;
-    const others = now.filter(r => r.url !== url && r.id !== done.id && r.id !== healed?.id);
+    // Only a stick's link is taken over that way: Windows on the same box has the same address and network card.
+    const healed = own ? healTarget(now, url, ip && !now.some(r => r.url === url && isStick(r)) ? await wake.lookupMac(ip) : null, id, isStick) : undefined;
+    // Another link at this address goes only when it was this system's (the link it answered as): the other system of
+    // a box that starts two (Windows and a Bootable USB stick, one address), or a PC that had this address before the
+    // router gave it to this one, keeps its own link.
+    const others = now.filter(r => r.id !== done.id && r.id !== healed?.id && r.id !== there?.id);
     // The same PC (its own id) linked again: only the address and keys are new; what this PC set for it (Backups only)
     // and its last known models stay, as they do for a stick that took over its box. Another PC that took over an address
     // starts fresh.
@@ -232,6 +247,17 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // Whether it answered and refused (its link is gone there: a stick minted again, or a PC set up again), or said nothing.
     let refused = false;
     if (await hello(r, 4000).then(() => true, e => { refused = (e as { answered?: boolean }).answered === true; return false; })) return { status: 200, body: { ...(await setup()), note: `"${r.name}" answers at its address (${r.url.replace(/^https?:\/\//, '')}): nothing to change.` } };
+    // Where Find PCs on my network found it by its own id (Repair on that card): tried first, over its own link.
+    const hint = b.url === undefined ? null : share.cleanWorkerUrl(String(b.url));
+    const moveTo = async (url: string) => {
+      const now = (await d.store.settings()).remotes;
+      if (!now.some(x => x.id === r.id)) return { status: 404, body: { error: 'That PC is no longer linked.' } };
+      await d.store.saveSettings({ remotes: now.map(x => (x.id === r.id ? { ...x, url } : x)) });
+      console.log(`"${r.name}" moved from ${r.url} to ${url}: its address is saved.`);
+      await hello((await d.store.settings()).remotes.find(x => x.id === r.id)!, 4000).catch(() => undefined);
+      return { status: 200, body: { ...(await setup()), note: findagain.foundWords(r.name, r.url, url), moved: url } };
+    };
+    if (hint && hint !== r.url && !(await share.homeNetworkWhy(hint)) && (await answersAt(r, hint))) return moveTo(hint);
     // Its saved port first, then the usual one: a PC whose owner set sharing back to the usual port is found too.
     const found: Awaited<ReturnType<typeof scan>> = [];
     const tried = new Set<string>();
@@ -249,7 +275,7 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       // The same stick started again, with its links gone (a stick with no persistent partition keeps none over a
       // power-off): still at its address, still the stick this PC minted, and it refused the saved link. Linked again
       // through the same door, where the stick proves itself with its own key.
-      const again = refused ? found.find(f => f.mine && f.linked && f.url === r.url) : undefined;
+      const again = refused ? found.find(f => f.mine && f.linked && f.url === r.url && f.id === r.id) : undefined;
       if (again) {
         const a = await remotes({ action: 'add', url: again.url, adminKey: true });
         if (a.status !== 200) return { status: a.status, body: { error: `"${r.name}" was started again from its stick and lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? 'no reason given')}` } };
@@ -262,12 +288,7 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
         tried.add(url);
         if (await share.homeNetworkWhy(url)) continue;
         if (!(await answersAt(r, url))) continue;
-        const now = (await d.store.settings()).remotes;
-        if (!now.some(x => x.id === r.id)) return { status: 404, body: { error: 'That PC is no longer linked.' } };
-        await d.store.saveSettings({ remotes: now.map(x => (x.id === r.id ? { ...x, url } : x)) });
-        console.log(`"${r.name}" moved from ${r.url} to ${url}: its address is saved.`);
-        await hello((await d.store.settings()).remotes.find(x => x.id === r.id)!, 4000).catch(() => undefined);
-        return { status: 200, body: { ...(await setup()), note: findagain.foundWords(r.name, r.url, url), moved: url } };
+        return moveTo(url);
       }
     }
     if (refused) return { status: 409, body: { error: findagain.cannotRepairWords(r.name) } };
@@ -440,6 +461,18 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
   return { status: 200, body: note ? { ...(await setup()), note } : await setup() };
 }
 
+/**
+ * The link at `url` of the system answering there now (src/stickheal.ts systemAt). A TOMLIN whose id no link here has,
+ * and that is not a stick, may still be one linked before its id was kept: it is its own link when that link's keys work
+ * there. undefined: another system at that address, not linked from here yet.
+ */
+async function systemThere(atUrl: Remote[], who: Record<string, unknown>, isStick: (r: Remote) => boolean, url: string): Promise<Remote | undefined> {
+  const match = systemAt(atUrl, who, isStick);
+  if (match || who.usb === true) return match;
+  for (const x of atUrl.filter(y => !isStick(y))) if (link.keysOf(x.key) && (await answersAt(x, url))) return x;
+  return undefined;
+}
+
 /** This PC's home connections with their routers (Windows' own list), or its addresses alone when that cannot be read. */
 async function ownNow(): Promise<linkhelp.Own[]> {
   const adapters = await netfacts.readAdapters();
@@ -507,7 +540,7 @@ export function findPorts(url: string): number[] {
  * sharing on. Each answers only its name and whether it asks for a PIN; linking still needs its setup code. A PC
  * linked before is "broken" when its saved link cannot work (made before links were encrypted): it needs linking again.
  */
-async function scan(port: number): Promise<{ url: string; name: string; pin: boolean; linked: boolean; broken: boolean; version: string; id: string | null; state: string; stateText: string; canAsk: boolean; ask: unknown; usb: boolean; mine: boolean; heals?: { id: string; name: string; byCard: boolean; text: string }; install?: { waiting?: string; why?: string } }[]> {
+async function scan(port: number): Promise<{ url: string; name: string; pin: boolean; linked: boolean; broken: boolean; version: string; id: string | null; state: string; stateText: string; canAsk: boolean; ask: unknown; usb: boolean; mine: boolean; heals?: { id: string; name: string; byCard: boolean; text: string }; shares?: { id: string; name: string; text: string }; moves?: { id: string; name: string; text: string }; fix?: string; old?: string; install?: { waiting?: string; why?: string } }[]> {
   // This PC's admin key's tag (Bootable USB): a node minted here says so, names its stick, and is added with no setup
   // code when that stick is on this PC's list and not marked lost. A scan that finds one notes when it was last seen.
   const usb = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
@@ -515,9 +548,13 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
   const seenSticks: string[] = [];
   const vouchers: { url: string; voucher: unknown }[] = [];
   const own = new Set(lanAddresses().map(a => `http://${a}:${shareState.port}`));
-  const saved = new Map((await d.store.settings()).remotes.map(r => [r.url, r]));
-  const linked = new Set(saved.keys());
-  const broken = (url: string) => linked.has(url) && !link.keysOf(saved.get(url)!.key);
+  // One box can hold two links at one address (Windows with its own TOMLIN, and a Bootable USB stick, given the same
+  // address by the router): the one found there is told by its own id, or its kind (src/stickheal.ts systemAt).
+  const all = (await d.store.settings()).remotes;
+  const isStick = (r: Remote) => wasStick(r, usb) || seen.get(r.id)?.usb === true;
+  const linked = new Set(all.map(r => r.url));
+  const saved = new Map<string, Remote>();
+  const broken = (url: string) => saved.has(url) && !link.keysOf(saved.get(url)!.key);
   // Every address on the home network beside this PC's, and the PCs this one is linked to wherever they are (another
   // range or port): a network this PC is a guest on always shows what it is there.
   const targets = [...new Set([...share.scanTargets(lanAddresses()).map(ip => `http://${ip}:${port}`), ...linked])];
@@ -541,12 +578,31 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
         const stick = adminkey.cleanStickId(j.stick);
         const mine = !!ownTag && Array.isArray(j.admin) && j.admin.includes(ownTag) && !!usbadmin.stickPubOf(usb, stick);
         if (mine) seenSticks.push(stick);
+        const atUrl = all.filter(x => x.url === url);
+        const match = await systemThere(atUrl, j, isStick, url);
+        if (match) saved.set(url, match);
         // A stick minted again (a new identity at the same address): the link saved for that address is the old stick's,
         // which it no longer holds, so it is offered as new (Add, with the admin key), not as "already connected".
-        const remint = mine && linked.has(url) && usb.sticks.find(x => x.id === stick)?.pc !== saved.get(url)?.id;
+        const remint = mine && !!match && usb.sticks.find(x => x.id === stick)?.pc !== match.id;
+        // Its saved link tried there (not a guest's, whose host says what became of the pass): one refused needs linking
+        // again (a stick of this admin's: Add with the admin key), said plainly, with the code box open.
+        const refused = !!match && !remint && match.role !== 'guest' && !!link.keysOf(match.key) && !(await answersAt(match, url));
+        // A linked PC at another address, by its own id: moved (its link works here: Repair saves the address), or its
+        // link is gone there (Link again with its setup code keeps its chats, staff and settings).
+        const wid = whoamiId(j);
+        const elsewhere = !match && wid ? all.find(x => x.id === wid && x.url !== url) : undefined;
+        const moved = elsewhere && link.keysOf(elsewhere.key) ? await answersAt(elsewhere, url) : false;
+        // Another system at the address of a linked PC: offered as a PC of its own, and said, so neither link is lost.
+        const other = !match && !elsewhere && atUrl.length ? atUrl[0] : undefined;
+        const older = Number(j.link) !== link.LINK_VERSION;
+        const fix = older ? { old: findagain.olderWords(String(j.version ?? '').slice(0, 20)) }
+          : refused ? { fix: mine ? findagain.stickAgainWords(match!.name) : findagain.relinkWords(match!.name, url, url) }
+          : elsewhere && moved ? { moves: { id: elsewhere.id, name: elsewhere.name, text: findagain.movedWords(elsewhere.name, elsewhere.url) } }
+          : elsewhere ? { fix: findagain.relinkWords(elsewhere.name, elsewhere.url, url) }
+          : {};
         // Installed on its own Debian from one of this PC's install sticks (src/installkey.ts): checked after the scan.
         if (!mine && j.voucher && !!ownTag && Array.isArray(j.admin) && j.admin.includes(ownTag)) vouchers.push({ url, voucher: j.voucher });
-        found.push({ url, name: String(j.name ?? 'Worker PC').replace(/[^\w .'-]/g, '').slice(0, 40), pin: j.pin === true, linked: linked.has(url) && !remint, broken: broken(url), version: String(j.version ?? '').slice(0, 20), ...standing(remint ? '' : url), usb: j.usb === true, mine });
+        found.push({ url, name: String(j.name ?? 'Worker PC').replace(/[^\w .'-]/g, '').slice(0, 40), pin: j.pin === true, linked: !!match && !remint, broken: broken(url) || refused, ...fix, version: String(j.version ?? '').slice(0, 20), ...standing(remint ? '' : url), usb: j.usb === true, mine, ...(other ? { shares: { id: other.id, name: other.name, text: sharedWords(other.name) } } : {}) });
       } catch {
         // Nothing there.
       }
@@ -572,11 +628,11 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
   if (fresh.length) {
     const arp = await readArp();
     const profiles = await new PcProfileStore(join(d.store.dir, 'pc-profiles')).all().catch(() => ({}) as Record<string, never>);
-    const remotes = [...saved.values()];
     for (const f of fresh) {
-      const atUrl = saved.has(f.url);
+      // Only a stick's link is taken over: Windows on the same box has the same address and network card.
+      const atUrl = all.some(x => x.url === f.url && isStick(x));
       const ip = wake.ipOf(f.url);
-      const t = healTarget(remotes, f.url, !atUrl && ip ? wake.macFromArp(arp, ip) : null);
+      const t = healTarget(all, f.url, !atUrl && ip ? wake.macFromArp(arp, ip) : null, undefined, isStick);
       if (!t) continue;
       const name = shownName((profiles as Record<string, Parameters<typeof shownName>[0]>)[t.id], t.name);
       f.heals = { id: t.id, name, byCard: !atUrl, text: healWords(name, !atUrl) };

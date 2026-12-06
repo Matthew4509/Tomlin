@@ -21,8 +21,11 @@ export function finderHolds(job: { model: string; run: { state: string } | null 
 export interface FinderDeps {
   /** Loads the model with this setup (not saved). Seconds to load, or the runner's own words why not. */
   load: (run: RunOptions) => Promise<{ seconds: number } | { error: string }>;
-  /** One answer to a fixed prompt, with llama-server's own timings. */
-  ask: (kind: 'warm' | 'write' | 'read' | 'code') => Promise<{ text: string; write: number; read: number; firstWord: number; accepted: number | null }>;
+  /**
+   * One answer to a fixed prompt, with llama-server's own timings. 'chat': the write prompt asked the way a chat asks
+   * (streamed, with the file tools and the chat's sampling, through the chat's own code), so the two can be set side by side.
+   */
+  ask: (kind: 'warm' | 'write' | 'read' | 'code' | 'chat') => Promise<{ text: string; write: number; read: number; firstWord: number; accepted: number | null }>;
   /** What the runner holds now; cardFree null without a card. */
   memory: () => Promise<{ cardBytes: number; ramBytes: number; borrowed: number; cardFree: number | null }>;
   ramFit: (run: RunOptions) => 'ok' | 'tight' | 'no';
@@ -38,6 +41,8 @@ export interface RowRun extends Setup {
   copy: number | null;
   /** Writing speed on the code prompt (a guessing trick often gains more there than on prose). */
   code: number | null;
+  /** Writing speed of the write prompt asked as a chat asks it (streamed, tools offered); null when it could not be timed. */
+  chat: number | null;
   firstWord: number | null;
   loadSeconds: number | null;
   cardBytes: number | null;
@@ -131,7 +136,7 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
   const clock = o.clock ?? Date.now;
   const start = clock();
   const d = o.deps;
-  const blank = { why: '', write: null, read: null, copy: null, code: null, firstWord: null, loadSeconds: null, cardBytes: null, ramBytes: null, borrowed: null, cardFree: null, accepted: null, sameWords: null, spilled: false, ramFit: 'ok' as const, slowLoad: false };
+  const blank = { why: '', write: null, read: null, copy: null, code: null, chat: null, firstWord: null, loadSeconds: null, cardBytes: null, ramBytes: null, borrowed: null, cardFree: null, accepted: null, sameWords: null, spilled: false, ramFit: 'ok' as const, slowLoad: false };
   const run: FinderRun = { state: 'running', said: '', now: 'Loading the model once, to read its file into memory…', rows: o.rows.map(s => ({ ...s, ...blank, why: '', state: 'waiting' })), best: null, keep: false, why: {}, drift: false };
   const tell = () => o.onChange?.(run);
   const stopped = () => o.stopped?.() === true;
@@ -159,8 +164,10 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
     if (Math.abs(first.write - second.write) > 0.1 * Math.max(first.write, second.write)) writes.push((await d.ask('write')).write);
     const read = await d.ask('read');
     const code = await d.ask('code');
+    // Asked as a chat asks: a figure only (never part of the pick); a fault here does not spoil the row.
+    const chat = stopped() ? null : await d.ask('chat').catch(() => null);
     const mem = await d.memory();
-    Object.assign(row, { write: median(writes), read: read.read, copy: read.write, code: code.write, firstWord: first.firstWord, accepted: first.accepted ?? read.accepted, cardBytes: mem.cardBytes, ramBytes: mem.ramBytes, borrowed: mem.borrowed, cardFree: mem.cardFree, ramFit: d.ramFit(row.run) });
+    Object.assign(row, { write: median(writes), read: read.read, copy: read.write, code: code.write, chat: chat?.write ?? null, firstWord: first.firstWord, accepted: first.accepted ?? read.accepted, cardBytes: mem.cardBytes, ramBytes: mem.ramBytes, borrowed: mem.borrowed, cardFree: mem.cardFree, ramFit: d.ramFit(row.run) });
     if (row === a) aText = first.text;
     else {
       if (trick(row.run) && aText) row.sameWords = sameWords(aText, first.text);
@@ -237,7 +244,10 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
   } catch (e) {
     run.said = `${run.said ? `${run.said} ` : ''}It could not be loaded again as it was: ${(e as Error).message}`;
   }
-  const results: Result[] = run.rows.map(r => ({ id: r.id, ok: r.state === 'done', write: r.write, read: r.read, cardFree: r.cardFree, spilled: r.spilled, ramFit: r.ramFit, sameWords: r.sameWords, cache: r.run.cache, changes: changes(a.run, r.run) }));
+  // A row is judged by the slower of its two writing speeds: the fixed prompt's, and the chat ask's, whose words are new
+  // every time. The fixed prompt alone said 26 t/s for a setup whose chats wrote 10-14 (Qwen 4, Worker PC, Dec 2026).
+  const honest = (r: RowRun) => (r.write !== null && r.chat !== null && r.chat > 0 && r.chat < r.write ? r.chat : r.write);
+  const results: Result[] = run.rows.map(r => ({ id: r.id, ok: r.state === 'done', write: honest(r), read: r.read, cardFree: r.cardFree, spilled: r.spilled, ramFit: r.ramFit, sameWords: r.sameWords, cache: r.run.cache, changes: changes(a.run, r.run) }));
   const rec = recommend(results);
   // Row a not measured (the test stopped before it): nothing to compare with, so nothing is recommended.
   const measured = run.rows[0]?.state === 'done';

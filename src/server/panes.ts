@@ -12,6 +12,7 @@ import { READY_ASK_MS, runnerEnv } from '../worker.ts';
 import { fileTime, oldRunnerNote, type StartedWith } from '../oldrunner.ts';
 import { log } from '../log.ts';
 import { memBreakdown } from '../memlog.ts';
+import * as picmemory from '../picmemory.ts';
 import type { Gpu } from '../hardware.ts';
 import { buildFits, ccFromName, crashedHere, cudaOrder, type Device, type GpuFacts, firstStartNote, missingCardRunner, pinOfRunner, RUNNER_PINS, runnerDevice, runnerOfPin, type RunnerName, tccNote, testedHere } from '../runtimes.ts';
 import type { Option } from '../runnermatch.ts';
@@ -29,7 +30,7 @@ import { TONES } from '../persona.ts';
 import { cacheBytes, modelShape, type ModelShape } from '../gguf.ts';
 import { modelCaps, visionPathFor, type Caps } from '../capabilities.ts';
 import { toolGroup } from '../toolgroups.ts';
-import { autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, pickRoomyCtx, withLendersRoomy } from '../runset.ts';
+import { autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, hasLazyMode, lazyOffFor, pickRoomyCtx, withLendersRoomy } from '../runset.ts';
 import { cleanFoldWait } from '../layers.ts';
 import { plainModelName } from '../llama.ts';
 import { incompleteWords } from '../models.ts';
@@ -140,6 +141,16 @@ export const images = new Images({ root: ROOT, models: modelsHome.dir(), data: H
 // The folder chosen under Models > "Models in another folder" is searched for picture-model files too.
 // So are the folders models were kept in before another was chosen (Where models are kept), until their models are moved.
 images.registry.copies = () => [...cachedCopies(), ...modelsHome.others(), ...(chatModels.other() ? [chatModels.other()!] : [])];
+// Picture models streamed into this PC's memory (src/picmemory.ts): read there last; a restart empties them (no half model is left
+// looking installed); one loaded and then unloaded, or never used for a while, or in the way of another stream, is let go.
+images.registry.inMemory = name => picmemory.heldPath(chatModels.memory, name);
+picmemory.sweep(chatModels.memory);
+export const pictureMemory = picmemory.watcher({
+  mem: () => chatModels.memory,
+  loaded: () => (images.pane.view.state === 'connected' || images.pane.view.state === 'loading' ? images.pane.view.model ?? null : null),
+  letGo: (id, files) => log.info('models', `Picture model ${id} was let go from this PC's memory (${files.length} file${files.length === 1 ? '' : 's'}): it was streamed here, and is copied again when next needed.`),
+});
+setInterval(() => pictureMemory.tick(), 5000).unref();
 const panes = { chat, image: images.pane };
 /** When each pane was last used; "chat" is the main runner's (a hire's runner is marked where it answers). */
 export const lastUsed = {
@@ -599,7 +610,7 @@ export const rpcBuilds = (): string[] => [...new Set(rpcPrograms().map(p => p.bu
  * The chat runners of one device this PC can use SAFELY, in Auto's order (unpacked or not): the ones it has code for with a
  * driver that suits, minus any known to crash on its cards (runtimes.json crashedOn) and any its own test failed.
  */
-function safePins(device: Device): string[] {
+export function safePins(device: Device): string[] {
   if (device === 'cuda') return hardware.gpus.some(g => g.vendor === 'nvidia' && !g.integrated) ? runtimes.order('llama', 'cuda').filter(id => !crashedHere(runtimes.pins[id], hardware.gpus, hardware.nvidiaDriver ?? null)) : [];
   if (device === 'vulkan') return hardware.gpus.length ? runtimes.order('llama', 'vulkan') : [];
   return runtimes.order('llama', 'cpu');
@@ -791,6 +802,9 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const picked = tryRun ? { run: tryRun, why: '' } : autoCache(saved, { f16Bytes: contextBytes(id, { ...saved, cache: 'f16' }), cardBytes: asked === 'cpu' ? 0 : cardMem().total });
   const run = picked.run;
   if (picked.why) log.info('chat', `${name} at ${run.ctx.toLocaleString('en-GB')}: ${picked.why}.`);
+  // How many processor threads it writes with, for setting a chat's speed beside a speed test's (src/speedline.ts).
+  const useThreads = run.threads && run.threads > 0 ? run.threads : threads;
+  log.info('chat', `${name} starts with ${useThreads > 0 ? `${useThreads} processor threads` : "llama.cpp's own number of processor threads"}${tryRun ? ' (speed test)' : ''} on a PC with ${hardware.cores} cores.`);
   let timeLimit = startSeconds(entry.bytes, false);
   runnerRun.set(runner, run);
   const draftPath = run.draft ? chatModels.path(run.draft) : null;
@@ -992,7 +1006,13 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // pattern was once written with a real backspace in place of \b, so it never matched and --no-repack was never passed.
   const repackOff = new Map<Device, boolean>();
   if (entry.memory) for (const device of devices as Device[]) repackOff.set(device, slotsLib.hasNoRepack(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)));
-  const inMemory = (device: Device, r: ChatRun): ChatRun => (entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r);
+  // Lazy mode off (no weights left on the disk to be read as a word needs them) where this PC has the RAM for the
+  // whole file, on a build that has the switch (src/runset.ts lazyOffFor).
+  const lazyOff = new Map<Device, boolean>();
+  const ramFree = freemem();
+  for (const device of devices as Device[]) lazyOff.set(device, lazyOffFor(run, { bytes: entry.bytes, ramFree, lazySwitch: hasLazyMode(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)) }));
+  if ([...lazyOff.values()].some(Boolean)) log.info('chat', `${name}: no part of it is left on the disk to be read while it answers${run.load ? '' : ' (this PC has the RAM for the whole file)'}.`);
+  const inMemory = (device: Device, r0: ChatRun): ChatRun => { const r = lazyOff.get(device) ? { ...r0, lazyOff: true } : r0; return entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r; };
   const ubFor = (device: Device, r0: ChatRun): ChatRun => { const r = inMemory(device, r0); return (runnerSees.set(runner, !!r.mmproj), runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r); };
   // The mixed runner (above) for a CUDA start, unless expert parallel runs its own program.
   const mixHere = (device: Device) => !ep && device === 'cuda' && !!mixExe;

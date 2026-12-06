@@ -12,7 +12,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, mkdir, readdir, readFile, rename, rm, stat, statfs, truncate, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { SharedModel } from './nodestaff.ts';
 import type { RunnerHello } from './runnerpush.ts';
 import * as git from './gitstore.ts';
@@ -156,6 +156,8 @@ export interface NetPc {
   /** Its drives and the one its models folder is on, as its hello said them (none from an older TOMLIN): for modelRoom. */
   drives?: { drive: string; label: string; total: number; free: number }[];
   modelsDrive?: string;
+  /** The room on the disk that holds its models folder, on any system (a Linux node has no drive letters). */
+  modelsRoom?: { total: number; free: number } | null;
   /** The room in the memory folder it keeps streamed models in (src/memmodels.ts); null or absent: it has none. */
   memModels?: { total: number; free: number } | null;
   /** Its memory as its hello said it (RAM, graphics card), to tell PCs apart in a list. */
@@ -244,6 +246,23 @@ export function sendVideoWhy(pc: NetPc): string {
   const why = sendWhy(pc);
   if (why) return why;
   if (!pc.can.includes(VIDEO_CARRY)) return `"${pc.name}" runs an older TOMLIN that cannot take a video model: update it first (Network, Update)`;
+  return '';
+}
+
+/** A video is written to the drive of the PC that makes it, so a video model is never streamed into memory. */
+export const VIDEO_NO_STREAM = "Video can't be streamed to a USB node: making a video needs room on its drive to write the file. Copy the model to its drive if there is room, or pick another PC.";
+/** Kept free on a PC's drive while it writes a video, besides the model (src/videotypes.ts LOW_DISK_BYTES). */
+export const VIDEO_ROOM = 2 * 2 ** 30;
+
+/**
+ * Why a video model of `bytes` cannot be put on that PC for a Videographer ('' when it can): on a USB node the drive must
+ * hold the model and the room a clip is written in (nothing is streamed), and the words say so with the numbers.
+ */
+export function videoRoomWhy(pc: { name: string; usb?: boolean; disk?: { total: number; free: number } | null; drives?: { drive: string; label: string; total: number; free: number }[]; modelsDrive?: string; modelsRoom?: { total: number; free: number } | null }, bytes: number): string {
+  if (!pc.usb) return '';
+  const free = modelRoom(pc)?.free;
+  if (free == null) return `${VIDEO_NO_STREAM} "${pc.name}" did not say how much room its drive has.`;
+  if (bytes + VIDEO_ROOM > free) return `${VIDEO_NO_STREAM} "${pc.name}" has no room on its drive to write the video: ${GB(free)} is free, and the model is ${GB(bytes)} with about ${GB(VIDEO_ROOM)} needed for the clip besides.`;
   return '';
 }
 
@@ -360,9 +379,11 @@ export const cleanDriveLetter = (v: unknown): string => (typeof v === 'string' &
  * The free space a model sent to that PC needs: the drive its models folder is on, from its drives (2.0.89 on). An
  * older PC says only its backup disk (`disk`): that, as before. Null when neither is known.
  */
-export function modelRoom(pc: { disk?: { total: number; free: number } | null; drives?: { drive: string; label: string; total: number; free: number }[]; modelsDrive?: string }): { drive: string; label: string; total: number; free: number } | null {
+export function modelRoom(pc: { disk?: { total: number; free: number } | null; drives?: { drive: string; label: string; total: number; free: number }[]; modelsDrive?: string; modelsRoom?: { total: number; free: number } | null }): { drive: string; label: string; total: number; free: number } | null {
   const on = pc.modelsDrive ? pc.drives?.find(d => d.drive === pc.modelsDrive) : undefined;
   if (on) return { ...on };
+  // Its models folder's own disk, when it said (a node with no drive letters): not its backup disk, which may be another.
+  if (pc.modelsRoom) return { drive: '', label: '', total: pc.modelsRoom.total, free: pc.modelsRoom.free };
   return pc.disk ? { drive: '', label: '', total: pc.disk.total, free: pc.disk.free } : null;
 }
 
@@ -550,6 +571,14 @@ export interface NodeDeps {
   chatHas: (name: string) => boolean;
   /** Where each file of picture model `id` goes here, and whether it is here whole; null when this PC does not know it. */
   pictureDest: (id: string) => { name: string; path: string; bytes: number; have: boolean; sha256?: string }[] | null;
+  /** As pictureDest, for a picture model streamed into memory: a file whole on a drive stays there (the drive's copy wins), the rest go to the memory folder. */
+  pictureMemDest?: (id: string) => { name: string; path: string; bytes: number; have: boolean; sha256?: string }[] | null;
+  /** A picture model streamed here has all its files in memory (these names): the registry reads them there (src/picmemory.ts). */
+  onPictureHeld?: (id: string, names: string[]) => void;
+  /** A picture model was copied to this PC's drive whole: what was held in memory for it is let go. */
+  onPictureDrive?: (id: string) => void;
+  /** Memory is needed for a stream: the held picture models not loaded are let go. True when any was. */
+  freeMemory?: () => boolean;
   /** Where each file of video model `id` goes here (models/video in its models folder), as pictureDest; unset: none taken. */
   videoDest?: (id: string) => { name: string; path: string; bytes: number; have: boolean; sha256?: string }[] | null;
   /** The folder of restore points kept for linked PCs. */
@@ -598,6 +627,8 @@ export function nodeSide(d: NodeDeps) {
 
   /** Where each file of a model sent here goes; or why it cannot come. */
   // Every file of a model whole on this PC (a split model cut off after its first part is not there yet).
+  // The files of a streamed model that lie in the memory folder (a file whole on a drive stays there).
+  const inMemoryFolder = <T extends { path: string }>(files: T[]) => { const m = d.memDir?.(); return m ? files.filter(f => resolve(f.path).startsWith(resolve(m) + sep)) : []; };
   const allWhole = async (files: { path: string; bytes: number }[]) => (await Promise.all(files.map(f => sizeOf(f.path)))).every((n, k) => n === files[k].bytes);
   // `asked`: false for a stopped send's tidy-up, which goes on even once the tick is off.
   // `memory`: a chat model asked for with where: 'memory' ("Stream on demand") goes to the folder in RAM, not the drive.
@@ -605,17 +636,17 @@ export function nodeSide(d: NodeDeps) {
     if (asked && !d.allow().receive) return `${receiveRefused(d.pcName())}.`;
     const memory = b.where === 'memory';
     const memDir = memory ? d.memDir?.() ?? null : null;
-    if (memory && (b.kind === 'image' || b.kind === 'video')) return `only a chat model can be held in the memory of "${d.pcName()}".`;
+    if (memory && (b.kind === 'video' || (b.kind === 'image' && !d.pictureMemDest))) return `only a chat or picture model can be held in the memory of "${d.pcName()}": a video needs room on its drive to be written.`;
     if (memory && !memDir) return `"${d.pcName()}" has no memory folder to hold a model in, so nothing was sent. Use Copy file.`;
     const raw = Array.isArray(b.files) ? b.files.slice(0, 64) : [];
     if (b.kind === 'image' || b.kind === 'video') {
       // A picture or video model's files are named and placed by this PC's own registry (models/image or models/video), never by the sender.
       const what = b.kind === 'video' ? 'video' : 'picture';
-      const dest = typeof b.model === 'string' ? (b.kind === 'video' ? d.videoDest?.(b.model) ?? null : d.pictureDest(b.model)) : null;
+      const dest = typeof b.model === 'string' ? (b.kind === 'video' ? d.videoDest?.(b.model) ?? null : memory ? d.pictureMemDest?.(b.model) ?? null : d.pictureDest(b.model)) : null;
       if (!dest) return `"${d.pcName()}" runs a TOMLIN that does not know that ${what} model: update it there first.`;
       const sent = raw.map(f => int((f as Record<string, unknown>)?.bytes));
       if (sent.length !== dest.length || dest.some((f, k) => f.bytes !== sent[k])) return `"${d.pcName()}" knows another version of that ${what} model: update TOMLIN on both PCs.`;
-      return { files: dest.map(({ name, path, bytes, sha256 }) => ({ name, path, bytes, sha256 })), have: dest.every(f => f.have) };
+      return { files: dest.map(({ name, path, bytes, sha256 }) => ({ name, path, bytes, sha256 })), have: dest.every(f => f.have), memory: !!memDir };
     }
     const files: { name: string; path: string; bytes: number }[] = [];
     for (const f of raw) {
@@ -649,7 +680,10 @@ export function nodeSide(d: NodeDeps) {
       case '/worker/carry-offer': {
         const got = await incoming(b);
         if (typeof got === 'string') return no(403, got);
-        if (got.have) return { status: 200, json: { have: true } };
+        if (got.have) {
+          if (got.memory && b.kind === 'image') d.onPictureHeld?.(String(b.model), inMemoryFolder(got.files).map(x => x.name));
+          return { status: 200, json: { have: true } };
+        }
         // A file of it this PC is downloading now (one another picture model shares): the send waits for that, never
         // writes the same file beside it (both were spoiled, and a piece was refused as "changed on the way").
         const busy = downloadingOf(got.files);
@@ -659,8 +693,11 @@ export function nodeSide(d: NodeDeps) {
         // A file already whole says so (all its bytes), so the sender skips it instead of sending it again.
         const at = await Promise.all(got.files.map(async f => ((await sizeOf(f.path)) === f.bytes ? f.bytes : sizeOf(partOf(f.path)))));
         const need = got.files.reduce((n, f, k) => n + f.bytes - Math.min(at[k], f.bytes), 0);
-        const dir = dirname(got.files[0].path);
-        const why = roomWhy(need, await room(dir), got.memory ? `"${d.pcName()}" (the memory it holds models in)` : `"${d.pcName()}"`, got.memory ? SPARE : d.spare ?? SPARE);
+        const dir = got.memory ? dirname((inMemoryFolder(got.files)[0] ?? got.files[0]).path) : dirname(got.files[0].path);
+        const roomHere = async () => roomWhy(need, await room(dir), got.memory ? `"${d.pcName()}" (the memory it holds models in)` : `"${d.pcName()}"`, got.memory ? SPARE : d.spare ?? SPARE);
+        let why = await roomHere();
+        // Memory is needed: a picture model streamed here before and not loaded now is let go, and the room is asked again.
+        if (why && got.memory && b.kind === 'image' && d.freeMemory?.()) why = await roomHere();
         // A drive of this PC with room is named, for its owner to pick under Storage (never picked from the other PC).
         if (why) return no(507, got.memory ? why : `${why}${theirDriveHint(need, dir, await drives().catch(() => []))}`);
         return { status: 200, json: { have: false, at } };
@@ -699,6 +736,11 @@ export function nodeSide(d: NodeDeps) {
           // Copied to the drive, and held in memory before: the drive's copy is the one kept (the memory is given back).
           const mem = got.memory ? null : d.memDir?.() ?? null;
           if (mem && b.kind !== 'image' && b.kind !== 'video') await rm(join(mem, f.name), { force: true }).catch(() => undefined);
+          if (await allWhole(got.files) && b.kind === 'image') {
+            // Every file of a streamed picture model lies in memory (or on a drive, which wins): recorded, so the registry reads it there.
+            if (got.memory) d.onPictureHeld?.(String(b.model), inMemoryFolder(got.files).map(x => x.name));
+            else d.onPictureDrive?.(String(b.model));
+          }
           if (await allWhole(got.files)) d.onInstalled?.(String(b.name ?? f.name), b.kind === 'image' || b.kind === 'video' ? { kind: b.kind, id: String(b.model) } : { kind: 'chat', id: got.files[0].name });
         }
         return { status: 200, json: { at: r.at, done } };

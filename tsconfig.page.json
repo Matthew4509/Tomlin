@@ -18,13 +18,13 @@
     "public/arcade.js", "public/backup.js", "public/banter.js", "public/board.js", "public/calc.js",
     "public/chatlog.js", "public/claude.js", "public/clips.js", "public/clusterextra.js", "public/crash.js",
     "public/faces.js", "public/files.js", "public/homeview.js", "public/jobs.js", "public/keep.js",
-    "public/look.js", "public/memory.js", "public/modelmove.js", "public/modelsdone.js", "public/mute.js",
+    "public/dlgx.js", "public/look.js", "public/memory.js", "public/modelmove.js", "public/modelsdone.js", "public/mute.js",
     "public/netmap.js", "public/network.js", "public/notes.js", "public/notify.js", "public/owner.js",
     "public/pcgrid.js", "public/project.js", "public/projectpage.js", "public/queue.js", "public/recentside.js", "public/remote.js", "public/roles.js",
     "public/runnercheck.js", "public/sendto.js", "public/shots.js", "public/speed.js", "public/storage.js",
     "public/stylepick.js", "public/theme.js", "public/themewords.js", "public/todo.js", "public/usb.js",
     "public/voice.js",
     "public/adminpc.js", "public/agents.js", "public/app.js", "public/charsets.js", "public/chats.js", "public/chatview.js", "public/cleanup.js", "public/dlchip.js", "public/finder.js", "public/hire.js", "public/home.js", "public/images.js", "public/linking.js", "public/loading.js", "public/lock.js", "public/manage.js", "public/memorypage.js", "public/models.js", "public/nodes.js", "public/office.js", "public/pcs.js", "public/projecttab.js", "public/team.js", "public/update.js",
-    "public/lib/addsticks.js", "public/lib/cast.js", "public/lib/chatfaces.js", "public/lib/chatproject.js", "public/lib/chatstreams.js", "public/lib/chatwords.js", "public/lib/cleanupmath.js", "public/lib/codesave.js", "public/lib/copyleft.js", "public/lib/el.js", "public/lib/faultbox.js", "public/lib/ctxroom.js", "public/lib/findagain.js", "public/lib/keepfocus.js", "public/lib/memoryfull.js", "public/lib/movewords.js", "public/lib/nodepage.js", "public/lib/officeshop.js", "public/lib/pcwords.js", "public/lib/permissionrows.js", "public/lib/picturewords.js", "public/lib/projectfolder.js", "public/lib/projectgroups.js", "public/lib/putbackwords.js", "public/lib/recipefields.js", "public/lib/sayonce.js", "public/lib/setupcode.js", "public/lib/stafforder.js"
+    "public/lib/addsticks.js", "public/lib/cast.js", "public/lib/chatfaces.js", "public/lib/chatproject.js", "public/lib/chatstreams.js", "public/lib/chatwords.js", "public/lib/cleanupmath.js", "public/lib/codesave.js", "public/lib/copyleft.js", "public/lib/el.js", "public/lib/farsettings.js", "public/lib/faultbox.js", "public/lib/ctxroom.js", "public/lib/findagain.js", "public/lib/keepfocus.js", "public/lib/memoryfull.js", "public/lib/movewords.js", "public/lib/nodepage.js", "public/lib/officeshop.js", "public/lib/pcwords.js", "public/lib/permissionrows.js", "public/lib/picturewords.js", "public/lib/projectfolder.js", "public/lib/projectgroups.js", "public/lib/putbackwords.js", "public/lib/recipefields.js", "public/lib/sayonce.js", "public/lib/sendqueue.js", "public/lib/setupcode.js", "public/lib/stafforder.js"
   ]
 }

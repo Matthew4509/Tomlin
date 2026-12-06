@@ -645,6 +645,11 @@ function readTime(n, perSecond) {
 
 /** The context controls for the model picked in the chat pane, with what each size costs in memory. */
 function drawContext() {
+  // A hire whose model runs on a linked PC: the box is about that PC, never this one's (drawFar, below).
+  $('#pane-chat').classList.toggle('far-chat', !!app.farChat);
+  $('#far-head').hidden = !app.farChat;
+  if (app.farChat) return drawFar(app.farChat);
+  $('#ctx-kvram').disabled = $('#ctx-draft').disabled = $('#ctx-runner').disabled = false;
   const m = (app.models?.chat ?? []).find(x => x.id === panes.chat.model.value);
   const size = $('#ctx-size');
   const cache = $('#ctx-cache');
@@ -712,6 +717,8 @@ function drawContext() {
 }
 
 async function saveContext() {
+  // Never this PC's settings from a linked PC's hire: what is changed is changed on that PC, or not at all.
+  if (app.farChat) return saveFar(app.farChat);
   const id = panes.chat.model.value;
   if (!id) return;
   try {
@@ -737,6 +744,96 @@ async function saveContext() {
     gearSaved('chat', true);
   } catch (err) {
     gearSaid('chat', `Not saved: ${err.message}`);
+  }
+}
+
+// ---- A hire whose model runs on a linked PC: the gear is about that PC (POST /api/network/far-settings, lib/farsettings.js) ----
+const far = { key: '', data: /** @type {any} */ (null), at: 0, busy: false, drawn: '' };
+const farKey = f => `${f.pc}|${f.model}`;
+/** What that PC says about the hire's model, asked again after 15 seconds or when forced; drawn when it comes. */
+async function loadFar(force = false) {
+  const f = app.farChat;
+  if (!f) return;
+  const key = farKey(f);
+  if (far.key !== key) Object.assign(far, { key, data: null, at: 0, drawn: '' });
+  if (far.busy || (!force && far.data && Date.now() - far.at < 15000)) return;
+  far.busy = true;
+  try {
+    far.data = f.model ? await api('/api/network/far-settings', { pc: f.pc, model: f.model }) : { reachable: true, model: null };
+  } catch (err) {
+    far.data = { reachable: false, said: `${f.name}'s settings could not be read: ${err.message}` };
+  }
+  far.busy = false;
+  far.at = Date.now();
+  // Drawn again only when its answer differs, so a list being chosen from is not rebuilt under the hand.
+  const now = JSON.stringify(far.data);
+  if (app.farChat && farKey(app.farChat) === key && (force || now !== far.drawn)) drawContext();
+  far.drawn = now;
+}
+app.loadFar = () => loadFar();
+/** The open chat's hire changed (or its PC's answer is stale): draw the gear for that PC and ask it. */
+app.onFarChat = () => {
+  drawContext();
+  loadFar();
+};
+function drawFar(f) {
+  const data = far.key === farKey(f) ? far.data : null;
+  const info = farInfo(data, f.name);
+  const m = data?.model;
+  $('#far-head-title').textContent = info.head;
+  $('#far-say').textContent = info.say;
+  $('#ctx-hint').textContent = info.hint;
+  $('#ctx-hint').title = '';
+  for (const id of ['#ctx-place-row', '#ctx-cards-row', '#ctx-draft-card-row', '#ctx-try-row']) $(id).hidden = true;
+  const size = $('#ctx-size');
+  const cache = $('#ctx-cache');
+  const draft = $('#ctx-draft');
+  const runner = $('#ctx-runner');
+  const kv = $('#ctx-kvram');
+  const live = info.ready && !!m;
+  size.replaceChildren(...(live ? farSizes(data, f.name).map(o => el('option', { value: String(o.value), text: o.text })) : []));
+  if (live) size.value = String(m.ctx);
+  size.disabled = !info.can.ctx;
+  cache.value = live && m.cache ? m.cache : 'f16';
+  cache.disabled = !info.can.cache;
+  kv.checked = live && m.kvRam === true;
+  kv.disabled = !info.can.cache;
+  $('#ctx-kvram-row').hidden = !live || !m.cache;
+  // The guessing model: one of the models that PC says can guess for this one.
+  draft.replaceChildren(el('option', { value: '', text: 'None' }), ...(live ? (m.guessers ?? []).map(g => el('option', { value: g.id, text: g.name })) : []));
+  draft.value = live && (m.guessers ?? []).some(g => g.id === m.draft) ? m.draft : '';
+  draft.disabled = !info.can.draft;
+  $('#ctx-draft-row').hidden = !live || !(m.guessers ?? []).length;
+  // Its runner: only the card runners it says it pins, and only where there is a choice (or one is held).
+  const pins = live ? (data.runners ?? []) : [];
+  const held = live ? m.runner ?? '' : '';
+  const short = { cuda: 'llama-cuda', cuda13: 'llama-cuda13', vulkan: 'llama-vulkan' };
+  runner.replaceChildren(el('option', { value: '', text: 'Auto (the one that suits its card)' }), ...pins.map(p => el('option', { value: p.pin, disabled: !p.installed || !!p.why, text: `${p.name}${!p.installed ? ' (not installed)' : p.why ? ' (cannot run there)' : ''}` })));
+  runner.value = short[held] ?? held;
+  if (runner.value !== (short[held] ?? held)) runner.value = '';
+  runner.disabled = !info.can.runner;
+  $('#ctx-runner-row').hidden = !live || !data.runners || (pins.filter(p => p.installed && !p.why).length < 2 && !held);
+}
+/** Saves what changed to the linked PC (its own settings, behind its owner's tick): never to this PC. */
+async function saveFar(f) {
+  const data = far.key === farKey(f) ? far.data : null;
+  const m = data?.model;
+  const can = farInfo(data, f.name).can;
+  if (!m) return;
+  const said = [];
+  try {
+    const at = { pc: f.pc, model: m.id };
+    const ctx = Number($('#ctx-size').value);
+    if (can.ctx && ctx && ctx !== m.ctx) said.push((await api('/api/network/ctx-set', { ...at, ctx })).said);
+    if (can.cache && $('#ctx-cache').value !== m.cache) said.push((await api('/api/network/run-set', { ...at, cache: $('#ctx-cache').value })).said);
+    if (can.cache && !$('#ctx-kvram-row').hidden && $('#ctx-kvram').checked !== (m.kvRam === true)) said.push((await api('/api/network/run-set', { ...at, kvRam: $('#ctx-kvram').checked })).said);
+    if (can.draft && !$('#ctx-draft-row').hidden && $('#ctx-draft').value !== (m.draft ?? '')) said.push((await api('/api/network/run-set', { ...at, draft: $('#ctx-draft').value })).said);
+    if (can.runner && !$('#ctx-runner-row').hidden && $('#ctx-runner').value !== (m.runner ?? '')) said.push((await api('/api/network/run-set', { ...at, runner: $('#ctx-runner').value })).said);
+    await loadFar(true);
+    gearSaid('chat', `Saved on ${f.name}. ${said.filter(Boolean).join(' ')}`.trim());
+  } catch (err) {
+    await loadFar(true);
+    gearSaid('chat', `Not saved on ${f.name}: ${err.message}`);
   }
 }
 
@@ -1166,6 +1263,8 @@ function codeSaveButton(code, lang, before) {
   // into its specialists folder).
   b.addEventListener('click', () => {
     const to = app.chatSaveTo?.() ?? null;
+    // A project in an existing folder: the model saves there itself; Save here goes to the workspace's Files only.
+    if (to?.external) return void window.alert(`This project works in ${to.external}. Ask the model to save the file there (Allow files), or copy the code from here.`);
     const name = to?.stamped ? `${timeStamp()} ${codeName(before, lang)}` : codeName(before, lang);
     openCodeSave(code, `${to?.dir ? `${to.dir}/` : ''}${name}`);
   });
@@ -1336,8 +1435,22 @@ function permFold(notes) {
   return el('details', { class: 'perm-notes' }, el('summary', { text: 'See notes on model permissions' }), ...list.map(t => el('p', { class: 'hint', text: t })));
 }
 
+/**
+ * The runner's own figures for an answer (a live-stats figure): "read 9,812 tokens (1,204 reused) in 41 s", and "2 rounds"
+ * when it took more than one. `m.rounds`: the summed timings the server keeps (src/speedline.ts RoundsSummary).
+ */
+function roundsFigures(m) {
+  const r = m?.rounds;
+  if (!r || !(r.readTokens > 0)) return [];
+  const n = x => Math.round(x).toLocaleString('en-GB');
+  const s = r.readSeconds >= 100 ? String(Math.round(r.readSeconds)) : String(Math.round(r.readSeconds * 10) / 10);
+  return [`read ${n(r.readTokens)} tokens${r.cached > 0 ? ` (${n(r.cached)} reused)` : ''}${r.readSeconds > 0 ? ` in ${s} s` : ''}`, r.rounds > 1 ? `${r.rounds} rounds` : ''];
+}
+
 function speedLine(m) {
-  return statsLine([m.ran, m.perSecond ? `${m.perSecond.toFixed(1)} tokens a second` : ''], [readSaid(m), ...webLine(m.tools), m.filesSaved ?? '', m.note ?? '']);
+  const first = m.firstWord > 0 ? `First word after ${m.firstWord} s` : '';
+  const whole = m.seconds > 0 ? `whole answer ${m.seconds} s` : '';
+  return statsLine([first, whole, m.ran, m.perSecond ? `${m.perSecond.toFixed(1)} tokens a second` : '', ...roundsFigures(m)], [readSaid(m), ...webLine(m.tools), m.filesSaved ?? '', m.note ?? '']);
 }
 
 /**

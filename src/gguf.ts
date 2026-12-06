@@ -192,6 +192,17 @@ const TYPE_SIZE: Record<number, [number, number]> = {
  * or a quant type is not known.
  */
 export async function expertWeights(path: string): Promise<{ layers: number; perLayer: number; rest: number } | null> {
+  const st = await stat(path).catch(() => null);
+  const key = st ? `${path}|${st.size}|${st.mtimeMs}` : '';
+  if (key && weightsCache.has(key)) return weightsCache.get(key)!;
+  const got = await readWeights(path);
+  if (key && got) weightsCache.set(key, got);
+  return got;
+}
+
+const weightsCache = new Map<string, { layers: number; perLayer: number; rest: number }>();
+
+async function readWeights(path: string): Promise<{ layers: number; perLayer: number; rest: number } | null> {
   try {
     const { tensors } = await readFile(path, () => false, true);
     let experts = 0;

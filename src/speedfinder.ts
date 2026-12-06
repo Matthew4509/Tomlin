@@ -4,7 +4,7 @@
 // test/speedfinder.test.ts: which setups are tried (setupsFor), which one is recommended (recommend), whether a speed
 // trick wrote the same words (sameWords) and how long a test takes (estimateMinutes). The run itself is in
 // src/server/finder.ts.
-import { guessersFor, type Listed } from './runset.ts';
+import { guessersFor, LOAD_SPARE, type Listed } from './runset.ts';
 import { RUNNER_NAMES, type RunnerName } from './runtimes.ts';
 import type { RunOptions } from './store.ts';
 import { gbText } from './bytes.ts';
@@ -31,6 +31,8 @@ export interface PcFacts {
    * CUDA 13 are two builds); none known: not tried.
    */
   runners?: RunnerName[];
+  /** RAM free now, in bytes (not known: the rows that keep the whole model in RAM are not tried). */
+  ramFree?: number;
 }
 
 /** What it needs to know about the model (sizes from its file, src/gguf.ts). */
@@ -47,6 +49,11 @@ export interface ModelFacts extends Listed {
   guesser: (Listed & { ctxBytes: number }) | null;
   /** Its file has its own built-in guesser (an MTP head, src/gguf.ts). */
   mtp?: boolean;
+  /**
+   * For a model only the newest llama.cpp builds read (src/runnerneed.ts): the other installed card runners that new,
+   * beside the one it starts on, by their runtimes.json id and name. Each is tried, as a build can change the speed.
+   */
+  otherBuilds?: { id: string; name: string }[];
 }
 
 /** Row a: the setup saved now, and what its start said. */
@@ -145,6 +152,7 @@ export function describeRun(run: RunOptions, names: (id: string) => string = id 
     run.fitMargin ? `${run.fitMargin} MB held back on the card` : '',
     `cache ${run.cache}`,
     run.fa ? `flash attention ${run.fa}` : '',
+    run.load === 'whole' ? 'the whole model read into RAM at the start' : run.load === 'resident' ? 'nothing left on the disk to read later' : '',
     run.threads ? `${run.threads} threads` : '',
     run.draft ? `guessing model ${names(run.draft)}${run.draftOn === 'ram' ? ' in RAM' : ''}` : run.spec === 'ngram' ? 'copy-ahead' : run.spec === 'mtp' ? 'built-in guesser (MTP)' : '',
     run.draftMax ? `guesses of up to ${run.draftMax} words` : '',
@@ -285,6 +293,16 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
     cand.unshift(...rows);
   }
 
+  // RAM to spare for the whole file: the file read into RAM at the start, tried first. Every start already keeps no
+  // part of the file waiting on the disk when the PC has this room (src/runset.ts lazyOffFor); this also stops mapping it.
+  if (r.load !== 'whole' && pc.ramFree !== undefined && pc.ramFree >= m.bytes + LOAD_SPARE) {
+    cand.unshift({ id: 'load-whole', name: 'The whole model read into RAM at the start', why: 'The file is read into RAM, not mapped from the disk: on a PC with two processors it read three times faster (Worker PC, Dec 2026). The start can take longer.', run: { ...r, load: 'whole' }, quick: true });
+  }
+
+  // A model only the newest builds read, with more than one of them installed: each other build, tried first. The same
+  // model wrote half as fast in a chat on one build as its sister model did on an older one (Worker PC, Dec 2026).
+  if (card && m.otherBuilds?.length) cand.unshift(...m.otherBuilds.map(b => ({ id: `build-${b.id}`, name: `${b.name.split(',')[0]} runner`, why: 'This model starts only on the newest runners, and more than one is installed here: the same model can write at a different speed on each.', run: { ...r, runner: b.id as RunOptions['runner'] }, quick: true })));
+
   const limit = size === 'quick' ? 3 : 7;
   const picked = (size === 'quick' ? cand.filter(c => c.quick) : cand).slice(0, limit);
   for (const c of cand) if (!picked.includes(c)) left.push({ name: c.name, why: size === 'quick' && !c.quick ? 'tried in Full only' : size === 'quick' ? 'Quick tries the 3 most likely: tried in Full' : 'no room in Full (8 rows at most)' });
@@ -350,6 +368,14 @@ export function recommend(rows: Result[]): { best: string; keep: boolean; why: R
   const top = Math.max(...valid.map(r => r.write!));
   const tied = valid.filter(r => r.write! >= top * 0.95).sort((x, y) => (y.read ?? 0) - (x.read ?? 0) || (y.cardFree ?? 0) - (x.cardFree ?? 0) || x.changes - y.changes);
   const winner = tied[0];
+  // A faster row rejected only for leaving under 0.5 GB of the card free (a card llama.cpp fills by design) must not let a
+  // clearly slower row win: nothing is recommended, and the row that was kept is said so.
+  const squeezed = rows.filter(r => r.ok && r.write !== null && r.write > winner.write! * 1.05 && !valid.includes(r) && why[r.id]?.startsWith('leaves only'));
+  if (squeezed.length) {
+    const fast = squeezed.reduce((x, y) => (y.write! > x.write! ? y : x));
+    why[winner.id] = `a faster setup (${fast.id}) was left out only because it leaves under 0.5 GB of the card free; nothing is recommended`;
+    return { best: 'a', keep: true, why };
+  }
   if (a && winner.id !== 'a' && !fault(a) && winner.write! <= a.write! * 1.05) {
     why[winner.id] = 'within 5% of what you have now (the noise between runs)';
     return { best: 'a', keep: true, why };

@@ -12,9 +12,9 @@ import type { Gate, Permissions } from '../permits.ts';
 import { makeKit, type Kit, type KitOpts } from '../toolkit.ts';
 import { winScreen } from '../winscreen.ts';
 import type { ToolUse } from '../webtools.ts';
-import { DATA_DIR, type Routes, chats, json, modelSaved, workspaceDir } from './core.ts';
+import { DATA_DIR, type Routes, chats, json, modelSaved } from './core.ts';
 import { appLock, appLockOn } from './locks.ts';
-import { chatFilesRoot, projectFolder } from './places.ts';
+import { chatFilesRoot, projectWhere } from './places.ts';
 import * as ws from '../workspace.ts';
 
 const HELPERS_FILE = join(DATA_DIR, 'helpers.json');
@@ -79,10 +79,12 @@ async function pointsRoot(b: Record<string, unknown>): Promise<{ root: string } 
     if (!info.project) return { status: 400, error: 'This chat is in no project, so it has no save points.' };
     project = info.project;
   }
-  const sub = await projectFolder(project);
-  if (sub === null) return { status: 404, error: 'That project is not in this workspace any more.' };
-  if (!sub) return { status: 400, error: 'This project is kept at the top of the workspace, so TOMLIN keeps no save points for it.' };
-  return { root: join(await workspaceDir(), sub) };
+  const there = await projectWhere(project);
+  if (!there) return { status: 404, error: 'That project is not in this workspace any more.' };
+  // A project in an existing folder has its own history in that folder (its root is the project's folder).
+  if (there.external) return { root: there.root };
+  if (!there.folder) return { status: 400, error: 'This project is kept at the top of the workspace, so TOMLIN keeps no save points for it.' };
+  return { root: join(there.root, there.folder) };
 }
 const pointFault = (e: unknown) => (/ENOENT|not a commit/.test(String((e as Error).message)) ? 'That save point is not in this project\'s history any more.' : String((e as Error).message).split('\n')[0].slice(0, 200));
 

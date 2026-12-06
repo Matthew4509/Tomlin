@@ -1333,11 +1333,12 @@ async function deskMove(s, pc, pcName) {
   // How a model of this PC gets there. "Copy file": onto its drive, kept across power-off, no transfer next time.
   // "Stream on demand": into its memory (a Bootable USB or Linux node), nothing written to its drive, gone at power-off
   // and copied again when next needed. `way(bytes)` gives why each cannot be done for a file of that size ('' when it can).
-  const way = bytes => moveWays(net, bytes, spare, pcName);
+  // What that PC keeps free is its own (a Bootable USB stick keeps 100 MB, not the 2 GB this PC keeps).
+  const way = bytes => moveWays(net, bytes, net?.spare ?? spare, pcName, undefined, kind);
   const ways = way(ownC?.bytes ?? 0);
   // The context that PC leaves room for with this model, from the model file's own layout (this PC's copy).
   const ctxOf = c => { const m = c ? mineNet.find(x => x.kind === 'chat' && x.id === c.id) : null; return m ? ctxRoomWords(m.bytes, m.kv, m.trained, mem?.ram) : ''; };
-  const canChoose = !!pc && kind === 'chat' && !net?.send;
+  const canChoose = !!pc && (kind === 'chat' || kind === 'image') && !net?.send;
   // Stream on demand where that PC can hold it, else Copy file (the one that cannot says why on its button).
   if (!canChoose) moveDlg.where = 'drive';
   else if (!moveDlg.where || ways[moveDlg.where]) moveDlg.where = !ways.memory ? 'memory' : 'drive';
@@ -1352,6 +1353,9 @@ async function deskMove(s, pc, pcName) {
   else if (ownC && mineFit !== 'no') main = { how: 'send', send: own, uses };
   else if (pc && cat && !same && net?.fetch) notes.push(`Downloading ${uses} on ${pcName} is not offered: ${moveCap(net.fetch)}`);
   else if (pc && cat && !same && mineFit !== 'no') main = { how: 'fetch', uses };
+  // A PC that does not answer has no known free space: nothing is offered until it does.
+  const offline = !!pc && !!ownC && mem?.ok === false;
+  if (offline) main = null;
   $('#desk-move-title').textContent = main && uses ? `Loading ${uses} on ${pcName}` : `Move ${s.name} to ${pcName}`;
   // The model on the left, the machine on the right, and under them the sum: what the model needs against what it has.
   $('#desk-move-head').hidden = !uses;
@@ -1361,20 +1365,34 @@ async function deskMove(s, pc, pcName) {
   $('#desk-move-pc-specs').textContent = specs(mem);
   const sum = $('#desk-move-sum');
   const parts = mine?.need ? (mine.need > mine.bytes ? `model ${gb(mine.bytes)} + context ${gb(mine.need - mine.bytes)} = ${gb(mine.need)}` : `it needs ${gb(mine.need)}`) : '';
+  // Memory is only half of it: a model copied there lands on its drive (not when it is streamed into memory).
+  const driveNo = !!ownC && !same && !!ways.drive && mineFit !== 'no' && where === 'drive';
   sum.hidden = !parts || !mem?.ram;
   sum.classList.toggle('fault', mineFit === 'no');
   sum.textContent = mineFit === 'no'
     ? `This machine has ${specs(mem)}: ${parts}. Unable to load this model: select a different model, or move to another machine.`
-    : `${moveCap(parts).replace(/\.$/, '')}, and ${pcName} has ${specs(mem)}${mineFit === 'tight' ? ': a tight fit' : mineFit === 'ok' ? ': it fits' : ''}.`;
+    : `${moveCap(parts).replace(/\.$/, '')}, and ${pcName} has ${specs(mem)}${mineFit === 'tight' ? ': a tight fit' : mineFit === 'ok' ? (driveNo ? ': it fits in its memory, but not on its drive' : ': it fits') : ''}.`;
   const big = fits.length ? models.filter(wontFit) : [];
   if (big.length) notes.push(`Not offered, too big for ${pcName}${mem?.ram ? ` (${gb(mem.ram)} of RAM, 3 GB of it kept for Windows${mem.vram ? `, and ${gb(mem.vram)} of graphics-card memory` : ''})` : ''}: ${big.map(c => `${c.name.replace(/ on ".*?"/, '').replace(/ \(.*\)$/, '')} needs about ${gb(c.need)}`).join('; ')}.`);
   // What is wrong, when something is, in words.
   const what = s.modelGone && uses ? `${uses}, ${s.name}'s model, was deleted from this PC, and ${pcName} does not have it.` : s.pcGone && uses ? `${uses}, ${s.name}'s model, was on a PC that is no longer linked, and ${pcName} does not have it.` : uses ? `${s.name} uses ${uses}, which ${pcName} does not have.` : !s.model ? `${s.name} has no model picked.` : `${pcName} does not have ${s.name}'s software.`;
+  // Their own model cannot get there by any way offered: no room on its drive (and none in its memory for a chat model).
+  const blocked = !main && !!ownC && mineFit !== 'no' && !net?.send && !!ways[where] && net?.free != null && (where === 'drive' || !!ways.drive);
   if (main?.how === 'pick') line.textContent = `${pcName} has ${uses}: ${s.name} keeps the same software there.`;
-  else if (main?.how === 'send' && where === 'memory') line.replaceChildren(what, el('br'), `Moving streams it from this PC into the memory of ${pcName} (${gb(ownC.bytes)}${net?.memFree != null ? `, ${gb(net.memFree)} free there` : ''}${ctxOf(ownC) ? `: that leaves room for ${ctxOf(ownC)}` : ''}). Nothing is written to its drive: it is gone when ${pcName} is turned off, and is copied again when next needed. ${s.name} moves when it has arrived.`);
+  else if (main?.how === 'send' && where === 'memory') line.replaceChildren(what, el('br'), `Moving streams ${kind === 'image' ? `${uses} (every file of it)` : 'it'} from this PC into the memory of ${pcName} (${gb(ownC.bytes)}${net?.memFree != null ? `, ${gb(net.memFree)} free there` : ''}${ctxOf(ownC) ? `: that leaves room for ${ctxOf(ownC)}` : ''}). Nothing is written to its drive: it is gone when ${pcName} is turned off, and is copied again when next needed. ${s.name} moves when it has arrived.`);
   else if (main?.how === 'send') line.replaceChildren(what, el('br'), `Moving copies it from this PC over your network (${gb(ownC.bytes)}). It stays on this PC too, and ${s.name} moves when it has arrived.`);
   else if (main?.how === 'fetch') line.replaceChildren(what, el('br'), `Moving has ${pcName} download it (${gb(cat.bytes)}) from Hugging Face itself; nothing passes through this PC. ${s.name} moves when it has arrived.`);
-  else if (same) line.textContent = `${pcName} has ${uses}, but it needs about ${gb(same.need)} and ${ram || 'that PC has less'}.`;
+  else if (kind === 'video' && pc && net?.videoWhy) line.textContent = `${what} ${net.videoWhy}`;
+  else if (blocked) {
+    const sp = net?.spare ?? spare;
+    const drive = `${pcName}'s drive has ${gb(net.free)} free; ${uses} needs ${gb(ownC.bytes)}${sp ? ` with ${gb(sp)} kept free besides` : ''}.`;
+    const stream = kind === 'video' ? net?.videoWhy || "Video can't be streamed to a USB node: making a video needs room on its drive to write the file. Copy the model to its drive if there is room, or pick another PC." : ways.memory ? `Streaming it into memory is not possible either: ${ways.memory}` : '';
+    line.textContent = [what, drive, stream, `Free space on ${pcName} (Network, ${pcName}, Free up space) or pick another PC.`].filter(Boolean).join(' ');
+    box.append(el('button', { class: 'btn primary', type: 'button', text: `Free up space on ${pcName}`, onclick: () => { moveDlg.close(); app.openCleanup?.({ pc, wanted: { name: uses, bytes: ownC.bytes } }); } }));
+  } else if (offline) {
+    line.textContent = `${what} ${pcName} is not answering, so its free space is not known. Check it is on, then try again.`;
+    box.append(el('button', { class: 'btn primary', type: 'button', text: 'Try again', onclick: () => deskMove(s, pc, pcName) }));
+  } else if (same) line.textContent = `${pcName} has ${uses}, but it needs about ${gb(same.need)} and ${ram || 'that PC has less'}.`;
   else if (models.length && !fits.length) line.textContent = `None of the models on ${pcName} fits its memory${ram ? ` (${ram})` : ''}. Send a smaller model there first, or move ${s.name} to a PC with more memory.`;
   else if (fits.length || mine) line.textContent = what;
   else if (!pc) line.textContent = `This PC has no ${KIND_WORD[workOf(s)]} models yet.`;
@@ -1419,7 +1437,8 @@ async function deskMove(s, pc, pcName) {
     }
   }
   const other = $('#desk-move-other');
-  other.hidden = !pcTiles.length && !modelTiles.length;
+  // Nothing to choose (every tile greyed, or none): the list is not shown, the line above says why.
+  other.hidden = !pcTiles.some(t => !t.disabled) && !modelTiles.some(t => !t.disabled);
   other.open = !main;
   $('#desk-move-pcs-title').textContent = uses ? `Machines that fit ${uses}` : 'Other machines';
   $('#desk-move-pcs').replaceChildren(...(pcTiles.length ? pcTiles : [el('p', { class: 'hint', text: uses ? 'No other linked machine fits it.' : 'None.' })]));
@@ -1454,6 +1473,7 @@ async function deskMove(s, pc, pcName) {
   const loadable = !!main && kind === 'chat';
   $('#desk-move-go').textContent = loadable ? 'Move and load model' : 'Continue';
   $('#desk-move-only').hidden = !loadable;
+  if (main?.how === 'send' && !loadable && ownC) $('#desk-move-go').textContent = `${where === 'memory' ? 'Stream' : 'Copy'} ${uses} to ${pcName} (${gb(ownC.bytes)}) and move ${s.name}`;
   moveDlg.dataset.id = s.id;
   if (!moveDlg.open) moveDlg.showModal();
   };
@@ -1578,7 +1598,7 @@ async function moveGo(act, load = true) {
       there = act.model;
     } else if (act.how === 'send') {
       const file = moveNorm(act.send);
-      there = await moveAfter(run, { path: '/api/network/send', body: { pc, kind, model: act.send, ...(kind === 'chat' ? { hire: moved } : {}), ...(moveDlg.where === 'memory' && kind === 'chat' ? { where: 'memory' } : {}) } }, who, pcName, act.uses, c => c.id === `remote:${pc}:${act.send}` || moveNorm(c.id).endsWith(file));
+      there = await moveAfter(run, { path: '/api/network/send', body: { pc, kind, model: act.send, ...(kind === 'chat' ? { hire: moved } : {}), ...(moveDlg.where === 'memory' && (kind === 'chat' || kind === 'image') ? { where: 'memory' } : {}) } }, who, pcName, act.uses, c => c.id === `remote:${pc}:${act.send}` || moveNorm(c.id).endsWith(file));
     } else {
       const c = JSON.parse(/** @type {string} */ (moveDlg.dataset.cat));
       there = await moveAfter(run, { path: '/api/network/fetch', body: { pc, kind: 'chat', repo: c.repo, rev: c.rev, name: c.name, what: c.what } }, who, pcName, act.uses, m => moveNorm(m.id).endsWith(moveNorm(c.name)) || moveNorm(m.name).includes(moveNorm(c.name)));

@@ -160,7 +160,7 @@ export function chatPeople() {
   const models = chatList();
   const modelName = (id: string | null | undefined) => shortName(models.find(m => m.id === id)?.name) || 'no model given';
   // A hire's preferred brain: a model here, or what a paired PC said it has loaded the last time it was asked.
-  const where = (m: StaffMember): { model: string; pc: string; pcId?: string } => {
+  const where = (m: StaffMember): { model: string; pc: string; pcId?: string; farModel?: string } => {
     const b = brains.parseRef(m.model);
     if (b.kind !== 'remote') return { model: modelName(m.model), pc: 'this PC' };
     const r = s.remotes.find(x => x.id === b.pc);
@@ -169,12 +169,12 @@ export function chatPeople() {
     // On a PC this one is a guest on, said so ("Office Z820, guest").
     const pc = r ? `${brains.pcLabels(s.remotes)[r.id] ?? r.name}${r.role === 'guest' ? ', guest' : ''}` : 'a PC no longer paired';
     // One of the models that PC lets linked PCs use, by name; else what it had loaded when it last answered.
-    if (b.model) return { model: shortName(jobRoutes.sharedName(b.pc, b.model)), pc, ...(r ? { pcId: r.id } : {}) };
+    if (b.model) return { model: shortName(jobRoutes.sharedName(b.pc, b.model)), pc, ...(r ? { pcId: r.id, farModel: b.model } : {}) };
     return { model: h?.model ? shortName(h.model) : 'what it has loaded', pc, ...(r ? { pcId: r.id } : {}) };
   };
   const pictures = images.list();
   // roleId: the role by its id ('host' for the host), for what "Write it as a prompt for…" asks (src/sendto.ts).
-  const people: Array<{ who: string; name: string; avatar: string; role: string; roleId: string; model: string; pc: string; pcId?: string; hint: string; kind: 'chat' | 'image'; named?: boolean; use?: HireModel; video?: boolean; startPicture?: boolean; wordsOnly?: string; hd?: boolean }> = [
+  const people: Array<{ who: string; name: string; avatar: string; role: string; roleId: string; model: string; pc: string; pcId?: string; farModel?: string; hint: string; kind: 'chat' | 'image'; named?: boolean; use?: HireModel; video?: boolean; startPicture?: boolean; wordsOnly?: string; hd?: boolean }> = [
     // The host: this PC's own assistant, not one of the staff (it answers on the chat model connected here). Off for now.
     ...(HOST_ON ? [{ kind: 'chat' as const, who: 'manager', name: s.managerName || HOST_NAME, avatar: s.managerName ? s.managerName.slice(0, 2).toUpperCase() : 'H', named: !!s.managerName, role: 'Not staff: this PC\'s own assistant', roleId: 'host', model: modelName(s.hostModel || s.chat.model), pc: 'this PC', hint: 'The host: this PC\'s own assistant, not one of the staff. It answers on its own model (the pencil beside it in the left panel), and how it talks (Standard, Professional, Friend) is set in the chat settings.' }] : []),
     ...staff.list().filter(m => !roleOf(m.role).kind || isVideographer(m)).map(m => ({

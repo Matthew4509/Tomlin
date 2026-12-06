@@ -143,6 +143,8 @@
     <h3 class="home-ask-title" id="home-ask-title" data-words="ask-title">Lets create a project</h3>
     <label class="field" id="home-name-field" title="The project's name, shown in the Project planner. It also names the project's folder in your workspace (the files staff make go there). Left empty: Project and the date and time, in a folder named by the date and time."><span>Project name (optional)</span><input id="home-name" type="text" maxlength="80" autocomplete="off"></label>
     <label class="field" id="home-about-field" title="One line on what the project is for. It goes on the project's Scope card as its statement, which staff read before they work on it. The Prompt below is what they are asked to make."><span>Mini description (optional)</span><input id="home-about" type="text" maxlength="200" autocomplete="off" placeholder="e.g. billion dollar saas make no mistake"></label>
+    <label class="check" title="Work in a folder that is already on this PC, in place: nothing is copied and no new folder is made."><input type="checkbox" id="home-existing"> Use an existing folder…</label>
+      <label class="field" id="home-existing-field" hidden><span>Full folder path</span><input id="home-existing-path" type="text" maxlength="260" autocomplete="off" spellcheck="false" placeholder="e.g. C:\Users\you\Documents\test"><span class="hint" id="home-existing-say" role="status"></span></label>
     <label class="field"><span>Prompt</span><textarea id="home-goal" rows="3" spellcheck="true" maxlength="1500" placeholder="Describe what should exist when it is finished, e.g. a one-page tip calculator" data-words-ph="ask-goal"></textarea></label>
     <div class="home-staff-row">
       <label class="home-staff-label" for="home-staff">Staff:</label>
@@ -415,6 +417,10 @@
         <div class="node-at-once-box" id="node-at-once-box">
           <label class="field node-at-once"><span>At once: answers one model writes together for other PCs</span><select id="node-at-once"><option value="1">1 (one at a time)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
           <p class="hint" id="node-at-once-line">More than 1 starts a model with that many slots, each keeping its whole context, so it needs that much more memory; fewer are used when they do not fit. It takes effect when the model loads next. Whether it is faster on this PC has not been measured: tools/slotspeed.ts measures it.</p>
+        </div>
+        <div class="node-at-once-box" id="node-free-unused-box">
+          <label class="field node-at-once"><span>Free a model loaded for another PC</span><select id="node-free-unused"><option value="10">When someone uses this PC and it has been unused for 10 minutes</option><option value="30">When someone uses this PC and it has been unused for 30 minutes</option><option value="60">When someone uses this PC and it has been unused for 60 minutes</option><option value="0">Never</option></select></label>
+          <p class="hint" id="node-free-unused-line">While nobody is using this PC (Windows locked, or no key press or mouse move for the minutes set under Allow to be used as part of a cluster) the model stays loaded, so the next answer is quick. When someone uses it, the model is freed after this time, or after 2 minutes when free memory is low. A Bootable USB node never frees a model for being unused.</p>
         </div>
           <p class="hint" id="node-slots-now" hidden></p>
       <label class="check"><input type="checkbox" id="node-pin-on"> Also ask for a link PIN (optional): a second, 6-digit PIN typed when a PC links, not the app lock PIN</label>
@@ -982,22 +988,23 @@
             <label class="field model-field"><span>Model</span><select class="model"></select></label>
             <div class="ctx-find" id="ctx-find-row"><button class="link" type="button" id="ctx-find" title="Starts this model a few different ways, times each, and recommends the fastest. It starts only when you press Start the test, and nothing changes until you choose.">Run auto test to find best settings?</button></div>
             <label class="check live-stats-row"><input type="checkbox" id="live-stats"> Enable live stats (Shows tk/s under each answer)</label>
-            <label class="field"><span>Run on</span><select class="device"><option value="auto">Auto</option><option value="gpu">GPU</option><option value="cpu">CPU</option></select></label>
-            <label class="field"><span>CPU cores to use</span><input class="threads" type="number" min="0" step="1"></label>
-            <p class="hint threads-hint"></p>
-            <label class="field"><span>Unload when idle (minutes, 10 unless changed, 0 = never)</span><input class="idle" type="number" min="0" max="1440" step="1"></label>
+            <p class="far-head" id="far-head" hidden><strong id="far-head-title"></strong> <span class="hint" id="far-say" role="status"></span></p>
+            <label class="field own-pc"><span>Run on</span><select class="device"><option value="auto">Auto</option><option value="gpu">GPU</option><option value="cpu">CPU</option></select></label>
+            <label class="field own-pc"><span>CPU cores to use</span><input class="threads" type="number" min="0" step="1"></label>
+            <p class="hint threads-hint own-pc"></p>
+            <label class="field own-pc"><span>Unload when idle (minutes, 10 unless changed, 0 = never)</span><input class="idle" type="number" min="0" max="1440" step="1"></label>
             <label class="field"><span>Context (what it reads at once)</span><select id="ctx-size"></select></label>
             <label class="field"><span>Memory for the context</span><select id="ctx-cache"><option value="f16">Full size (f16)</option><option value="q8_0">Half (q8_0, almost no loss)</option><option value="q4_0">Quarter (q4_0, some loss)</option></select></label>
             <label class="check" id="ctx-kvram-row" hidden title="The context cache is kept in RAM, not on the graphics card, so the card keeps its room for the model. Helps a long context on a small card; reading a long prompt can be slower."><input type="checkbox" id="ctx-kvram"> Keep the context in RAM (frees the graphics card for the model)</label>
-            <label class="field" id="ctx-place-row" hidden><span>Where it runs on the graphics card</span><select id="ctx-place"></select></label>
-            <label class="field" id="ctx-cards-row" hidden><span>Graphics cards it uses</span><select id="ctx-cards" title="Auto spreads the model over every card. A model split over two cards waits for the slower one at every word, so one card alone can be faster: Try it in the speed finder."></select></label>
-            <div class="field" id="ctx-runner-row" hidden><label for="ctx-runner">Runner (the llama.cpp build it starts on)</label><select id="ctx-runner" title="Auto picks the build that suits this PC's card. Hold this model to one when another crashed with it: Test now tries it first."></select><div class="row"><button class="btn quiet" type="button" id="ctx-runner-test">Test now</button></div><p class="hint" id="ctx-runner-said" role="status"></p></div>
+            <label class="field own-pc" id="ctx-place-row" hidden><span>Where it runs on the graphics card</span><select id="ctx-place"></select></label>
+            <label class="field own-pc" id="ctx-cards-row" hidden><span>Graphics cards it uses</span><select id="ctx-cards" title="Auto spreads the model over every card. A model split over two cards waits for the slower one at every word, so one card alone can be faster: Try it in the speed finder."></select></label>
+            <div class="field" id="ctx-runner-row" hidden><label for="ctx-runner">Runner (the llama.cpp build it starts on)</label><select id="ctx-runner" title="Auto picks the build that suits this PC's card. Hold this model to one when another crashed with it: Test now tries it first."></select><div class="row own-pc"><button class="btn quiet" type="button" id="ctx-runner-test">Test now</button></div><p class="hint" id="ctx-runner-said" role="status"></p></div>
             <label class="field" id="ctx-draft-row" hidden><span>Guessing model (speed)</span><select id="ctx-draft" title="A small model of the same family guesses the next few words and this model checks them in one pass: the answer is this model's own, only the speed changes. It takes memory of its own."></select></label>
-            <label class="field" id="ctx-draft-card-row" hidden><span>Guessing model runs on</span><select id="ctx-draft-card"></select></label>
-            <div class="ctx-try" id="ctx-try-row" hidden><button class="btn quiet" type="button" id="ctx-try">Try each way</button><p class="hint" id="ctx-try-line" role="status"></p></div>
+            <label class="field own-pc" id="ctx-draft-card-row" hidden><span>Guessing model runs on</span><select id="ctx-draft-card"></select></label>
+            <div class="ctx-try own-pc" id="ctx-try-row" hidden><button class="btn quiet" type="button" id="ctx-try">Try each way</button><p class="hint" id="ctx-try-line" role="status"></p></div>
             <p class="hint" id="ctx-hint"></p>
-            <label class="field" id="fold-row"><span>Fold wait (minutes, in chats of 16k or more)</span><input id="fold-wait" type="number" min="1" max="15" step="1"></label>
-            <p class="hint" id="fold-hint"></p>
+            <label class="field own-pc" id="fold-row"><span>Fold wait (minutes, in chats of 16k or more)</span><input id="fold-wait" type="number" min="1" max="15" step="1"></label>
+            <p class="hint own-pc" id="fold-hint"></p>
             <label class="field" id="who-row"><span>How the host talks</span><select id="who"></select></label>
             <p class="hint" id="who-hint"></p>
             <label class="field" id="tone-row"><span>Tone for writing</span><select id="tone" title="Used when you ask for a letter, article or post"></select></label>
@@ -1029,6 +1036,7 @@
       </div>
       <div class="chat-large" id="chat-large" role="status" hidden></div>
       <div id="chat-ask" hidden></div>
+      <div class="chat-queue" id="chat-queue" role="status" aria-live="polite" hidden></div>
       <form class="chat-form" id="chat-form">
         <div class="chat-grip" id="chat-grip" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag to make the message box taller or shorter (double-click: back to its size)" aria-label="Message box height: drag, or press the up and down arrows"></div>
         <textarea id="chat-input" rows="2" spellcheck="true" placeholder="Message" aria-label="Message"></textarea>
@@ -1716,6 +1724,8 @@
     <form id="project-new-form" class="prompt-save-form">
       <label class="field"><span>Project name</span><input id="project-new-name" type="text" maxlength="80" required autocomplete="off" placeholder="e.g. Harbour Bakery"></label>
       <label class="field" title="One line on what the project is for. It goes on the project's Scope card as its statement, which staff read before they work on it."><span>Mini description (optional)</span><input id="project-new-about" type="text" maxlength="200" autocomplete="off" placeholder="e.g. a website for a small bakery"></label>
+      <label class="check" title="Work in a folder that is already on this PC, in place: nothing is copied and no new folder is made."><input type="checkbox" id="project-new-existing"> Use an existing folder…</label>
+      <label class="field" id="project-new-existing-field" hidden><span>Full folder path</span><input id="project-new-existing-path" type="text" maxlength="260" autocomplete="off" spellcheck="false" placeholder="e.g. C:\Users\you\Documents\test"><span class="hint" id="project-new-existing-say" role="status"></span></label>
       <div class="fault" id="project-new-fault" role="alert" hidden></div>
       <div class="team-actions"><button class="btn primary" type="submit">Make it and put this chat in it</button><button class="btn" type="button" id="project-new-cancel">Cancel</button></div>
     </form>
@@ -1789,6 +1799,15 @@
   </div>
 </dialog>
 
+<dialog id="chat-sent" class="chat-sent" aria-labelledby="chat-sent-title">
+  <div class="help-body">
+    <h2 id="chat-sent-title">What the model was sent</h2>
+    <p class="hint" id="chat-sent-about"></p>
+    <div id="chat-sent-list"></div>
+    <form method="dialog"><button class="btn" type="submit">Close</button></form>
+  </div>
+</dialog>
+
 <dialog id="chat-menu" aria-labelledby="chat-menu-title">
   <div class="help-body">
     <h2 id="chat-menu-title">This chat</h2>
@@ -1804,8 +1823,8 @@
     </form>
     <h3>The whole chat</h3>
     <div class="menu-row">
-      <p class="hint">Save it as a text file in its project's folder (a chat in Default: its own chats folder), or copy it. Memory: what this person and the team remember.</p>
-      <div class="team-actions"><button class="btn" type="button" id="chat-menu-save">Save</button><button class="btn" type="button" id="chat-menu-copy">Copy</button><button class="btn" type="button" id="chat-menu-memory">Memory</button></div>
+      <p class="hint">Save it as a text file in its project's folder (a chat in Default: its own chats folder), or copy it. Memory: what this person and the team remember. Sent: what the model was given with your last messages that you did not type.</p>
+      <div class="team-actions"><button class="btn" type="button" id="chat-menu-save">Save</button><button class="btn" type="button" id="chat-menu-copy">Copy</button><button class="btn" type="button" id="chat-menu-memory">Memory</button><button class="btn" type="button" id="chat-menu-sent">Sent</button></div>
     </div>
     <h3>Clear chat</h3>
     <div class="menu-row">
@@ -1845,6 +1864,16 @@
         <div id="staff-edit-body"></div>
       </section>
     </div>
+  </div>
+</dialog>
+
+<dialog id="filechg-dlg" aria-labelledby="filechg-title">
+  <div class="help-body">
+    <div class="dlg-top">
+      <h2 id="filechg-title">File changes</h2>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
+    </div>
+    <div id="filechg-body" class="changes-body"></div>
   </div>
 </dialog>
 
@@ -2097,7 +2126,7 @@
 
 <dialog id="desk-move" class="small-dlg ask-pop move-dlg" aria-labelledby="desk-move-title">
   <div class="help-body quick-hire">
-    <h2 id="desk-move-title">Move</h2>
+    <div class="dlg-top"><h2 id="desk-move-title">Move</h2><form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form></div>
     <div class="move-head" id="desk-move-head" hidden>
       <div class="move-side"><strong id="desk-move-m-name"></strong><span class="hint" id="desk-move-m-size"></span></div>
       <div class="move-side"><strong id="desk-move-pc-name"></strong><span class="hint" id="desk-move-pc-specs"></span></div>
@@ -2216,7 +2245,7 @@
   <div class="help-body">
     <div class="dlg-top">
       <h2 id="cleanup-title">Free up space</h2>
-      <button class="btn" type="button" id="cleanup-close">Close</button>
+      <button class="btn quiet dlg-x" type="button" id="cleanup-close" title="Close" aria-label="Close">✕</button>
     </div>
     <div id="cleanup-head"></div>
     <div class="cleanup-bar" role="toolbar" aria-label="Choose models">
@@ -2409,6 +2438,7 @@
 <script src="lib/cleanupmath.js"></script>
 <script src="lib/codesave.js"></script>
 <script src="lib/copyleft.js"></script>
+<script src="lib/farsettings.js"></script>
 <script src="lib/faultbox.js"></script>
 <script src="lib/ctxroom.js"></script>
 <script src="lib/findagain.js"></script>
@@ -2425,6 +2455,7 @@
 <script src="lib/putbackwords.js"></script>
 <script src="lib/recipefields.js"></script>
 <script src="lib/sayonce.js"></script>
+<script src="lib/sendqueue.js"></script>
 <script src="lib/setupcode.js"></script>
 <script src="lib/stafforder.js"></script>
 <script src="app.js"></script>
@@ -2492,5 +2523,6 @@
 <script src="todo.js"></script>
 <script src="storage.js"></script>
 <script src="modelsdone.js"></script>
+<script src="dlgx.js"></script>
 </body>
 </html>

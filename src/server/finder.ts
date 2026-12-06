@@ -10,13 +10,18 @@ import { finderHolds, runFinder, request, timingsOf, type FinderRun } from '../f
 import { cardsNow, estimateMinutes, finderCards, setupsFor, type ModelFacts, type NowFacts, type PcFacts, type Setup } from '../speedfinder.ts';
 import { guessersFor, type Listed } from '../runset.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
-import { runnerFetch } from '../engine.ts';
+import { contextOf, runnerFetch, streamChat } from '../engine.ts';
+import { FILE_TOOLS } from '../filetools.ts';
+import { testLineOf } from '../speedline.ts';
+import { log } from '../log.ts';
 import { hereKey } from '../speed.ts';
 import { shortBuild } from '../update.ts';
 import type { RunOptions } from '../store.ts';
 import { lastStart } from '../worker.ts';
-import { BUILD, HOME, type Routes, chatModels, hardware, json, sampler, speeds, store } from './core.ts';
-import { CONTEXTS, cardRunners, chatCards, cleanRun, connectChat, readCards, runOf, runOn, runnerFor, runners, runnersForCard } from './panes.ts';
+import { buildNeededFor, buildNo } from '../runnerneed.ts';
+import { buildOf, pinOfRunner } from '../runtimes.ts';
+import { BUILD, HOME, type Routes, chatModels, hardware, json, runtimes, sampler, speeds, store } from './core.ts';
+import { CONTEXTS, cardRunners, chatCards, cleanRun, connectChat, readCards, runOf, runOn, runnerFor, runners, runnersForCard, safePins } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
 import { SMALLER_NAME, getSmaller, offerView, smallerOffer, type SmallerOffer } from './smaller.ts';
 import { dropOffer, forgetGot, getGuesser, guesserOffer, guesserView, type GuesserOffer } from './guesserget.ts';
@@ -30,6 +35,34 @@ const nameOf = (file: string) => file.split('/').pop()!.replace(/\.gguf$/i, '');
 const listed = (): Listed[] => chatModels.list().filter(m => m.where !== 'ollama').map(m => ({ id: m.id, name: nameOf(m.file), bytes: m.bytes }));
 
 /** The card chat uses here (the biggest), with its free memory now; null on the CPU. */
+/** One question's line in the log (src/speedline.ts); never throws and is not waited for. */
+/** A streamed answer read to its end: llama-server's timings come on its last pieces. */
+async function streamedTimings(res: Response): Promise<{ timings?: unknown; choices: { message: { content: string } }[] }> {
+  let timings: unknown;
+  let text = '';
+  for (const line of (await res.text()).split(/\r?\n/)) {
+    if (!line.startsWith('data: {')) continue;
+    try {
+      const j = JSON.parse(line.slice(6)) as { timings?: unknown; choices?: { delta?: { content?: unknown } }[] };
+      if (j.timings) timings = j.timings;
+      const c = j.choices?.[0]?.delta?.content;
+      if (typeof c === 'string') text += c;
+    } catch {
+      // A piece that is not JSON is skipped.
+    }
+  }
+  return { timings, choices: [{ message: { content: text } }] };
+}
+
+async function logTest(base: string, model: string, question: string, json: unknown, promptChars: number): Promise<void> {
+  try {
+    const line = testLineOf({ model, question, json, promptChars, ctx: await contextOf(base) });
+    if (line) log.info('speed', line);
+  } catch {
+    // A line that cannot be written never costs a test.
+  }
+}
+
 function cardNow(): { name: string; total: number; free: number } | null {
   const c = [...chatCards()].sort((a, b) => (b.total ?? 0) - (a.total ?? 0))[0];
   if (!c?.total) return null;
@@ -42,23 +75,26 @@ async function factsFor(id: string, run: RunOptions): Promise<{ pc: PcFacts; mod
   const m = list.find(x => x.id === id);
   const path = chatModels.path(id);
   if (!m || !path) return null;
-  const shape = await modelShape(path);
-  const w = await expertWeights(path);
+  const [shape, w] = await Promise.all([modelShape(path), expertWeights(path)]);
   const moe = (shape?.experts ?? 0) > 0;
   const layers = w?.layers || shape?.layers || 0;
   // Sizes from the file's tensor list; without it, most of a mixture-of-experts file is its experts.
   const perLayer = moe && layers ? w?.perLayer || Math.round((m.bytes * 0.9) / layers) : 0;
   const rest = moe ? (w?.perLayer ? w.rest : Math.round(m.bytes * 0.1)) : m.bytes;
   const g = guessersFor(m, list).map(x => list.find(y => y.id === x)!).sort((a, b) => a.bytes - b.bytes)[0];
-  const gShape = g ? await modelShape(chatModels.path(g.id) ?? '') : null;
   const card = cardNow();
+  const [gShape, known, s] = await Promise.all([g ? modelShape(chatModels.path(g.id) ?? '') : null, card ? readCards() : [], store.settings()]);
   // Every card the runners can use, biggest first, each with the runners that have code for it (a CUDA build is tried
   // only on cards it can run): the finder's card rows choose among them.
-  const known = card ? await readCards() : [];
-  const s = await store.settings();
+  // A model only the newest builds read: the installed card runners that new, less the one it starts on (its own when
+  // it is held to one that new, else the first in Auto's order: src/server/panes.ts).
+  const need = card ? await buildNeededFor(path) : '';
+  const newEnough = need ? safePins('cuda').filter(pin => buildNo(buildOf(runtimes.pins[pin].name)) >= buildNo(need) && runtimes.installedPin(pin)) : [];
+  const startsOn = newEnough.includes(pinOfRunner(run.runner)) ? pinOfRunner(run.runner) : newEnough[0];
+  const otherBuilds = newEnough.filter(pin => pin !== startsOn).map(pin => ({ id: pin, name: runtimes.pins[pin].name }));
   return {
-    pc: { cards: finderCards(known, card, runnersForCard), cores: hardware.cores, threads: s.chat.threads, models: list, runners: cardRunners() },
-    model: { ...m, moe, ...((shape?.mtp ?? 0) > 0 ? { mtp: true } : {}), layers, expertsPerLayer: perLayer, rest, ctxBytes: shape ? cacheBytes(shape, run.ctx, run.cache) : 0, guesser: g ? { ...g, ctxBytes: gShape ? cacheBytes(gShape, run.ctx, 'f16') : 0 } : null },
+    pc: { cards: finderCards(known, card, runnersForCard), cores: hardware.cores, threads: s.chat.threads, models: list, runners: cardRunners(), ramFree: freemem() },
+    model: { ...m, moe, ...(otherBuilds.length ? { otherBuilds } : {}), ...((shape?.mtp ?? 0) > 0 ? { mtp: true } : {}), layers, expertsPerLayer: perLayer, rest, ctxBytes: shape ? cacheBytes(shape, run.ctx, run.cache) : 0, guesser: g ? { ...g, ctxBytes: gShape ? cacheBytes(gShape, run.ctx, 'f16') : 0 } : null },
   };
 }
 
@@ -114,8 +150,12 @@ async function guesserFor(f: { model: ModelFacts }, run: RunOptions): Promise<{ 
 /** The last test as the guesser's delete offer reads it. */
 const lastRun = (k: Kept | undefined) => (k ? { at: k.at, best: k.run.best, rows: k.run.rows.map(r => ({ id: r.id, run: { ...(r.run.draft ? { draft: r.run.draft } : {}) } })) } : null);
 
-/** What the test would try for `id` (Quick or Full), how long each takes, what is left out and why. */
-export async function preview(id: string, size: 'quick' | 'full', contexts: number[] = []) {
+/**
+ * What the test would try for `id` (Quick or Full), how long each takes, what is left out and why. `offers` false leaves
+ * out the two downloads on offer (a smaller file, a guessing model): they look the model up online, which is the slow
+ * part, so the window asks without them first, shows the choice at once, and asks again with them.
+ */
+export async function preview(id: string, size: 'quick' | 'full', contexts: number[] = [], offers = true) {
   const s = await store.settings();
   const run = runOf(s, id);
   const f = await factsFor(id, run);
@@ -128,8 +168,8 @@ export async function preview(id: string, size: 'quick' | 'full', contexts: numb
   const quick = setupsFor(f.pc, f.model, now, 'quick').rows.length;
   const full = setupsFor(f.pc, f.model, now, 'full').rows.length + 1;
   const last = (await saved())[id];
-  const smaller = await smallerFor(id, f, run, now, size);
-  const guess = await guesserFor(f, run);
+  const none = { offer: null, why: '' };
+  const [smaller, guess, drop] = await Promise.all([offers ? smallerFor(id, f, run, now, size) : none, offers ? guesserFor(f, run) : none, dropOffer(id, lastRun(last))]);
   // The "Guessing model" line under Not tried says what can be done: one to download below, or why none is offered.
   const left = plan.left.map(l => (l.name !== 'Guessing model' ? l : guess.offer ? { ...l, why: `${l.why}; one can be downloaded below` } : guess.why ? { ...l, why: `${l.why} (${guess.why})` } : l));
   return {
@@ -143,7 +183,8 @@ export async function preview(id: string, size: 'quick' | 'full', contexts: numb
       smaller: smaller.offer ? offerView(smaller.offer) : null,
       // The same for a guessing model: downloaded only from its own button; after a test it did not win, offered for deletion.
       guesser: guess.offer ? guesserView(guess.offer) : null,
-      drop: await dropOffer(id, lastRun(last)),
+      drop,
+      offers,
       minutes: { quick: estimateMinutes(quick, figures), full: estimateMinutes(full, figures) },
       ctx: run.ctx,
       found: run.found ?? null,
@@ -199,6 +240,18 @@ async function whileReloading<T>(id: string, fn: () => Promise<T>): Promise<T> {
 /** The model under test now (it is unloaded and loaded again between tries), or one being put back or reloaded; or null. */
 export const finderTesting = () => finderHolds(job, reloading);
 
+/**
+ * Why a chat cannot be sent to model `id` of this PC now: a speed test is running on it (its tries load it several
+ * ways and the answers would be cut off or spoil the figures). Null when none is.
+ */
+export function testingWords(id: string | null | undefined): string | null {
+  if (!id || !job || job.model !== id || (job.run && job.run.state !== 'running')) return null;
+  const rows = (job.run?.rows ?? []).filter(r => r.state !== 'not tried');
+  const done = rows.filter(r => r.state === 'done' || r.state === 'failed').length;
+  const left = done > 0 ? Math.max(1, Math.round(((Date.now() - Date.parse(job.started)) / 60_000 / done) * (rows.length - done))) : 0;
+  return `A speed test is running on this model${left ? ` (about ${left} minute${left === 1 ? '' : 's'} left)` : ''}. You can send again when it ends.`;
+}
+
 export function jobView() {
   return job ? { model: job.model, name: job.name, size: job.size, by: job.by, started: job.started, run: job.run } : null;
 }
@@ -252,9 +305,21 @@ export async function start(id: string, size: 'quick' | 'full', contexts: number
         takeChat(ac, p, '', '', 'The speed finder');
         const timer = setTimeout(() => ac.abort(), 15 * 60_000);
         try {
-          const res = await runnerFetch(`${p.worker.base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', ...runnerHeaders(p.worker.base!) }, body: JSON.stringify(request(kind)), signal: ac.signal });
+          if (kind === 'chat') {
+            // The write prompt the way a chat asks it: streamed, the file tools offered (none run), the chat's sampling,
+            // through the chat's own code, which writes its own [speed] line ("answer", with the tools counted).
+            const plain = request('write');
+            const got = await streamChat(p.worker.base!, String(p.view.model ?? p.view.modelName ?? ''), [{ role: 'user', content: plain.messages[0].content }], () => undefined, ac.signal, plain.max_tokens, { tools: { defs: FILE_TOOLS, run: async () => 'Not available in a speed test: answer in words.', rounds: 1 } });
+            return { text: got.text, write: Math.round(got.perSecond * 10) / 10, read: Math.round(got.read * 10) / 10, firstWord: 0, accepted: null };
+          }
+          const body: Record<string, unknown> & { messages: { content: string }[] } = request(kind);
+          const res = await runnerFetch(`${p.worker.base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', ...runnerHeaders(p.worker.base!) }, body: JSON.stringify(body), signal: ac.signal });
           if (!res.ok) throw new Error(`the model answered ${res.status}`);
-          return timingsOf(await res.json());
+          const json = body.stream ? await streamedTimings(res) : await res.json();
+          // The same line a chat answer gets (src/speedline.ts), so the test's reading and writing can be set beside a chat's.
+          void logTest(p.worker.base!, String(p.view.modelName ?? p.view.model ?? ''), kind, json, body.messages.reduce((n, m) => n + m.content.length, 0));
+          const got = timingsOf(json);
+          return got;
         } finally {
           clearTimeout(timer);
           endAnswer(ac);
@@ -294,6 +359,11 @@ export function stop(): { job: ReturnType<typeof jobView> } {
   return { job: jobView() };
 }
 
+/** The slower of the prose and chat-style figures (as the recommendation uses), so the saved speed is not the fixed-prompt best case. */
+function honestWrite(r: { write: number | null; chat: number | null }): number {
+  return r.write !== null && r.chat !== null && r.chat > 0 && r.chat < r.write ? r.chat : (r.write ?? 0);
+}
+
 /** Go with this config: the row from this PC's last test of `id`, saved as its setup (the one before kept for Undo). */
 export async function apply(id: string, rowId: string): Promise<{ status: number; body: Record<string, unknown> }> {
   const k = (await saved())[id];
@@ -303,9 +373,9 @@ export async function apply(id: string, rowId: string): Promise<{ status: number
   const s = await store.settings();
   const before = runOf(s, id);
   const card = cardNow();
-  const chosen = cleanRun({ ...row.run, found: { at: k.at, build: shortBuild(BUILD), runner: lastStart?.runner ?? lastStart?.device ?? 'cpu', card: card ? `${card.name} ${Math.round(card.total / GB)} GB` : 'CPU', write: row.write ?? 0, read: row.read ?? 0 } }, id);
+  const chosen = cleanRun({ ...row.run, found: { at: k.at, build: shortBuild(BUILD), runner: lastStart?.runner ?? lastStart?.device ?? 'cpu', card: card ? `${card.name} ${Math.round(card.total / GB)} GB` : 'CPU', write: honestWrite(row), read: row.read ?? 0 } }, id);
   await store.saveSettings({ run: { [id]: chosen } });
-  if (row.write) speeds.add(hereKey(id), nameOf(chatModels.list().find(m => m.id === id)?.file ?? id), 'this PC', { write: row.write, tokens: 220, ...(row.read ? { read: row.read } : {}), ...(row.firstWord ? { first: row.firstWord } : {}) }, 'test');
+  if (row.write) speeds.add(hereKey(id), nameOf(chatModels.list().find(m => m.id === id)?.file ?? id), 'this PC', { write: honestWrite(row), tokens: 220, ...(row.read ? { read: row.read } : {}), ...(row.firstWord ? { first: row.firstWord } : {}) }, 'test');
   await keep(id, { ...k, before, appliedAt: new Date().toISOString(), applied: rowId });
   const loaded = await reload(id);
   return { status: 200, body: { said: `Saved: ${row.name}.${loaded}`, run: chosen } };
@@ -379,7 +449,7 @@ const ctxList = (v: unknown) => (Array.isArray(v) ? v.map(Number).filter(n => CO
 export async function tuneDoor(action: string, b: Record<string, unknown>, by: string): Promise<{ status: number; json: Record<string, unknown> }> {
   const id = typeof b.model === 'string' ? b.model : '';
   if (action === 'preview') {
-    const r = await preview(id, sizeOf(b.size), ctxList(b.contexts));
+    const r = await preview(id, sizeOf(b.size), ctxList(b.contexts), b.offers !== false);
     return { status: r.status, json: r.body };
   }
   if (action === 'start') {
@@ -416,7 +486,7 @@ export async function tuneDoor(action: string, b: Record<string, unknown>, by: s
 
 export const finderGet: Routes = {
   '/api/speed/find': async ({ res, url }) => {
-    const r = await preview(url.searchParams.get('model') ?? '', sizeOf(url.searchParams.get('size')), ctxList(url.searchParams.get('contexts')));
+    const r = await preview(url.searchParams.get('model') ?? '', sizeOf(url.searchParams.get('size')), ctxList(url.searchParams.get('contexts')), url.searchParams.get('offers') !== '0');
     return json(res, r.status, r.body);
   },
   '/api/speed/find/state': async ({ res }) => json(res, 200, { job: jobView() }),

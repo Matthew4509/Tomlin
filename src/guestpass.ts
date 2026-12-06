@@ -7,6 +7,7 @@
 // test/guestpass.test.ts (and at the real doors in test/guestdoors.test.ts).
 import { randomBytes, randomInt } from 'node:crypto';
 import { pairKey } from './link.ts';
+import type { GuestFolders } from './externalfolder.ts';
 
 export type PassLength = 'day' | 'week' | 'none';
 const LENGTH_MS: Record<PassLength, number | null> = { day: 86_400_000, week: 7 * 86_400_000, none: null };
@@ -39,6 +40,8 @@ export interface GuestPass {
   lastSeen: string | null;
   /** Removed: kept without its key, so a later copy to other nodes can say so. */
   revoked?: boolean;
+  /** "Use existing folders on this PC": off unless the owner turned it on, and then only inside the folders listed (src/externalfolder.ts). Made on this PC, never copied to a node. */
+  folders?: GuestFolders;
 }
 
 /** The part of a link a door looks at. */
@@ -271,7 +274,30 @@ export function endGiver<T extends LinkRole>(passes: GuestPass[], paired: T[], k
  * the host that gave it (null: made here), read from this PC's links.
  */
 export function passView(passes: GuestPass[] | undefined, now = Date.now(), paired: { name: string; keep?: string; from?: string; hash: string; role?: string }[] = []) {
-  return (passes ?? []).filter(p => !p.revoked).map(p => ({ id: p.id, label: p.label, length: p.length, created: p.created, expires: p.expires, lastSeen: p.lastSeen, uses: p.uses, models: p.models, nodes: p.nodes, nodeModels: p.nodeModels ?? null, renewals: (p.renewals ?? []).map(r => ({ pcName: r.pcName, name: r.name, until: r.until, live: r.until === null || now < at(r.until) })), from: p.by ? (paired.find(l => l.role === undefined && linkKeep(l) === p.by)?.name ?? 'a host no longer linked') : null, expired: passExpired(p, now) }));
+  return (passes ?? []).filter(p => !p.revoked).map(p => ({ id: p.id, label: p.label, length: p.length, created: p.created, expires: p.expires, lastSeen: p.lastSeen, uses: p.uses, models: p.models, folders: p.folders ?? { on: false, roots: [] }, nodes: p.nodes, nodeModels: p.nodeModels ?? null, renewals: (p.renewals ?? []).map(r => ({ pcName: r.pcName, name: r.name, until: r.until, live: r.until === null || now < at(r.until) })), from: p.by ? (paired.find(l => l.role === undefined && linkKeep(l) === p.by)?.name ?? 'a host no longer linked') : null, expired: passExpired(p, now) }));
+}
+
+/** The folder permission as kept: off with no folders unless the owner turned it on (null: none kept). */
+export function cleanGuestFolders(raw: unknown): GuestFolders | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const roots = [...new Set((Array.isArray(o.roots) ? o.roots : []).filter((x): x is string => typeof x === 'string').map(x => x.trim().replace(/^["“”'](.*)["“”']$/, '$1').trim()).filter(x => /^[a-z]:[\\/]/i.test(x) && x.length < 300))].slice(0, 20);
+  return { on: o.on === true, roots };
+}
+
+/** Owner only (the app lock's PIN, src/jobrun/node.ts): switch the permission and set the folders on a pass made here. */
+export function setFolders(passes: GuestPass[], id: unknown, raw: unknown): { passes: GuestPass[] } | { error: string } {
+  const p = passes.find(x => x.id === id && !x.revoked);
+  if (!p) return { error: 'That guest pass is not here any more.' };
+  if (p.by) return { error: 'That pass was made on another PC: change it there.' };
+  const f = cleanGuestFolders(raw);
+  return { passes: passes.map(x => (x === p ? { ...x, folders: f ?? { on: false, roots: [] } } : x)) };
+}
+
+/** What the pass of this link lets it do with existing folders (none: refused). A pass that has ended or is not here gives nothing. */
+export function foldersOf(state: PassState, who: LinkRole): GuestFolders | undefined {
+  const p = who.role === 'guest' ? passOf(state, who) : undefined;
+  return p && passUsable(state, p) && p.folders?.on ? p.folders : undefined;
 }
 
 /** Passes as read from share.json: one that is not whole is dropped; a removed one keeps no key. */
@@ -292,6 +318,7 @@ export function cleanPasses(raw: unknown): GuestPass[] {
       lastSeen: typeof o.lastSeen === 'string' && !Number.isNaN(Date.parse(o.lastSeen)) ? o.lastSeen : null, rev: Math.max(1, Math.floor(Number(o.rev) || 1)),
       ...(typeof o.by === 'string' && /^[\w-]{1,64}$/.test(o.by) ? { by: o.by } : {}), ...(revoked ? { revoked: true } : {}),
       ...(Array.isArray(o.renewals) ? { renewals: cleanRenewals(o.renewals) } : {}),
+      ...(cleanGuestFolders(o.folders) ? { folders: cleanGuestFolders(o.folders)! } : {}),
     });
   }
   return out;

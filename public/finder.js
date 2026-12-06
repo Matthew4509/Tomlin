@@ -6,7 +6,7 @@
 // after a hire. Uses app.js's helpers ($, el, api, app).
 'use strict';
 
-const finder = { t: /** @type {any} */ (null), size: 'quick', contexts: new Set(), preview: /** @type {any} */ (null), poll: 0, open: false };
+const finder = { t: /** @type {any} */ (null), size: 'quick', contexts: new Set(), preview: /** @type {any} */ (null), poll: 0, open: false, seenJob: '', seenAt: 0, pv: 0, screen: '', starting: false, triesOpen: false };
 
 /** A hire's or a row's model as the finder takes it: this PC's model id, or "remote:<pc>:<model>". */
 function finderTarget(ref) {
@@ -16,26 +16,39 @@ function finderTarget(ref) {
 }
 
 /** One step, here or on the linked PC (that PC runs its own test; only ids and sizes cross). */
-function finderAsk(action, b = {}) {
-  const t = finder.t;
+function finderAsk(action, b = {}, target = finder.t) {
+  const t = target;
   if (t.pc !== 'here') return api('/api/network/tune', { pc: t.pc, action, model: t.model, ...b });
-  if (action === 'preview') return api(`/api/speed/find?model=${encodeURIComponent(t.model)}&size=${b.size}&contexts=${(b.contexts ?? []).join(',')}`);
+  if (action === 'preview') return api(`/api/speed/find?model=${encodeURIComponent(t.model)}&size=${b.size}&contexts=${(b.contexts ?? []).join(',')}${b.offers === false ? '&offers=0' : ''}`);
   if (action === 'state') return api('/api/speed/find/state');
   return api(`/api/speed/find/${action}`, { model: t.model, ...b });
 }
 
+/** A model's name without the split-file part ("-00001-of-00002"). */
+const shortName = n => String(n).replace(/-\d{5}-of-\d{5}(\.gguf)?$/i, '');
 const fGB = n => `${(Math.round((n / 2 ** 30) * 10) / 10).toFixed(1)} GB`;
 const fNum = n => (n >= 10 ? Math.round(n) : Math.round(n * 10) / 10);
-const fWhere = () => (finder.t.pc === 'here' ? 'this PC' : `"${finder.t.pcName}"`);
+/** The PC the test runs on, always named: this PC, else the linked PC's name (from the opener, the server, or the left panel). */
+const fPcName = () => (finder.t.pc === 'here' ? 'This PC' : finder.t.pcName || app.pcLabel?.(finder.t.pc) || (typeof team !== 'undefined' ? team.data?.pcs?.find(p => p.id === finder.t.pc)?.name : '') || 'the linked PC');
+const fWhere = () => (finder.t.pc === 'here' ? 'this PC' : fPcName() === 'the linked PC' ? 'the linked PC' : `"${fPcName()}"`);
+/** "3 minutes", "40 seconds" for the time left. */
+const fLeft = sec => (sec < 90 ? `${Math.max(10, Math.round(sec / 10) * 10)} seconds` : `${Math.round(sec / 60)} minutes`);
 
 function finderBox() {
   return $('#finder-dlg');
 }
 
 function finderFrame(...kids) {
-  finderBox().replaceChildren(el('div', { class: 'help-body finder' },
-    el('h2', { id: 'finder-title', text: `Optimize ${finder.t.name || finder.t.model} on ${fWhere()}` }),
+  finder.screen = 'other';
+  // Redrawn every 2 s while a test runs: the window keeps where it was scrolled to.
+  const box = finderBox();
+  const top = box.scrollTop;
+  box.replaceChildren(el('div', { class: 'help-body finder' },
+    // The title with an X at the top right (closing never stops a running test).
+    el('div', { class: 'dlg-top' }, el('h2', { id: 'finder-title', text: `Optimize ${shortName(finder.t.name || finder.t.model)} on ${fWhere()}` }),
+      el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close (a running test keeps running)', 'aria-label': 'Close', onclick: () => finderBox().close() })),
     ...kids));
+  box.scrollTop = top;
 }
 
 /** A small (!) that opens its words on hover or focus: the long explanations are kept, out of the way. */
@@ -49,34 +62,64 @@ function finderSpecs() {
   return [m?.ram ? `${g(m.ram)} of RAM` : null, m?.gpu ? String(m.gpu) : null, m?.vram ? `${g(m.vram)} of card memory` : null].filter(Boolean).join(' · ');
 }
 
-async function finderPreview() {
-  const box = el('p', { class: 'hint', role: 'status', text: 'Working out what to try…' });
-  finderFrame(box);
+async function finderPreview(quiet = false) {
+  const mine = ++finder.pv;
+  if (!quiet) {
+    // Nothing runs yet: this only reads the PC and the model; the choice comes next.
+    const box = el('p', { class: 'hint', role: 'status', text: `Checking ${fPcName() === 'This PC' ? 'this PC' : fWhere()} and ${shortName(finder.t.name || finder.t.model)}, please wait. Nothing is tested yet; you choose Quick or Full next.` });
+    finderFrame(box, el('progress', { class: 'finder-bar', 'aria-label': 'Checking' }));
+  }
+  const fail = e => {
+    if (mine !== finder.pv || !finder.open) return;
+    finderFrame(el('p', { class: 'fault', role: 'alert', text: e.message }), el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => finderBox().close() })));
+  };
+  // A test already running for this model on this PC: straight to watching it, whatever the preview would say (and a
+  // busy PC can be slow to answer the preview).
+  try {
+    const st = (await finderAsk('state')).job;
+    if (mine !== finder.pv || !finder.open) return;
+    if (st && (!st.run || st.run.state === 'running')) return finderWatch();
+  } catch {
+    // Not answering yet: the preview below says why.
+  }
   let p;
   try {
-    p = await finderAsk('preview', { size: finder.size, contexts: [...finder.contexts] });
+    // The choice first, without the downloads on offer (those look the model up online and are the slow part).
+    p = await finderAsk('preview', { size: finder.size, contexts: [...finder.contexts], offers: false });
   } catch (e) {
-    box.textContent = e.message;
-    /** @type {Element} */ (finderBox().querySelector('.finder')).append(el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => finderBox().close() })));
-    return;
+    return fail(e);
   }
+  if (mine !== finder.pv || !finder.open) return;
+  finderChoice(p);
+  if (p.offers !== false || p.running) return;
+  try {
+    const q = await finderAsk('preview', { size: finder.size, contexts: [...finder.contexts] });
+    // Only while the choice is still showing and Start has not been pressed.
+    if (mine === finder.pv && finder.open && finder.screen === 'choice' && !finder.starting) finderChoice(q);
+  } catch {
+    // The downloads on offer are optional: the choice stays as it is.
+  }
+}
+
+/** The choice: Quick or Full, what it will try, the downloads on offer, Start the test. */
+function finderChoice(p) {
   finder.preview = p;
   if (p.pcName) finder.t.pcName = p.pcName;
   finder.t.name = p.name;
   // A test already running there: show it instead.
   if (p.running) return finderWatch();
-  const sizeRow = (v, label) => el('label', { class: 'check' }, el('input', { type: 'radio', name: 'finder-size', value: v, checked: finder.size === v, onchange: () => { finder.size = v; finderPreview(); } }), ` ${label}: about ${p.minutes[v]} minute${p.minutes[v] === 1 ? '' : 's'}`);
+  const sizeRow = (v, label) => el('label', { class: 'check' }, el('input', { type: 'radio', name: 'finder-size', value: v, checked: finder.size === v, onchange: () => { finder.size = v; finderPreview(true); } }), ` ${label}: about ${p.minutes[v]} minute${p.minutes[v] === 1 ? '' : 's'}`);
   const ctxs = el('details', { class: 'finder-ctx', open: finder.contexts.size > 0 },
     el('summary', { text: `Also test other context sizes (your choice; it keeps ${p.ctx.toLocaleString()} tokens unless you pick another)` }),
-    el('div', { class: 'finder-ctx-list' }, ...p.contexts.map(n => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: finder.contexts.has(n), onchange: e => { if (e.target.checked) finder.contexts.add(n); else finder.contexts.delete(n); finderPreview(); } }), ` ${n.toLocaleString()}`))));
+    el('div', { class: 'finder-ctx-list' }, ...p.contexts.map(n => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: finder.contexts.has(n), onchange: e => { if (e.target.checked) finder.contexts.add(n); else finder.contexts.delete(n); finderPreview(true); } }), ` ${n.toLocaleString()}`))));
   const start = el('button', { class: 'btn primary', type: 'button', text: 'Start the test', onclick: () => finderStart(start) });
   finderFrame(
     el('p', {}, `Times ${p.name} a few ways with the same example prompts, then recommends one. `, fBang(`TOMLIN starts this model a few different ways and times each one with the same example prompts. Nothing changes until you press Go with this config. While it runs, chats on ${fWhere()} wait.${finder.t.ask ? ' If you skip, it keeps the settings it has now; you can run the test later from Edit staff.' : ''}`)),
     el('div', { class: 'finder-sizes', role: 'radiogroup', 'aria-label': 'How long' }, sizeRow('quick', 'Quick'), sizeRow('full', 'Full')),
     el('details', { class: 'finder-tries' },
-      el('summary', { text: `What it will try (${p.rows.length}${p.left.length ? `, ${p.left.length} not tried` : ''})` }),
+      el('summary', { text: `What it will try (${p.rows.length} setup${p.rows.length === 1 ? '' : 's'}${p.left.length ? `; ${p.left.length} more left out` : ''})` }),
       el('ol', { class: 'finder-plan' }, ...p.rows.map(r => el('li', {}, el('strong', { text: r.name }), r.tight ? ' (leaves little on the card)' : '', el('span', { class: 'hint', text: ` ${r.why}` })))),
-      p.left.length ? el('p', { class: 'hint', text: 'Not tried:' }) : null,
+      p.left.length ? el('p', { class: 'hint', text: 'Left out:' }) : null,
       p.left.length ? el('ul', { class: 'finder-plan' }, ...p.left.map(l => el('li', {}, el('strong', { text: l.name || l.id || 'Another setup' }), l.why ? el('span', { class: 'hint', text: `: ${l.why}` }) : null))) : null,
       p.card ? el('p', { class: 'hint', text: 'The list may change a little once the model is loaded as it is now (what it really holds on the card is read first).' }) : null),
     p.smaller ? finderSmaller(p.smaller) : null,
@@ -86,6 +129,7 @@ async function finderPreview() {
     p.last ? el('p', { class: 'hint' }, `Last test: ${new Date(p.last.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}. `, el('button', { class: 'link', type: 'button', text: 'Show its results', onclick: () => finderResults(p.last.run, p.undo) })) : null,
     el('p', { class: 'hint fault-line', id: 'finder-say', role: 'status' }),
     el('div', { class: 'team-actions' }, start, el('button', { class: 'btn finder-right', type: 'button', text: finder.t.ask ? 'Skip, open chat' : 'Close', onclick: () => finderBox().close() })));
+  finder.screen = 'choice';
 }
 
 /**
@@ -199,12 +243,15 @@ function finderSmaller(x) {
 
 async function finderStart(btn) {
   btn.disabled = true;
+  finder.starting = true;
+  $('#finder-say').textContent = `Starting the test on ${fPcName() === 'This PC' ? 'this PC' : fWhere()}…`;
   try {
     await finderAsk('start', { size: finder.size, contexts: [...finder.contexts] });
     finderWatch();
   } catch (e) {
     $('#finder-say').textContent = e.message;
     btn.disabled = false;
+    finder.starting = false;
   }
 }
 
@@ -219,7 +266,9 @@ async function finderWatch() {
   try {
     job = (await finderAsk('state')).job;
   } catch (e) {
-    finderFrame(el('p', { class: 'fault', text: e.message }), el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => finderBox().close() })));
+    // A linked PC that does not answer for a moment (busy loading, restarting) does not end the watch: it asks again.
+    finderFrame(el('p', { class: 'fault', role: 'alert', text: `Lost touch with ${fWhere()} for a moment (${e.message}). A test there carries on; asking again…` }), el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => finderBox().close() })));
+    finder.poll = setTimeout(finderWatch, 4000);
     return;
   }
   if (job && job.model !== finder.t.model) {
@@ -234,12 +283,19 @@ async function finderWatch() {
   // "now" empties only once the model is put back and the pick is made: before that, best and why are not filled in yet.
   if (run && run.state !== 'running' && !run.now) return finderResults(run, null);
   const rows = run?.rows ?? [];
-  // How far it is: the rows timed (or failed) of those that will be tried; the time left from the plan's minutes.
+  // How far it is: the rows timed (or failed) of those that will be tried; the time left from the pace so far, or from
+  // the plan's minutes before the first one is timed.
   const planned = rows.filter(r => r.state !== 'not tried');
   const finished = planned.filter(r => r.state === 'done' || r.state === 'failed').length;
   const total = Math.max(planned.length, 1);
   const mins = finder.preview?.minutes?.[finder.size];
-  const left = mins ? Math.max(1, Math.round(mins * (1 - finished / total))) : null;
+  if (finder.seenJob !== job.started) { finder.seenJob = job.started; finder.seenAt = Date.now(); }
+  let elapsed = Date.now() - Date.parse(job.started);
+  if (!(elapsed >= 0 && elapsed < 12 * 3600e3)) elapsed = Date.now() - finder.seenAt;
+  const leftSec = finished > 0 ? (elapsed / 1000 / finished) * (total - finished) : mins ? mins * 60 * (1 - finished / total) : null;
+  const left = leftSec === null ? 'working out time…' : leftSec < 15 ? 'a few seconds left' : `about ${fLeft(leftSec)} left`;
+  const trying = planned.find(r => r.state === 'running') ?? planned.find(r => r.state === 'waiting');
+  const step = trying ? `Testing ${Math.min(planned.indexOf(trying) + 1, total)} of ${total}: ${trying.name || 'a setup'}` : `Getting ready on ${fPcName()}`;
   const who = finder.t.who;
   const specs = finderSpecs();
   finderFrame(
@@ -248,21 +304,22 @@ async function finderWatch() {
       el('div', { class: 'finder-card-text' },
         who && finder.t.staff ? el('strong', { text: finder.t.staff }) : null,
         el('span', { text: finder.preview?.name || finder.t.model }),
-        el('span', { class: 'hint', text: `${finder.t.pc === 'here' ? 'This PC' : finder.t.pcName}${specs ? ` · ${specs}` : ''}` }))),
+        el('span', { class: 'hint', text: `${fPcName()}${specs ? ` · ${specs}` : ''}` }))),
     el('progress', { class: 'finder-bar', max: total, value: finished, 'aria-label': 'Test progress' }),
-    el('p', { role: 'status', text: `${run?.now || 'Starting…'}${left ? ` About ${left} minute${left === 1 ? '' : 's'} left.` : ''}` }),
-    el('details', { class: 'finder-tries' }, el('summary', { text: `Each setup (${finished} of ${total} timed)` }),
+    el('p', { role: 'status' }, el('strong', { text: step }), el('span', { class: 'hint', text: ` · ${left}` })),
+    el('p', { class: 'hint', text: run?.now || `Starting on ${fPcName()}…` }),
+    // Redrawn every 2 s: it stays open (or shut) as the person left it.
+    el('details', { class: 'finder-tries', open: !!finder.triesOpen, ontoggle: e => { finder.triesOpen = e.currentTarget.open; } }, el('summary', { text: `Each setup (${finished} of ${total} timed)` }),
       el('ol', { class: 'finder-rows' }, ...rows.map(r => el('li', { class: `finder-row is-${r.state.replace(' ', '-')}` },
         el('span', { class: 'finder-mark', 'aria-hidden': 'true', text: STATE_MARK[r.state] ?? '' }),
         el('strong', { text: r.name || 'A setup' }),
         el('span', { class: 'hint', text: r.state === 'done' ? ` ${fNum(r.write)} tok/s writing` : r.state === 'failed' ? ` failed: ${r.why}` : r.state === 'not tried' ? ` ${r.why}` : r.state === 'running' ? ' being timed now' : '' }))))),
-    el('p', { class: 'hint', text: 'You can close this window; the test continues in the background.' }),
+    el('p', { class: 'hint', text: 'You can close this window; the test keeps running. Open Optimize again to watch it.' }),
     el('div', { class: 'team-actions' },
       el('button', { class: 'btn', type: 'button', text: 'Stop', onclick: async e => {
         e.target.disabled = true;
         await finderAsk('stop').catch(() => undefined);
-      } }),
-      el('button', { class: 'btn finder-right', type: 'button', text: 'Close', onclick: () => finderBox().close() })));
+      } })));
   finder.poll = setTimeout(finderWatch, 2000);
 }
 
@@ -274,6 +331,7 @@ function finderInfo(r, run) {
     line('Reading', r.read ? `${fNum(r.read)} tokens a second` : null),
     line('Copying (the second prompt\'s answer)', r.copy ? `${fNum(r.copy)} tokens a second` : null),
     line('Writing code (the third prompt)', r.code ? `${fNum(r.code)} tokens a second` : null),
+    line('Writing as a chat asks (streamed, with file tools)', r.chat ? `${fNum(r.chat)} tokens a second` : null),
     line('First word after', r.firstWord ? `${r.firstWord} s` : null),
     line('Loaded in', r.loadSeconds ? `${r.loadSeconds} s${r.slowLoad ? ' (read from disk: its figure may be low)' : ''}` : null),
     line('On the card', r.cardBytes ? fGB(r.cardBytes) : null),
@@ -440,3 +498,141 @@ app.finderOffer = async ref => {
     return null;
   }
 };
+
+
+// ---- A test running somewhere, shown outside this window (a PC's window, its staff, a chat with one of them) ----
+
+/** What was last read of each PC's speed test: pc id ('here' for this PC) -> { job, at }. */
+const testSeen = new Map();
+/** When this PC first saw each running job (the linked PC's clock may differ): job start text -> ms. */
+const testFirst = new Map();
+
+const withinTime = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('no answer in time')), ms))]);
+
+/** A job as the words need it: which try of how many, the time gone and the time left (null while it cannot say). */
+function testSummary(job, pc) {
+  if (!job || (job.run && job.run.state !== 'running')) return null;
+  const rows = (job.run?.rows ?? []).filter(r => r.state !== 'not tried');
+  const total = Math.max(rows.length, 1);
+  const finished = rows.filter(r => r.state === 'done' || r.state === 'failed').length;
+  const trying = rows.find(r => r.state === 'running') ?? rows.find(r => r.state === 'waiting');
+  if (!testFirst.has(job.started)) testFirst.set(job.started, Date.now());
+  let elapsedSec = (Date.now() - Date.parse(job.started)) / 1000;
+  if (!(elapsedSec >= 0 && elapsedSec < 12 * 3600)) elapsedSec = (Date.now() - testFirst.get(job.started)) / 1000;
+  const leftSec = finished > 0 ? (elapsedSec / finished) * (total - finished) : null;
+  const staff = (typeof team !== 'undefined' ? team.data?.staff ?? [] : []).find(m => {
+    const t = finderTarget(m.model);
+    return t && t.pc === pc && t.model === job.model;
+  });
+  return { running: true, pc, model: job.model, name: shortName(job.name ?? job.model), hire: staff?.name ?? '', staffId: staff?.id ?? '', step: trying ? Math.min(rows.indexOf(trying) + 1, total) : 0, total, elapsedSec, leftSec, now: job.run?.now ?? '' };
+}
+
+const testMinutes = sec => (sec < 90 ? 'under 2 minutes' : `${Math.round(sec / 60)} minutes`);
+
+/** Reads the PC's speed test state now (this PC's, or a linked PC's through the relay) and keeps it. Never throws. */
+async function testPoll(pc) {
+  try {
+    const t = { pc, model: '' };
+    const job = (await withinTime(finderAsk('state', {}, t), 8000)).job ?? null;
+    testSeen.set(pc, { job, at: Date.now() });
+  } catch {
+    // A PC that does not answer keeps what was last read.
+  }
+  return testSummary(testSeen.get(pc)?.job, pc);
+}
+app.speedTestPoll = testPoll;
+
+/**
+ * The test running now for a hire ("staff:<id>"), a model ("remote:<pc>:<model>" or a model id of this PC), as last read
+ * by a box below; null when none. {running, step, total, elapsedSec, leftSec, name, hire, pc, model}.
+ */
+app.speedTestFor = ref => {
+  const who = String(ref ?? '');
+  const m = who.startsWith('staff:') ? (typeof team !== 'undefined' ? team.data?.staff ?? [] : []).find(x => x.id === who.slice(6)) : null;
+  const t = finderTarget(m ? m.model : who);
+  if (!t) return null;
+  const s = testSummary(testSeen.get(t.pc)?.job, t.pc);
+  return s && s.model === t.model ? s : null;
+};
+
+/** The words for a running test: "Testing 3 of 8, 6 min elapsed, about 9 min left". */
+const testWords = s => `${s.step ? `Testing ${s.step} of ${s.total}` : 'Getting ready'}, ${testMinutes(s.elapsedSec)} elapsed, ${s.leftSec === null ? 'working out time left…' : `about ${testMinutes(s.leftSec)} left`}`;
+
+/**
+ * A notice that watches a PC's speed test (asks every 5 seconds while it is on the page). Hidden when none runs (or,
+ * with `o.model`, when it is another model's). `o.chat`: the chat's words, for the message box to be greyed while it
+ * shows. `o.onState(summary | null)` is told after each reading. Has Open (the Optimize window) and Cancel test (puts
+ * the model back as it was). Returns the element; it stops asking once it is off the page.
+ */
+app.speedTestBox = (pc, o = {}) => {
+  const words = el('span', { role: 'status' });
+  const bar = el('progress', { class: 'finder-bar', 'aria-label': 'Speed test progress' });
+  const fault = el('span', { class: 'hint fault-line', role: 'alert' });
+  const cancel = el('button', { class: 'btn', type: 'button', text: 'Cancel test', onclick: async () => {
+    cancel.disabled = true;
+    fault.textContent = '';
+    try {
+      await finderAsk('stop', {}, { pc, model: '' });
+      words.textContent = 'Stopping the test and putting the model back…';
+    } catch (e) {
+      fault.textContent = `Not stopped: ${e.message}`;
+      cancel.disabled = false;
+    }
+  } });
+  const open = el('button', { class: 'btn', type: 'button', text: 'Open', onclick: () => {
+    const s = testSummary(testSeen.get(pc)?.job, pc);
+    if (s) app.openFinder(pc === 'here' ? s.model : `remote:${pc}:${s.model}`, { pcName: o.pcName ?? '', name: s.name });
+  } });
+  const box = el('div', { class: 'speedtest-box', hidden: true }, words, bar, el('span', { class: 'team-actions' }, open, cancel), fault);
+  const paint = s => {
+    const mine = s && (!o.model || s.model === o.model);
+    box.hidden = !mine;
+    if (mine) {
+      cancel.disabled = false;
+      bar.max = s.total;
+      bar.value = Math.max(0, s.step - 1);
+      words.textContent = o.chat ? `A speed test is running on this model (${s.leftSec === null ? 'working out the time left' : `about ${testMinutes(s.leftSec)} left`}). You can send again when it ends.`
+        : `Speed test running: ${s.name}${s.hire ? ` for ${s.hire}` : ''}. ${testWords(s)}.`;
+    }
+    o.onState?.(mine ? s : null);
+  };
+  const tick = async () => {
+    if (!box.isConnected) return void clearInterval(timer);
+    paint(await testPoll(pc));
+  };
+  const timer = setInterval(tick, 5000);
+  setTimeout(tick, 0);
+  return box;
+};
+
+/**
+ * The chat page: while the model of the hire being chatted with is under a speed test, the message box is greyed and a
+ * notice above it says so, with Open and Cancel test. Watches which chat is open (app.chatWho) every 3 seconds; asks the
+ * PC only while that chat's hire is on a PC (the notice does the asking).
+ */
+const chatTest = { who: '', box: /** @type {HTMLElement | null} */ (null) };
+setInterval(() => {
+  const form = document.getElementById('chat-form');
+  const who = String(typeof app.chatWho === 'function' ? app.chatWho() ?? '' : '');
+  if (!form || who === chatTest.who) return;
+  chatTest.who = who;
+  chatTest.box?.remove();
+  chatTest.box = null;
+  const m = who.startsWith('staff:') && typeof team !== 'undefined' ? (team.data?.staff ?? []).find(x => x.id === who.slice(6)) : null;
+  const t = m ? finderTarget(m.model) : null;
+  const send = /** @type {HTMLButtonElement | null} */ (form.querySelector('button[type="submit"]'));
+  const input = /** @type {HTMLTextAreaElement | null} */ (document.getElementById('chat-input'));
+  // While a speed test holds the model the box stays open: a message typed now waits in the chat's queue (chatview.js) and
+  // is sent when the test ends, so nothing is greyed out; the notice above the box says why it waits.
+  const lock = busy => {
+    if (input) input.disabled = false;
+    if (send) send.disabled = false;
+    form.classList.toggle('test-waits', busy);
+    if (!busy) app.chatQueueKick?.();
+  };
+  lock(false);
+  if (!t || !app.speedTestBox) return;
+  const box = app.speedTestBox(t.pc, { model: t.model, chat: true, onState: s => lock(!!s) });
+  chatTest.box = box;
+  form.before(box);
+}, 3000);

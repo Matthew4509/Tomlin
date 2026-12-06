@@ -229,6 +229,10 @@ export interface ChatRun {
    * the Z820's 3060 (0.8 GB at 32k), so about 5 GB of weights went to the processors and it wrote 3 times slower.
    */
   kvRam?: boolean;
+  /** How the weights are read (src/store.ts RunOptions.load). */
+  load?: 'whole' | 'resident';
+  /** No tensor left on the disk to be read as it is needed (-lzm off): set for a start by src/runset.ts lazyOffFor, on a build that has the switch. */
+  lazyOff?: boolean;
   /**
    * Where the weights go on a graphics device (PLAN F8). 'auto': on a PC with a card of its own, llama.cpp's own fit
    * (on by default; it changes only what is not set) fills the card or cards from their real free memory and puts the
@@ -334,6 +338,9 @@ export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' |
   // lets Windows drop this PC's own layers and read them from disk again for every word. DeepSeek-V4-Flash (90 GiB)
   // over three PCs ran at 1.31 tok/s read in, against 0.25 mapped (docs/cluster-native/deepseek3-2026-11-14.txt).
   if (run.rpc?.length) args.push('--rpc', run.rpc.join(','), '-lm', 'none');
+  // The whole file read into RAM at the start, not mapped (RunOptions.load).
+  else if (run.load === 'whole') args.push('-lm', 'none');
+  if (run.lazyOff) args.push('-lzm', 'off');
   // Card choice: only these cards (with Max mode's lent ones, RPC0, RPC1… in --rpc order, which must be named too).
   const mine = placed ? [] : device === 'cuda' && run.mixedCards?.length ? run.mixedCards : idsFor(device, run.cards);
   if (placed) args.push('-dev', run.maxPlace!.dev.join(','), '-ts', run.maxPlace!.split.join(','), ...(run.maxPlace!.override.length ? ['-ot', run.maxPlace!.override.join(',')] : []));

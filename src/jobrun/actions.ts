@@ -133,7 +133,7 @@ async function planNow(a: { fromProject: Awaited<ReturnType<typeof projectCards>
     }
     const got = await seatBrain(team, 'pm', 'the project manager', text => st.send('stage', { text }), st.signal);
     const brain = got.brain;
-    const all = (await ws.list(await jobRoot({ folder }))).filter(f => (folder || !f.path.startsWith('jobs/')) && !folders.keptFromModels(f.path));
+    const all = (await ws.list(await jobRoot({ folder, id: fromProject?.id }))).filter(f => (folder || !f.path.startsWith('jobs/')) && !folders.keptFromModels(f.path));
     // The specialists' handed-in work is read from their folders, newest first (src/folders.ts); the rest as before.
     const handed = folders.handedIn(all);
     const listed = all.filter(f => !handed.some(h => h.path === f.path) && !f.path.endsWith('.bak'));

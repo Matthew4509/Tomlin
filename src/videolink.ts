@@ -26,7 +26,7 @@ import { readPiece } from './carry.ts';
 import type { Remote } from './store.ts';
 import { backupsOnly, backupsOnlyWhy, clusterHeld, onHomeNetwork } from './jobrun/links.ts';
 import { heldWhy } from './cluster/members.ts';
-import { isPng, MAX_CLIP_SECONDS, MAX_START_BYTES, VideoFault, type VideoClip, type VideoFaultKind, type VideoJob, type VideoProgress, type VideoQuality, type VideoRunner } from './videotypes.ts';
+import { isPng, LOW_DISK_BYTES, MAX_CLIP_SECONDS, MAX_START_BYTES, VideoFault, type VideoClip, type VideoFaultKind, type VideoJob, type VideoProgress, type VideoQuality, type VideoRunner } from './videotypes.ts';
 
 export const VIDEO_MAKE = '/worker/video-make';
 export const VIDEO_STATE = '/worker/video-state';
@@ -576,6 +576,8 @@ export interface RemoteVideoOptions {
   dir: string;
   /** The hire the clip is for: named in a pc-off fault, so the chat offers "Pick a backup" for them. */
   hire?: { id: string; first: string };
+  /** The room on that PC's drive (bytes) and whether it is a USB node, from its last hello; null: not known. A clip is written to its drive. */
+  room?: () => Promise<{ free: number; usb: boolean } | null>;
   quietMs?: number;
   pollMs?: number;
   lostMs?: number;
@@ -587,7 +589,7 @@ export interface RemoteVideoOptions {
  * given its name here.
  */
 export class RemoteVideoRunner implements VideoRunner {
-  private readonly o: Required<Omit<RemoteVideoOptions, 'hire'>> & Pick<RemoteVideoOptions, 'hire'>;
+  private readonly o: Required<Omit<RemoteVideoOptions, 'hire' | 'room'>> & Pick<RemoteVideoOptions, 'hire' | 'room'>;
 
   constructor(o: RemoteVideoOptions) {
     this.o = { quietMs: QUIET_MS, pollMs: POLL_MS, lostMs: LOST_MS, ...o };
@@ -616,6 +618,9 @@ export class RemoteVideoRunner implements VideoRunner {
       if (!png || png.length > MAX_START_BYTES || !isPng(png)) throw new VideoFault('crashed', `The start picture could not be sent to "${pc}": it is missing or not a PNG of ${MAX_START_BYTES / 2 ** 20} MB or less.`);
       sent = { ...plain, start: png.toString('base64') };
     }
+    // A clip is written to the drive of the PC that makes it: too little room there is said now, before anything is sent.
+    const room = await this.o.room?.().catch(() => null);
+    if (room && room.free < LOW_DISK_BYTES) throw new VideoFault('low-disk', `"${pc}" has no room on its drive to write the video (it needs about ${Math.round(LOW_DISK_BYTES / 2 ** 20)} MB free, and ${Math.max(0, Math.round(room.free / 2 ** 20))} MB is).${room.usb ? " Video can't be streamed to a USB node: free some room on its drive, or pick another PC." : ' Free some room on its drive, or pick another PC.'}`);
     // Refused here before anything is sent: the linked PC would refuse it too (cleanJob).
     const folded = String(plain.prompt ?? '').replace(/\s+/g, ' ').trim();
     if (folded.length > LINK_PROMPT_MAX) throw new VideoFault('crashed', `"${pc}": ${tooLongWords(folded.length)}`);

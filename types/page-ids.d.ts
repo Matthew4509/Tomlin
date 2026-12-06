@@ -186,6 +186,7 @@ interface PageIds {
   'chat-menu-memory': HTMLElementTagNameMap['button'];
   'chat-menu-open': HTMLElementTagNameMap['button'];
   'chat-menu-save': HTMLElementTagNameMap['button'];
+  'chat-menu-sent': HTMLElementTagNameMap['button'];
   'chat-menu-staff': HTMLElementTagNameMap['div'];
   'chat-menu-staff-words': HTMLElementTagNameMap['p'];
   'chat-menu-title': HTMLElementTagNameMap['h2'];
@@ -197,10 +198,15 @@ interface PageIds {
   'chat-pic': HTMLElementTagNameMap['div'];
   'chat-project': HTMLElementTagNameMap['select'];
   'chat-project-row': HTMLElementTagNameMap['label'];
+  'chat-queue': HTMLElementTagNameMap['div'];
   'chat-rename': HTMLElementTagNameMap['form'];
   'chat-rename-text': HTMLElementTagNameMap['input'];
   'chat-save': HTMLElementTagNameMap['button'];
   'chat-send': HTMLElementTagNameMap['button'];
+  'chat-sent': HTMLElementTagNameMap['dialog'];
+  'chat-sent-about': HTMLElementTagNameMap['p'];
+  'chat-sent-list': HTMLElementTagNameMap['div'];
+  'chat-sent-title': HTMLElementTagNameMap['h2'];
   'chat-software': HTMLElementTagNameMap['span'];
   'chat-speed': HTMLElementTagNameMap['span'];
   'chat-staff-autotest': HTMLElementTagNameMap['button'];
@@ -373,6 +379,9 @@ interface PageIds {
   'face-pick-img': HTMLElementTagNameMap['img'];
   'face-pick-people': HTMLElementTagNameMap['ul'];
   'face-pick-title': HTMLElementTagNameMap['h2'];
+  'far-head': HTMLElementTagNameMap['p'];
+  'far-head-title': HTMLElementTagNameMap['strong'];
+  'far-say': HTMLElementTagNameMap['span'];
   'file-add-answer': HTMLElementTagNameMap['button'];
   'file-ask': HTMLElementTagNameMap['button'];
   'file-ask-box': HTMLElementTagNameMap['div'];
@@ -383,6 +392,9 @@ interface PageIds {
   'file-note': HTMLElementTagNameMap['p'];
   'file-save': HTMLElementTagNameMap['button'];
   'file-text': HTMLElementTagNameMap['textarea'];
+  'filechg-body': HTMLElementTagNameMap['div'];
+  'filechg-dlg': HTMLElementTagNameMap['dialog'];
+  'filechg-title': HTMLElementTagNameMap['h2'];
   'files': HTMLElementTagNameMap['dialog'];
   'files-fault': HTMLElementTagNameMap['div'];
   'files-folder': HTMLElementTagNameMap['input'];
@@ -430,6 +442,10 @@ interface PageIds {
   'home-date': HTMLElementTagNameMap['span'];
   'home-devnotes': HTMLElementTagNameMap['section'];
   'home-devnotes-title': HTMLElementTagNameMap['h3'];
+  'home-existing': HTMLElementTagNameMap['input'];
+  'home-existing-field': HTMLElementTagNameMap['label'];
+  'home-existing-path': HTMLElementTagNameMap['input'];
+  'home-existing-say': HTMLElementTagNameMap['span'];
   'home-go': HTMLElementTagNameMap['button'];
   'home-goal': HTMLElementTagNameMap['textarea'];
   'home-hire': HTMLElementTagNameMap['div'];
@@ -838,6 +854,9 @@ interface PageIds {
   'node-fast-update': HTMLElementTagNameMap['button'];
   'node-fault': HTMLElementTagNameMap['div'];
   'node-found': HTMLElementTagNameMap['div'];
+  'node-free-unused': HTMLElementTagNameMap['select'];
+  'node-free-unused-box': HTMLElementTagNameMap['div'];
+  'node-free-unused-line': HTMLElementTagNameMap['p'];
   'node-fw-addr': HTMLElementTagNameMap['code'];
   'node-fw-addr-copy': HTMLElementTagNameMap['button'];
   'node-fw-check': HTMLElementTagNameMap['button'];
@@ -1045,6 +1064,10 @@ interface PageIds {
   'project-new': HTMLElementTagNameMap['dialog'];
   'project-new-about': HTMLElementTagNameMap['input'];
   'project-new-cancel': HTMLElementTagNameMap['button'];
+  'project-new-existing': HTMLElementTagNameMap['input'];
+  'project-new-existing-field': HTMLElementTagNameMap['label'];
+  'project-new-existing-path': HTMLElementTagNameMap['input'];
+  'project-new-existing-say': HTMLElementTagNameMap['span'];
   'project-new-fault': HTMLElementTagNameMap['div'];
   'project-new-form': HTMLElementTagNameMap['form'];
   'project-new-name': HTMLElementTagNameMap['input'];

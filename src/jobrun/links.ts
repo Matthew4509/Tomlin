@@ -24,6 +24,8 @@ import { heldFor, heldWhy, isMember } from '../cluster/members.ts';
 import { cleanClusterHello } from '../cluster/loader.ts';
 import { cardFix } from '../pccards.ts';
 import { cleanSpeed } from '../speedtest.ts';
+import { cleanRounds } from '../speedline.ts';
+import { cleanSent, noteSent } from '../sentlast.ts';
 import { d, sleep } from './shared.ts';
 import { plainNow } from './plainlinks.ts';
 import { DRAW_REFS_CAN } from '../drawrefs.ts';
@@ -255,6 +257,7 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     disk: carry.cleanDisk(data.disk),
     drives: carry.cleanDrives(data.drives),
     modelsDrive: carry.cleanDriveLetter(data.modelsDrive),
+    modelsRoom: carry.cleanDisk(data.modelsRoom),
     memModels: carry.cleanDisk(data.memModels),
     // A chat model it is loading now (src/loadline.ts): null from an older TOMLIN, which does not say.
     loading: cleanLoading(data.loading),
@@ -367,7 +370,9 @@ async function remember(r: Remote, h: Hello): Promise<void> {
   const role = h.guest || r.role === 'guest' ? 'guest' as const : undefined;
   const expires = h.guest ? h.guest.expires : undefined;
   const sameRole = role === r.role && (expires ?? null) === (r.expires ?? null) && !r.passEnd && !r.askOut;
-  if (name === r.name && computer === (r.computer ?? '') && JSON.stringify(models) === JSON.stringify(r.models ?? []) && sameRole) return;
+  // A Bootable USB node says so: kept, so another system on its box (Windows, at the same address) is told apart from it.
+  const usb = h.usb === true ? true : undefined;
+  if (name === r.name && computer === (r.computer ?? '') && JSON.stringify(models) === JSON.stringify(r.models ?? []) && sameRole && usb === r.usb) return;
   const s = await d.store.settings();
   if (!s.remotes.some(x => x.id === r.id)) return;
   r.name = name;
@@ -376,8 +381,9 @@ async function remember(r: Remote, h: Hello): Promise<void> {
   r.expires = expires;
   r.passEnd = null;
   r.askOut = null;
+  r.usb = usb;
   if (computer) r.computer = computer;
-  await d.store.saveSettings({ remotes: s.remotes.map(x => (x.id === r.id ? { ...x, name, models, ...(computer ? { computer } : {}), role, expires, passEnd: null, askOut: null } : x)) });
+  await d.store.saveSettings({ remotes: s.remotes.map(x => (x.id === r.id ? { ...x, name, models, ...(computer ? { computer } : {}), role, expires, passEnd: null, askOut: null, usb } : x)) });
 }
 
 /**
@@ -606,15 +612,20 @@ export const owedTaken = (r: Remote, rids: string[]) => workerPost(r, '/worker/t
 
 /** A linked PC's figures for one answer: kept for that PC and model (src/speed.ts), and handed back for the speed line. */
 function keepRemoteSpeed(r: Remote, model: string, raw: unknown): Brain['last'] {
-  const s = raw && typeof raw === 'object' ? (raw as { write?: unknown; tokens?: unknown; read?: unknown; readTokens?: unknown }) : null;
+  const s = raw && typeof raw === 'object' ? (raw as { write?: unknown; tokens?: unknown; read?: unknown; readTokens?: unknown; rounds?: unknown }) : null;
   const write = Number(s?.write);
+  // What that PC sent its runner (its own rules and tools are added there; a node before 2.2.49 sends none).
+  const sent = cleanSent((raw as { sent?: unknown } | null)?.sent, r.name);
+  if (sent) noteSent(sent);
   if (!s || !(write > 0)) return null;
   // readTokens: how much it read this turn (a node from 2.0.58 says; an older one does not, and its read speed is then
   // never used to size a chat's layers).
   const readTokens = Math.round(Number(s.readTokens) || 0);
   const speed = { write, tokens: Math.round(Number(s.tokens) || 0), ...(Number(s.read) > 0 ? { read: Number(s.read) } : {}), ...(readTokens > 0 ? { readTokens } : {}) };
   if (model) d.speeds.add(speedKeys.pcKey(r.id, model), model, r.name, speed, 'answer');
-  return speed;
+  // Every round of the answer summed, as that PC measured them (an older one sends none); not kept with the speeds.
+  const rounds = cleanRounds((raw as { rounds?: unknown }).rounds);
+  return rounds ? { ...speed, rounds } : speed;
 }
 
 export async function workerPost(r: Remote, path: string, payload: unknown, signal?: AbortSignal): Promise<Response> {
@@ -827,7 +838,7 @@ export const isSlow = (id: string) => slowAsking.has(id) || slowAt.has(id);
  */
 export async function remoteStatus(o: { known?: boolean } = {}) {
   const s = await d.store.settings();
-  return Promise.all(s.remotes.map(async r => {
+  return sameBoxOff(await Promise.all(s.remotes.map(async r => {
     try {
       const was = o.known ? seen.get(r.id) : undefined;
       if (o.known && (!was || Date.now() - was.at > KNOWN_MS)) {
@@ -850,11 +861,22 @@ export async function remoteStatus(o: { known?: boolean } = {}) {
       const behind = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
       // build: the 7 characters shown beside its version ('' from an older TOMLIN); update.other: the same version with
       // different files, and update.build this PC's, for "Runs 2.0.48 but different files from this PC (build x there, y here)".
-      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, cpu: h.cpu ?? null, memModels: h.memModels ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading) };
+      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, modelsRoom: h.modelsRoom ?? null, cpu: h.cpu ?? null, memModels: h.memModels ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading) };
     } catch (e) {
       return { id: r.id, name: r.name, url: r.url, ok: false, role: r.role, expires: r.expires ?? null, passEnd: r.passEnd ?? null, canAsk: r.passEnd?.canAsk === true && !r.askOut, ask: r.askOut ? { state: 'waiting', at: r.askOut.at, reason: '', held: true } : r.passEnd?.ask ?? null, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), seenAt: seen.get(r.id)?.at ?? null, error: (e as Error).message, relink: relink(e), answered: (e as { answered?: boolean }).answered === true, asking: (e as { asking?: boolean }).asking === true };
     }
-  }));
+  })));
+}
+
+/**
+ * One box, two systems (Windows with its own TOMLIN, and a Bootable USB stick) at one address: while one of them answers,
+ * the other is off, as a PC that is switched off is, not refused or "not linked any more".
+ */
+export function sameBoxOff<T extends { id: string; name: string; url: string; ok: boolean }>(rows: T[]): (T | (T & { error: string; answered: false; relink: false; asking: false; sameBox: string }))[] {
+  return rows.map(p => {
+    const on = p.ok ? undefined : rows.find(x => x.ok && x.id !== p.id && x.url === p.url);
+    return on ? { ...p, error: `"${p.name}" is off: "${on.name}" runs on that PC now (another system at the same address).`, answered: false as const, relink: false as const, asking: false as const, sameBox: on.name } : p;
+  });
 }
 
 /** What a paired PC said last, without asking again (null when it has not been asked yet). */

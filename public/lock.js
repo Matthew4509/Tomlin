@@ -522,19 +522,25 @@ const PICTURE_WORDS = 'Picture models: while TOMLIN is locked, a picture model y
  * Lock, on Data and lock: the App lock row (On or Off, and the recovery codes left), its change, recovery codes and
  * turn-off folded under it; then Lock by itself on a row of its own. Off: one row with Set a PIN.
  */
-app.appLockBox = () => {
+app.appLockBox = (said = '') => {
   const v = appLockUi.view;
   if (!v) return null;
   const note = app.setSaid();
   const say = text => {
     note.textContent = text;
   };
+  // What Change, New recovery codes and Turn off answer is shown right under their buttons, not below the card.
+  const answer = app.setSaid();
+  const tell = text => {
+    answer.textContent = text;
+  };
   const tag = on => el('span', { class: `set-tag${on ? '' : ' off'}`, text: on ? 'On' : 'Off' });
   if (!v.on) {
+    note.textContent = said;
     return app.setPart('Lock', app.setCard(app.setRow({ icon: 'lock', name: 'App lock', about: 'A PIN that locks chats, jobs and files on this PC', side: [tag(false), app.setButton('Set a PIN…', () => {
       /** @type {HTMLDialogElement | null} */ (document.querySelector('dialog.mute-dlg[open], #settings[open]'))?.close();
       openAppLockNew();
-    }, { main: true })] })));
+    }, { main: true })] })), note);
   }
   const idle = el('select', { 'aria-label': 'Lock by itself' });
   for (const m of v.idleChoices) idle.append(el('option', { value: String(m), text: m ? `After ${m} minutes` : 'Never (only the padlock)' }));
@@ -557,6 +563,20 @@ app.appLockBox = () => {
   const pin = pinBox('New PIN or password', 'new-password', v.kind);
   const pin2 = pinBox('The new one again', 'new-password', v.kind);
   const field = (label, input) => el('label', { class: 'field' }, label, input);
+  answer.textContent = said;
+  /** Current PIN is for all three actions: when it is empty, say so, and put the cursor in it. */
+  const needCurrent = () => {
+    if (current.value) return false;
+    tell(`Type your current ${w} (or a recovery code) above first`);
+    current.focus();
+    return true;
+  };
+  /** The server's words for a refusal (wrong PIN, too many tries, a node must keep its lock); the field is kept for another go. */
+  const refused = err => {
+    tell(err?.message || 'That did not work. Try again.');
+    current.focus();
+    current.select();
+  };
   // A1: the new one may be the other kind (PIN to password or back).
   const kindBox = el('div', { class: 'lock-kind', role: 'radiogroup', 'aria-label': 'Open TOMLIN with' },
     el('button', { type: 'button', role: 'radio', 'aria-checked': 'false', 'data-kind': 'pin', text: 'PIN' }),
@@ -580,13 +600,13 @@ app.appLockBox = () => {
   const draw = strengthLine(pin, strong, kindNow);
   genRow.append(app.setButton('Generate', () => generateInto(pin, pin2, genWords, draw)), genWords);
   const change = app.setButton(`Change ${w}`, async () => {
+    if (needCurrent()) return;
     try {
       appLockUi.view = await api('/api/applock', { action: 'change', current: current.value, kind: kindNow(), pin: pin.value, pin2: pin2.value });
       current.value = pin.value = pin2.value = '';
-      say(`The app lock ${lockWord(appLockUi.view.kind)} is set. Any other browser that had TOMLIN open is locked now.`);
-      $('#settings-lock').replaceChildren(app.appLockBox() ?? '');
+      $('#settings-lock').replaceChildren(app.appLockBox(`The app lock ${lockWord(appLockUi.view.kind)} is set. Any other browser that had TOMLIN open is locked now.`) ?? '');
     } catch (err) {
-      say(err.message);
+      refused(err);
     }
   }, { main: true });
   // A2: the recovery codes: how many are left, a nudge below 3, and New set (the current lock or a current code).
@@ -596,35 +616,38 @@ app.appLockBox = () => {
     : !c ? 'No recovery codes yet. Make a set: each code can set a new PIN or password once if you forget yours.'
     : c.left < 3 ? (c.left ? `Only ${c.left} recovery code${c.left > 1 ? 's' : ''} left. Make a new set.` : 'No recovery codes left. Make a new set.') : '';
   const newSet = app.setButton(c ? 'New recovery codes…' : 'Make recovery codes…', async () => {
-    if (!current.value) return say(`Type your current ${w} (or one of your recovery codes) in Current ${w} first.`);
+    if (needCurrent()) return;
     try {
       const { recoveryCodes, ...view } = await api('/api/applock', { action: 'codes-new', current: current.value });
       current.value = '';
       appLockUi.view = view;
       await showCodes(recoveryCodes);
-      $('#settings-lock').replaceChildren(app.appLockBox() ?? '');
+      $('#settings-lock').replaceChildren(app.appLockBox('New recovery codes are made. The old ones no longer work.') ?? '');
     } catch (err) {
-      say(err.message);
+      refused(err);
     }
   });
   const off = app.setButton('Turn the app lock off', async () => {
+    if (needCurrent()) return;
     try {
       appLockUi.view = await api('/api/applock', { action: 'off', current: current.value });
       current.value = pin.value = pin2.value = '';
       drawPadlock();
-      say('The app lock is off: TOMLIN opens without a PIN or password. Your recovery codes are kept for when you set one again.');
+      $('#settings-lock').replaceChildren(app.appLockBox('The app lock is off: TOMLIN opens without a PIN or password. Your recovery codes are kept for when you set one again.') ?? '');
     } catch (err) {
-      say(err.message);
+      refused(err);
     }
   }, { danger: true });
   const lock = app.setRow({ icon: 'lock', name: 'App lock', about: `Opens with a ${w} · ${codesWords}`, side: tag(true), open: !!nudge, inside: [
     nudge ? el('p', { class: 'applock-warn', role: 'note', text: nudge }) : null,
-    el('div', { class: 'set-line' }, field(el('span', { text: `Current ${w}` }), current), el('div', { class: 'field' }, el('span', { text: 'Open TOMLIN with' }), kindBox)),
+    el('div', { class: 'set-line' }, field(el('span', { text: `Current ${w}` }), current)),
+    el('p', { class: 'set-note', text: `Changing it, new recovery codes and turning it off each need the current ${w} (or a recovery code).` }),
+    el('div', { class: 'set-line' }, el('div', { class: 'field' }, el('span', { text: 'Open TOMLIN with' }), kindBox)),
     el('div', { class: 'set-line' }, field(pinLabel, pin), field(pin2Label, pin2), change),
     strong,
     genRow,
-    el('p', { class: 'set-note', text: `Changing it, new recovery codes and turning it off each need the current ${w} (or a recovery code).` }),
     el('div', { class: 'set-line' }, newSet, off),
+    answer,
     el('details', { class: 'set-more' }, el('summary', { text: 'What the lock does and does not cover' }),
       el('p', { class: 'set-note', text: 'The padlock in the top bar locks TOMLIN at once; a restart or a new browser also starts locked. It locks the app, not the files on disk.' }),
       el('p', { class: 'set-note', text: PICTURE_WORDS })),

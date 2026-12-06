@@ -69,6 +69,15 @@ export interface RunOptions {
   cache: 'f16' | 'q8_0' | 'q4_0';
   /** The context cache in RAM, not on the card (--no-kv-offload): the card keeps its room for the weights. */
   kvRam?: true;
+  /**
+   * How the weights are read. llama.cpp's own way maps the file and leaves parts of some models on the disk until a
+   * word first needs them (its lazy mode): Qwen 4 on Worker PC wrote words it had written before at 20-26 t/s and new
+   * ones at 10-14, and with lazy mode off a chat wrote 19-20 (6 Dec 2026). Unset: lazy mode is turned off when the PC
+   * has RAM to spare for the whole file (src/runset.ts lazyOffFor), else left to llama.cpp. `load: 'resident'`: lazy
+   * mode off whatever the RAM (-lzm off). `load: 'whole'`: that, and the file read into RAM at the start, not mapped
+   * (-lm none).
+   */
+  load?: 'whole' | 'resident';
   /** Where the weights go on a graphics device (src/llama.ts ChatRun). Settings saved before kept cpuMoe: true = 'ram'. */
   place: 'auto' | 'card' | 'ram' | 'layers';
   /** With place 'layers': the experts of the first N layers in RAM, the rest on the card. */
@@ -139,6 +148,8 @@ export interface Remote {
   mac?: string;
   /** The computer's own name (Windows'), as it said in its hello: tells apart two PCs that both call themselves "Worker PC". */
   computer?: string;
+  /** A Bootable USB node, as its hellos say: one box can also start Windows with its own TOMLIN at the same address, and that is another link. */
+  usb?: boolean;
   /**
    * "Don't borrow from it" (Max mode): this PC never borrows that PC's card and RAM, even when its owner ticked "Allow to
    * be used as part of a cluster" there. Off unless ticked: that one tick on the lending PC is the permission. Set here;
@@ -169,6 +180,11 @@ export interface ChatLine {
   at: string;
   /** Speed of the answer, shown under it. */
   perSecond?: number;
+  /** The runner's timings for this answer, every round summed (src/speedline.ts), shown under it with live stats on. */
+  rounds?: { rounds: number; readTokens: number; readSeconds: number; cached: number; writeTokens: number; writeSeconds: number };
+  /** Seconds to the first word (a model on this PC says; 0 or absent when unknown) and to the whole answer. */
+  firstWord?: number;
+  seconds?: number;
   /** Where the answer (or picture) was made: "on laptop 9B", "on this PC 1.7B". */
   ran?: string;
   /** A message that broke the fixed limits (lines from before 2.0.44): kept on screen, never sent to the model. */

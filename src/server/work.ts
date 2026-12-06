@@ -2,7 +2,9 @@
 import type { ServerResponse } from 'node:http';
 import { readFile, stat, copyFile, mkdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { extname, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
+import { externalWhy } from '../externalfolder.ts';
+import * as externals from '../externalstore.ts';
 import { repeatWatch, streamChat } from '../engine.ts';
 import { cleanPrompt } from '../chatpic.ts';
 import { toneOf } from '../persona.ts';
@@ -315,10 +317,17 @@ async function projectCreate(b: Record<string, unknown>): Promise<{ status: numb
   if ('error' in words) return { status: 400, body: words };
   const verdict = checkMessage([words.name, words.about, words.prompt].join('\n'), { recent: [] });
   if (!verdict.ok) return { status: 400, body: { error: REFUSAL[verdict.reason] } };
-  const place = await projectPlace(b);
+  // "Use an existing folder": the project works in that folder, in place (no copy, no new folder). Set here, by this PC's
+  // owner (this is the page's own door; a guest or a linked PC has none), and checked as src/externalfolder.ts says.
+  const existing = typeof b.existingFolder === 'string' ? b.existingFolder.trim() : '';
+  const outside = existing ? externalWhy(existing) : null;
+  if (outside && 'error' in outside) return { status: 400, body: { error: `${outside.error} Nothing was made.` } };
+  const place = outside ? { folder: '', team: cleanTeam({ pm: String(b.pm ?? '') }, chatHireIds()) } : await projectPlace(b);
   if ('error' in place) return { status: 400, body: place };
   const q = project.cleanQuick(b, place.folder, nameOnly);
   if ('error' in q) return { status: 400, body: q };
+  // Named by the folder when no name is typed (the folder itself stays out of the project's own files).
+  if (outside && 'folder' in outside && !String(b.name ?? '').trim()) q.name = `Project ${basename(outside.folder)}`;
   // A mini description that wishes for what nobody can promise goes on the Scope card as a hope, not as the statement.
   const hope = q.about && project.wishLine(q.about) ? q.about : null;
   const wish = project.wishLine(q.about, q.prompt);
@@ -336,11 +345,13 @@ async function projectCreate(b: Record<string, unknown>): Promise<{ status: numb
       return { status: 500, body: { error: `The project could not be saved in the workspace folder (${r.error}).` } };
     }
   }
+  // The folder is kept in TOMLIN's own data folder, not in the project's files (src/externalstore.ts).
+  if (outside && 'folder' in outside) await externals.set(id, outside.folder);
   if (made) {
     await chats.setProject(made.id, id);
     await chats.mark(made.id, { saveAnswer: true });
   }
-  return { status: 200, body: { id, name: q.name, folder: q.folder, path: join(root, ...q.folder.split('/')), ...(made && hire ? { chat: made.id, hire: hire.name } : {}), ...(planned ? { plan: true, picture: pictureOnly } : {}) } };
+  return { status: 200, body: { id, name: q.name, folder: q.folder, path: outside && 'folder' in outside ? outside.folder : join(root, ...q.folder.split('/')), ...(made && hire ? { chat: made.id, hire: hire.name } : {}), ...(planned ? { plan: true, picture: pictureOnly } : {}) } };
 }
 
 /** The pencil on the Scope card or the design brief: the person's own text replaces the card the planner and the steps read. */
@@ -496,6 +507,26 @@ export const workPost: Routes = {
   '/api/projects/create': async ({ res, b }) => {
     const r = await projectCreate(b);
     return json(res, r.status, r.body);
+  },
+  '/api/projects/folder': async ({ res, b }) => {
+    // {project, folder}: a project's own settings: work in an existing folder from now on, or '' to go back to its folder
+    // in the workspace. The files stay where they are; nothing is copied or deleted.
+    const id = String(b.project ?? '');
+    if (!validId(id) || !(await jobRoutes.loadJob(id)) && !(await jobRoutes.projectInfo(id))) return json(res, 404, { error: 'That project is not in this workspace any more.' });
+    const typed = String(b.folder ?? '').trim();
+    if (!typed) {
+      await externals.set(id, '');
+      return json(res, 200, { project: id, folder: '' });
+    }
+    const e = externalWhy(typed);
+    if ('error' in e) return json(res, 400, { error: `${e.error} Nothing was changed.` });
+    await externals.set(id, e.folder);
+    return json(res, 200, { project: id, folder: e.folder });
+  },
+  '/api/projects/folder/check': async ({ res, b }) => {
+    // {folder}: whether the folder can be used, in words, before the page makes the project (nothing is changed).
+    const e = externalWhy(String(b.folder ?? ''));
+    return json(res, 'error' in e ? 400 : 200, e);
   },
   '/api/projects/card': async ({ res, b }) => {
     const r = await projectCard(b);

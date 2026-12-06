@@ -347,7 +347,9 @@ export function buildChat(x: ChatInput): ChatContext {
   const answerTokens = Math.min(x.maxAnswer, Math.floor(ctx / 4));
   const room = Math.floor(chatRoom(ctx, x.maxAnswer) * Math.min(1, Math.max(0.2, x.squeeze ?? 1)));
   const parts: Part[] = [];
-  const topic = `${x.message} ${[...x.history].reverse().find(l => l.role === 'user')?.content ?? ''}`;
+  // The notebook lines are picked by the chat's first message, not by each new one: the system turn is then the same on
+  // every turn of a chat, and a remote runner reads it once (a different pick re-read the whole prompt each turn).
+  const topic = x.history.find(l => l.role === 'user' && !l.refused && !l.failed && l.content.trim())?.content ?? x.message;
   let left = room - x.card.length - (x.rules?.length ?? 0) - x.message.length;
   // A Default hire has no card: nothing about who they are is sent.
   parts.push(x.card ? part('card', 'Who they are', x.card, 'whole') : part('card', 'Who they are', '', 'none', 'Default role: no instructions are sent'));
@@ -384,7 +386,7 @@ export function buildChat(x: ChatInput): ChatContext {
     parts.push(docsWhole ? part('docs', 'Documents in this chat (whole)', text, 'whole') : part('docs', 'Documents in this chat (the matching parts)', text, text.length < x.docs!.length ? 'cut' : 'whole'));
   }
   // The recent messages, inside what is left after a place for the summary.
-  const history = x.history.filter(l => !l.refused && !l.failed && l.content.trim());
+  const history = withTraces(x.history.filter(l => !l.refused && !l.failed && l.content.trim()));
   const fixed = room - left;
   const sumRoom = Math.min(Math.floor(room / 6), 1500);
   // The start is chosen with the new message counted as the newest line of the chat, as it will be on the next turn:
@@ -451,6 +453,50 @@ const sumTo = (sizes: number[], i: number) => sizes.slice(0, i).reduce((t, s) =>
  * The first of his messages at or after `i` (past the last line when there is none): where the messages sent word for
  * word may start. Some chat templates (Ministral's, measured) refuse an answer straight after the system message.
  */
+/** The most characters of the trace under an earlier answer, and how many files, pages and searches it names each. */
+export const TRACE_MAX = 420;
+const TRACE_EACH = 5;
+const traceWord = (t: string, max = 60) => t.replace(/[\u0000-\u001f\u007f\[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+const traceList = (items: string[], noun: string) => `${items.slice(0, TRACE_EACH).join(', ')}${items.length > TRACE_EACH ? ` and ${items.length - TRACE_EACH} more ${noun}` : ''}`;
+
+/**
+ * What TOMLIN recorded an earlier answer did, as one short line ('' when it did nothing): "[Done in this answer: saved
+ * a.txt (9 bytes); read example.com; searched "cuda"]". Only facts the app kept on the chat line (filesSaved, the web
+ * tools' uses), never the model's own words and never a page's title or text: a page's address is cut to its host, and
+ * names are cleaned of line breaks and brackets, so a page cannot put orders in it. Without this a model never saw its
+ * own past tool use and later denied saves and reads that had happened.
+ */
+export function answerTrace(l: ChatLine): string {
+  if (l.role !== 'assistant') return '';
+  const saved = [...(l.filesSaved ?? '').replace(/^Saved:\s*/i, '').matchAll(/(.+?) \(([\d,]+) bytes?\)(?:, |$)/g)].map(m => `${traceWord(m[1], 80)} (${m[2]} byte${m[2] === '1' ? '' : 's'})`);
+  const uses = Array.isArray(l.tools) ? l.tools : [];
+  const hostOf = (a: string) => {
+    try {
+      return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(a) ? a : `https://${a}`).hostname.replace(/^www\./, '');
+    } catch {
+      return traceWord(a, 40);
+    }
+  };
+  const read = [...new Set(uses.filter(u => u?.name === 'open_page' && u.ok && typeof u.input === 'string').map(u => hostOf(u.input)).filter(Boolean))];
+  const searched = [...new Set(uses.filter(u => u?.name === 'web_search' && u.ok && typeof u.input === 'string').map(u => traceWord(u.input, 50)).filter(Boolean))];
+  const parts = [saved.length ? `saved ${traceList(saved, 'files')}` : '', read.length ? `read ${traceList(read, 'pages')}` : '', searched.length ? `searched ${traceList(searched.map(q => `“${q}”`), 'searches')}` : ''].filter(Boolean);
+  if (!parts.length) return '';
+  const text = `[Done in this answer: ${parts.join('; ')}]`;
+  return text.length > TRACE_MAX ? `${text.slice(0, TRACE_MAX - 2)}…]` : text;
+}
+
+/**
+ * The history with each earlier answer's trace under it, so the model knows what it did (and its size counts in the room).
+ * An answer that was cut off is left as it is: Continue carries on from its very last word.
+ */
+export function withTraces(history: ChatLine[]): ChatLine[] {
+  return history.map(l => {
+    if (l.role !== 'assistant' || l.cut) return l;
+    const t = answerTrace(l);
+    return t ? { ...l, content: `${l.content.trimEnd()}\n\n${t}` } : l;
+  });
+}
+
 export function userFrom(history: ChatLine[], i: number): number {
   while (i < history.length && history[i].role !== 'user') i++;
   return i;

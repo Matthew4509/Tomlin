@@ -22,6 +22,7 @@ import { awayFault } from '../farfault.ts';
 import { cleanFrom, cleanWritten, markSent, promptFor } from '../sendto.ts';
 import { cleanFoldWait, findInChat, FOLD_WAIT_MAX, isBigRead, leaving, LOG_KINDS, recallLine, sentLines, startIn, SUM_ANSWER_TOKENS, sumAsk, sumInputRoom, type LogKind } from '../layers.ts';
 import { HOME, HOST_OFF, HOST_ON, type Route, type Routes, SECURITY_HEADERS, chatLogs, chatModels, chats, faultWords, json, notebooks, shortName, staff, staffId, store, workspaceDir } from './core.ts';
+import { testingWords } from './finder.ts';
 import { chat, chatList, fitsAloneNow, lastUsed, main, maxEngineFor, maxGateNow, maxLoadEta, maxRunOf, maxSpeeds, runOn, runnerFor, runners, runnerUsed, seesPictures, toolsModels } from './panes.ts';
 import { AskPics, dataUrlOf, noVisionWords, PICTURES_HERE_ONLY, PICTURES_SENT, readPicture, type Picture, type PicTurn } from '../askpics.ts';
 import { modelThinkSwitch, visionPathFor } from '../capabilities.ts';
@@ -38,16 +39,18 @@ import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
 import { callWords, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
 import * as savePoints from '../savepoints.ts';
-import { FILES_HELD_NOTE, FILE_ROUNDS, FILE_TOOLS, FileTurn, asksChange, deniedFor, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, isFileTool, isSaveTool, unsavedNote, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { FILES_HELD_NOTE, FILE_ROUNDS, FILE_TOOLS, FileTurn, asksChange, deniedFor, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
 import { loadAsk, widenForWeb } from './webctx.ts';
 import { LOOP_WAIT_MS } from '../jobrun/loopask.ts';
 import type { Kit } from '../toolkit.ts';
+import type { RoundsSummary } from '../speedline.ts';
 import { holdFindings, holdUndo, kitFor } from './tools.ts';
 import { chatFilesRoot } from './places.ts';
 import { projectRulesForModel, withProjectRules } from '../rules.ts';
+import { lastSent } from '../sentlast.ts';
 import { todayLine } from '../today.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import type { Pane } from '../pane.ts';
@@ -485,6 +488,13 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     if (mode === 'message') await store.changeChat(file, lines => [...lines.map(l => (l.role === 'user' && l.at === now && l.content === message ? { ...l, refused: true } : l)), { role: 'assistant', content: text, at: new Date().toISOString(), failed: true }], mark);
     send('error', { text, ...more });
   };
+  // A model under a speed test here is not asked: its tries load it several ways. (A hire on a linked PC: that PC's test
+  // is shown on the chat page, which greys the box; this PC does not ask that PC about it here.)
+  const underTest = testingWords(own ? member?.model : main().view.model);
+  if (underTest) {
+    await fault(underTest);
+    return void res.end();
+  }
   // Finding the hire's brain may load their model here (Stop still works while it loads).
   let target: Awaited<ReturnType<typeof jobRoutes.hireBrain>> | null = null;
   if (own) {
@@ -764,6 +774,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     return void res.end();
   };
   let perSecond = 0;
+  // This answer's runner timings (every round summed), the seconds to its first word and to the whole answer: kept with the line.
+  let roundsSaid: RoundsSummary | null = null;
+  let firstWordSaid = 0;
+  const askedAt = Date.now();
   /** The word-pieces this answer wrote (a model here), for the speeds Max mode decides by. */
   let tokens = 0;
   let cut = false;
@@ -833,7 +847,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const guardWords = (source: string, text: string): string => (scanText(text, { long: false }).suspect ? guard(source, text) : text);
   // Files are offered unless the message only asks for something new to be written and the person has not allowed files
   // (src/filetools.ts wantsFiles): the answer is then written in the chat, with no card for files that are not there.
-  const filesOffered = perms.files === 'auto' || threadOk.files === true || wantsFilesFor(message, history, !!info?.project);
+  // Once a chat has had files (or is in a project), they stay offered on every later turn: the system turn and tool list
+  // then do not change between turns, and a remote runner keeps its cached prompt. Offering is not allowing: the card and
+  // the read-only gate (below) still decide each call.
+  const filesOffered = perms.files === 'auto' || threadOk.files === true || !!info?.project || hadFileTools(history) || history.some(l => l.role === 'user' && !l.refused && wantsFiles(l.content, !!info?.project)) || wantsFilesFor(message, history, !!info?.project);
   const gate = new Gate({
     allowed: k => (k === 'files' || k === 'web' ? perms[k] === 'auto' : false) || threadOk[k] === true,
     ask: (kind, what, each, extra) => new Promise<Permit>(resolve => {
@@ -994,7 +1011,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         if (filesRoot) filesFolder = filesRoot;
         return assembleTools({ say: text => send('status', { text }), filesRoot, kitOk: true, webPerCall: Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3))), webTotal, second: secondModelFor(shortName(target.model ?? '').toLowerCase()) });
       })() : null;
-      const farBase = farBox ? farBox.lines.reduce((all, line) => withLine(all, line), farBox.withFiles ? withFilesLine(turns) : turns) : turns;
+      const farBase = farBox ? farBox.lines.reduce((all, line) => withLine(all, line), farBox.withFiles ? withFilesLine(turns, filesFolder, !info?.project) : turns) : turns;
       // Continue: a linked PC takes only a conversation that ends with the person's message, so it is asked to carry on.
       const farTurns = mode === 'continue' ? withContinueAsk(farBase) : farBase;
       try {
@@ -1019,6 +1036,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         ac.signal.removeEventListener('abort', drop);
       }
       perSecond = target.brain.last?.write ?? 0;
+      roundsSaid = target.brain.last?.rounds ?? null;
     } else {
       if (runner.view.state !== 'connected' || !runner.worker.base) throw new Error('the chat model was disconnected');
       // The web's room: what the context has left after the chat, shared by this answer's results.
@@ -1046,7 +1064,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         };
         const { tools, lines, withFiles } = await assembleTools({ say, filesRoot, kitOk, webPerCall, webTotal, second: secondModel });
         const repeats = repeatWatch();
-        const lined = lines.reduce((all, line) => withLine(all, line), withFiles ? withFilesLine(turns) : turns);
+        const lined = lines.reduce((all, line) => withLine(all, line), withFiles ? withFilesLine(turns, filesFolder, !info?.project) : turns);
         return streamChat(runner.worker.base!, runner.view.model ?? '', lined, text => {
           const loop = repeats(text);
           shown = fresh(loop ?? text);
@@ -1085,6 +1103,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         }
       }
       perSecond = r.perSecond;
+      roundsSaid = r.rounds ?? null;
+      firstWordSaid = r.firstWord ?? 0;
       tokens = r.tokens ?? 0;
       cut = r.cut && !looped;
       // A wait of a minute or more before the first word, or between two words, is logged with the model (F3, F10); a model
@@ -1247,7 +1267,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // What is said under the answer is kept with it, so a reopened chat still says it ("… but no such file was saved":
   // found in the tool sweep of 5 Dec 2026, where the note was gone after a reload).
   const lineNote = [answerNote, subNote, pointSaid].filter(Boolean).join(' ');
-  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
+  const wholeSeconds = Math.round((Date.now() - askedAt) / 100) / 10;
+  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(firstWordSaid ? { firstWord: firstWordSaid } : {}), ...(wholeSeconds > 0 ? { seconds: wholeSeconds } : {}), ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
   // A stand-in for this answer (owed, src/server/owed.ts) never stays beside the answer itself.
   const rid = owe?.rid;
   if (shown.trim() && !(await store.changeChat(file, lines => [...lines.filter(l => !rid || l.waiting?.rid !== rid), line], mark))) return gone();
@@ -1280,7 +1301,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const inbox = waiting && !('error' in waiting) ? (waiting.group === memory.INBOX_GROUP ? { suggestId: waiting.id } : { suggestKept: true }) : {};
   // Only its working came back after it filled its room: the bigger sizes are offered under it, as when nothing came.
   const roomUp = fromWorking && thought?.stopped === 'long' && !away ? THINK_SIZES.filter(s => s > thinkAsked && s <= ctxFree) : [];
-  send('done', { text: shown, ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
+  send('done', { text: shown, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
   if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });
@@ -1505,6 +1526,10 @@ async function keepCutAnswer(file: string, text: string, ran: unknown, send: (ev
 
 /** GET requests answered here, by path. */
 export const chatGet: Routes = {
+  '/api/chat/sent': async ({ res }) => {
+    // The last few requests' system text, tools and settings as the runner got them (src/sentlast.ts); memory only.
+    return json(res, 200, { sent: lastSent() });
+  },
   '/api/chat': async ({ res, url }) => {
     // ?id=<chat>: that chat as it is now (a window reading back the chat it sent to); none: the chat open now.
     const id = url.searchParams.get('id');

@@ -12,6 +12,8 @@ import * as firewall from './firewall.ts';
 import * as linkhelp from './linkhelp.ts';
 import * as netfacts from './netfacts.ts';
 import type { AskOpts, ChatTurn, ThoughtStop } from './engine.ts';
+import type { RoundsSummary } from './speedline.ts';
+import type { SentRecord } from './sentlast.ts';
 import * as brains from './brains.ts';
 import type { Staff, StaffMember } from './staff.ts';
 import * as nodestaff from './nodestaff.ts';
@@ -31,7 +33,7 @@ import { d, useDeps } from './jobrun/shared.ts';
 import { canKeep, canThink, canTools, canWeb, drawOn, hello, lastHello, pcAsks, lastSaid, linkCount, lostOf, syncUsage, nodeStats, nodeLog, owedNow, owedTaken, pictureDrawer, remoteStatus, sharedName, startLinks } from './jobrun/links.ts';
 import { backupChoices, brainForRef, hireBrain } from './jobrun/who.ts';
 import { laneOfRef, nextLane, planLane, setup, strongestHire } from './jobrun/sizing.ts';
-import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
+import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, farSettings, ctxSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
 import { jobView, listJobs, loadJob, loadWaiting, projectCards } from './jobrun/jobfiles.ts';
 import { hardwareScan } from './jobrun/hwscan.ts';
 import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, runQueued, runRest, step, tests, unplanned } from './jobrun/actions.ts';
@@ -88,7 +90,7 @@ export interface JobDeps {
   json: (res: ServerResponse, status: number, value: unknown) => void;
   body: (req: IncomingMessage, limit?: number) => Promise<Record<string, unknown>>;
   workspaceDir: () => Promise<string>;
-  chatList: () => { id: string; name: string; bytes: number; trained?: number | null; memory?: boolean }[];
+  chatList: () => { id: string; name: string; bytes: number; trained?: number | null; memory?: boolean; reading?: { perSecond: number } | null }[];
   /** Starts loading a chat model in the runner `place` picks (returns at once; the runner's state shows progress). */
   connectChat: (id: string, asked: Settings['chat']['asked'], threads: number) => Promise<{ ok: true; runner: Pane } | { error: string }>;
   /** How the connected chat model was started. */
@@ -247,6 +249,11 @@ export interface CarryDeps {
   chatHas: (name: string) => boolean;
   pictureFiles: (id: string) => carry.FileRef[] | null;
   pictureDest: (id: string) => { name: string; path: string; bytes: number; have: boolean; sha256?: string }[] | null;
+  /** As pictureDest, for a picture model streamed into memory (src/picmemory.ts); with the three that follow. */
+  pictureMemDest?: (id: string) => { name: string; path: string; bytes: number; have: boolean; sha256?: string }[] | null;
+  onPictureHeld?: (id: string, names: string[]) => void;
+  onPictureDrive?: (id: string) => void;
+  freeMemory?: () => boolean;
   /** A downloaded video model's files (all of them, each whole) by its id; null when it is not all here. */
   videoFiles: (id: string) => carry.FileRef[] | null;
   /** Where each file of video model `id` goes here (models/video), as pictureDest. */
@@ -312,6 +319,8 @@ export interface Hello {
   drives: { drive: string; label: string; total: number; free: number }[];
   /** The drive its models folder is on ("D:"), where a model sent there is written; '' from an older TOMLIN. */
   modelsDrive: string;
+  /** The room on the disk that holds its models folder, on any system (null: not known, or an older TOMLIN). */
+  modelsRoom?: { total: number; free: number } | null;
   /** The room in the memory folder it keeps streamed models in (src/memmodels.ts); null: it has none, or an older TOMLIN. */
   memModels?: { total: number; free: number } | null;
   /** A chat model it is loading now, with how long so far and how long expected (src/loadline.ts); null: none, or an older TOMLIN. */
@@ -358,7 +367,7 @@ export interface Brain {
    */
   thought?: { text: string; seconds: number; stopped?: ThoughtStop } | null;
   /** How fast the last answer was written and its prompt read (null when the model did not say, or a linked PC is older). */
-  last?: { write: number; tokens: number; read?: number; readTokens?: number } | null;
+  last?: { write: number; tokens: number; read?: number; readTokens?: number; /** Every round summed (a node newer than 2.2.40 says; src/speedline.ts). */ rounds?: RoundsSummary; /** What the runner was sent, without the person's messages (src/sentlast.ts). */ sent?: SentRecord } | null;
   /** The last answer stopped at its length limit, so Continue can carry it on (a linked PC says so from 2.0.43). */
   cut?: boolean;
   /** What the last answer searched for and read on the web there (Web on, a linked PC from 2.0.58); null for none. */
@@ -493,6 +502,9 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/runner': async ({ res, b }) => { reply(res, await runnerTo(b)); },
   '/api/network/runner-remove': async ({ res, b }) => { reply(res, await runnerOff(b)); },
   '/api/network/run-set': async ({ res, b }) => { reply(res, await runSetOn(b)); },
+  // A hire's chat settings when their model runs on a linked PC: that PC's figures, and a context saved there.
+  '/api/network/far-settings': async ({ res, b }) => { reply(res, await farSettings(b)); },
+  '/api/network/ctx-set': async ({ res, b }) => { reply(res, await ctxSetOn(b)); },
   '/api/network/tune': async ({ res, b }) => { reply(res, await tuneOn(b)); },
   '/api/network/model-remove': async ({ res, b }) => { reply(res, await removeModelOn(b)); },
   '/api/network/power-off': async ({ res, b }) => { reply(res, await powerOffOn(b)); },

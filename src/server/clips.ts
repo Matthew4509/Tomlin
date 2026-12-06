@@ -15,6 +15,7 @@ import { fitTo } from '../imaging.ts';
 import { takesStartPicture, wordsOnlyLine } from '../videomodels.ts';
 import { ClipShelf, type ClipRecord } from '../gallery.ts';
 import { freeOn } from '../lowdisk.ts';
+import { modelRoom } from '../carry.ts';
 import { namedChat } from '../chats.ts';
 import { MAX_CLIP_SECONDS, MAX_START_BYTES, type VideoRunner } from '../videotypes.ts';
 import { RemoteVideoRunner, videoWireFor } from '../videolink.ts';
@@ -49,7 +50,7 @@ images.gallery.needed = async file => {
 /** A linked PC's clips: made there and fetched into the shelf's folder; null when that PC is no longer linked. */
 function linkedRunner(pc: string, hire?: { id: string; first: string }): VideoRunner | null {
   const r = store.peek()?.remotes.find(x => x.id === pc);
-  return r ? new RemoteVideoRunner({ pc: r.name, wire: videoWireFor(r), dir: clipShelf.dir, ...(hire ? { hire } : {}) }) : null;
+  return r ? new RemoteVideoRunner({ pc: r.name, wire: videoWireFor(r), dir: clipShelf.dir, ...(hire ? { hire } : {}), room: async () => { const { jobRoutes } = await import('./jobs.ts'); const h = jobRoutes.lastHello(r.id); const m = h ? modelRoom(h) : null; return m ? { free: m.free, usb: h?.usb === true } : null; } }) : null;
 }
 
 /** Set by src/server.ts: a finished clip asked in a project's chat is copied into that project (src/server/places.ts). */

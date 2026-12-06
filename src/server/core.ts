@@ -12,6 +12,8 @@ import { hardwareChanges, readHardware, Sampler } from '../hardware.ts';
 import { log, logConsole, openLog } from '../log.ts';
 import { endBecause, startLastWords } from '../lastwords.ts';
 import { overlaps, setOnSaved, systemFolderWhy } from '../workspace.ts';
+import { setKeptFolders } from '../externalfolder.ts';
+import * as externals from '../externalstore.ts';
 import { ModelSaved } from '../modelsaved.ts';
 import { crashedHere, cudaOrder, Runtimes } from '../runtimes.ts';
 import { hardwareKey, RunnerChecks } from '../runnercheck.ts';
@@ -95,6 +97,8 @@ void buildId(ROOT).then(b => { BUILD = b; }, () => undefined);
 // What he keeps lives in one home folder outside the app folder (src/keep.ts), so an update finds it again. An import
 // or a restore asked for last time runs now, before anything opens a file; a new version backs the data up first.
 export const HOME = keep.resolveHome();
+// A project's existing folder (src/externalfolder.ts) is never the app or its home.
+setKeptFolders([ROOT, HOME.home]);
 // One copy per home, checked before anything opens a file: a second one stops here, touching nothing.
 {
   // A lock left behind (a crash, a power cut) is repaired here (src/onecopy.ts); something answering on the port is
@@ -142,6 +146,7 @@ if (process.env.TOMLIN_PREV && process.env.TOMLIN_TRAY !== '1') {
 }
 
 export const store = new Store(HOME.data);
+externals.initExternals(join(HOME.data, 'external-folders.json'));
 await store.settings();
 // Standing rules (src/rules.ts): data/rules.md, written with the defaults the first time.
 await loadRules(HOME.data);

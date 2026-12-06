@@ -21,12 +21,42 @@ export function ownStick(who: Record<string, unknown>, usb: usbadmin.UsbRecords)
  * The linked PC a stick just found at `url` with network card `mac` takes over, or undefined: the one saved at that
  * address, else the one with that network card (another linked PC is never named by a card it does not have).
  */
-export function healTarget<T extends { id: string; url: string; mac?: string }>(remotes: readonly T[], url: string, mac: string | null, newId?: string): T | undefined {
+export function healTarget<T extends { id: string; url: string; mac?: string }>(remotes: readonly T[], url: string, mac: string | null, newId?: string, wasStick: (r: T) => boolean = () => true): T | undefined {
+  // Only a linked stick is taken over: one box can also start Windows with its own TOMLIN, at the same address and with
+  // the same network card, and that link is another PC's, kept as it is.
+  remotes = remotes.filter(wasStick);
   const at = remotes.find(r => r.url === url && r.id !== newId);
   if (at) return at;
   const card = cleanMac(mac);
   return card ? remotes.find(r => r.id !== newId && cleanMac(r.mac) === card) : undefined;
 }
+
+/** Whether a linked PC is a Bootable USB node: it said so in its hellos (kept with the link), or it was linked from one of this admin's sticks. */
+export function wasStick(r: { id: string; usb?: boolean }, usb: Pick<usbadmin.UsbRecords, 'sticks'>): boolean {
+  return r.usb === true || usb.sticks.some(x => x.pc === r.id);
+}
+
+/** A PC's own id as its whoami says it, or '' from an older TOMLIN, which does not say. */
+export const whoamiId = (who: Record<string, unknown>): string => (typeof who.id === 'string' && /^[0-9a-f]{8}$/.test(who.id) ? who.id : '');
+
+/**
+ * Which of the PCs linked at one address is the system answering there now. One box can start two: Windows with its own
+ * TOMLIN and a Bootable USB stick, both given the same address by the router (one network card). By its own id when it
+ * says one; a stick with a new id (started again with its links gone, or minted again) is the stick linked there; an
+ * older TOMLIN that says no id is the one of its kind (a stick, or not), as before. undefined: another system, not linked
+ * from here yet (a TOMLIN with an id no link here has may still be one linked before ids were kept: the scan asks it
+ * over that link's keys).
+ */
+export function systemAt<T extends { id: string }>(atUrl: readonly T[], who: Record<string, unknown>, isStick: (r: T) => boolean): T | undefined {
+  const id = whoamiId(who);
+  const byId = id ? atUrl.find(r => r.id === id) : undefined;
+  if (byId) return byId;
+  if (who.usb === true) return atUrl.find(isStick);
+  return id ? undefined : atUrl.find(r => !isStick(r));
+}
+
+/** What Find PCs on my network says on another system at the address of a linked PC (the same box, started the other way). */
+export const sharedWords = (name: string) => `Same address as "${name}": this is another system on that PC. Link it too, and each one is used when it is the one running.`;
 
 /** What Find PCs on my network says on a stick that is another linked PC minted again. */
 export const healWords = (name: string, byCard: boolean) =>

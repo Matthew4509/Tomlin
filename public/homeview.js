@@ -401,6 +401,24 @@ function nameHover() {
 }
 $('#home-name').addEventListener('input', nameHover);
 $('#home-name-field').addEventListener('mouseenter', nameHover);
+/** "Use an existing folder…" (the tick shows a path box): the server checks it as it is typed and the full path is shown. */
+$('#home-existing').addEventListener('change', e => {
+  $('#home-existing-field').hidden = !(/** @type {HTMLInputElement} */ (e.target)).checked;
+});
+$('#home-existing-path').addEventListener('change', async () => {
+  const say = $('#home-existing-say');
+  const typed = (/** @type {HTMLInputElement} */ ($('#home-existing-path'))).value.trim();
+  say.textContent = '';
+  if (!typed) return;
+  try {
+    say.textContent = `The project will work in ${(await api('/api/projects/folder/check', { folder: typed })).folder}`;
+  } catch (err) {
+    say.textContent = err.message;
+  }
+});
+/** The existing folder to send with Lets go!, when ticked. */
+const homeExisting = () => ((/** @type {HTMLInputElement} */ ($('#home-existing'))).checked ? { existingFolder: (/** @type {HTMLInputElement} */ ($('#home-existing-path'))).value } : {});
+
 
 /** The name it gets when none is typed, and the staff to pick from: Name - software - PC (or Hire staff). */
 function drawHomeAsk() {
@@ -461,7 +479,7 @@ $('#home-ask').addEventListener('submit', async e => {
   try {
     // Lets go!: the project, then the queue plans and splits it as a project started anywhere else (a picture alone
     // is one picture step, drawn by the artist) and runs its steps.
-    const r = await api('/api/projects/create', { name: $('#home-name').value, about, prompt, pm: homeAsk.pm, go: true, plan: true });
+    const r = await api('/api/projects/create', { name: $('#home-name').value, about, prompt, pm: homeAsk.pm, go: true, plan: true, ...homeExisting() });
     say.hidden = true;
     // A TOMLIN still running older code (started before an update) makes the project but does not plan it.
     if (!r.plan) {

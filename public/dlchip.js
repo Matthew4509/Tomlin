@@ -52,8 +52,18 @@ async function dlDo(pc, id, act) {
   await dlRead();
 }
 
+/** When, in short: "5 Dec, 2:32 pm" (this year), "5 Dec 2025, 2:32 pm" (another); '' when not known. */
+function dlWhen(iso) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime()) || d.getTime() <= 0) return '';
+  const day = d.toLocaleDateString([], { day: 'numeric', month: 'short', ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+  return `${day}, ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+}
+
 function dlLine(x) {
   const running = x.state === 'running';
+  // Finished: when it ended; still to come: when it was added.
+  const when = dlOpen(x) ? (dlWhen(x.added) ? `added ${dlWhen(x.added)}` : '') : dlWhen(x.ended);
   const pct = running && x.bytes ? Math.floor((x.got / x.bytes) * 100) : 0;
   const fill = el('span', { class: 'dl-fill' });
   fill.style.width = `${pct}%`;
@@ -65,7 +75,8 @@ function dlLine(x) {
     el('span', { class: 'dl-line-pc', text: x.pcName }),
     el('span', { class: 'dl-line-name', title: `${x.repo} · into the ${x.where}${x.by && x.by !== 'This PC' ? ` · added by ${x.by}` : ''}`, text: x.name }),
     el('span', { class: x.state === 'failed' ? 'dl-line-words fault-line' : 'dl-line-words', text: words }),
-    act,
+    act ?? el('span'),
+    when ? el('span', { class: 'dl-line-when', text: when }) : null,
     running ? el('div', { class: 'dl-track', 'aria-hidden': 'true' }, fill) : null].filter(Boolean));
 }
 
@@ -86,15 +97,35 @@ function dlCopyLine(t) {
     el('button', { class: 'btn quiet', type: 'button', text: 'Stop', title: 'Stops it; what has come is kept, and copying it again carries on from there.', onclick: async () => { await api('/api/network/stop', { id: t.id }).catch(e => { dlSaid = e.message; }); await dlRead(); } }),
     el('div', { class: 'dl-track', 'aria-hidden': 'true' }, fill));
 }
+/** Finished, in two parts: the ones that did not finish (failed, stopped, cancelled), five at first, then the newest
+ *  downloaded, three at first; See more opens the rest of each and stays open while the window is (it redraws often). */
+const DL_PROBLEMS_SHOWN = 5;
+const DL_RECENT_SHOWN = 3;
+const dlMore = { problems: false, recent: false };
+dlDlg.addEventListener('close', () => { dlMore.problems = false; dlMore.recent = false; });
+/** A part of Finished: its heading, the first `n` lines, and See more (N more) or See less. */
+function dlPart(key, title, lines, n) {
+  if (!lines.length) return [];
+  const shown = dlMore[key] ? lines : lines.slice(0, n);
+  const more = lines.length > n
+    ? el('button', { class: 'btn quiet dl-more', type: 'button', 'aria-expanded': String(dlMore[key]), text: dlMore[key] ? 'See less' : `See more (${lines.length - n} more)`, onclick: () => { dlMore[key] = !dlMore[key]; dlDraw(); } })
+    : null;
+  return [el('h4', { class: 'dl-part', text: title }), el('ol', { class: 'dl-lines' }, ...shown.map(dlLine)), more].filter(Boolean);
+}
+
 function dlDraw() {
   const all = dlAll();
   const open = all.filter(dlOpen);
   const done = all.filter(x => !dlOpen(x));
+  const problems = done.filter(x => x.state !== 'done');
+  const recent = done.filter(x => x.state === 'done');
   const off = dlLast.pcs.filter(p => !p.ok && p.why);
   const stay = dlStayOn(dlCopies, open);
   // null for a part left out (el and replaceChildren would write it as text).
   dlDlg.replaceChildren(...[
-    el('h2', { id: 'dl-title', text: 'Downloads' }),
+    // The title with an X at the top right; Close stays at the foot.
+    el('div', { class: 'dlg-top dl-top' }, el('h2', { id: 'dl-title', text: 'Downloads' }),
+      el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => dlDlg.close() })),
     // What must stay on for it, first: so a PC is not switched off part way through a copy.
     stay.length ? el('p', { class: 'dl-stay' }, 'This runs in the background. Other PCs can be used or turned off, as long as these stay on: ', el('b', { text: stay.join(', ') }), '.') : null,
     !open.length && !dlCopies.length ? el('p', { class: 'hint', text: 'Nothing is downloading or waiting.' }) : null,
@@ -105,7 +136,10 @@ function dlDraw() {
     open.length ? el('ol', { class: 'dl-lines' }, ...open.map(dlLine)) : null,
     ...off.map(p => el('p', { class: 'hint', text: `${p.pcName}: ${p.why}` })),
     done.length ? el('h3', { text: 'Finished' }) : null,
-    done.length ? el('ol', { class: 'dl-lines' }, ...done.map(dlLine)) : null,
+    ...dlPart('problems', 'Did not finish', problems, DL_PROBLEMS_SHOWN),
+    // A line between the two parts, to break the window up a little.
+    problems.length && recent.length ? el('hr', { class: 'dl-break' }) : null,
+    ...dlPart('recent', 'Downloaded', recent, DL_RECENT_SHOWN),
     dlSaid ? el('p', { class: 'fault-line', role: 'alert', text: dlSaid }) : null,
     el('div', { class: 'team-actions' }, ...[
       done.length ? el('button', { class: 'btn quiet', type: 'button', text: 'Clear finished', onclick: async () => { for (const p of new Set(done.filter(x => x.pcOk).map(x => x.pc))) await dlDo(p, '', 'clear'); } }) : null,

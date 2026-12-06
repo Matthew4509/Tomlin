@@ -99,6 +99,7 @@ export function cleanRunWith(raw: unknown, id: string, list: Listed[], contexts:
     ctx,
     cache,
     ...(r.kvRam === true ? { kvRam: true as const } : {}),
+    ...(r.load === 'whole' || r.load === 'resident' ? { load: r.load } : {}),
     place,
     ...(place === 'layers' ? { moeCpu } : {}),
     ...(r.fitMargin === 256 || r.fitMargin === 512 ? { fitMargin: r.fitMargin } : {}),
@@ -199,6 +200,22 @@ export function tuneWhy(pc: { name: string; ok: boolean; away: string | null; ca
   if (pc.away) return `"${pc.name}" is being used by its owner for now`;
   if (!pc.can.includes('tune')) return `"${pc.name}" runs an older TOMLIN that cannot change how its models run from here: update it there first`;
   return '';
+}
+
+/** RAM that must stay free beyond the model file before every weight is kept in RAM without being asked. */
+export const LOAD_SPARE = 8 * 2 ** 30;
+
+/** A runner build's help lists the lazy-mode switch (llama.cpp's on-demand reading of big tensors). */
+export const hasLazyMode = (help: string): boolean => /--lazy-mode\b/.test(help);
+
+/**
+ * Whether a start turns llama.cpp's lazy mode off (-lzm off), so no tensor waits on the disk for the word that first
+ * needs it: only on a build that has the switch; always for a model set to 'resident' or 'whole'; otherwise when the PC
+ * has room in RAM for the whole file with LOAD_SPARE over. A PC without that room keeps llama.cpp's own way.
+ */
+export function lazyOffFor(run: { load?: 'whole' | 'resident' }, o: { bytes: number; ramFree: number; lazySwitch: boolean }): boolean {
+  if (!o.lazySwitch) return false;
+  return run.load !== undefined || o.ramFree >= o.bytes + LOAD_SPARE;
 }
 
 /**

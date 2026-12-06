@@ -6,6 +6,9 @@ import { runnerHeaders } from './runnerkeys.ts';
 import { withRules } from './rules.ts';
 import { withPictures, type PicTurn } from './askpics.ts';
 import { takesThinkSwitch } from './capabilities.ts';
+import { log } from './log.ts';
+import { roundOf, speedLine, sumRounds, type RoundsSummary, type RoundTimes } from './speedline.ts';
+import { noteSent, sentOf, type SentRecord } from './sentlast.ts';
 
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant';
@@ -99,14 +102,26 @@ export function thinksOf(model: string): Thinks {
  * thinking (temperature 0.6, top_p 0.95, top_k 20; the presence penalty stays against loops in small models).
  */
 export function chatStyle(model: string, think = false): ChatStyle {
+  const style = styleOf(model, think);
+  return 'top_k' in style.sampling ? style : { ...style, sampling: { ...style.sampling, top_k: TOP_K } };
+}
+
+/**
+ * The most likely next words sampling looks at (llama.cpp's long-standing default), always sent. A newer llama.cpp
+ * (b12977, the Qwen 4 runner) without it weighed the whole vocabulary for every word: on Worker PC a Qwen 4 chat wrote
+ * 7.8 tokens a second against 19 with it (the speed test's chat parts, 6 Dec 2026).
+ */
+export const TOP_K = 40;
+
+function styleOf(model: string, think: boolean): ChatStyle {
   if (isQwenHybrid(model) && think && thinksOf(model) === 'switch') return { sampling: { temperature: 0.6, top_p: 0.95, top_k: 20, presence_penalty: 1.5, chat_template_kwargs: { enable_thinking: true } }, systemInFirstMessage: false };
-  if (isQwenHybrid(model)) return { sampling: { temperature: 0.7, top_p: 0.8, presence_penalty: 1.5, chat_template_kwargs: { enable_thinking: false } }, systemInFirstMessage: false };
+  if (isQwenHybrid(model)) return { sampling: { temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, chat_template_kwargs: { enable_thinking: false } }, systemInFirstMessage: false };
   // GLM 5 and later: the least working on Quick, and high (not the template's Max) on Think. enable_thinking is kept for a
   // GLM 5 whose template does take it.
   if (isGlm5(model)) return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think, reasoning_effort: think ? 'high' : 'low' } }, systemInFirstMessage: false };
   if (isGlmHybrid(model)) return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think } }, systemInFirstMessage: false };
   if (isDeepSeekHybrid(model)) return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think, thinking: think } }, systemInFirstMessage: false };
-  if (/gemma/i.test(model)) return { sampling: { temperature: 0.8, top_p: 0.95, presence_penalty: 0.5 }, systemInFirstMessage: true };
+  if (/gemma/i.test(model)) return { sampling: { temperature: 0.8, top_p: 0.95, top_k: 64, presence_penalty: 0.5 }, systemInFirstMessage: true };
   if (/mistral|ministral|nemo/i.test(model)) return { sampling: { temperature: 0.7, top_p: 0.95, presence_penalty: 0.5, stop: ['[INST]', '</s>'] }, systemInFirstMessage: false };
   return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5 }, systemInFirstMessage: false };
 }
@@ -122,6 +137,8 @@ export function plainStyle(model: string, think = false): ChatStyle {
   const keep: Record<string, unknown> = {};
   if ('chat_template_kwargs' in style.sampling) keep.chat_template_kwargs = style.sampling.chat_template_kwargs;
   if ('stop' in style.sampling) keep.stop = style.sampling.stop;
+  // Not a style but a speed guard: the runner's own sampling otherwise, with top_k always set (TOP_K).
+  keep.top_k = TOP_K;
   return { sampling: keep, systemInFirstMessage: style.systemInFirstMessage };
 }
 
@@ -189,6 +206,70 @@ export function argsCalls(text: string, names: string[]): { calls: { id: string;
   }
   return { calls, before: first < 0 ? text : text.slice(0, first).replace(/\[TOOL_CALLS\]\s*$/, '').trimEnd() };
 }
+
+/**
+ * The tool calls a Qwen model wrote as text, read as calls: <tool_call>{"name": …, "arguments": {…}}</tool_call> (Qwen 3)
+ * or <tool_call><function=name><parameter=key>value</parameter></function></tool_call> (Qwen 3.5 and later, Qwen3-Coder).
+ * Only for a tool that was offered (`defs`); a value written as text is turned back into the number or yes/no its tool
+ * asks for. `before`: the words written ahead of the first call. Used when the tools go to the chat template only
+ * (toolsInTemplate), so llama.cpp does no tool work of its own for every word.
+ */
+export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string; name: string; args: string }[]; before: string } {
+  const schema = new Map(defs.flatMap(d => {
+    const fn = (d as { function?: { name?: unknown; parameters?: { properties?: Record<string, { type?: unknown }> } } } | null)?.function;
+    return typeof fn?.name === 'string' ? [[fn.name, fn.parameters?.properties ?? {}] as const] : [];
+  }));
+  const typed = (props: Record<string, { type?: unknown }>, key: string, value: string): unknown => {
+    const t = props[key]?.type;
+    if ((t === 'integer' || t === 'number') && /^\s*-?\d+(\.\d+)?\s*$/.test(value)) return Number(value);
+    if (t === 'boolean' && /^\s*(true|false)\s*$/i.test(value)) return /true/i.test(value);
+    if ((t === 'object' || t === 'array') && /^\s*[[{]/.test(value)) {
+      try {
+        return JSON.parse(value);
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  };
+  const calls: { id: string; name: string; args: string }[] = [];
+  let first = -1;
+  for (const m of text.matchAll(/<tool_call>([\s\S]*?)(?:<\/tool_call>|$)|(<function=[\w.-]+>[\s\S]*?(?:<\/function>|$))/g)) {
+    const body = (m[1] ?? m[2] ?? '').trim();
+    let call: { name: string; args: string } | null = null;
+    if (body.startsWith('{')) {
+      const end = objectEnd(body, 0);
+      try {
+        const o = JSON.parse(end > 0 ? body.slice(0, end) : body) as { name?: unknown; arguments?: unknown; parameters?: unknown };
+        const a = o.arguments ?? o.parameters ?? {};
+        if (typeof o.name === 'string') call = { name: o.name, args: typeof a === 'string' ? a : JSON.stringify(a) };
+      } catch {
+        // Not a whole call: left as words.
+      }
+    } else {
+      const fn = /<function=([\w.-]+)>([\s\S]*?)(?:<\/function>|$)/.exec(body);
+      if (fn) {
+        const props = schema.get(fn[1]) ?? {};
+        const args: Record<string, unknown> = {};
+        // A value sits between a newline after its opening tag and one before its closing tag; those two are the format's, not the value's.
+        for (const p of fn[2].matchAll(/<parameter=([\w.-]+)>\n?([\s\S]*?)\n?(?:<\/parameter>|(?=<parameter=)|$)/g)) args[p[1]] = typed(props, p[1], p[2]);
+        call = { name: fn[1], args: JSON.stringify(args) };
+      }
+    }
+    if (!call || !schema.has(call.name)) continue;
+    if (first < 0) first = m.index ?? 0;
+    calls.push({ id: '', ...call });
+  }
+  return { calls, before: first < 0 ? text : text.slice(0, first).trimEnd() };
+}
+
+/**
+ * The tools go to the chat template only (chat_template_kwargs.tools), not as llama.cpp's own tools: the model is told
+ * of them in the same words, writes its calls as text, and TOMLIN reads them (qwenCalls). With llama.cpp's own tools,
+ * a newer llama.cpp did tool work for every word written: on Worker PC (a 2012 Xeon) a Qwen 4 chat wrote 11.5 tokens a
+ * second against 19 without tools (the speed test's chat parts, 6 Dec 2026). Qwen 3.5 and later, whose templates take them.
+ */
+export const toolsInTemplate = (model: string): boolean => isQwenHybrid(model);
 
 /** The names of the tools in a ToolBox's definitions. */
 const toolNames = (defs: unknown[]): string[] =>
@@ -608,6 +689,10 @@ export interface Streamed {
   read: number;
   /** How many tokens of the prompt it read this turn (what was cached not counted; 0 when it did not say). */
   readTokens?: number;
+  /** Every round of the answer summed (reading and writing times, tokens reused from the cache); absent when the runner gave none. */
+  rounds?: RoundsSummary;
+  /** The request's system text, tools and settings as the runner got them (src/sentlast.ts); absent when none was sent. */
+  sent?: SentRecord;
   /** True when the answer stopped because it reached its length limit (not because it was finished). */
   cut: boolean;
   /** What the model worked out before its answer ('' when it did not think), and for how many seconds. */
@@ -696,6 +781,8 @@ export interface AskOpts {
   stallMs?: number;
   /** Which round of tool calls this is, 0 the first (set by streamChat). */
   round?: number;
+  /** The timings of each round of this answer, kept as the rounds go by (set by streamChat; src/speedline.ts). */
+  tally?: AnswerTally;
   /** Pictures for a model here started with its vision add-on, each on the message it came with (src/askpics.ts). */
   pictures?: PicTurn[];
 }
@@ -833,7 +920,58 @@ export function plainReply(body: string): string {
   return (said || 'a web page with no words in it').slice(0, 200);
 }
 
+/** What each round of one answer reported, and what the runner was given, for the speed line. */
+export interface AnswerTally {
+  rounds: RoundTimes[];
+  tools: number;
+  /** The first round's request as the runner got it, without the person's messages (src/sentlast.ts). */
+  sent?: SentRecord;
+}
+
+/**
+ * One answer from the runner at `base`: every round of it (tool calls, a final ask) is added up, and one line is written
+ * to the log when the answer is over, however it ended (src/speedline.ts). The streaming itself is streamRound.
+ */
 export async function streamChat(base: string, model: string, turns: ChatTurn[], onText: (text: string) => void, signal: AbortSignal, maxTokens = MAX_ANSWER, opts: AskOpts = {}): Promise<Streamed> {
+  // A round inside an answer that is already counted adds to its tally; the first one owns it and writes the line.
+  if (opts.tally) return streamRound(base, model, turns, onText, signal, maxTokens, opts);
+  const tally: AnswerTally = { rounds: [], tools: 0 };
+  try {
+    const got = await streamRound(base, model, turns, onText, signal, maxTokens, { ...opts, tally });
+    const rounds = sumRounds(tally.rounds);
+    if (tally.sent) noteSent(tally.sent);
+    return { ...got, ...(rounds ? { rounds } : {}), ...(tally.sent ? { sent: tally.sent } : {}) };
+  } finally {
+    // Not waited for: the answer is not held back for a line in the log.
+    void writeSpeedLine(base, model, turns, tally);
+  }
+}
+
+/** Written once, after the answer; never throws (the context is read with a 2 s wait). */
+async function writeSpeedLine(base: string, model: string, turns: ChatTurn[], tally: AnswerTally): Promise<void> {
+  try {
+    const sum = sumRounds(tally.rounds);
+    if (!sum) return;
+    const ctx = await contextOf(base);
+    log.info('speed', speedLine({ model, sum, ...(ctx ? { ctx } : {}), tools: tally.tools, systemChars: withRules(turns).filter(t => t.role === 'system').reduce((n, t) => n + t.content.length, 0) }));
+  } catch {
+    // A line that cannot be written never costs an answer.
+  }
+}
+
+/** The context size a runner was started with (llama-server /props); 0 when it cannot be read in 2 s. */
+export async function contextOf(base: string): Promise<number> {
+  try {
+    const r = await runnerFetch(`${base}/props`, { headers: runnerHeaders(base), signal: AbortSignal.timeout(2000) });
+    if (!r.ok) return 0;
+    const n = Number(((await r.json()) as { default_generation_settings?: { n_ctx?: unknown } }).default_generation_settings?.n_ctx);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function streamRound(base: string, model: string, turns: ChatTurn[], onText: (text: string) => void, signal: AbortSignal, maxTokens = MAX_ANSWER, opts: AskOpts = {}): Promise<Streamed> {
   const chosen = opts.plain ? plainStyle(model, opts.think) : chatStyle(model, opts.think);
   // The final ask needs to know whether the template takes enable_thinking. Unless the caller read the model file, the
   // runner's own template is read now (one quick local ask; a note kept by address can belong to the model loaded there
@@ -856,7 +994,9 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
   let hurry: (() => void) | null = null;
   // Tools: offered while rounds are left; the last round says none may be called, so the model answers in words.
   const round = opts.round ?? 0;
-  const tools = opts.tools ? { tools: opts.tools.defs, tool_choice: round >= opts.tools.rounds ? 'none' : 'auto' } : {};
+  const inTemplate = !!opts.tools && toolsInTemplate(model);
+  // In the template, the tools are left out once the rounds are used up (llama.cpp's own: tool_choice none).
+  const tools = !opts.tools ? {} : inTemplate ? (round >= opts.tools.rounds ? {} : { chat_template_kwargs: { ...((style.sampling.chat_template_kwargs as Record<string, unknown> | undefined) ?? {}), tools: opts.tools.defs } }) : { tools: opts.tools.defs, tool_choice: round >= opts.tools.rounds ? 'none' : 'auto' };
   const stallMs = opts.stallMs ?? stallDefault();
   try {
     // A runner that takes the ask and never answers at all (not even its headers) is ended after the same quiet as one
@@ -866,6 +1006,9 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
       unanswered = true;
       ac.abort();
     }, stallMs * QUIET_START);
+    const request = { messages: [...withPictures(turnsFor(withRules(turns), style), opts.pictures ?? []), ...(opts.toolTurns ?? [])], stream: true, max_tokens: maxTokens, ...style.sampling, ...tools, return_progress: true };
+    // What the runner gets, noted once an answer (its first round): never the person's messages, only their lengths.
+    if (opts.tally && !opts.tally.sent) opts.tally.sent = sentOf(model, request);
     let res: Response;
     try {
       res = await runnerFetch(`${base}/v1/chat/completions`, {
@@ -873,7 +1016,7 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
         headers: { 'content-type': 'application/json', ...runnerHeaders(base) },
         // return_progress: llama.cpp says how far it has read the prompt, once a batch, before the first word. Asked
         // always, not only when it is shown: a line now and then keeps the stream from going quiet on a long prompt.
-        body: runnerJson({ messages: [...withPictures(turnsFor(withRules(turns), style), opts.pictures ?? []), ...(opts.toolTurns ?? [])], stream: true, max_tokens: maxTokens, ...style.sampling, ...tools, return_progress: true }),
+        body: runnerJson(request),
         signal: ac.signal,
       });
     } catch (error) {
@@ -988,7 +1131,7 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
           if (!line.startsWith('data:')) continue;
           const data = line.slice(5).trim();
           if (data === '[DONE]') continue;
-          let msg: { choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string | null }>; timings?: { predicted_n?: number; predicted_per_second?: number; prompt_n?: number; prompt_per_second?: number; prompt_ms?: number; predicted_ms?: number } };
+          let msg: { choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> }; finish_reason?: string | null }>; timings?: { predicted_n?: number; predicted_per_second?: number; prompt_n?: number; prompt_per_second?: number; prompt_ms?: number; predicted_ms?: number; cache_n?: number } };
           try {
             msg = JSON.parse(data);
           } catch {
@@ -1035,7 +1178,8 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
           const piece = msg.choices?.[0]?.delta?.content;
           if (piece) {
             raw += piece;
-            const shown = visibleText(raw);
+            // Calls written as text (tools in the template) are never shown as words, nor the start of one coming.
+            const shown = inTemplate ? visibleText(raw).replace(/<tool_call>[\s\S]*$|<function=[\s\S]*$|<[a-z_=]*$/, '').trimEnd() : visibleText(raw);
             // Still inside <think> tags: the working grows, nothing of the answer yet.
             if (!shown && /<think>/.test(raw)) {
               if (unasked) sawReasoning(model);
@@ -1073,6 +1217,10 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
       throw new Error(`The model server sent nothing for ${m >= 1 ? `${m} minute${m === 1 ? '' : 's'}` : `${stalled} second${stalled === 1 ? '' : 's'}`} after it began, so the answer was stopped. Press Send again, or reconnect the model if it happens again.`);
     }
     if (stalled) cut = true;
+    // This round's own figures, for the speed line and the answer's summary (every round counts, not only the last).
+    const roundTimes = roundOf(timings);
+    if (roundTimes) opts.tally?.rounds.push(roundTimes);
+    if (opts.tally && opts.tools) opts.tally.tools = Math.max(opts.tally.tools, opts.tools.defs.length);
     if (!perSecond) {
       const fallback = streamedSpeed(pieces, firstAt, lastAt);
       if (fallback) ({ perSecond, tokens } = fallback);
@@ -1090,7 +1238,8 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
     // The model asked for tools: each one is run, and it is asked again with what they gave (the answer so far is
     // written afresh), until it answers in words or the rounds are used up.
     // A Mistral model's call written as text (name[ARGS]{…}) is run as the call it is, when the runner gave no call itself.
-    const written = opts.tools && !why && !calls.some(c => c?.name) ? argsCalls(visibleText(raw), toolNames(opts.tools.defs)) : null;
+    const mistral = opts.tools && !why && !calls.some(c => c?.name) ? argsCalls(visibleText(raw), toolNames(opts.tools.defs)) : null;
+    const written = mistral && !mistral.calls.length && opts.tools ? qwenCalls(visibleText(raw), opts.tools.defs) : mistral;
     const asked = written?.calls.length ? written.calls : calls.filter(c => c?.name);
     if (asked.length && opts.tools && round < opts.tools.rounds && !why && !signal.aborted) {
       // The words before the calls ("I will look that up") are not the answer: the next round writes it.
@@ -1125,7 +1274,7 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
     if (why && !signal.aborted && !opts.final) {
       // What the tools gave goes with it (Answer now in a later round must not lose the pages read), calls off.
       const web = opts.tools && opts.toolTurns?.length ? { tools: opts.tools, toolTurns: opts.toolTurns, round: opts.tools.rounds } : {};
-      const again = await streamChat(base, model, withWorking(turns, all), onText, signal, Math.max(512, maxTokens - room), { plain: opts.plain, final: true, ...(opts.thinkSwitch !== undefined ? { thinkSwitch: opts.thinkSwitch } : {}), ...web, ...(opts.pictures ? { pictures: opts.pictures } : {}) });
+      const again = await streamChat(base, model, withWorking(turns, all), onText, signal, Math.max(512, maxTokens - room), { plain: opts.plain, final: true, ...(opts.tally ? { tally: opts.tally } : {}), ...(opts.thinkSwitch !== undefined ? { thinkSwitch: opts.thinkSwitch } : {}), ...web, ...(opts.pictures ? { pictures: opts.pictures } : {}) });
       if (!again.text.trim() && !signal.aborted) {
         const instead = workingInstead(all);
         if (instead) {

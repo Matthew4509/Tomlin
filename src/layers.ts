@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChatTurn } from './engine.ts';
-import { bookNote, bookText, CHARS_PER_TOKEN, chatRoom, cleanNote, docRoom, fitLines, keywords, NOTEBOOK_MAX_LINES, pickLines, userFrom, type ChatContext, type ChatInput, type NoteLine, type Part } from './memory.ts';
+import { bookNote, bookText, CHARS_PER_TOKEN, chatRoom, cleanNote, docRoom, fitLines, keywords, NOTEBOOK_MAX_LINES, pickLines, userFrom, withTraces, type ChatContext, type ChatInput, type NoteLine, type Part } from './memory.ts';
 import type { ChatLine, Store } from './store.ts';
 
 /** The smallest context that gets layers: under it a chat is too small for them and works as before. */
@@ -297,7 +297,7 @@ export function buildLayered(x: LayerInput): Layered {
   const room = Math.floor(chatRoom(ctx, x.maxAnswer) * Math.min(1, Math.max(0.2, x.squeeze ?? 1)));
   // The rules sit with the card: neither changes in a chat, so both stay in the unchanged start.
   const head = [x.card, x.rules].filter(Boolean).join('\n\n');
-  const history = sentLines(x.history);
+  const history = withTraces(sentLines(x.history));
   const sizes = history.map(l => l.content.length + 8);
   const from = (i: number) => sizes.slice(i).reduce((t, s) => t + s, 0) + x.message.length;
   const topic = `${x.message} ${[...x.history].reverse().find(l => l.role === 'user')?.content ?? ''}`;

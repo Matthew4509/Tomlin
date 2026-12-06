@@ -45,6 +45,10 @@ export interface SharedModel {
   /** A chat model: how it keeps its context there (cache type, and in RAM rather than on the card). An older node sends neither. */
   cache?: 'f16' | 'q8_0' | 'q4_0';
   kvRam?: boolean;
+  /** A chat model: how fast it reads a prompt there (tokens a second, as last measured there), the longest context it was trained for, and the runner it is held to ('' = Auto). An older node sends none. */
+  read?: number;
+  trained?: number;
+  runner?: string;
   /** The hires on that PC who work on it, and as what (first choice, backup), so a linked PC's delete can say so. An older node sends none. */
   assigned?: { name: string; as: string[]; spare: boolean }[];
   /** Held in that PC's memory, not on its drive (src/memmodels.ts): gone at power-off. */
@@ -52,14 +56,14 @@ export interface SharedModel {
 }
 
 /** What a node tells linked PCs: every model on it (nothing to tick), chat models first, each list in its own order. */
-export function sharedList(o: { models: { id: string; name: string; bytes: number; kind?: 'chat' | 'image'; memory?: boolean }[]; ctxOf: (id: string) => number; loaded: (id: string) => boolean; busy: (id: string) => boolean; hidden?: (id: string) => boolean; usedAt?: (id: string) => number | null; assigned?: (id: string) => { name: string; as: string[]; spare: boolean }[]; runOf?: (id: string) => { draft: string; guessers: string[]; cache?: 'f16' | 'q8_0' | 'q4_0'; kvRam?: boolean } }): SharedModel[] {
+export function sharedList(o: { models: { id: string; name: string; bytes: number; kind?: 'chat' | 'image'; memory?: boolean }[]; ctxOf: (id: string) => number; loaded: (id: string) => boolean; busy: (id: string) => boolean; hidden?: (id: string) => boolean; usedAt?: (id: string) => number | null; assigned?: (id: string) => { name: string; as: string[]; spare: boolean }[]; runOf?: (id: string) => { draft: string; guessers: string[]; cache?: 'f16' | 'q8_0' | 'q4_0'; kvRam?: boolean; read?: number; trained?: number; runner?: string } }): SharedModel[] {
   const kindOf = (m: { kind?: 'chat' | 'image' }) => m.kind ?? 'chat';
   return [...o.models.filter(m => kindOf(m) === 'chat'), ...o.models.filter(m => kindOf(m) === 'image')].map(m => {
     const loaded = o.loaded(m.id);
     const kind = kindOf(m);
     const run = kind === 'chat' ? o.runOf?.(m.id) : undefined;
     const assigned = o.assigned?.(m.id) ?? [];
-    return { id: m.id, name: m.name, kind, bytes: m.bytes, ctx: kind === 'image' ? 0 : o.ctxOf(m.id), loaded, busy: loaded && o.busy(m.id), ...(o.hidden?.(m.id) ? { hidden: true } : {}), ...(o.usedAt?.(m.id) ? { usedAt: o.usedAt(m.id)! } : {}), ...(run ? { draft: run.draft, guessers: run.guessers, ...(run.cache ? { cache: run.cache, kvRam: run.kvRam === true } : {}) } : {}), ...(o.assigned ? { assigned } : {}), ...(m.memory ? { memory: true as const } : {}) };
+    return { id: m.id, name: m.name, kind, bytes: m.bytes, ctx: kind === 'image' ? 0 : o.ctxOf(m.id), loaded, busy: loaded && o.busy(m.id), ...(o.hidden?.(m.id) ? { hidden: true } : {}), ...(o.usedAt?.(m.id) ? { usedAt: o.usedAt(m.id)! } : {}), ...(run ? { draft: run.draft, guessers: run.guessers, ...(run.cache ? { cache: run.cache, kvRam: run.kvRam === true } : {}), ...(run.read && run.read > 0 ? { read: Math.round(run.read * 10) / 10 } : {}), ...(run.trained && run.trained > 0 ? { trained: Math.round(run.trained) } : {}), ...(run.runner ? { runner: run.runner } : {}) } : {}), ...(o.assigned ? { assigned } : {}), ...(m.memory ? { memory: true as const } : {}) };
   });
 }
 
@@ -86,7 +90,7 @@ export function cleanShared(raw: unknown): SharedModel[] {
     const kind = x.kind === 'image' ? 'image' : 'chat';
     const run = kind === 'chat' && Array.isArray(x.guessers) ? { draft: modelId(x.draft), guessers: x.guessers.map(modelId).filter(Boolean).slice(0, 40) } : {};
     const keeps = kind === 'chat' && (x.cache === 'f16' || x.cache === 'q8_0' || x.cache === 'q4_0') ? { cache: x.cache as 'f16' | 'q8_0' | 'q4_0', kvRam: x.kvRam === true } : {};
-    out.push({ id, name: text(x.name, 80) || id, kind, bytes: n(x.bytes), ctx: kind === 'image' ? 0 : n(x.ctx) || 8192, loaded: x.loaded === true, busy: x.busy === true, ...(x.hidden === true ? { hidden: true } : {}), ...(n(x.usedAt) ? { usedAt: n(x.usedAt) } : {}), ...run, ...keeps, ...(Array.isArray(x.assigned) ? { assigned: cleanAssigned(x.assigned) } : {}), ...(x.memory === true ? { memory: true as const } : {}) });
+    out.push({ id, name: text(x.name, 80) || id, kind, bytes: n(x.bytes), ctx: kind === 'image' ? 0 : n(x.ctx) || 8192, loaded: x.loaded === true, busy: x.busy === true, ...(x.hidden === true ? { hidden: true } : {}), ...(n(x.usedAt) ? { usedAt: n(x.usedAt) } : {}), ...run, ...keeps, ...(kind === 'chat' && Number(x.read) > 0 && Number(x.read) < 1e6 ? { read: Math.round(Number(x.read) * 10) / 10 } : {}), ...(kind === 'chat' && n(x.trained) ? { trained: n(x.trained) } : {}), ...(kind === 'chat' && typeof x.runner === 'string' && /^[a-z0-9-]{1,40}$/.test(x.runner) ? { runner: x.runner } : {}), ...(Array.isArray(x.assigned) ? { assigned: cleanAssigned(x.assigned) } : {}), ...(x.memory === true ? { memory: true as const } : {}) });
   }
   return out;
 }
@@ -112,12 +116,33 @@ export const CHAT_DROP_MS = 10 * 60_000;
  * unloaded between tries: the finder loads it again at the end, and it must still drop after (2 Nov: a node kept three
  * models loaded, 14 to 15 GB, long after the tests).
  */
-export function chatVerdict(o: { state: string; lending: boolean; busyHere: boolean; testing: boolean; idleMs: number }): 'keep' | 'gone' | 'theirs' | 'drop' | 'wait' {
+export function chatVerdict(o: { state: string; lending: boolean; busyHere: boolean; testing: boolean; idleMs: number; dropMs?: number }): 'keep' | 'gone' | 'theirs' | 'drop' | 'wait' {
   if (o.testing) return 'keep';
   if (o.state !== 'connected' && o.state !== 'loading') return 'gone';
   if (o.lending || o.state === 'loading') return 'keep';
   if (o.busyHere) return 'theirs';
-  return o.idleMs > CHAT_DROP_MS ? 'drop' : 'wait';
+  return o.idleMs > (o.dropMs ?? CHAT_DROP_MS) ? 'drop' : 'wait';
+}
+
+/** "Free a model loaded for another PC" choices, in minutes while someone uses this PC; 0 is never. */
+export const FREE_UNUSED_CHOICES = [0, 10, 30, 60] as const;
+export const DEFAULT_FREE_UNUSED = 10;
+export const cleanFreeUnused = (v: unknown): number => ((FREE_UNUSED_CHOICES as readonly number[]).includes(Number(v)) && v !== null && v !== '' ? Number(v) : DEFAULT_FREE_UNUSED);
+/** Free memory below this (or under 8% of the total) while someone uses the PC: a model nobody uses goes sooner. */
+export const LOW_FREE_BYTES = 2 * 2 ** 30;
+/** Unused this long while memory is low and someone uses the PC. */
+export const LOW_MEMORY_DROP_MS = 2 * 60_000;
+
+/**
+ * When a model loaded for linked PCs is let go for being unused: null = never, else after `ms` with `why` for the log.
+ * Never on a USB node (a dedicated worker) or when the owner chose Never; never while nobody is using the PC (Windows locked,
+ * or no key press or mouse move for `idleMinutes`, src/maxlend.ts nobodyThere). With someone there: after the owner's
+ * minutes, or after two minutes when free memory is low. No reading of who is there: as someone using it.
+ */
+export function unusedRule(o: { stick: boolean; freeUnused: number; nobodyThere: boolean | null; freeBytes: number; totalBytes: number }): { ms: number; why: string } | null {
+  if (o.stick || o.freeUnused === 0 || o.nobodyThere === true) return null;
+  if (o.freeBytes < Math.max(LOW_FREE_BYTES, o.totalBytes * 0.08)) return { ms: Math.min(LOW_MEMORY_DROP_MS, o.freeUnused * 60_000), why: 'free memory was low' };
+  return { ms: o.freeUnused * 60_000, why: `someone is using this PC and it was unused for ${o.freeUnused} minutes` };
 }
 
 /**

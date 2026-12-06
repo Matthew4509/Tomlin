@@ -61,7 +61,7 @@ export function localBrain(label: string, runner?: Pane): Brain {
         got = await ask([...turns, { role: 'user', content: CONTINUE_ASK }]);
       }
       brain.cut = got.cut && !repeated;
-      if (got.perSecond > 0) brain.last = { write: got.perSecond, tokens: got.tokens, ...(got.read > 0 ? { read: got.read } : {}), ...(got.readTokens ? { readTokens: got.readTokens } : {}) };
+      if (got.perSecond > 0) brain.last = { write: got.perSecond, tokens: got.tokens, ...(got.read > 0 ? { read: got.read } : {}), ...(got.readTokens ? { readTokens: got.readTokens } : {}), ...(got.rounds ? { rounds: got.rounds } : {}), ...(got.sent ? { sent: got.sent } : {}) };
       if (got.thought) brain.thought = { text: got.thought, seconds: got.thoughtSeconds, ...(got.thoughtStopped ? { stopped: got.thoughtStopped } : {}) };
     } catch (error) {
       if (signal.aborted) throw new Error('Stopped.');

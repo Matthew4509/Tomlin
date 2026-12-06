@@ -15,7 +15,7 @@ import { PERM_CAN, PERM_DOOR } from '../permset.ts';
 import * as guestpass from '../guestpass.ts';
 import * as runnerpush from '../runnerpush.ts';
 import * as runset from '../runset.ts';
-import { WEB_CTX, webCtxFarWords, webCtxFarWhy } from '../webctx.ts';
+import { CONTEXT_SIZES, WEB_CTX, webCtxFarWords, webCtxFarWhy } from '../webctx.ts';
 import * as brains from '../brains.ts';
 import { VIDEO_MODELS, shortVideoName } from '../videomodels.ts';
 import * as pb from '../projectbackup.ts';
@@ -29,7 +29,7 @@ import * as ub from '../updatebusy.ts';
 import { keyIdHeld, ownPinTaken, pinTyped } from './hostpins.ts';
 import { pullHere } from './node.ts';
 import type { Hello } from '../jobrun.ts';
-import { streamRoomWhy, streamWhy, whereOf } from '../memmodels.ts';
+import { pictureStreamWhy, streamRoomWhy, streamWhy, whereOf } from '../memmodels.ts';
 import { cacheBytes, modelShape } from '../gguf.ts';
 import * as linux from '../linuxupdate.ts';
 import { log } from '../log.ts';
@@ -246,7 +246,7 @@ async function netPcs(known = false): Promise<carry.NetPc[]> {
   // Each PC by the name that tells it apart, in every reason said about it ("Worker PC (192.168.1.21)" is off).
   const labels = brains.pcLabels(s.remotes);
   return (await remoteStatus({ known })).map(r => ('allow' in r && r.ok
-    ? { id: r.id, name: labels[r.id] ?? r.name, ok: true, away: r.away ?? null, can: r.can ?? [], allow: r.allow ?? null, models: r.models ?? [], held: r.held ?? null, backupsOnly: r.backupsOnly, disk: r.disk ?? null, drives: r.drives ?? [], modelsDrive: r.modelsDrive ?? '', memModels: r.memModels ?? null, memory: r.memory, runner: r.runner ?? null, usb: r.usb === true }
+    ? { id: r.id, name: labels[r.id] ?? r.name, ok: true, away: r.away ?? null, can: r.can ?? [], allow: r.allow ?? null, models: r.models ?? [], held: r.held ?? null, backupsOnly: r.backupsOnly, disk: r.disk ?? null, drives: r.drives ?? [], modelsDrive: r.modelsDrive ?? '', modelsRoom: r.modelsRoom ?? null, memModels: r.memModels ?? null, memory: r.memory, runner: r.runner ?? null, usb: r.usb === true }
     : { id: r.id, name: labels[r.id] ?? r.name, ok: false, away: null, can: [], allow: null, models: s.remotes.find(x => x.id === r.id)?.models ?? [], backupsOnly: r.backupsOnly, disk: null, memory: null, runner: null }));
 }
 
@@ -278,7 +278,7 @@ export async function network(known = false) {
       // What is kept free on that drive after a copy: less on a stick (src/carry.ts spareOf).
       spare: carry.spareOf(pc),
       // "Stream on demand": why a model cannot be held in its memory ('' when it can), and the room there (null: not known).
-      stream: streamWhy(pc), memFree: pc.memModels?.free ?? null,
+      stream: streamWhy(pc), videoWhy: carry.videoRoomWhy(pc, 0), streamImage: pictureStreamWhy(pc), memFree: pc.memModels?.free ?? null,
       // Its video models, as its hello says (null: a TOMLIN before 2.1.34 does not say), each marked when this PC has it too.
       videos: videoList(pc.id),
       // What tells the PCs apart (shown on hover), and when an off one last answered: both from its last hello.
@@ -386,11 +386,17 @@ async function sendPlan(b: Record<string, unknown>): Promise<Plan> {
   // "Stream on demand": into that PC's memory, nothing written to its drive (a chat model, on a PC that says it can).
   const where = whereOf(b.where);
   if (where === 'memory') {
-    if (kind !== 'chat') return { status: 409, body: { error: 'Only a chat model can be streamed into the memory of a PC. Use Copy file.' } };
-    const cannot = streamWhy(pc);
-    if (cannot) return { status: 409, body: { error: `${cannot.charAt(0).toUpperCase()}${cannot.slice(1)}. Use Copy file.` } };
-    const room = streamRoomWhy(pc, files.reduce((n, f) => n + f.bytes, 0), carry.SPARE);
+    // A video is written to the drive of the PC that makes it, so it needs room there: it is never streamed.
+    if (kind === 'video') return { status: 409, body: { error: carry.VIDEO_NO_STREAM } };
+    const cannot = kind === 'image' ? pictureStreamWhy(pc) : streamWhy(pc);
+    if (cannot) return { status: 409, body: { error: `${cannot.charAt(0).toUpperCase()}${cannot.slice(1)}. ${kind === 'image' && !streamWhy(pc) ? '' : 'Use Copy file.'}`.trim() } };
+    const room = streamRoomWhy(pc, files.reduce((n, f) => n + f.bytes, 0), carry.SPARE, kind === 'image' ? 'image' : 'chat');
     if (room) return { status: 409, body: { error: `${room.charAt(0).toUpperCase()}${room.slice(1)}.` } };
+  }
+  // A video model on a USB node: its drive must have room for the model and the clip written beside it.
+  if (kind === 'video') {
+    const vw = carry.videoRoomWhy(pc, files.reduce((n, f) => n + f.bytes, 0));
+    if (vw) return { status: 409, body: { error: vw } };
   }
   const w = wireFor(r);
   // A hire to put on it once it has arrived (the move window): done here, so the window may be closed while it copies.
@@ -1005,6 +1011,66 @@ export async function runSetOn(b: Record<string, unknown>) {
   }
 }
 
+/** The CUDA runner builds a linked PC says it pins, in words (the ids are from its hello). */
+const FAR_RUNNER_NAMES: Record<string, string> = { 'llama-cuda': 'CUDA 12 runner', 'llama-cuda13': 'CUDA 13 runner' };
+
+/**
+ * What the chat settings of a hire whose model runs on linked PC `b.pc` (model `b.model` there) show: that PC's own
+ * figures for the model, from its hello (its cores, the reading speed it measured, the context, cache, guessing model
+ * and runner it keeps, which runners it has), and which of them can be changed from here (what its TOMLIN version has
+ * doors for, and its owner's run-settings tick). Nothing is guessed: a figure an older PC does not tell is left out, and
+ * `can` says what could not be read or saved there.
+ */
+export async function farSettings(b: Record<string, unknown>) {
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
+  let h: Hello;
+  try {
+    h = await hello(r, 5000);
+  } catch (e) {
+    return { status: 200, body: { pc: r.name, reachable: false, said: `"${r.name}" is off or not answering, so its settings cannot be read now (${(e as Error).message}).` } };
+  }
+  const id = typeof b.model === 'string' ? b.model : '';
+  const m = h.models.find(x => x.id === id && x.kind !== 'image') ?? null;
+  const admin = r.role !== 'guest' && !h.guest;
+  const tune = admin && h.allow?.tune === true && !h.away && h.can.includes('tune');
+  const pins = Object.entries(h.runner?.pins ?? {}).filter(([k]) => k.startsWith('llama-'));
+  const runners = pins.map(([pin, p]) => ({ pin, name: FAR_RUNNER_NAMES[pin] ?? pin, installed: p.state === 'installed', why: p.why || '' }));
+  return { status: 200, body: {
+    pc: r.name, reachable: true, version: h.version, away: !!h.away, guest: !admin,
+    // Where the PC's own owner stands: nothing here can be saved until its run-settings tick is on.
+    tune, tuneOff: admin && h.allow?.tune !== true,
+    cpu: h.cpu ?? null,
+    model: m ? { id: m.id, name: m.name, bytes: m.bytes, ctx: m.ctx, loaded: m.loaded, cache: m.cache ?? null, kvRam: m.kvRam === true, draft: m.draft ?? null, guessers: (m.guessers ?? []).map(g => ({ id: g, name: h.models.find(x => x.id === g)?.name ?? g })), read: m.read ?? null, trained: m.trained ?? null, runner: m.runner ?? null } : null,
+    contexts: CONTEXT_SIZES,
+    runners: h.runner?.pins ? runners : null,
+    can: {
+      ctx: h.can.includes('ctx-exact'),
+      cache: h.can.includes('cache-set') && !!m?.cache,
+      draft: !!m && Array.isArray(m.guessers),
+      runner: h.can.includes('cache-set') && !!h.runner?.pins,
+    },
+  } };
+}
+
+/** A linked PC's context for one of its chat models, set to exactly the size asked (a TOMLIN with 'ctx-exact'); it checks the size against its memory and the model's training, and its owner's tick. */
+export async function ctxSetOn(b: Record<string, unknown>) {
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
+  const pc = (await netPcs()).find(x => x.id === r.id)!;
+  const why = runset.tuneWhy(pc);
+  if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
+  if (!pc.can.includes('ctx-exact')) return { status: 409, body: { error: `"${pc.name}" runs an older TOMLIN that cannot change its context from here: update it there first.` } };
+  try {
+    const a = await wireFor(r).ask('/worker/ctx-set', { model: String(b.model ?? ''), ctx: Number(b.ctx), exact: true });
+    return { status: 200, body: { said: String(a.said ?? 'Saved there.'), ctx: Number(a.ctx) || 0, changed: a.changed === true, letGo: a.letGo === true } };
+  } catch (e) {
+    const { status, said } = e as { status?: number; said?: string };
+    if (status === 403 && said) return { status: 403, body: { error: said } };
+    return { status: status === 400 || status === 404 ? status : 409, body: { error: (e as Error).message } };
+  }
+}
+
 /**
  * Asks a linked PC to let go of the models it loaded for linked PCs, now, so another can load. That PC decides what it
  * may let go (never one answering or drawing, never one its owner loaded) and says what it did in its own words; it needs
@@ -1040,7 +1106,7 @@ export async function tuneOn(b: Record<string, unknown>) {
   const pc = (await netPcs()).find(x => x.id === r.id)!;
   const why = runset.tuneWhy(pc);
   if (why && action !== 'state' && action !== 'stop') return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
-  const ask = { model: String(b.model ?? ''), size: b.size === 'full' ? 'full' : 'quick', contexts: Array.isArray(b.contexts) ? b.contexts.map(Number).filter(Number.isFinite).slice(0, 6) : [], row: String(b.row ?? ''), ...(action.startsWith('runner-test-') ? { runner: String(b.runner ?? '').slice(0, 40) } : {}), ...(action === 'smaller' || action === 'guesser' ? { yes: b.yes === true, repo: String(b.repo ?? ''), name: String(b.name ?? ''), bytes: Number(b.bytes) || 0 } : {}), ...(action === 'guesser-drop' ? { id: String(b.id ?? '').slice(0, 300), drop: b.drop === true } : {}) };
+  const ask = { model: String(b.model ?? ''), size: b.size === 'full' ? 'full' : 'quick', contexts: Array.isArray(b.contexts) ? b.contexts.map(Number).filter(Number.isFinite).slice(0, 6) : [], ...(b.offers === false ? { offers: false } : {}), row: String(b.row ?? ''), ...(action.startsWith('runner-test-') ? { runner: String(b.runner ?? '').slice(0, 40) } : {}), ...(action === 'smaller' || action === 'guesser' ? { yes: b.yes === true, repo: String(b.repo ?? ''), name: String(b.name ?? ''), bytes: Number(b.bytes) || 0 } : {}), ...(action === 'guesser-drop' ? { id: String(b.id ?? '').slice(0, 300), drop: b.drop === true } : {}) };
   try {
     return { status: 200, body: { ...(await wireFor(r).ask(`/worker/tune-${action}`, ask)), pc: r.id, pcName: r.name } };
   } catch (e) {

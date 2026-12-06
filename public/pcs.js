@@ -236,10 +236,10 @@
     // Updates are done right here: the Updates page's own section (Check for updates, Update via zip, Update now) sits in this tile.
     const updHost = el('div', { class: 'pc-update-host' });
     const upFacts = [['Version', thisPc ? `TOMLIN ${thisPc.version}${thisPc.build ? `, build ${thisPc.build}` : ''}` : s.version], ['Last updated', dateOf(s.updatedOn)]].filter(f => f[1]);
-    const updates = el('div', { class: 'pc-tile' }, el('h3', { text: 'Updates' }),
+    const updates = el('div', { class: 'pc-manage-tile' }, el('h3', { text: 'Updates' }),
       updHost,
       el('dl', { class: 'pc-install-facts' }, ...upFacts.flatMap(([k, x]) => [el('dt', { text: k }), el('dd', { text: x })])));
-    installBox.replaceChildren(el('div', { class: 'pc-tiles' }, updates, el('div', { class: 'pc-tile' }, ...parts)));
+    installBox.replaceChildren(el('div', { class: 'pc-manage-tiles' }, updates, el('div', { class: 'pc-manage-tile' }, ...parts)));
     app.updateInstallInto?.(updHost);
   }
 
@@ -703,6 +703,7 @@
       app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name)) : el('span', { class: 'rail-avatar', 'aria-hidden': 'true', text: initials(s.name) }),
       el('strong', { text: s.name }),
       el('span', { class: 'hint', text: s.role }),
+      el('span', { class: 'pc-test-mark hint', 'data-staff': s.id, hidden: true, text: 'Speed test running' }),
       el('span', { class: 'pc-num', text: s.ms ? span(s.ms / 1000) : '—' })));
     const hire = el('button', { class: 'btn', type: 'button', text: 'Hire staff here', onclick: () => {
       dlg.close();
@@ -1128,10 +1129,19 @@
     // What is loaded there now, named under the actions: the list below is 10 to a page by name, so a loaded model can be on a later page.
     // One it does not lend this PC (or an older TOMLIN's, whose list is empty) is still said: by name when the PC names it.
     const there = !v.here && on ? loadedThere(v) : { listed: [], names: [], other: false };
-    const loadedLine = there.listed.length ? el('p', { class: 'hint pc-warn', text: `Loaded there now: ${there.listed.map(x => `${x.name}${x.busy ? (x.kind === 'image' ? ' (drawing)' : ' (answering)') : ''}`).join(', ')}.` })
+    // While a speed test runs on a model there, it is "speed test", not "answering" (the test is what is using it).
+    const testing = { model: '' };
+    const loadedWords = () => `Loaded there now: ${there.listed.map(x => `${x.name}${x.busy ? (x.kind === 'image' ? ' (drawing)' : x.id === testing.model ? ' (speed test)' : ' (answering)') : ''}`).join(', ')}.`;
+    const loadedLine = there.listed.length ? el('p', { class: 'hint pc-warn', text: loadedWords() })
       : there.names.length ? el('p', { class: 'hint pc-warn', text: `Loaded there now: ${there.names.join(', ')} (not one it lends to this PC).` })
       : there.other ? el('p', { class: 'hint pc-warn', text: 'A model is loaded there now: not one it lends to this PC.' })
       : !v.here && on && !v.checking ? el('p', { class: 'hint pc-warn', text: 'Nothing is loaded there now.' }) : null;
+    // A speed test running on that PC: which model and hire, which try, the time, with Open and Cancel test; its hire is marked in the staff list.
+    const testBox = on && app.speedTestBox ? app.speedTestBox(v.id || 'here', { pcName: v.name, onState: s => {
+      testing.model = s?.model ?? '';
+      if (there.listed.length && loadedLine) loadedLine.textContent = loadedWords();
+      for (const m of /** @type {NodeListOf<HTMLElement>} */ (body.querySelectorAll('.pc-test-mark'))) m.hidden = !(s && s.staffId && m.dataset.staff === s.staffId);
+    } }) : null;
     // The keyboard stays where it was over the redraw (a button under the head, by its key), else in the window: not on the page behind.
     // Only a button held is put on another button: typing in a box (Search models, the name) never lands on Find or Update.
     const was = body.contains(document.activeElement) ? document.activeElement : null;
@@ -1152,7 +1162,7 @@
           say(err.message, true);
         }
       } })) : null;
-    body.replaceChildren(head, actions ?? '', waiting ?? '', away ?? '', near, loadedLine ?? '', !v.here && on ? livePart(v) : '', lowDisk ?? '', v.here ? installBox : '', v.here ? thisPcPart() : '', modelsPart(v), peoplePart(v), detailsFold, nameFold, fold, logFold ?? ''
+    body.replaceChildren(head, actions ?? '', waiting ?? '', away ?? '', near, testBox ?? '', loadedLine ?? '', !v.here && on ? livePart(v) : '', lowDisk ?? '', v.here ? installBox : '', v.here ? thisPcPart() : '', modelsPart(v), peoplePart(v), detailsFold, nameFold, fold, logFold ?? ''
     );
     if (held !== null && !body.contains(document.activeElement)) {
       const same = held ? /** @type {HTMLButtonElement[]} */ ([...body.querySelectorAll('[data-key]')]).find(b => b.getAttribute('data-key') === held && !b.disabled) : null;
@@ -1182,10 +1192,12 @@
     const pctOf = (used, total) => (total ? `${Math.round((used / total) * 100)}%` : '–');
     const tick = async () => {
       if (!part.isConnected || !dlg.open) return void clearInterval(timer);
-      const [st, busy] = await Promise.all([api(`/api/node/stats?pc=${encodeURIComponent(v.id)}`).catch(() => null), answeringOn(v.id)]);
+      // A PC busy with a speed test can be slow to answer: after 8 seconds the line says so instead of waiting for ever.
+      const late = p => Promise.race([p, new Promise(r => setTimeout(() => r(null), 8000))]);
+      const [st, busy] = await Promise.all([late(api(`/api/node/stats?pc=${encodeURIComponent(v.id)}`).catch(() => null)), late(answeringOn(v.id)).then(b => b ?? [])]);
       if (!part.isConnected) return;
       const s = st?.state === 'on' ? st.stats : null;
-      meters.textContent = !s ? (st?.state === 'old' ? 'Its TOMLIN is too old to share what it is doing: update it.' : 'Not answering just now.')
+      meters.textContent = !s ? (st?.state === 'old' ? 'Its TOMLIN is too old to share what it is doing: update it.' : 'Not answering just now (it may be busy with a speed test).')
         : [`Processor ${s.cpu}%`, s.ram?.total ? `RAM ${pctOf(s.ram.used, s.ram.total)} (${GBs(s.ram.used)} of ${GBs(s.ram.total)})` : '',
           s.gpu && !s.gpu.unread ? `graphics card ${s.gpu.busy == null ? '' : `${s.gpu.busy}% busy, `}${pctOf(s.gpu.used, s.gpu.total)} of its memory in use` : ''].filter(Boolean).join(' · ');
       const loaded = st?.loaded ? [...st.loaded.chat, ...(st.loaded.image ? [st.loaded.image] : [])] : [];

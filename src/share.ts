@@ -232,6 +232,8 @@ export interface ShareState {
   allow?: Allow;
   /** Max mode: minutes with nobody using this PC before it lends its card memory (src/maxlend.ts; 5 unless changed). */
   lendIdle?: number;
+  /** Minutes a model loaded for a linked PC may sit unused while someone uses this PC before it is freed; 0 never (src/nodestaff.ts unusedRule; 10 unless changed). */
+  freeUnused?: number;
   /**
    * "Allow unencrypted cluster links": a linked PC that asks for it (its own "Unencrypted cluster link" tick for this PC)
    * borrows over a stream that is not sealed after its sealed opening (src/linkstream.ts plainPipe). Faster, but anything

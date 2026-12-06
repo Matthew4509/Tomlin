@@ -12,8 +12,9 @@ import { pinWhy } from '../runtimes.ts';
 import { BUILD, GB, HOME, ROOT, SECURITY_HEADERS, restartInto, STARTED_AT, VERSION, body, chatModels, hidden, lastUsed, byModel, byStaff, hardware, rescanHardware, json, ledger, meter, notebooks, notifier, runtimes, sampler, speeds, staff, startupOf, store, uptime, workspaceDir, backupsHome } from './core.ts';
 import { scope } from '../meter.ts';
 import { appLock, appLockOn, appPinCheck, hostPinDoor, hostPinDrop, hostKeyHeld, hostPinHeld, recoveryHashes, sameAsLock, updatePinCheck, whenCodesChange } from './locks.ts';
-import { chat, chatCardBytes, chatList, chatPlace, connectChat, contextBytes, fit, images, loadShapes, main, rpcBuilds, rpcProgram, runOf, runOn, runnerFor, runnerOptions, runnerUsed, runners } from './panes.ts';
+import { chat, chatCardBytes, chatList, chatPlace, connectChat, contextBytes, fit, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerFor, runnerOptions, runnerUsed, runners } from './panes.ts';
 import * as panesSlots from './panes.ts';
+import * as picmemory from '../picmemory.ts';
 import { checkBusy, checkState, checkTesting, checkTuneDoor, unsafeWhy } from './runnercheck.ts';
 import { answeringBusy, stepAnswers, stopOn } from './answering.ts';
 import { drawForPc, loadImage, pictureModels, swapImage } from './pictures.ts';
@@ -172,7 +173,7 @@ export function startJobs(): void {
           // A file this PC holds already (another picture model shares it, or it is in another folder TOMLIN reads) is
           // named where it is, so a copy skips it (Q2: 12.4 GB were sent for 7.1 GB new); one not here goes in the
           // models folder.
-          const at = images.registry.filePath(m, f);
+          const at = images.registry.filePath(m, f, false);
           let have = false;
           try {
             have = statSync(at).size === f.bytes;
@@ -182,6 +183,11 @@ export function startJobs(): void {
           return { name: images.registry.fileName(f), path: have ? at : images.registry.ownPath(m, f), bytes: f.bytes, have, sha256: f.sha256 };
         });
       },
+      // A picture model streamed into memory: a file whole on a drive stays there (it wins), the others go to the memory folder.
+      pictureMemDest: id => (chatModels.memory ? picmemory.memDest(images.registry, chatModels.memory, id) : null),
+      onPictureHeld: (id, names) => { if (chatModels.memory) picmemory.record(chatModels.memory, id, names); },
+      onPictureDrive: id => picmemory.forget(chatModels.memory, id),
+      freeMemory: () => pictureMemory.makeRoom(),
       // A video model: all its files from the video Registry, placed in models/video as that Registry expects them.
       videoFiles: id => videoSendFiles(videoRegistry(), id),
       videoDest: id => videoReceiveDest(videoRegistry(), id, path => {

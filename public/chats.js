@@ -422,6 +422,11 @@ function drawHead() {
   const away = String(who).startsWith('node:') && !!person;
   const pcId = away ? String(who).split(':')[1] : (chat?.here !== false && person?.pcId) || '';
   $('#pane-chat').classList.toggle('away-chat', !!pcId);
+  // A hire here whose model runs on a linked PC: the gear's settings are that PC's (app.js drawFar), not this one's.
+  const farKeyNow = JSON.stringify(app.farChat ?? null);
+  app.farChat = !gone && person?.kind === 'chat' && String(person.who).startsWith('staff:') && !away && pcId && pcId !== 'here' ? { pc: pcId, model: person.farModel ?? '', name: person.pc } : null;
+  if (JSON.stringify(app.farChat ?? null) !== farKeyNow) app.onFarChat?.();
+  else if (app.farChat) app.loadFar?.();
   nodeMeters(pcId, String(who ?? ''));
   $('#chat-menu-open').hidden = !chat;
   // One pane at a time: an artist's chat is the pictures pane (what you type there is drawn as typed); anyone else's is
@@ -1120,8 +1125,9 @@ $('#rail-new').addEventListener('click', async () => {
   pickUi.all = false;
   $('#new-chat-psearch').value = '';
   $('#new-chat-pnew').hidden = true;
-  // A project page's + New chat picks its project (app.newChatIn); otherwise the open chat's.
-  drawNewChatProject(pickUi.next ?? chatUi.open?.project ?? '');
+  // A project page's + New chat picks its project (app.newChatIn); otherwise the project of the latest chat (Default when
+  // that one has none or its project is gone).
+  drawNewChatProject(pickUi.next ?? latestChatProject(chatUi.projects, chatUi.list));
   pickUi.next = undefined;
   drawPeople();
   if (!$('#new-chat').open) $('#new-chat').showModal();
@@ -1275,6 +1281,33 @@ $('#chat-menu-copy').addEventListener('click', () => {
 $('#chat-menu-memory').addEventListener('click', () => {
   $('#chat-menu').close();
   $('#notebook-open').click();
+});
+// Sent: for the last few answers, the system text, the tools and the settings exactly as the model got them, newest
+// first (src/sentlast.ts). Your own messages are counted, not shown: they are in the chat.
+$('#chat-menu-sent').addEventListener('click', async () => {
+  $('#chat-menu').close();
+  const list = $('#chat-sent-list');
+  const about = $('#chat-sent-about');
+  list.replaceChildren();
+  try {
+    const { sent } = await api('/api/chat/sent');
+    about.textContent = sent.length
+      ? 'Newest first: the last answers written since TOMLIN started, from any chat (a fold or a speed test counts too). Kept in memory only, never saved. Your own messages are counted, not shown.'
+      : 'Nothing yet: send a message, then open this again. A linked PC on a build before 2.2.49 does not say what it sent.';
+    const block = (/** @type {string} */ title, /** @type {string} */ text) => [el('h4', { text: title }), el('pre', { class: 'chat-sent-text', text })];
+    for (const [i, s] of sent.entries()) {
+      const turns = s.turns.map((/** @type {any} */ t) => `${t.role} ${Number(t.chars).toLocaleString('en-GB')}`).join(', ');
+      list.append(el('details', { class: 'chat-sent-one', ...(i ? {} : { open: '' }) },
+        el('summary', { text: `${timeText(s.at)} · ${s.model}${s.where ? ` on ${s.where}` : ''} · system text ${s.system.length.toLocaleString('en-GB')} characters${s.tools ? ` · tools ${s.tools.length.toLocaleString('en-GB')} characters` : ''}` }),
+        ...block('System text (role, memory, rules and the rest, as sent)', s.system || '(none)'),
+        ...block('Tools offered', s.tools || '(none)'),
+        ...block('Settings', s.settings),
+        el('p', { class: 'hint', text: `Messages in the request, with their length in characters: ${turns}.` })));
+    }
+  } catch (e) {
+    about.textContent = /** @type {Error} */ (e).message;
+  }
+  $('#chat-sent').showModal();
 });
 
 $('#chat-rename').addEventListener('submit', async e => {

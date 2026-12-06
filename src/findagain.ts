@@ -105,6 +105,26 @@ export function cannotRepairWords(name: string): string {
   return `"${name}" answers, but it no longer knows this PC, and it was not started from a stick minted by this PC, so it cannot be repaired from here. Link it again: Find PCs on my network, then its setup code.`;
 }
 
+/** Find PCs on my network: a linked PC found at a new address (its own id, proved over its link): Repair saves it there. */
+export function movedWords(name: string, from: string): string {
+  return `This is "${name}", linked at ${where(from)}: the router gave it a new address. Press Repair to connect to it here, with its chats, staff and settings as they were.`;
+}
+
+/** Find PCs on my network: a linked PC (its own id says so) whose link no longer works there, at its address or a new one. */
+export function relinkWords(name: string, from: string, here: string): string {
+  return `This is "${name}"${from !== here ? `, linked at ${where(from)}` : ''}, but it no longer accepts this PC's link (TOMLIN set up again there, or the link removed there). Type its setup code (shown on that PC, on This PC) and press Link again: its chats, staff and settings stay.`;
+}
+
+/** Find PCs on my network: a stick of this admin's that no longer accepts its link (started again with its links gone). */
+export function stickAgainWords(name: string): string {
+  return `This is "${name}", started again from its stick with its links gone. Press Add to link it again with this PC's admin key: no setup code, and its staff stay on it.`;
+}
+
+/** Find PCs on my network: a TOMLIN too old to make the encrypted link: updating it is the next step. */
+export function olderWords(version: string): string {
+  return `Runs an older TOMLIN (${version || 'before 2.0.26'}), which cannot make the encrypted link. Update TOMLIN there (copy the newest zip to that PC and run its Install TOMLIN.cmd), then press Find PCs on my network again.`;
+}
+
 /** The ARP table as text (`arp -a`), or '' when it cannot be read. */
 export function readArp(): Promise<string> {
   return new Promise(resolve => execFile('arp', ['-a'], { windowsHide: true, timeout: 5000 }, (err, out) => resolve(err ? '' : String(out))));
