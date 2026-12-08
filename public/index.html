@@ -52,6 +52,8 @@
   <button class="btn primary rail-new" type="button" id="rail-new"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
   <ul class="rail-list rail-homeline" aria-label="Home">
     <li hidden><button class="rail-row" type="button" id="rail-home-row"><span class="rail-home-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11 12 4l8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg></span><span class="rail-text"><span class="rail-name">Home</span><span class="rail-sub" id="rail-home-sub">What is waiting for you, and the jobs</span></span><span class="rail-count" id="rail-home-count" hidden></span></button></li>
+    <li><button class="rail-row" type="button" id="rail-planner" title="Planner: plan a project in stages, pick its staff, and queue it"><span class="rail-home-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m4 6 1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg></span><span class="rail-text"><span class="rail-name">Planner</span><span class="rail-sub">Plan a project, pick its staff, queue it</span></span></button></li>
+    <li><button class="rail-row" type="button" id="rail-queue" title="Queue: what each PC is working on and what is lined up for it"><span class="rail-home-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h4v16H4zM10 8h4v12h-4zM16 12h4v8h-4z"/></svg></span><span class="rail-text"><span class="rail-name">Queue</span><span class="rail-sub">What each PC works on next</span></span></button></li>
   </ul>
   <details class="rail-fold" id="rail-recent-fold">
     <summary class="rail-head"><span id="rail-recent-title">Recent chats</span></summary>
@@ -62,6 +64,10 @@
   <details class="rail-fold" id="rail-staff-fold">
     <summary class="rail-head"><span id="rail-staff-title">Staff</span></summary>
     <ul class="rail-list" id="rail-staff" aria-labelledby="rail-staff-title"></ul>
+  </details>
+  <details class="rail-fold" id="rail-guest-fold">
+    <summary class="rail-head"><span id="rail-guest-title">Guest</span></summary>
+    <div class="rail-guest" id="rail-guest" aria-labelledby="rail-guest-title"></div>
   </details>
   <div id="rail-pcs-box" hidden>
     <h2 class="rail-head" id="rail-hw-title">PCs</h2>
@@ -127,8 +133,6 @@
     <h3 id="home-devnotes-title">Developer notes</h3>
     <div class="devnotes-row"><span>Possibly phasing out:</span>
       <a class="btn" href="/bridge/" id="devnotes-bridge">Bridge</a>
-      <button class="btn" type="button" id="devnotes-planner">Planner</button>
-      <button class="btn" type="button" id="devnotes-jobs">Jobs</button>
     </div>
   </section>
   <section class="home-part" id="home-projects-box" aria-labelledby="home-projects-title" hidden>
@@ -280,7 +284,7 @@
     <div class="set-card">
       <div class="set-row">
         <span class="set-tile"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg></span>
-        <span class="set-txt"><b id="host-key-title">Admin PC: manages the linked PCs while unlocked</b><span class="set-about" id="host-key-line" aria-live="polite">Unlocking TOMLIN here lets this PC update, turn off or delete models on the linked PCs, with no PIN typed.</span></span>
+        <span class="set-txt"><b id="host-key-title">Admin PC: manages the linked PCs while unlocked</b><span class="set-about" id="host-key-line" aria-live="polite">The PIN that opens TOMLIN here lets this PC update, turn off or delete models on the linked PCs. Nothing else is asked.</span></span>
         <span class="set-side"><button class="btn" type="button" id="host-key-new" hidden>Make a new key</button><button class="btn primary" type="button" id="host-key-lock" hidden>Set a PIN…</button></span>
       </div>
       <div class="set-block" id="host-key-more">
@@ -584,6 +588,31 @@
   </div>
 </section>
 
+<section class="nodes queue-page" id="queue-page" aria-labelledby="queue-page-title">
+  <div class="home-head">
+    <button class="btn quiet back" type="button" id="queue-page-back">&#8249; Back</button>
+    <h2 id="queue-page-title">Queue</h2>
+  </div>
+  <p class="hint" id="queue-page-line" role="status"></p>
+  <p class="set-said" id="queue-page-said" role="status"></p>
+  <p class="hint">One column per PC, what runs now on top. A project's items sit on the PC of the hire who does them. To stop, cancel or move a line, use the Queue panel on Home.</p>
+  <div class="qp-loose" id="queue-page-loose" hidden></div>
+  <div class="qp-cols" id="queue-page-cols"></div>
+</section>
+
+<section class="nodes planner-page" id="planner-page" aria-labelledby="planner-title">
+  <div class="home-head">
+    <button class="btn quiet back" type="button" id="planner-back">&#8249; Back</button>
+    <h2 id="planner-title">Planner</h2>
+  </div>
+  <p class="set-said" id="planner-said" role="status"></p>
+  <div class="page-ask" id="planner-ask" hidden></div>
+  <div class="planner-cols">
+    <nav class="planner-list" id="planner-list" aria-label="Projects"></nav>
+    <div class="planner-main" id="planner-main"></div>
+  </div>
+</section>
+
 <section class="nodes memory-page" id="memory-page" data-crumb="Memory" aria-labelledby="memory-page-title">
   <div class="home-head">
     <button class="btn quiet back" type="button" id="memory-back">&#8249; Back</button>
@@ -592,10 +621,13 @@
   <div class="mem-tools" id="memory-tools" role="toolbar" aria-label="Memory"></div>
   <p class="set-said" id="memory-said" role="status"></p>
   <div class="page-ask" id="memory-ask" hidden></div>
-  <div class="mem-cols">
-    <ul class="mem-books" id="memory-books" aria-label="Notebooks"></ul>
-    <div class="mem-main" id="memory-main"></div>
-    <aside class="mem-gets" id="memory-gets" aria-label="What the model gets"></aside>
+  <div class="mem-pick" id="memory-pick" hidden></div>
+  <div class="mem-cols" id="memory-cols">
+    <aside class="mem-who" id="memory-who" aria-label="Whose memory"></aside>
+    <div class="mem-right">
+      <div class="mem-main" id="memory-main"></div>
+      <details class="mem-gets-fold"><summary>What the model gets</summary><div class="mem-gets" id="memory-gets"></div></details>
+    </div>
   </div>
 </section>
 
@@ -644,8 +676,8 @@
     <div class="set-card">
       <div class="set-row">
         <span class="set-tile"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 20h16"/></svg></span>
-        <span class="set-txt"><b>TOMLIN on this PC</b><span class="set-about" id="node-install-line"></span></span>
-        <span class="set-side"><label class="btn node-install-pick" id="node-install-pick">Update via zip<input type="file" id="node-install-file" accept=".zip,.sig,application/zip" multiple hidden></label><button class="btn primary" type="button" id="node-install-git">Check for updates</button></span>
+        <span class="set-txt"><b>Last updated</b><span class="set-about" id="node-install-line"></span></span>
+        <span class="set-side"><label class="btn node-install-pick" id="node-install-pick">Update via zip<input type="file" id="node-install-file" accept=".zip,.sig,application/zip" multiple hidden></label><button class="btn primary" type="button" id="node-install-git" title="Asks GitHub for the newest TOMLIN">Check online</button></span>
       </div>
       <div class="set-block">
         <p class="hint" id="node-install-help">Get the newest TOMLIN from GitHub, or use a zip you already have (pick it with its .sig: hold Ctrl). Your staff, chats and models stay.</p>
@@ -996,6 +1028,18 @@
             <label class="field"><span>Context (what it reads at once)</span><select id="ctx-size"></select></label>
             <label class="field"><span>Memory for the context</span><select id="ctx-cache"><option value="f16">Full size (f16)</option><option value="q8_0">Half (q8_0, almost no loss)</option><option value="q4_0">Quarter (q4_0, some loss)</option></select></label>
             <label class="check" id="ctx-kvram-row" hidden title="The context cache is kept in RAM, not on the graphics card, so the card keeps its room for the model. Helps a long context on a small card; reading a long prompt can be slower."><input type="checkbox" id="ctx-kvram"> Keep the context in RAM (frees the graphics card for the model)</label>
+            <div class="field own-pc" id="ctx-load-row"><label for="ctx-load">How it reads the model file</label><select id="ctx-load"><option value="">Auto: lazy mode off when this PC has the RAM for the file</option><option value="resident">Lazy mode off: every part kept in memory</option><option value="lazy">Lazy mode on: parts read from the disk as answers need them</option><option value="whole">The whole file read into RAM at the start</option></select>
+              <details class="net-more" id="ctx-load-help"><summary>(?) Lazy mode: what it is, when to change it, and why</summary>
+                <p class="hint"><strong>What it is.</strong> llama.cpp opens a model file without reading all of it. With lazy mode on, the biggest parts (any tensor over 4 GB) stay on the disk until an answer first needs them, so an answer can stop and wait for the drive.</p>
+                <p class="hint"><strong>Why it matters.</strong> On Worker PC, Qwen 4 wrote new words at 10 to 14 tokens a second with lazy mode on, and 19 to 20 with it off (Dec 2026). The speed test did not show this, because its fixed prompt repeats words the model has already written.</p>
+                <p class="hint"><strong>Auto (the usual choice).</strong> Lazy mode is turned off when this PC's free RAM holds the whole file with 8 GB to spare; otherwise llama.cpp's own way is kept.</p>
+                <p class="hint"><strong>When to change it.</strong> Lazy mode off: chats write slower than the speed test said. Lazy mode on: the PC is short of RAM and other programs need it, or to compare the two. Whole file at the start: the file is on a slow hard drive; the start takes longer (the whole file is read at the drive's speed), then no answer waits on the drive.</p>
+                <p class="hint"><strong>How.</strong> Pick it here: it is saved at once and used from the model's next Connect (Reconnect now is offered when the model is loaded). The auto test checks it for you: after it picks a setup, it starts that setup again the way a chat does and, if a chat writes clearly slower than the test measured, it tries lazy mode on, off and the whole file, and recommends the one that keeps up. A runner build too old for the switch ignores lazy mode off.</p>
+              </details></div>
+            <div id="ctx-force-row"><label class="check"><input type="checkbox" id="ctx-force"> Load even if it does not seem to fit</label>
+              <details class="net-more" id="ctx-force-help"><summary>(?) What this does</summary>
+                <p class="hint">TOMLIN normally refuses a model bigger than the free RAM of the PC it runs on. With this on it loads it anyway: parts of it are read from the disk while it answers, so it can be very slow, and the PC may stop answering other programs for a while. Use it to try a model; turn it off if the PC struggles.</p>
+              </details></div>
             <label class="field own-pc" id="ctx-place-row" hidden><span>Where it runs on the graphics card</span><select id="ctx-place"></select></label>
             <label class="field own-pc" id="ctx-cards-row" hidden><span>Graphics cards it uses</span><select id="ctx-cards" title="Auto spreads the model over every card. A model split over two cards waits for the slower one at every word, so one card alone can be faster: Try it in the speed finder."></select></label>
             <div class="field" id="ctx-runner-row" hidden><label for="ctx-runner">Runner (the llama.cpp build it starts on)</label><select id="ctx-runner" title="Auto picks the build that suits this PC's card. Hold this model to one when another crashed with it: Test now tries it first."></select><div class="row own-pc"><button class="btn quiet" type="button" id="ctx-runner-test">Test now</button></div><p class="hint" id="ctx-runner-said" role="status"></p></div>
@@ -1352,6 +1396,11 @@
               <p class="hint snippet-note" id="psnippet-note" role="status" hidden></p>
             </div>
           </details>
+          <!-- Apps: keys for other programs on this PC, what each may do, and their calls (apps.js). -->
+          <details class="side-fold" id="apps-fold" data-fold="apps" open>
+            <summary class="side-sum"><h2 id="apps-fold-title">Apps</h2><button class="btn side-browse" type="button" id="apps-open" title="Keys for other programs on this PC: what each may do, and the calls they made">Open</button></summary>
+            <div class="side-body"><p class="hint">Other programs on this PC can use TOMLIN with a key. You choose what each may do.</p></div>
+          </details>
           <!-- The open chat's project: its newest save points, each with What changed (recentside.js). -->
           <details class="side-fold" id="changes-fold" data-fold="changes" open>
             <summary class="side-sum"><h2 id="changes-title">Recent changes</h2><span class="hint side-state" id="changes-state" role="status"></span></summary>
@@ -1412,6 +1461,7 @@
     <label class="field"><span>Voice</span><select id="voice-pick"></select></label>
     <label class="field"><span>Speed</span><select id="voice-speed"></select></label>
     <button class="btn primary" type="button" id="voice-speak">Speak</button>
+    <button class="btn" type="button" id="voice-stop" hidden>Stop</button>
   </div>
   <p class="hint" id="voice-line" role="status"></p>
   <div class="fault" id="voice-fault" role="alert" hidden></div>
@@ -1560,7 +1610,8 @@
     <h2 id="report-title">Report a problem</h2>
     <p class="hint">This sends nothing by itself. Say what happened, press Make the report, and read it: names of people and PCs, folders under your user name, addresses, keys and PINs are taken out, and no chat words are in it. Then press Open on GitHub (you sign in there and press Submit) or Copy.</p>
     <label class="field"><span>What happened</span><textarea id="report-note" rows="4" maxlength="2000" placeholder="For example: I asked a model to read a website and TOMLIN stopped answering."></textarea></label>
-    <div class="team-actions"><button class="btn" type="button" id="report-make">Make the report</button> <span class="hint" id="report-said" role="status"></span></div>
+    <div class="team-actions"><button class="btn" type="button" id="report-make">Make the report</button> <button class="btn" type="button" id="report-zip">Download report (.zip)</button> <span class="hint" id="report-said" role="status"></span></div>
+    <p class="hint" id="report-zip-hint">The zip holds a summary and the last 5 days of logs from this PC and your linked PCs, with names and addresses taken out. Open it to check before you share it.</p>
     <label class="field" id="report-text-row" hidden><span>The report (you can edit it)</span><textarea id="report-text" rows="14" spellcheck="false"></textarea></label>
     <div class="team-actions" id="report-actions" hidden>
       <button class="btn primary" type="button" id="report-github">Open on GitHub</button>
@@ -1847,7 +1898,7 @@
       <div class="dlg-top-actions">
         <button class="btn" type="button" id="team-all">See all staff</button>
         <button class="btn" type="button" id="team-hire">Hire staff</button>
-        <button class="btn" type="button" id="team-close">Close</button>
+        <button class="btn quiet dlg-x" type="button" id="team-close" aria-label="Close">✕</button>
       </div>
     </div>
     <div class="fault" id="team-fault" hidden></div>
@@ -2155,7 +2206,7 @@
   <form class="help-body" id="hs-form">
     <div class="dlg-top">
       <h2 id="hs-title">Hire staff</h2>
-      <span class="hs-top-tools"><button class="btn quiet" type="button" id="hs-see-staff">See all staff</button><button class="btn" type="button" id="hs-close">Close</button></span>
+      <span class="hs-top-tools"><button class="btn quiet" type="button" id="hs-see-staff">See all staff</button><button class="btn quiet dlg-x" type="button" id="hs-close" title="Close" aria-label="Close">✕</button></span>
     </div>
     <div class="hs-split">
       <section class="hs-profile" aria-labelledby="hs-profile-title">
@@ -2237,7 +2288,6 @@
     <div id="pc-body"></div>
     <div id="pc-ask" hidden></div>
     <p class="hint" id="pc-said" role="status" hidden></p>
-    <div class="team-actions"><button class="btn quiet" type="button" id="pc-more">This PC settings</button></div>
   </div>
 </dialog>
 
@@ -2292,6 +2342,75 @@
   </div>
 </dialog>
 
+<!-- Apps (apps.js): a key for each program that may use TOMLIN, its ticks, and the calls it made. -->
+<dialog id="apps-dlg" class="apps-dlg" aria-labelledby="apps-title">
+  <div class="help-body">
+    <div class="dlg-top">
+      <h2 id="apps-title">Apps</h2>
+      <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
+    </div>
+    <p class="hint">Another program on this PC can use TOMLIN only with a key made here. Each key has its own ticks for what it may do and which PCs it may use. Making, changing or removing a key needs this PC's app lock PIN. Linking PCs, PINs, updates, settings and turning a PC off can never be done with a key.</p>
+    <div class="fault" id="apps-fault" role="alert" hidden></div>
+    <div class="apps-new" id="apps-new" role="status" hidden>
+      <p><strong id="apps-new-name"></strong> This key is shown once. Copy it into the app now: TOMLIN does not keep it and cannot show it again.</p>
+      <div class="apps-new-row">
+        <label class="sr-only" for="apps-new-key">The new key</label>
+        <input id="apps-new-key" type="text" readonly spellcheck="false" autocomplete="off">
+        <button class="btn primary" type="button" id="apps-new-copy">Copy</button>
+        <button class="btn" type="button" id="apps-new-done">I have copied it</button>
+      </div>
+      <p class="hint" id="apps-new-said" role="status"></p>
+    </div>
+    <h3 id="apps-keys-title">Keys</h3>
+    <div class="apps-keys" id="apps-keys" aria-labelledby="apps-keys-title"></div>
+    <div id="apps-ask" hidden></div>
+    <div class="team-actions" id="apps-make-row"><button class="btn primary" type="button" id="apps-make-open">Make a key</button></div>
+    <form class="apps-form" id="apps-form" hidden>
+      <h3 id="apps-form-title">Make a key</h3>
+      <label class="field"><span>The app's name</span><input id="apps-name" type="text" maxlength="40" autocomplete="off" required></label>
+      <fieldset class="apps-set"><legend>What it may do</legend><div class="apps-ticks" id="apps-ticks"></div></fieldset>
+      <fieldset class="apps-set"><legend>The PCs it may use</legend><div class="apps-ticks" id="apps-pcs"></div><p class="hint">A PC linked with a guest pass is never listed: a guest link never carries app calls.</p></fieldset>
+      <div class="apps-nums">
+        <label class="field"><span id="apps-days-label">Ends after (days)</span><input id="apps-days" type="number" min="1" max="365" step="1" required></label>
+        <label class="field"><span>Calls a minute, at most</span><input id="apps-per" type="number" min="1" max="600" step="1" required></label>
+      </div>
+      <div class="fault" id="apps-form-fault" role="alert" hidden></div>
+      <div class="team-actions">
+        <button class="btn primary" type="submit" id="apps-save">Make the key</button>
+        <button class="btn" type="button" id="apps-cancel">Cancel</button>
+      </div>
+    </form>
+    <details class="apps-build" id="apps-build">
+      <summary>Build an app that connects to TOMLIN</summary>
+      <p class="hint">Want a program of your own that uses your staff, models and PCs? Copy this prompt into Claude and say what the app should do. The prompt explains every route, the key and the rules, so the app is built the right way. It holds no key: you make one above when the app is ready.</p>
+      <div class="team-actions">
+        <button class="btn" type="button" id="apps-build-copy">Copy the prompt</button>
+        <span class="hint" id="apps-build-said" role="status"></span>
+      </div>
+    </details>
+    <h3 id="apps-log-title">Calls</h3>
+    <p class="hint" id="apps-log-none">No app has called yet.</p>
+    <div class="table-wrap apps-log-wrap"><table class="help-table apps-log" id="apps-log" aria-labelledby="apps-log-title" hidden>
+      <thead><tr><th scope="col">When</th><th scope="col">App</th><th scope="col">What</th><th scope="col">Answer</th></tr></thead>
+      <tbody id="apps-log-rows"></tbody>
+    </table></div>
+  </div>
+</dialog>
+
+<!-- An app asks to do something that needs a yes on this PC's screen each time (apps.js): nothing happens until Allow. -->
+<dialog id="apps-wants" class="small-dlg" aria-labelledby="apps-wants-title">
+  <div class="help-body">
+    <h2 id="apps-wants-title">An app is asking</h2>
+    <p id="apps-wants-text"></p>
+    <p class="hint" id="apps-wants-left"></p>
+    <div class="fault" id="apps-wants-fault" role="alert" hidden></div>
+    <div class="team-actions">
+      <button class="btn" type="button" id="apps-wants-no">Don't allow</button>
+      <button class="btn danger" type="button" id="apps-wants-yes">Allow</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="claude-dlg" aria-labelledby="claude-title">
   <div class="help-body">
     <div class="dlg-top">
@@ -2299,10 +2418,12 @@
       <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
     <p class="hint">Copy and paste this prompt into Claude. It can then split tasks and manage your network.</p>
+    <p class="hint" id="claude-key-said" role="status"></p>
     <h3>The prompt</h3>
     <textarea id="claude-prompt" rows="14" readonly aria-label="The prompt for Claude"></textarea>
     <div class="team-actions">
       <button class="btn primary" type="button" id="claude-copy">Copy prompt</button>
+      <button class="btn" type="button" id="claude-key" title="Makes a key for Claude and puts it in the prompt. Needs this PC's app lock PIN">Generate key</button>
       <span class="hint" id="claude-said" role="status"></span>
     </div>
   </div>
@@ -2353,7 +2474,7 @@
         <div class="board-drop" role="menu"><button type="button" role="menuitem" data-act="share">Share out…</button><button type="button" role="menuitem" data-act="pause">Pause the queue</button></div></details>
       <details class="board-mi" role="none"><summary role="menuitem">View</summary>
         <div class="board-drop" role="menu"><label class="board-check"><input type="checkbox" id="board-places"> Locations too</label></div></details>
-      <form method="dialog" class="board-x"><button class="btn quiet" type="submit">Close</button></form>
+      <form method="dialog" class="board-x"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </nav>
     <div class="board-tools" role="toolbar" aria-label="Board tools">
       <button class="board-tb" type="button" data-act="refresh" title="Read the board again now (it reads itself every 10 seconds)"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Refresh</button>
@@ -2458,6 +2579,8 @@
 <script src="lib/sendqueue.js"></script>
 <script src="lib/setupcode.js"></script>
 <script src="lib/stafforder.js"></script>
+<script src="lib/plannerstages.js"></script>
+<script src="lib/queuecols.js"></script>
 <script src="app.js"></script>
 <script src="chatview.js"></script>
 <script src="crash.js"></script>
@@ -2511,6 +2634,7 @@
 <script src="keep.js"></script>
 <script src="backup.js"></script>
 <script src="claude.js"></script>
+<script src="apps.js"></script>
 <script src="pcgrid.js"></script>
 <script src="network.js"></script>
 <script src="owner.js"></script>
@@ -2524,5 +2648,8 @@
 <script src="storage.js"></script>
 <script src="modelsdone.js"></script>
 <script src="dlgx.js"></script>
+<!-- Last: its ways in take the place of the Jobs window's and the "Advanced / job planner" window's (jobs.js, project.js). -->
+<script src="planner.js"></script>
+<script src="queuepage.js"></script>
 </body>
 </html>

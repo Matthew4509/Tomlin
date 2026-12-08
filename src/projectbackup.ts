@@ -7,8 +7,7 @@
 // into the project.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { access, lstat, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import * as git from './gitstore.ts';
@@ -103,7 +102,7 @@ export async function projectFiles(dir: string): Promise<ProjectFiles> {
   let note: string | undefined;
   // A folder that is not there was listed as no files, so the next backup recorded the project as emptied (FILES-S26).
   if (!(await lstat(dir).then(s => s.isDirectory(), () => false))) return { files: [], left, how: 'folder', note: 'its folder is not there now (a drive unplugged, or it was moved)', more: false, missing: true };
-  if (existsSync(join(dir, '.git'))) {
+  if (await access(join(dir, '.git')).then(() => true, () => false)) {
     // A repository whose own settings could run a program is not read with git (the Bridge refuses it the same way).
     const listed = gitstate.gitConfigRisky(dir) ? { error: 'its git settings could run a program, so git was not used on it' } : await gitList(dir);
     if ('paths' in listed) {

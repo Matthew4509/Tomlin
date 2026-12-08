@@ -139,7 +139,7 @@ export const GUEST_DOORS: readonly string[] = ['/worker/hello', '/worker/stats',
  */
 export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/ask-answer', '/worker/back', '/worker/owner-set', '/worker/claim', '/worker/claim-state', '/worker/log', '/worker/switch',
-  '/worker/fetch-start', '/worker/fetch-state', '/worker/fetch-stop', '/worker/dl-queue', '/worker/dl-cancel', '/worker/dl-again', '/worker/dl-clear',
+  '/worker/fetch-start', '/worker/fetch-state', '/worker/fetch-stop', '/worker/dl-queue', '/worker/dl-cancel', '/worker/dl-again', '/worker/dl-clear', '/worker/dl-remove',
   '/worker/runner-offer', '/worker/runner-put', '/worker/runner-state', '/worker/runner-drop', '/worker/runner-remove',
   '/worker/run-set', '/worker/model-remove', '/worker/ctx-set', '/worker/free', '/worker/load',
   '/worker/update-offer', '/worker/update-put', '/worker/update-finish', '/worker/update-drop', '/worker/update-pin',
@@ -215,6 +215,31 @@ function giverHere(state: PassState, pass: GuestPass): boolean {
 
 /** Whether the pair door may link a guest with this pass: live, for this node, made here or from a host still linked. */
 export const passUsable = (state: PassState, pass: GuestPass, now = Date.now()) => passLive(pass, now) && pass.nodes.includes(state.id) && giverHere(state, pass);
+
+/**
+ * The guest networks this PC takes guests for, said in its whoami as `guests`: the id of each host whose pass is live
+ * and usable here (this PC's own id for a pass made here). A guest's scan puts one host's PCs together by it, so one
+ * code links them all. It says nothing of the passes themselves (no id, no key, no models).
+ */
+export function guestNets(state: PassState, now = Date.now()): string[] {
+  const out = new Set<string>();
+  for (const p of state.passes ?? []) {
+    if (!passUsable(state, p, now)) continue;
+    if (!p.by) {
+      out.add(state.id);
+      continue;
+    }
+    const giver = (state.paired ?? []).find(l => l.role === undefined && linkKeep(l) === p.by);
+    if (giver?.from && NET_ID.test(giver.from)) out.add(giver.from);
+  }
+  return [...out].slice(0, MAX_NETS);
+}
+/** A PC's id, as a guest network is named by. */
+const NET_ID = /^[0-9a-f]{8}$/;
+/** Guest networks one PC says it is part of, at most. */
+export const MAX_NETS = 8;
+/** A whoami's `guests`, made safe: PC ids only. */
+export const cleanNets = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && NET_ID.test(x)))].slice(0, MAX_NETS) : []);
 
 /** The models a pass lets a guest use on node `nodeId`. */
 export const passModels = (pass: GuestPass, nodeId: string) => pass.nodeModels?.[nodeId] ?? pass.models;

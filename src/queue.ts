@@ -51,6 +51,9 @@ export interface QItem {
   card?: { kind: CardKind; name: string };
   /** Drawn for this step (0-based) of its project: the step is marked done when it comes back. */
   step?: number;
+  /** Redo of a finished picture item: the new picture is written over this copy in the project (its workspace path, in
+   *  the project's specialists/images folder), so the pages that show it get the new one. */
+  replace?: string;
   // ---- A project: its waiting steps, run one after another (the reviewer reads each when `review`) ----
   review?: boolean;
   /** The picture item (one of its steps) this project waits for before it goes on. */
@@ -98,6 +101,19 @@ const str = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\r/
 const num = (v: unknown, lo: number, hi: number) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? Math.round(v) : undefined);
 const id = (v: unknown) => (typeof v === 'string' && /^[\w-]{1,40}$/.test(v) ? v : undefined);
 
+/** A Redo's picture copy to write over: a workspace path inside a specialists/images folder, never outside it. */
+export function replaceOf(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v.replace(/\\/g, '/') : '';
+  if (!s || s.length > 400 || s.split('/').some(x => x === '..' || x === '.') || /^([a-z]:|\/)/i.test(s)) return undefined;
+  return /(^|\/)specialists\/images\/[^/]+\.(png|webp|jpe?g)$/i.test(s) ? s : undefined;
+}
+
+/** The picture copy a finished picture item made: the workspace path its summary ends with (the queue writes it there). */
+export function redoCopyOf(summary: string, folder: string): string | undefined {
+  const at = String(summary ?? '').indexOf(`${folder ? `${folder}/` : ''}specialists/images/`);
+  return at < 0 ? undefined : replaceOf(String(summary).slice(at).trim());
+}
+
 /** A sheet view's card ({kind, name}) as read, or undefined. */
 function cardOf(v: unknown): QItem['card'] {
   const c = v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
@@ -124,7 +140,7 @@ export function cleanItem(raw: unknown): QItem | null {
     ['quality', r.quality === 'draft' || r.quality === 'mid' || r.quality === 'high' ? r.quality : undefined],
     ['seed', isSeed(r.seed) ? r.seed : undefined],
     ['refs', Array.isArray(r.refs) && r.refs.length ? r.refs.filter((x): x is string => typeof x === 'string' && x.length <= 400 && !x.split(/[\\/]/).includes('..') && !/^([a-z]:|[\\/])/i.test(x)).slice(0, 4) : undefined],
-    ['width', num(r.width, 64, 4096)], ['height', num(r.height, 64, 4096)], ['step', num(r.step, 0, 999)],
+    ['width', num(r.width, 64, 4096)], ['height', num(r.height, 64, 4096)], ['step', num(r.step, 0, 999)], ['replace', replaceOf(r.replace)],
     ['review', r.review === true ? true : undefined], ['waitFor', id(r.waitFor)], ['chat', id(r.chat)], ['message', str(r.message, MESSAGE_MAX)],
     ['think', r.think === true ? true : undefined], ['result', str(r.result, 600)], ['output', str(r.output, 300)], ['handed', str(r.handed, 400)],
     ['error', str(r.error, 600)], ['after', num(r.after, 0, 1e15)], ['tries', num(r.tries, 0, 1000)], ['note', str(r.note, 300)],
@@ -351,4 +367,24 @@ export function chatStage(event: string, data: Record<string, unknown>, was: str
   if (event === 'thinking') return typeof data.seconds === 'number' && data.seconds > 0 ? `Working it out (${Math.round(data.seconds)} s)` : 'Working it out';
   if (event === 'text') return 'Writing the answer';
   return was;
+}
+
+/**
+ * A project's picture steps against its picture lines in the queue, the newest line for each step: `done` came back
+ * (the step is to be marked done), `failed` did not come out or was cancelled, `drawing` is waiting or being drawn, and
+ * `missing` has no line yet (one is to be added). Only steps still to do count. All of a project's pictures are drawn
+ * on the artist's PC while its writer works on another (8 Dec 2026: they were drawn one at a time, the project waiting
+ * for each, so the other PCs sat idle).
+ */
+export function pictureSteps(q: Queue, project: string, steps: { status: string }[], isPicture: (n: number) => boolean): { done: { n: number; item: QItem }[]; failed: { n: number; item: QItem }[]; drawing: { n: number; item: QItem }[]; missing: number[] } {
+  const out = { done: [] as { n: number; item: QItem }[], failed: [] as { n: number; item: QItem }[], drawing: [] as { n: number; item: QItem }[], missing: [] as number[] };
+  steps.forEach((s, n) => {
+    if (s.status !== 'todo' || !isPicture(n)) return;
+    const item = q.items.filter(x => x.kind === 'picture' && x.project === project && x.step === n).sort((a, b) => a.added.localeCompare(b.added)).at(-1);
+    if (!item) out.missing.push(n);
+    else if (item.state === 'done') out.done.push({ n, item });
+    else if (item.state === 'waiting' || item.state === 'running') out.drawing.push({ n, item });
+    else out.failed.push({ n, item });
+  });
+  return out;
 }

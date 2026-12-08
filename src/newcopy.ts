@@ -4,8 +4,8 @@
 // once as a test, on a free port over a home of its own, which must answer as the version it says it is. A copy that
 // fails any of them never takes over, and nothing of this one changes. Tested in test/newcopy.test.ts.
 import { execFile, spawn } from 'node:child_process';
-import { createReadStream, existsSync } from 'node:fs';
-import { lstat, mkdtemp, open, readdir, rm } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { access, lstat, mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -175,6 +175,9 @@ export function entriesWhy(entries: ZipEntry[], limits: Limits = {}): string {
   return '';
 }
 
+/** True when something is at `path` (read without holding up the rest of TOMLIN). */
+const there = (path: string) => access(path).then(() => true, () => false);
+
 /**
  * What was opened at `dir` walked again ('' when it is fine): no link or junction anywhere in it, not more files or
  * bytes than the listing allowed, and no data folder of its own in the app folder `app` (it would be offered as
@@ -183,7 +186,7 @@ export function entriesWhy(entries: ZipEntry[], limits: Limits = {}): string {
 export async function unpackedWhy(dir: string, app: string | null, limits: Limits = {}): Promise<string> {
   const maxEntries = limits.entries ?? MAX_ENTRIES;
   const maxBytes = limits.bytes ?? MAX_UNPACKED;
-  if (app && existsSync(join(app, 'data'))) return 'That zip carries a data folder of its own, and TOMLIN never takes chats or settings from a zip, so it was not used. Pick the tomlin-<version>.zip file.';
+  if (app && (await there(join(app, 'data')))) return 'That zip carries a data folder of its own, and TOMLIN never takes chats or settings from a zip, so it was not used. Pick the tomlin-<version>.zip file.';
   let files = 0;
   let bytes = 0;
   const walk = async (d: string): Promise<string> => {
@@ -234,12 +237,13 @@ export async function testStart(dir: string, version: string, o: { ms?: number }
   let out = '';
   let ended = false;
   let child: ReturnType<typeof spawn>;
+  const ownThere = await there(own);
   try {
-    child = spawn(existsSync(own) ? own : process.execPath, ['src/server.ts'], { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(ownThere ? own : process.execPath, ['src/server.ts'], { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (e) {
     // Windows refuses a file that is not a program at once (spawn UNKNOWN), before any 'error' event.
     await rm(home, { recursive: true, force: true }).catch(() => undefined);
-    return `${existsSync(own) ? 'its Node.js (runtime\\node\\node.exe) would not run' : 'it could not be started'} (${(e as Error).message})`;
+    return `${ownThere ? 'its Node.js (runtime\\node\\node.exe) would not run' : 'it could not be started'} (${(e as Error).message})`;
   }
   const keep = (d: Buffer) => { if (out.length < 4000) out += d; };
   child.stdout!.on('data', keep);

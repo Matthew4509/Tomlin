@@ -51,7 +51,12 @@ async function drawInstall() {
   drawStarAsk(v);
   // A download from git still going (the page was left and opened again): followed again.
   if (v.git && ['downloading', 'checking', 'opening'].includes(v.git.state) && !gitFollowing) followGit();
-  $('#node-install-line').textContent = `This PC runs TOMLIN ${v.version}${v.build ? ` (build ${v.build})` : ''}.${v.restarts ? '' : ' It was not started by its installed program or Start TOMLIN.cmd, so it cannot update itself from a zip here: close it, unzip the new version and run Install TOMLIN.cmd there.'}`;
+  // The heading is the version that runs; the row says when it was put on this PC (its build in the tooltip).
+  $('#node-install-title').textContent = `TOMLIN ${v.version}`;
+  const when = v.installed ? new Date(v.installed).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : 'not known';
+  const line = $('#node-install-line');
+  line.textContent = `${when}.${v.restarts ? '' : ' It was not started by its installed program or Start TOMLIN.cmd, so it cannot update itself from a zip here: close it, unzip the new version and run Install TOMLIN.cmd there.'}`;
+  line.title = `TOMLIN ${v.version}${v.build ? `, build ${v.build}` : ''}`;
   if (v.ready && $('#node-install-ask').hidden) askInstall(v.ready, v.version);
 }
 

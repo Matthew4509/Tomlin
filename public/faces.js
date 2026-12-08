@@ -14,14 +14,35 @@ async function loadFaces() {
     faceUi.madeUp = d.madeUp ?? {};
     faceUi.people = d.people;
     app.look?.setOptions(d.lookOptions);
-    // Each PC's name, make and model and photo, as given in its window (src/pcprofile.ts).
-    faceUi.pcs = (await api('/api/pc/profiles')).profiles ?? {};
   } catch {
     // The top bar says when the server is not answering; the photos stay as they were.
   }
+  // Each PC's name apart from the photos: a fault there never leaves every PC under the name it gives itself.
+  await loadPcProfiles(true);
   drawFaces();
 }
 app.loadFaces = loadFaces;
+let pcProfilesAt = 0;
+/**
+ * Each PC's name, make and model and photo, as given in its window (src/pcprofile.ts). Read at the start, after a save
+ * here, and again at most once a minute (with the PCs, and when the page is shown again): a name given in another
+ * window or browser showed the PC's own name here until the page was loaded again.
+ */
+async function loadPcProfiles(force = false) {
+  if (!force && Date.now() - pcProfilesAt < 60_000) return false;
+  pcProfilesAt = Date.now();
+  try {
+    const was = JSON.stringify(faceUi.pcs);
+    faceUi.pcs = (await api('/api/pc/profiles')).profiles ?? {};
+    return JSON.stringify(faceUi.pcs) !== was;
+  } catch {
+    return false;
+  }
+}
+app.loadPcProfiles = loadPcProfiles;
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && (await loadPcProfiles())) app.redrawPcs?.();
+});
 app.faceOf = who => faceUi.faces[who] ?? null;
 /** A hire's saved look (src/look.ts), or null: drawn as their picture when they have no photo (public/look.js). */
 app.lookOf = who => faceUi.looks[who] ?? null;

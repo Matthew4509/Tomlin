@@ -3,8 +3,8 @@
 // from a partial file, and is renamed only when its size and SHA-256 match. A big file comes in several byte ranges at
 // once when the server answers ranges (src/dlranges.ts), and over one connection when it does not.
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, statSync } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { access, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -88,24 +88,18 @@ export async function fetchChecked(url: string, dest: string, bytes: number, has
 const BAD_HASH = 'The downloaded file did not match its SHA-256 check, so it was deleted. Try again; if it fails again, the file on the server has changed.';
 
 async function fetchOnce(url: string, dest: string, bytes: number, hash: string, onProgress?: (p: Progress) => void, signal?: AbortSignal, tune?: RangeTune): Promise<'kept' | 'already'> {
-  if (existsSync(dest) && statSync(dest).size === bytes && (await sha256(dest)) === hash) return 'already';
+  if ((await stat(dest).catch(() => null))?.size === bytes && (await sha256(dest)) === hash) return 'already';
   // Another model with the same file name (a different repo, or another size of it): never written over.
-  if (existsSync(dest)) throw new Error(`A different model file named ${basename(dest)} is already on this PC. Delete it under Models first (or pick another model), then download this one.`);
+  if (await access(dest).then(() => true, () => false)) throw new Error(`A different model file named ${basename(dest)} is already on this PC. Delete it under Models first (or pick another model), then download this one.`);
   await mkdir(dirname(dest), { recursive: true });
   const part = `${dest}.part`;
   const side = rangesOf(dest);
-  const sizeNow = () => {
-    try {
-      return statSync(part).size;
-    } catch {
-      return 0;
-    }
-  };
+  const sizeNow = () => stat(part).then(s => s.size, () => 0);
   // A .part written in ranges has gaps: its notes say what it holds, not its size. Notes that are not of this file and
   // this .part are dropped, and the .part is read as one written from its start.
-  let plan = readPlan(dest, bytes, hash);
+  let plan = await readPlan(dest, bytes, hash);
   if (!plan) await rm(side, { force: true });
-  let have = plan ? planGot(plan) : sizeNow();
+  let have = plan ? planGot(plan) : await sizeNow();
   // Downloaded whole last time but not yet checked (it stopped before the last step): checked now, not fetched again.
   if (have === bytes) {
     onProgress?.({ got: have, bytes, checking: true });
@@ -138,7 +132,7 @@ async function fetchOnce(url: string, dest: string, bytes: number, hash: string,
       return 'kept';
     }
     // The server does not answer ranges: one connection carries on from the unbroken start the .part was cut back to.
-    have = sizeNow();
+    have = await sizeNow();
   }
   // A server that stops sending (a connection left open with nothing on it) ends the download with a fault after a
   // while with no byte, so the downloads list is never held for ever; the .part stays, and Download again carries on.
@@ -331,6 +325,9 @@ export async function hfFetch(url: string, signal?: AbortSignal): Promise<Respon
     throw new Error('Hugging Face could not be reached. Check that this PC is connected to the internet (and that nothing blocks huggingface.co), then try again.');
   }
 }
+
+/** Whether a fault is hfFetch's own "not reached" or "took too long" (no internet, DNS, refused, the site down), not an answer from Hugging Face. */
+export const hfUnreached = (error: unknown): boolean => /^Hugging Face (could not be reached|took too long)/.test((error as Error)?.message ?? '');
 
 /** What a Hugging Face link offers: its .gguf models at one fixed revision, each file with Hugging Face's SHA-256. */
 export async function lookUpHf(link: string): Promise<HfLookup> {

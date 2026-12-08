@@ -12,7 +12,7 @@ import { nowModel, sizeB, roleOf, drawsFor, drawsPictures, type StaffMember } fr
 import * as ws from '../workspace.ts';
 import { blogAsk, blogSystem, splitPost, blogSlug, blogFile, withoutFrontMatter, BLOG_PICTURE_SYSTEM } from '../blog.ts';
 import * as project from '../project.ts';
-import { jobId, validId, cleanProjectFolder, cleanTeam, folderStamp, projectFolderFrom, type Team } from '../jobs.ts';
+import { jobId, validId, cleanProjectFolder, cleanTeam, datedFolder, folderStamp, projectFolderFrom, type Team } from '../jobs.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
 import { HOME, ROOT, type Routes, SECURITY_HEADERS, chatModels, chats, json, shortName, staff, staffId, store, workspaceDir } from './core.ts';
 import { chat, chatList, contextBytes, fit, images, lastUsed, main, runOf } from './panes.ts';
@@ -248,14 +248,25 @@ async function savedProjects() {
 
 /** The hires who chat: who may lead a project (artists and designers draw). */
 const chatHireIds = () => staff.list().filter(m => !roleOf(m.role).kind).map(m => m.id);
+/** The hires who draw: the ones an artist seat may name. */
+const artistIds = () => staff.list().filter(m => drawsPictures(m.role)).map(m => m.id);
+/**
+ * A new project's team: {pm} (Home's Staff) and {team: {coder, writer, artist, audit, expect}} (the Planner page), so
+ * every seat is set when the project is made, not only once a plan exists (8 Dec 2026: the coder and writer had to be
+ * written into project.json by hand).
+ */
+const newTeam = (b: Record<string, unknown>): Team => {
+  const t = b.team && typeof b.team === 'object' ? (b.team as Record<string, unknown>) : {};
+  return cleanTeam({ ...t, pm: String(b.pm ?? t.pm ?? '') }, chatHireIds(), undefined, artistIds());
+};
 
 /**
  * A new folder of this project's own, `base` or "base 2", "base 3"...: making it is what claims the name, so two projects
  * at the same moment cannot share one. A name already there, or a link leading out of the workspace, is passed over.
  */
-async function newFolder(root: string, base: string): Promise<string> {
+async function newFolder(root: string, base: string, nameOf: (n: number) => string = n => (n === 1 ? base : `${base} ${n}`)): Promise<string> {
   for (let n = 1; n < 1000; n++) {
-    const name = n === 1 ? base : `${base} ${n}`;
+    const name = nameOf(n);
     const full = await ws.inside(root, name, false);
     if (!full) continue;
     try {
@@ -276,7 +287,10 @@ async function newFolder(root: string, base: string): Promise<string> {
  */
 async function projectPlace(b: Record<string, unknown>): Promise<{ folder: string; team: Team } | { error: string }> {
   const typed = String(b.folder ?? '').trim();
-  let folder = typed ? cleanProjectFolder(typed) : projectFolderFrom(b.name);
+  // {dated: true} (the Planner page) with no name and no folder typed: the date and a letter, "2026-12-08a".
+  const now = new Date();
+  const dated = !typed && b.dated === true && !/[\p{L}\p{N}]/u.test(String(b.name ?? ''));
+  let folder = typed ? cleanProjectFolder(typed) : dated ? datedFolder(now, 1) : projectFolderFrom(b.name);
   if (!folder) return { error: 'Use a plain folder name for the project, such as 2026-10-07-1116 or tip-calculator (no : * ? " < > |, and not "jobs", "chats" or "notes": those folders are kept for the plans, quick chats and notes). It is made inside the workspace folder; to work somewhere else, change the workspace folder in Files.' };
   try {
     const root = await workspaceDir();
@@ -285,11 +299,11 @@ async function projectPlace(b: Record<string, unknown>): Promise<{ folder: strin
       const full = await ws.inside(root, folder, false);
       if (!full) return { error: 'That project folder leads outside the workspace folder (it goes through a link to somewhere else), so nothing was made. Type another name, or leave it empty.' };
       await mkdir(full, { recursive: true });
-    } else folder = await newFolder(root, folder);
+    } else folder = dated ? await newFolder(root, folder, n => datedFolder(now, n)) : await newFolder(root, folder);
   } catch (err) {
     return { error: `The project folder could not be made in the workspace folder (${(err as NodeJS.ErrnoException).code ?? 'Windows would not make it'}). Check the workspace folder in Files, then try again.` };
   }
-  return { folder, team: cleanTeam({ pm: String(b.pm ?? '') }, chatHireIds()) };
+  return { folder, team: newTeam(b) };
 }
 
 /**
@@ -322,7 +336,7 @@ async function projectCreate(b: Record<string, unknown>): Promise<{ status: numb
   const existing = typeof b.existingFolder === 'string' ? b.existingFolder.trim() : '';
   const outside = existing ? externalWhy(existing) : null;
   if (outside && 'error' in outside) return { status: 400, body: { error: `${outside.error} Nothing was made.` } };
-  const place = outside ? { folder: '', team: cleanTeam({ pm: String(b.pm ?? '') }, chatHireIds()) } : await projectPlace(b);
+  const place = outside ? { folder: '', team: newTeam(b) } : await projectPlace(b);
   if ('error' in place) return { status: 400, body: place };
   const q = project.cleanQuick(b, place.folder, nameOnly);
   if ('error' in q) return { status: 400, body: q };
@@ -352,6 +366,29 @@ async function projectCreate(b: Record<string, unknown>): Promise<{ status: numb
     await chats.mark(made.id, { saveAnswer: true });
   }
   return { status: 200, body: { id, name: q.name, folder: q.folder, path: outside && 'folder' in outside ? outside.folder : join(root, ...q.folder.split('/')), ...(made && hire ? { chat: made.id, hire: hire.name } : {}), ...(planned ? { plan: true, picture: pictureOnly } : {}) } };
+}
+
+/**
+ * {id, team}: the seats of a project with no plan yet (the Planner page's staff chips), kept in its project.json; the
+ * plan takes them when it is made (src/jobrun/actions.ts). A project with a plan changes its team with /api/jobs/change.
+ */
+async function projectTeam(b: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  if (!validId(b.id)) return { status: 400, body: { error: 'That is not one of the projects here.' } };
+  if (await jobRoutes.loadJob(b.id)) return { status: 409, body: { error: 'This project has a plan now: its team is changed on the plan.' } };
+  const root = await workspaceDir();
+  const r = await ws.read(root, project.projectPath(b.id, 'project.json'));
+  if ('error' in r) return { status: 404, body: { error: 'That project is not in this workspace any more.' } };
+  let p: Record<string, unknown>;
+  try {
+    p = JSON.parse(r.text) as Record<string, unknown>;
+  } catch {
+    return { status: 409, body: { error: "That project's project.json is damaged, so its team cannot be saved. Mend the file in a text editor, or make the project again." } };
+  }
+  const base = cleanTeam(p.team ?? {}, chatHireIds(), undefined, artistIds());
+  const team = cleanTeam(b.team ?? {}, chatHireIds(), base, artistIds());
+  const saved = await ws.save(root, project.projectPath(b.id, 'project.json'), JSON.stringify({ ...p, team }, null, 2), false);
+  if ('error' in saved) return { status: 500, body: { error: `The team could not be saved (${saved.error}).` } };
+  return { status: 200, body: { id: b.id, team } };
 }
 
 /** The pencil on the Scope card or the design brief: the person's own text replaces the card the planner and the steps read. */
@@ -424,7 +461,7 @@ async function projectGet(id: string | null) {
   if (!scope || !design || !meta) return null;
   // A damaged project.json only costs the one-line statement: the scope and design still open.
   const p = (() => { try { return JSON.parse(meta) ?? {}; } catch { return {}; } })();
-  return { id, scope, design, chars: scope.length + design.length, statement: String(p.answers?.statement || p.prompt || p.about || ''), folder: `jobs/${id}` };
+  return { id, scope, design, chars: scope.length + design.length, statement: String(p.answers?.statement || p.prompt || p.about || ''), folder: `jobs/${id}`, team: p.team && typeof p.team === 'object' ? p.team : null };
 }
 
 // ---- Routes ----
@@ -527,6 +564,10 @@ export const workPost: Routes = {
     // {folder}: whether the folder can be used, in words, before the page makes the project (nothing is changed).
     const e = externalWhy(String(b.folder ?? ''));
     return json(res, 'error' in e ? 400 : 200, e);
+  },
+  '/api/projects/team': async ({ res, b }) => {
+    const r = await projectTeam(b);
+    return json(res, r.status, r.body);
   },
   '/api/projects/card': async ({ res, b }) => {
     const r = await projectCard(b);

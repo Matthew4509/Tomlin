@@ -54,6 +54,9 @@ export function fileFault(tail: string): boolean {
   return !vcrtFault(tail) && !timeUpWords(tail) && !tail.includes(RUNNER_FILE_LINE) && (MISSING.test(tail) || UNKNOWN_TYPE.test(tail) || UNKNOWN_ARCH.test(tail) || DAMAGED.test(tail) || TEMPLATE_FAULT.test(tail));
 }
 
+/** The runner said the model is a kind newer than it can read (the file is whole): src/runnerneed.ts learnTooNew. */
+export const tooNewForRunner = (tail: string): boolean => UNKNOWN_ARCH.test(tail);
+
 /** Why a model would not load, in plain words (what went wrong, why, what to do), from llama-server's last lines. */
 export function whyItFailed(tail: string, file = ''): string {
   if (vcrtFault(tail)) return VCRT_HELP;
@@ -230,7 +233,7 @@ export interface ChatRun {
    */
   kvRam?: boolean;
   /** How the weights are read (src/store.ts RunOptions.load). */
-  load?: 'whole' | 'resident';
+  load?: 'whole' | 'resident' | 'lazy';
   /** No tensor left on the disk to be read as it is needed (-lzm off): set for a start by src/runset.ts lazyOffFor, on a build that has the switch. */
   lazyOff?: boolean;
   /**

@@ -2,7 +2,7 @@
 // folder, with card.json and the card's pictures. The routes the Images window's Character sets uses, and the @names
 // filled in for a picture, a queued picture, a clip and a shot of a chat in a project (expandForProject).
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { exists } from './disk.ts';
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import * as C from '../cards.ts';
@@ -126,7 +126,7 @@ export const cardsPost: Routes = {
       const toDir = join(to, '..');
       // Only the letter case changes (Pine forest to pine forest): Windows sees one folder, so it goes by a passing name.
       const caseOnly = fromDir !== toDir && fromDir.toLowerCase() === toDir.toLowerCase();
-      if (!caseOnly && existsSync(toDir)) return json(res, 409, { error: `A folder called "${card.name}" is there already. Pick another name.` });
+      if (!caseOnly && (await exists(toDir))) return json(res, 409, { error: `A folder called "${card.name}" is there already. Pick another name.` });
       if (caseOnly) {
         const passing = `${fromDir}.renaming-${randomBytes(3).toString('hex')}`;
         await rename(fromDir, passing);
@@ -167,12 +167,12 @@ export async function pictureToCard(projectId: unknown, kind: unknown, cardName:
   const p = await images.gallery.get(pictureId);
   if (!p || p.removed || p.private) return { error: 'That picture is not in the gallery any more.', status: 404 };
   const from = await images.gallery.file(p.output);
-  if (!from || !existsSync(from)) return { error: 'That picture\'s file is not there any more.', status: 404 };
+  if (!from || !(await exists(from))) return { error: 'That picture\'s file is not there any more.', status: 404 };
   const root = await workspaceDir();
   const ext = extname(from).toLowerCase() || '.png';
   const base = `${folders.stamp()} ${card.kind === 'character' ? 'view' : 'plate'}`;
   let name = `${base}${ext}`;
-  for (let i = 2; existsSync(join(root, card.folder, name)); i++) name = `${base} ${i}${ext}`;
+  for (let i = 2; await exists(join(root, card.folder, name)); i++) name = `${base} ${i}${ext}`;
   const at = await ws.inside(root, `${card.folder}/${name}`, false);
   if (!at) return { error: 'That folder is outside the workspace.', status: 400 };
   await copyFile(from, at);

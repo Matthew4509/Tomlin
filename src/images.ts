@@ -949,6 +949,11 @@ export class Images {
    * queue or another PC that stopped asking).
    * `restart: false` (an unload): the model is not loaded again after it, since it is being unloaded anyway.
    */
+  /** Whether picture `id` waits in this PC's queue (not yet drawing). */
+  isQueued(id: string): boolean {
+    return this.jobs.some(j => j.id === id);
+  }
+
   async cancel(id?: string, o: { restart?: boolean } = {}): Promise<{ restarted: boolean }> {
     if (id !== undefined) {
       const queued = this.jobs.find(j => j.id === id);

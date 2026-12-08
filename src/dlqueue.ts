@@ -111,6 +111,20 @@ export function again(list: DlItem[], id: string): DlItem[] {
   return [...list.filter(y => y.id !== id), { ...x, state: 'waiting', error: '', ended: undefined }];
 }
 
+/**
+ * Remove (a stopped, failed or cancelled one): the line goes, and its half-downloaded files with it. `files` are the
+ * ones to delete: its own, less any that a line still waiting or running writes to the same place (Download pressed
+ * again on the same model makes a new line that carries on from the same half file). `why` says why nothing was done.
+ */
+export function removed(list: DlItem[], id: string): { list: DlItem[]; files: DlFile[]; item?: DlItem; why?: 'gone' | 'open' | 'done' } {
+  const x = list.find(y => y.id === id);
+  if (!x) return { list, files: [], why: 'gone' };
+  if (open(x)) return { list, files: [], why: 'open' };
+  if (x.state === 'done') return { list, files: [], why: 'done' };
+  const inUse = new Set(list.filter(y => open(y) && y.to === x.to && y.drive === x.drive).flatMap(y => y.files.map(f => f.path)));
+  return { list: list.filter(y => y.id !== id), files: x.files.filter(f => !inUse.has(f.path)), item: x };
+}
+
 /** Takes the finished lines away. */
 export const cleared = (list: DlItem[]): DlItem[] => list.filter(open);
 

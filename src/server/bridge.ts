@@ -6,6 +6,7 @@ import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HOME, PORT, ROOT, json, sampler } from './core.ts';
+import { exists } from './disk.ts';
 import { bridgeBackupBack, bridgeBackupNow, bridgeBackupProgress, bridgeBackups, bridgeBackupsNow, bridgeBackupSet, type BridgeBackups } from '../jobrun/copies.ts';
 
 /** Where the Bridge part's page lives, and its address without the slash. */
@@ -111,11 +112,11 @@ export const bridgePictures = {
     return { ok: (await b.snapshot(p, true)).ok, running: true };
   },
   /** The picture's file, or the icon's file and type, for the window to show. */
-  file(dir: string, which: 'picture' | 'icon'): { file: string; type: string } | null {
+  async file(dir: string, which: 'picture' | 'icon'): Promise<{ file: string; type: string } | null> {
     const b = bridgeParts();
     const p = b && projectAt(b, dir);
     if (!b || !p) return null;
-    return which === 'icon' ? b.iconOf(p) : existsSync(b.snapFile(p)) ? { file: b.snapFile(p), type: 'image/png' } : null;
+    return which === 'icon' ? b.iconOf(p) : (await exists(b.snapFile(p))) ? { file: b.snapFile(p), type: 'image/png' } : null;
   },
 };
 

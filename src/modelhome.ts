@@ -7,7 +7,7 @@
 // The server's side is src/server/modelhome.ts; tested in test/modelhome.test.ts.
 import { execFile } from 'node:child_process';
 import { createReadStream, createWriteStream, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { mkdir, open, rename, rm, stat, statfs, unlink } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, rm, stat, statfs, unlink } from 'node:fs/promises';
 import { dirname, join, parse, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -437,6 +437,33 @@ export function filesToMove(from: string[]): MoveFile[] {
   return out;
 }
 
+/** filesToMove, read without holding up the rest of TOMLIN (a move walks folders that may hold thousands of files). */
+async function filesToMoveAsync(from: string[]): Promise<MoveFile[]> {
+  const out: MoveFile[] = [];
+  const walk = async (dir: string, rel: string, depth: number) => {
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const full = join(dir, n);
+      let st;
+      try {
+        st = await stat(full);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (depth < 5 && !n.startsWith('.')) await walk(full, `${rel}/${n}`, depth + 1);
+      } else if (!n.endsWith('.part')) out.push({ rel: `${rel}/${n}`, path: full, bytes: st.size });
+    }
+  };
+  for (const root of from) for (const part of PARTS) await walk(join(root, part), part, 0);
+  return out;
+}
+
 const sizeOf = (path: string) => stat(path).then(s => s.size, () => -1);
 const busyCode = (e: unknown) => ['EBUSY', 'EPERM', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '');
 
@@ -492,7 +519,7 @@ export interface MoveOptions {
  * there is no room for or whose name is taken by a different file; the rest carry on.
  */
 export async function moveModels(from: string[], to: string, o: MoveOptions = {}): Promise<MoveState> {
-  return moveFiles(filesToMove(from.filter(f => !same(f, to))), to, o);
+  return moveFiles(await filesToMoveAsync(from.filter(f => !same(f, to))), to, o);
 }
 
 /** The files of one model, for moveFiles: `rel` is its path inside its models folder ("chat/sub/x.gguf"). */

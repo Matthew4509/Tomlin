@@ -53,19 +53,52 @@
     });
     const notes = [r.block, r.only ? 'only one of its kind' : ''].filter(Boolean).join('; ');
     // Where else it is held (other linked PCs, a Backups only PC), and for this PC's models, Move: copied to a linked PC,
-    // checked, then removed here.
+    // checked, then removed here. Delete: this one model, asked first as the ticked ones are.
     const move = st.data.pc === 'here' && !r.block && !r.ollama
-      ? el('button', { class: 'btn quiet', type: 'button', text: 'Move', title: `Copy ${r.name} to a linked PC, check the copy, then remove it from this PC`, disabled: st.working, onclick: () => moveRow(r) })
+      ? el('button', { class: 'link', type: 'button', text: 'Move', title: `Copy ${r.name} to a linked PC, check the copy, then remove it from this PC`, disabled: st.working, onclick: () => moveRow(r) })
       : null;
-    // The left: the name and kind, then when it was last used. The right: Move, then where else it is held.
+    const del = r.block ? null : el('button', { class: 'link', type: 'button', text: 'Delete', title: `Delete ${r.name} (you are asked first)`, disabled: st.working, onclick: () => removeSelected([r]) });
+    const acts = move || del ? el('span', { class: 'cleanup-acts' }, ...(move && del ? [move, el('span', { class: 'hint', 'aria-hidden': 'true', text: ' | ' }), del] : [move ?? del])) : null;
+    // The left: the name and its kind; where it is and its size; when it was last used. The right: Move | Delete, then
+    // how many copies there are.
     const held = st.info?.copies?.[`${r.kind}:${r.id}`];
+    const where = locationWords(r);
     return el('li', { class: `cleanup-row${r.block ? ' blocked' : ''}` },
       el('label', {}, box,
-        el('span', { class: 'cleanup-name' }, el('strong', { text: r.name }), el('span', { class: 'hint', text: ` ${CAT_WORDS[r.cat]}${r.drive && st.data.drives?.length > 1 ? `, on ${r.drive}` : ''}` })),
-        el('span', { class: 'cleanup-size', text: app.cleanupMath.gbWords(r.bytes) }),
+        el('span', { class: 'cleanup-name' }, el('strong', { text: r.name }), el('span', { class: 'hint', text: ` ${CAT_WORDS[r.cat]}` })),
+        el('span', { class: 'cleanup-where hint', title: r.linkedFrom ? `Its files are on ${r.drive}. The models folder on ${r.linkedFrom} only holds a link to them, so removing it frees room on ${r.drive}, not ${r.linkedFrom}.` : '' },
+          where ? `Location: ${where} | ` : '', el('span', { class: 'cleanup-size', text: app.cleanupMath.gbWords(r.bytes) })),
         el('span', { class: 'cleanup-used hint', text: usedWords(r, st.data.now) })),
-      el('div', { class: 'cleanup-side' }, move, el('span', { class: 'hint cleanup-copies', text: held?.only ? 'Only copy' : app.copiesLine(st.info, r) })),
+      el('div', { class: 'cleanup-side' }, acts, copiesPart(held, r)),
       notes ? el('p', { class: 'hint cleanup-note', text: notes }) : null);
+  }
+
+  /** "C:", or "D: (linked from C:)" for a model kept on D: and linked into a models folder on C:; '' when not known. */
+  function locationWords(r) {
+    if (!r.drive) return '';
+    return r.linkedFrom ? `${r.drive} (linked from ${r.linkedFrom})` : r.drive;
+  }
+
+  /** What one PC is to a model's copies, in a few words. */
+  const PLACE_WORDS = { has: 'has a copy', different: 'has a file of that name with another size (not counted)', none: 'has none' };
+
+  /**
+   * "Total copies 3" (the one listed here and each other PC that holds it) with a "!" that opens the list of PCs: which
+   * hold it, which have another size, and which could not be checked and why. "Only copy" when every PC was read and none has it.
+   */
+  function copiesPart(held, r) {
+    if (!held?.places) return el('span', { class: 'hint cleanup-copies', text: app.copiesLine(st.info, r) });
+    if (held.only) return el('span', { class: 'hint cleanup-copies', text: 'Only copy' });
+    const list = el('ul', { class: 'cleanup-places hint', hidden: true },
+      el('li', { text: `${st.data.pc === 'here' ? 'This PC' : 'The PC shown here'}: has a copy (this one)` }),
+      ...held.places.map(p => el('li', { text: `${p.name}${p.backup ? ' (backup)' : ''}: ${p.state === 'unknown' ? `not checked, ${p.why}` : `${PLACE_WORDS[p.state]}${p.lastSeen ? ' (off now, as last seen)' : ''}`}` })));
+    const bang = el('button', { class: 'link', type: 'button', text: '!', title: 'Which PCs have it', 'aria-expanded': 'false', 'aria-label': `Which PCs have ${r.name}` });
+    bang.addEventListener('click', () => {
+      list.hidden = !list.hidden;
+      bang.setAttribute('aria-expanded', String(!list.hidden));
+    });
+    // A PC that could not be read may hold one too.
+    return el('div', { class: 'cleanup-copies' }, el('span', { class: 'hint', text: `Total copies ${1 + held.held}${held.unchecked ? ' or more' : ''} ` }), bang, list);
   }
 
   /** Move one model of this PC to a linked PC (the question, the start, then what became of it). */
@@ -165,8 +198,8 @@
     if (d.wanted) {
       const why = d.disk ? `${d.wanted.name} (${gbWords(d.wanted.bytes)}) has not got room on ${d.name}${d.drive ? ` (drive ${d.drive})` : ''}: ${gbWords(d.disk.free)} is free, and ${gbWords(d.spare)} is kept free after the install, so ${gbWords(d.short)} more is needed.` : `${d.wanted.name} is ${gbWords(d.wanted.bytes)}; how much room ${d.name} has is not known.`;
       lines.push(d.short > 0 || !d.disk ? `Insufficient room: ${why}` : `${d.wanted.name} (${gbWords(d.wanted.bytes)}) fits now: ${gbWords(d.disk.free)} is free.`);
-    } else if (drivesWords(d)) lines.push(`${d.name}: ${drivesWords(d)}. A model frees room only on its own drive. Tick the models to remove; the ones used least are suggested.`);
-    else lines.push(roomWords(d) ? `${d.name}: ${roomWords(d)}. Tick the models to remove; the ones used least are suggested.` : `${d.name}: the free space is not known. Tick the models to remove; the ones used least are suggested.`);
+    } else if (drivesWords(d)) lines.push(`${d.name}: ${drivesWords(d)}. Delete or move models to free up space.`);
+    else lines.push(roomWords(d) ? `${d.name}: ${roomWords(d)}. Delete or move models to free up space.` : `${d.name}: the free space is not known. Delete or move models to free up space.`);
     if (d.wanted && !d.covers) lines.push('All the suggested models together would not make enough room: tick more from "All installed".');
     if (!d.canDelete) lines.push(d.why);
     $('#cleanup-head').replaceChildren(...lines.map((t, i) => el('p', { class: i === 0 && d.wanted && d.short > 0 ? 'fault-line' : 'hint', text: t })));
@@ -202,8 +235,9 @@
     if (finished) $('#cleanup-result-done').focus();
   }
 
-  async function removeSelected() {
-    const picked = chosen();
+  /** Deletes the ticked models, or `only` (a row's own Delete), after asking. */
+  async function removeSelected(only) {
+    const picked = Array.isArray(only) ? only : chosen();
     if (!picked.length || st.working) return;
     const total = picked.reduce((n, r) => n + r.bytes, 0);
     const remote = st.data.pc !== 'here';

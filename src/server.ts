@@ -66,6 +66,7 @@ import { videoModelFiles, videoModelsGet, videoModelsPost } from './server/video
 import { setVideoRunner } from './server/clips.ts';
 import { videoRunner } from './video.ts';
 import { videoNode } from './jobrun/node.ts';
+import { appApi, appHooks, appsGet, appsPost } from './server/apps.ts';
 
 /** Microsoft Edge, which opens TOMLIN in a window of its own (app mode); null when it is not on this PC. */
 function appWindowBrowser(): string | null {
@@ -151,8 +152,11 @@ function routesOf(...tables: Routes[]): Map<string, Route> {
   }
   return all;
 }
-const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, jobRoutes.getRoutes, images.getRoutes);
-const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, jobRoutes.postRoutes, images.postRoutes);
+const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
+const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, appsPost, jobRoutes.postRoutes, images.postRoutes);
+// The app API (/app/v1, src/server/apps.ts) does nothing of its own: each of its routes goes through these.
+appHooks.route = (method, path) => (method === 'GET' ? GET : POST).get(path);
+appHooks.load = (id, what, req, res) => loadModel(Object.assign(['', encodeURIComponent(id), what], { index: 0, input: '' }) as RegExpExecArray, req, res);
 
 // The holding page's socket (src/waitdoor.ts) when it is listening, so the port never goes quiet; else a new one.
 // Runner faults and whole answers go to the run history (the crash notice reads it).
@@ -189,6 +193,8 @@ server.on('request', async (req, res) => {
       if (gate === 'shut' && !appOk(req)) return json(res, 423, { error: 'TOMLIN is locked. Type the PIN to open it.', locked: true });
     }
     if (req.method === 'GET' && p.startsWith('/preview/')) return void (await previewFile(res, p));
+    // The app API for other programs on this PC: its own key on every call, its own small list of routes.
+    if (p === '/app' || p.startsWith('/app/')) return void (await appApi(req, res, p));
     if (await bridgeRoute(req, res, p)) return;
 
     if (req.method === 'GET') {

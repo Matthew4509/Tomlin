@@ -1,7 +1,7 @@
 // This PC and the linked ones: memory now, the Nodes page, reading speeds and the calculator.
 import * as picmemory from '../picmemory.ts';
-import { open, readFile, rm, stat } from 'node:fs/promises';
-import { readFileSync, readdirSync } from 'node:fs';
+import { open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { hostname } from 'node:os';
 import { diskOf, modelParts, modelRoom, removeWhy } from '../carry.ts';
@@ -21,6 +21,8 @@ import { modelsDone } from '../modelsdone.ts';
 import { drawings } from '../images.ts';
 import { chatList, images, main, runnerFor, runners, watchedPids } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
+import { pcWarnings } from '../pcwarnings.ts';
+import { lastLines } from '../log.ts';
 import { jobRoutes } from './jobs.ts';
 import { hostPinsHere } from './locks.ts';
 import { memoryLow } from '../jobrun/maxnode.ts';
@@ -244,7 +246,7 @@ function usersOf(id: string): string[] {
 }
 
 /** The files a model of this PC is kept in, or why it cannot be deleted from here. */
-function filesOf(kind: unknown, id: string): { name: string; files: string[] } | { error: string; status: number } {
+async function filesOf(kind: unknown, id: string): Promise<{ name: string; files: string[] } | { error: string; status: number }> {
   if (kind === 'image') {
     const m = images.registry.get(id);
     if (!m || m.kind !== 'image' || !images.registry.installed(m)) return { status: 404, error: 'That picture model is not on this PC any more.' };
@@ -263,7 +265,7 @@ function filesOf(kind: unknown, id: string): { name: string; files: string[] } |
   if (!path) return { status: 404, error: 'That model is not on this PC any more.' };
   let names: string[] = [];
   try {
-    names = readdirSync(dirname(path));
+    names = await readdir(dirname(path));
   } catch {
     return { status: 404, error: 'That model\'s folder cannot be read now.' };
   }
@@ -294,9 +296,9 @@ async function heldOpen(path: string): Promise<boolean> {
 }
 
 /** Why a model of this PC cannot be deleted now (hidden, loaded, kept by Ollama, not here); '' when it can. Changes nothing. */
-export function removeBlock(kind: unknown, id: string): string {
+export async function removeBlock(kind: unknown, id: string): Promise<string> {
   if (hidden.has(id)) return 'That model is hidden, which keeps it from being removed. Press Unhide first.';
-  const got = filesOf(kind, id);
+  const got = await filesOf(kind, id);
   return 'error' in got ? got.error : '';
 }
 
@@ -307,7 +309,7 @@ export function removeBlock(kind: unknown, id: string): string {
  */
 export async function deleteModelHere(kind: unknown, id: string): Promise<{ status: number; body: Record<string, unknown> }> {
   if (hidden.has(id)) return { status: 409, body: { error: 'That model is hidden, which keeps it from being deleted. Press Unhide first, then Delete.' } };
-  const got = filesOf(kind, id);
+  const got = await filesOf(kind, id);
   if ('error' in got) return { status: got.status, body: { error: got.error } };
   const parts = got.files.length > 1;
   // A file another program holds open is found before anything goes, so a split model is never left with some parts deleted.
@@ -354,7 +356,7 @@ async function cleanupView(pcId: unknown, wanted: { name: string; bytes: number 
   if (here) {
     const entries = chatModels.list();
     inputs = await Promise.all(modelsHere().map(async m => {
-      const got = filesOf(m.kind, m.id);
+      const got = await filesOf(m.kind, m.id);
       const files = 'files' in got ? got.files : [];
       let size = 0;
       let at: number | null = null;
@@ -367,7 +369,11 @@ async function cleanupView(pcId: unknown, wanted: { name: string; bytes: number 
           // A part gone from the disk: the size counts what is there.
         }
       }
-      return { id: m.id, name: m.name, kind: m.kind, file: m.kind === 'chat' ? entries.find(e => e.id === m.id)?.file : undefined, bytes: size || m.bytes, usedAt: lastUsed.get(m.id), installedAt: at, loaded: m.loaded, hidden: m.hidden, ollama: m.ollama, usedBy: m.usedBy, files: files.map(f => basename(f)), ...(cleanup.driveOf(files[0] ?? '') ? { drive: cleanup.driveOf(files[0]) } : {}) };
+      // The drive the files are really on: a model kept on D: and linked into a models folder on C: frees D:, not C:.
+      const real = files[0] ? await realpath(files[0]).catch(() => files[0]) : '';
+      const drive = cleanup.driveOf(real);
+      const shown = cleanup.driveOf(files[0] ?? '');
+      return { id: m.id, name: m.name, kind: m.kind, file: m.kind === 'chat' ? entries.find(e => e.id === m.id)?.file : undefined, bytes: size || m.bytes, usedAt: lastUsed.get(m.id), installedAt: at, loaded: m.loaded, hidden: m.hidden, ollama: m.ollama, usedBy: m.usedBy, files: files.map(f => basename(f)), ...(drive ? { drive } : {}), ...(drive && shown && shown !== drive ? { linkedFrom: shown } : {}) };
     }));
     // The drive new models go to (Where models are kept), and each drive that holds models: a model on D: frees
     // nothing on C:, so each is told with its own free space (it showed C: only, beside models all on D:).
@@ -441,6 +447,14 @@ export const thispcGet: Routes = {
     if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return json(res, 400, { error: 'Write the day as 2026-11-17.' });
     const got = await jobRoutes.nodeLog(String(url.searchParams.get('pc') ?? ''), Number(url.searchParams.get('lines')) || 300, { day, find: String(url.searchParams.get('find') ?? '') });
     return json(res, got.state === 'gone' ? 404 : 200, got.state === 'gone' ? { ...got, error: 'There is no linked PC by that id or name.' } : got);
+  },
+  // The warning sign at the top right of a PC's window (src/pcwarnings.ts): today's WARN and ERROR lines of its log,
+  // newest 10, each kind explained. ?pc= a linked PC's id, or 'here' for this PC. A PC that does not answer: none.
+  '/api/pc/warnings': async ({ res, url }) => {
+    const pc = String(url.searchParams.get('pc') ?? '');
+    if (pc === 'here') return json(res, 200, pcWarnings(lastLines(1000).lines));
+    const got = await jobRoutes.nodeLog(pc, 1000);
+    return json(res, 200, got.state === 'on' ? pcWarnings(got.lines) : { lines: [], kinds: [], total: 0, off: true });
   },
 };
 

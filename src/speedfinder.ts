@@ -152,7 +152,7 @@ export function describeRun(run: RunOptions, names: (id: string) => string = id 
     run.fitMargin ? `${run.fitMargin} MB held back on the card` : '',
     `cache ${run.cache}`,
     run.fa ? `flash attention ${run.fa}` : '',
-    run.load === 'whole' ? 'the whole model read into RAM at the start' : run.load === 'resident' ? 'nothing left on the disk to read later' : '',
+    run.load === 'whole' ? 'the whole model read into RAM at the start' : run.load === 'resident' ? 'lazy mode off (nothing left on the disk to read later)' : run.load === 'lazy' ? "lazy mode on (llama.cpp's own way)" : '',
     run.threads ? `${run.threads} threads` : '',
     run.draft ? `guessing model ${names(run.draft)}${run.draftOn === 'ram' ? ' in RAM' : ''}` : run.spec === 'ngram' ? 'copy-ahead' : run.spec === 'mtp' ? 'built-in guesser (MTP)' : '',
     run.draftMax ? `guesses of up to ${run.draftMax} words` : '',
@@ -225,7 +225,11 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
     threadRows(false, true);
     fa(false, 'off');
   } else if (now.spilled) {
-    if (r.place !== 'card' && !m.moe) add(true, { id: 'card', name: 'Every layer on the card', why: 'Some layers stayed in RAM: this puts them all on the card (or fails if they do not fit).', run: { ...r, place: 'card' } });
+    // A file bigger than the card (less working room) cannot go on it whole: on a 4 GB card the try of a
+    // 4.6 GB gemma-4-E4B reset the card's driver ("device lost") instead of failing to start.
+    const fitsCard = !!card && m.bytes + WORKING <= card.total;
+    if (r.place !== 'card' && !m.moe && !fitsCard) left.push({ name: 'Every layer on the card', why: `the model's file (${(m.bytes / GB).toFixed(1)} GB) is bigger than the card (${((card?.total ?? 0) / GB).toFixed(1)} GB): not tried` });
+    if (r.place !== 'card' && !m.moe && fitsCard) add(true, { id: 'card', name: 'Every layer on the card', why: 'Some layers stayed in RAM: this puts them all on the card (or fails if they do not fit).', run: { ...r, place: 'card' } });
     if (r.cache === 'f16') add(true, { id: 'q8', name: 'Smaller context cache (q8_0)', why: 'Frees card memory for more layers; answers stay as good (q4_0 is never tried).', run: q8Run(r) });
     threadRows(true, false);
     fa(false, 'on');

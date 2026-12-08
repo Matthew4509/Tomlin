@@ -268,6 +268,8 @@ export async function learnClock(url: string, ms = 5000): Promise<void> {
 }
 /** The node refused a request for its time: learn its clock from that answer and send again. */
 export const clockRefused = (error: unknown): boolean => /clocks on the two PCs differ/.test(String(error ?? ''));
+/** The node refused a request because it had taken that very one before (openRequest below): the first copy did arrive. */
+export const copyRefused = (error: unknown): boolean => /already taken once/.test(String(error ?? ''));
 
 /** The host's request: the door, the time and the body, sealed. */
 export function sealRequest(keys: Buffer, path: string, body: unknown, now = Date.now()): { v: number; box: string } {

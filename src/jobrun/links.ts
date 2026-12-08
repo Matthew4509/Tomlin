@@ -74,13 +74,36 @@ async function linkFetch(r: Remote, path: string, payload: unknown, signal?: Abo
   await onHomeNetwork(r);
   // Stamped in that PC's own time (link.nodeNow); a refusal for the time teaches its clock, and the request goes once more.
   let req = link.sealRequest(keys, path, payload, link.nodeNow(r.url));
-  let res = await fetch(`${r.url}${path}`, { method: 'POST', headers: { authorization: `Link ${share.hashToken(r.token)}`, 'content-type': 'application/json', [link.BODY_PROOF]: link.bodyProof(keys, path, link.nodeNow(r.url)) }, body: JSON.stringify(req), signal });
+  // The proof in the header is made anew for each sending (it is good once); the sealed request is whatever `req` is.
+  const post = () => fetch(`${r.url}${path}`, { method: 'POST', headers: { authorization: `Link ${share.hashToken(r.token)}`, 'content-type': 'application/json', [link.BODY_PROOF]: link.bodyProof(keys, path, link.nodeNow(r.url)) }, body: JSON.stringify(req), signal });
+  const refusal = async () => ((await link.readCapped(res.clone(), 64 << 10).then(t => JSON.parse(t)).catch(() => ({}))) as { error?: unknown }).error;
+  let res: Response;
+  let again = false;
+  try {
+    res = await post();
+  } catch (e) {
+    if (signal?.aborted || !closedUnanswered(e)) throw e;
+    // The connection was closed before a byte of an answer came: mostly a kept-open connection that PC was closing as
+    // this request went out on it, so the request never arrived. The SAME sealed request goes once more on a new
+    // connection: that PC takes each sealed request once (link.Seen), so if the first copy did arrive and was acted
+    // on, this copy is refused there and nothing is done twice.
+    again = true;
+    res = await post();
+  }
   link.noteClock(r.url, res.headers.get('date'));
+  if (again && res.status === 400 && link.copyRefused(await refusal())) {
+    // That PC did take the first copy, and its answer was lost with the connection. Asking afresh is right only where
+    // asking twice does nothing twice: a look, or work asked with a request id (that PC follows the work it already
+    // has under that id: src/outbox.ts). Anything else is said, never sent a second time.
+    if (!ASK_TWICE.has(path) && !(RID_PATHS.has(path) && cleanRid((payload as { rid?: unknown } | null)?.rid))) throw Object.assign(new Error(`"${r.name}" took this request, but the connection closed before its answer came, so it is not known here whether it was done. It was not sent a second time: look at that PC, then try again if it is still needed.`), { tookIt: true });
+    req = link.sealRequest(keys, path, payload, link.nodeNow(r.url));
+    res = await post();
+    link.noteClock(r.url, res.headers.get('date'));
+  }
   if (res.status === 403 || res.status === 401 || res.status === 400) {
-    const first = (await link.readCapped(res.clone(), 64 << 10).then(t => JSON.parse(t)).catch(() => ({}))) as { error?: unknown };
-    if (link.clockRefused(first.error)) {
+    if (link.clockRefused(await refusal())) {
       req = link.sealRequest(keys, path, payload, link.nodeNow(r.url));
-      res = await fetch(`${r.url}${path}`, { method: 'POST', headers: { authorization: `Link ${share.hashToken(r.token)}`, 'content-type': 'application/json', [link.BODY_PROOF]: link.bodyProof(keys, path, link.nodeNow(r.url)) }, body: JSON.stringify(req), signal });
+      res = await post();
     }
   }
   const id = link.requestId(req.box);
@@ -111,6 +134,17 @@ async function linkFetch(r: Remote, path: string, payload: unknown, signal?: Abo
   if (res.ok) throw new Error(`"${r.name}" answered without the encrypted link, so the answer was not used. Update TOMLIN there, then link it again.`);
   return Response.json(data, { status: res.status });
 }
+/**
+ * The connection to a linked PC was closed under a request before any byte of an answer came back (fetch gives no
+ * answer at all then). Not: refused at the door (nothing listens there), out of time, or stopped.
+ */
+export const closedUnanswered = (e: unknown): boolean => /^(UND_ERR_SOCKET|ECONNRESET|EPIPE|ECONNABORTED)$/.test(String((e as { cause?: { code?: unknown } } | null)?.cause?.code ?? ''));
+/** That PC said it took the request and the answer was lost: it was not sent again (it is not "could not be reached"). */
+const tookIt = (e: unknown) => (e as { tookIt?: boolean } | null)?.tookIt === true;
+/** Doors that only look, or that ask for something already so (Stop, "I have it"): asked twice, nothing is done twice. */
+const ASK_TWICE = new Set(['/worker/hello', '/worker/stats', '/worker/usage', '/worker/log', '/worker/result', '/worker/taken', '/worker/stop']);
+/** Doors whose work goes by a request id: asked again with the same id, that PC follows the work it has, never a second. */
+const RID_PATHS = new Set(['/worker/run', '/worker/draw']);
 /** What is work for a linked PC: answering, drawing, loading a model, and taking a copy of a model. */
 const WORK_PATHS = new Set(['/worker/run', '/worker/draw', '/worker/switch', '/worker/carry-offer', '/worker/carry-put']);
 /** Set to "Backups only" on this PC (as saved now). */
@@ -415,6 +449,19 @@ function askBegins(pc: string): () => void {
   };
 }
 
+/**
+ * A linked PC's status line as the chat here shows it. While the answer waits in that PC's line behind others (it says
+ * how many are ahead) the chat says that it waits and for what, with that PC's own estimate; anything else,
+ * and an older PC's words, are shown as that PC said them.
+ */
+export function lineWaitWords(pc: string, data: Record<string, unknown>): string {
+  const text = String(data.text ?? '');
+  const ahead = data.ahead;
+  if (typeof ahead !== 'number' || !Number.isInteger(ahead) || ahead < 1 || ahead > 9999) return `"${pc}": ${text}`;
+  const about = /, (about \d+ (?:s|min))\./.exec(text)?.[1];
+  return `Waiting for "${pc}": it is busy with ${ahead === 1 ? 'another request' : `${ahead} other requests`} first (${ahead} ahead${about ? `, ${about}` : ''}). This answer starts when its turn comes (or press Stop).`;
+}
+
 export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel, stage?: (text: string) => void): Brain {
   /** One ask, waiting while the model there answers someone else (up to 10 minutes, or Stop). */
   // Woken once for each answer (set back at its start): each reconnect try does not wait for another wake-on-LAN round.
@@ -429,7 +476,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
         res = await linkFetch(r, '/worker/run', body, signal);
       } catch (e) {
         if (signal.aborted) throw new Error('Stopped.');
-        if (relink(e)) throw e;
+        if (relink(e) || tookIt(e)) throw e;
         // Asleep, perhaps: woken by the wake-on-LAN packet once, then asked again.
         if (!woken && notAnswering(e)) {
           woken = true;
@@ -504,7 +551,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
             // A heartbeat is not a word from that PC: it would reset the clock the silence warning reads.
             if (ev !== 'quiet') lastWord = Date.now();
             if (ev === 'status') {
-              stage?.(`"${r.name}": ${String(data.text ?? '')}`);
+              stage?.(lineWaitWords(r.name, data));
               // It said it is loading and for about how long: a connection lost meanwhile is waited out that long.
               const patience = wake.loadingPatienceMs(String(data.text ?? ''));
               loadingUntil = patience ? Date.now() + patience : /\bloaded in [\d.]+ s\.$/.test(String(data.text ?? '')) ? 0 : loadingUntil;
@@ -579,7 +626,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
   const brain: Brain = {
     label: `${shared?.name ?? h.model} on ${r.name}`,
     ctx: shared?.ctx ?? h.ctx,
-    ask: (system, user, maxTokens, onText, signal, opts) => run({ system, user, maxTokens, ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}) }, onText, signal),
+    ask: (system, user, maxTokens, onText, signal, opts) => run({ system, user, maxTokens, ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}), ...(opts?.repeatSentences === false ? { repeatSentences: false } : {}) }, onText, signal),
     // An older worker takes one message: the conversation is written into it.
     // `plain` and `think` go with it; an older PC does not read them and asks with its own settings.
     chat: (turns, maxTokens, onText, signal, opts) => run(h.can.includes('turns') ? { turns, maxTokens, ...(opts?.plain ? { plain: true } : {}), ...(opts?.think ? { think: true } : {}), ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}) } : { ...brains.flatten(turns), maxTokens }, onText, signal, opts?.onThought, opts?.rid, opts?.onReading, opts?.tools, h.can.includes('turns') ? opts?.loopAsk : undefined),
@@ -633,7 +680,7 @@ export async function workerPost(r: Remote, path: string, payload: unknown, sign
     return await linkFetch(r, path, payload, signal);
   } catch (e) {
     if (signal?.aborted) throw new Error('Stopped.');
-    if (relink(e)) throw e;
+    if (relink(e) || tookIt(e)) throw e;
     throw new Error(`"${r.name}" could not be reached at ${r.url} (${(e as Error).message}). Is TOMLIN running there with sharing on?`);
   }
 }

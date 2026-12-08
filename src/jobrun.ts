@@ -39,7 +39,7 @@ import { hardwareScan } from './jobrun/hwscan.ts';
 import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, runQueued, runRest, step, tests, unplanned } from './jobrun/actions.ts';
 import { startPassSync } from './jobrun/passsync.ts';
 import { startPeerSync } from './jobrun/peersync.ts';
-import { hostPinOn } from './jobrun/hostpins.ts';
+import { hostPinOn, notFromPage } from './jobrun/hostpins.ts';
 import { driveJobsOn, modelsWhereOn, poolModeOn, storageView } from './jobrun/storage.ts';
 import { downloadLineOn, downloadsView, storeGetOn } from './jobrun/downloads.ts';
 import { applyShare, askHost, claimsWaiting, impactOf, lanList, linkedUse, nodeView, projectsCopy, serving, setShare, shareListening, shareState, shareView, startNode, startShare } from './jobrun/node.ts';
@@ -175,8 +175,10 @@ export interface JobDeps {
   hostPinHeld: (link: string | undefined) => boolean;
   /** The short id of the host key that link gave this PC, or empty. */
   hostKeyHeld: (link: string | undefined) => string;
+  /** This PC's owner took that link's key away here: it is asked this PC's own PIN again before it holds one. */
+  hostKeyTaken?: (link: string | undefined) => boolean;
   /** This PC's owner takes a host PIN away, by the link's id as the page shows it. */
-  hostPinDrop: (id: string) => Promise<boolean>;
+  hostPinDrop: (id: string, byOwner?: boolean) => Promise<boolean>;
   /** Unloads every model on this PC (F7 E5: the node gives way). */
   /** Unloads every model here; `still` is asked before each one (the node may be started again part-way). */
   unloadAll: (still?: () => boolean) => Promise<void>;
@@ -427,7 +429,15 @@ export function createJobs(deps: JobDeps) {
 // ---- Routes ----
 
 /** A request as a jobs route sees it (src/server.ts hands it the whole Ask). */
-type JobAsk = { res: ServerResponse; url: URL; b: Record<string, unknown> };
+type JobAsk = { req?: IncomingMessage; res: ServerResponse; url: URL; b: Record<string, unknown> };
+/**
+ * An ask that may send this PC's admin key to a linked PC: marked when it came from a program on this PC rather than
+ * TOMLIN's own page (no Origin header), so the key is not sent for it while this PC has no app lock (src/jobrun/hostpins.ts).
+ */
+const keyAsk = (a: JobAsk) => {
+  if (!a.req?.headers.origin) notFromPage(a.b);
+  return a;
+};
 
 /** GET routes by path. src/server.ts joins them with every other area's, and a path two areas answer stops the start. */
 const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
@@ -463,7 +473,7 @@ const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
     const facts = await firewall.read(shareState.port, process.execPath);
     return void (d.json(res, 200, facts ? { ...firewall.judge(facts, shareState.port, process.execPath), port: shareState.port } : { unknown: true, port: shareState.port }));
   },
-  '/api/home/pcs': async ({ res, url }) => void (d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...(r.ok && r.loadWord ? { word: r.loadWord } : {}), ...pcComputer(r) })) })),
+  '/api/home/pcs': async ({ res, url }) => void (d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...(r.ok && r.loadWord ? { word: r.loadWord } : {}), ...pcComputer(r), ...(r.role === 'guest' ? { guest: true, expires: r.expires ?? null, passEnded: !r.ok && 'passEnd' in r && !!r.passEnd } : {}) })) })),
 };
 
 /** POST routes by path, joined the same way. */
@@ -494,9 +504,9 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/bring': async ({ res, b }) => { reply(res, await bringBack(b)); },
   '/api/network/owner': async ({ res, b }) => { reply(res, await ownerSetOn(b)); },
   '/api/network/claim': async ({ res, b }) => { reply(res, await claimOn(b)); },
-  '/api/network/update': async ({ res, b }) => { reply(res, await updatePc(b)); },
+  '/api/network/update': async a => { const { res, b } = keyAsk(a); reply(res, await updatePc(b)); },
   // Update once it's done (src/updatebusy.ts): the ask waits on this PC until nothing is in progress there; and its Stop.
-  '/api/network/update-later': async ({ res, b }) => { reply(res, await updateLater(b)); },
+  '/api/network/update-later': async a => { const { res, b } = keyAsk(a); reply(res, await updateLater(b)); },
   '/api/network/update-later-stop': async ({ res, b }) => { reply(res, updateLaterStop(b)); },
   '/api/network/pull': async ({ res, b }) => { reply(res, await pullFrom(b)); },
   '/api/network/runner': async ({ res, b }) => { reply(res, await runnerTo(b)); },
@@ -506,13 +516,13 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/far-settings': async ({ res, b }) => { reply(res, await farSettings(b)); },
   '/api/network/ctx-set': async ({ res, b }) => { reply(res, await ctxSetOn(b)); },
   '/api/network/tune': async ({ res, b }) => { reply(res, await tuneOn(b)); },
-  '/api/network/model-remove': async ({ res, b }) => { reply(res, await removeModelOn(b)); },
-  '/api/network/power-off': async ({ res, b }) => { reply(res, await powerOffOn(b)); },
+  '/api/network/model-remove': async a => { const { res, b } = keyAsk(a); reply(res, await removeModelOn(b)); },
+  '/api/network/power-off': async a => { const { res, b } = keyAsk(a); reply(res, await powerOffOn(b)); },
   // {pc, action: 'check' | 'install'}: Linux updates for a Bootable USB stick, through this PC (src/linuxupdate.ts).
   '/api/network/linux': async ({ res, b }) => { reply(res, await linuxOn(b)); },
-  '/api/network/perm-set': async ({ res, b }) => { reply(res, await permSetOn(b)); },
+  '/api/network/perm-set': async a => { const { res, b } = keyAsk(a); reply(res, await permSetOn(b)); },
   // { action: view | set | check | give | off }: the host PIN, one PIN for the linked PCs (src/jobrun/hostpins.ts).
-  '/api/network/host-pin': async ({ res, b }) => { reply(res, await hostPinOn(b)); },
+  '/api/network/host-pin': async a => { const { res, b } = keyAsk(a); reply(res, await hostPinOn(b)); },
   '/api/network/free': async ({ res, b }) => { reply(res, await freeOn(b)); },
   // { pc, drive, jobs }: a drive's jobs here or on a linked PC; { pool, mode }: Spread or Mirror (src/jobrun/storage.ts).
   '/api/network/drive-jobs': async ({ res, b }) => { reply(res, await driveJobsOn(b)); },

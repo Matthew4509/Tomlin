@@ -4,7 +4,8 @@
 // page asks for their lines.
 import * as installkey from '../installkey.ts';
 import { execFile } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { exists } from './disk.ts';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import * as adminkey from '../adminkey.ts';
@@ -229,11 +230,12 @@ async function view() {
   const pins = readPins();
   const iso = join(ISO_DIR, pins.debianIso.file);
   const drives: StickLook[] = (await removable()).map(d => inspect(d));
+  const isoHere = await stat(iso).then(s => s.size === pins.debianIso.bytes, () => false);
   return {
     key: !!r.key, tag: r.key ? adminkey.keyTag(r.key.pub) : '', made: r.made, pcsPerKey: adminkey.KEY_PCS, installReady: installkey.INSTALL_STICKS_READY, installNotReady: installkey.NOT_READY_WORDS,
     admin: adminName(), version: VERSION,
     parts: partsHere(PARTS_DIR, false, pins), cudaParts: partsHere(PARTS_DIR, true, pins).filter(p => p.optional),
-    iso: { file: pins.debianIso.file, url: pins.debianIso.url, bytes: pins.debianIso.bytes, sha256: pins.debianIso.sha256, path: iso, here: existsSync(iso) && statSync(iso).size === pins.debianIso.bytes },
+    iso: { file: pins.debianIso.file, url: pins.debianIso.url, bytes: pins.debianIso.bytes, sha256: pins.debianIso.sha256, path: iso, here: isoHere },
     drives, sticks: await sticksView(),
     // Each lane's step (running, or the last one): the ISO's and the parts' under step 2, Mint's under step 4.
     tasks: Object.fromEntries((Object.keys(tasks) as Lane[]).map(l => [l, taskView(tasks[l])])),
@@ -313,9 +315,9 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     // An ISO already downloaded by hand: checked against its SHA-256 before Rufus writes it.
     const pin = readPins().debianIso;
     const path = join(ISO_DIR, pin.file);
-    if (!existsSync(path)) return { status: 404, body: { error: `${pin.file} is not in your Downloads folder.` } };
+    if (!(await exists(path))) return { status: 404, body: { error: `${pin.file} is not in your Downloads folder.` } };
     return begin('iso', async t => {
-      t.of = statSync(path).size;
+      t.of = (await stat(path)).size;
       const sum = await sha256File(path, n => (t.got += n));
       if (sum !== pin.sha256) throw new Error(`${pin.file} is not the right file (its SHA-256 differs). Delete it and press "Get the ISO".`);
       t.lines.push(`${pin.file} is the right file (SHA-256 checked).`);

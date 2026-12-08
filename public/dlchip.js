@@ -3,22 +3,26 @@
 // (this PC's or a linked PC's: src/dlqueue.ts), or being copied between PCs, "3 downloads · 1 of 3 · 56%". It runs on
 // the servers, so it carries on with this window closed. A press opens the downloads window: one line per download,
 // "Z820 · Qwen3-8B-Q4_K_M · 56%" or "pending", with Cancel; finished ones with Download again, and Clear finished.
+// One that did not finish (cancelled, stopped, failed) keeps its half-downloaded file so Download again carries on;
+// Remove deletes that file and takes the line out. Neither asks for a PIN.
 'use strict';
 
 const dlChip = $('#dl-chip');
 const dlDlg = $('#dl-dlg');
-/** The last lists read: { pcs: [{ pc, pcName, ok, why, lines }] }, and the copies between PCs going now. */
+/** The last lists read: { pcs: [{ pc, pcName, ok, why, canRemove, lines }] }, and the copies between PCs going now. */
 /** @type {{ pcs: any[] }} */
 let dlLast = { pcs: [] };
 let dlCopies = [];
 let dlSaid = '';
+/** The line whose Remove was pressed and waits for a yes ("<pc>|<id>"): kept here, since the window redraws often. */
+let dlAsked = '';
 
 const dlOpen = x => x.state === 'running' || x.state === 'waiting';
 const dlGB = n => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 
 /** Every PC's lines as one list: the ones running, then the ones pending (in the order added), then the finished ones. */
 function dlAll() {
-  const all = dlLast.pcs.flatMap(p => p.lines.map(x => ({ ...x, pc: p.pc, pcName: p.pcName, pcOk: p.ok })));
+  const all = dlLast.pcs.flatMap(p => p.lines.map(x => ({ ...x, pc: p.pc, pcName: p.pcName, pcOk: p.ok, canRemove: p.pc === 'here' || p.canRemove === true })));
   const rank = x => (x.state === 'running' ? 0 : x.state === 'waiting' ? 1 : 2);
   return all.sort((a, b) => rank(a) - rank(b) || (rank(a) < 2 ? String(a.added).localeCompare(String(b.added)) : String(b.ended).localeCompare(String(a.ended))));
 }
@@ -67,9 +71,20 @@ function dlLine(x) {
   const pct = running && x.bytes ? Math.floor((x.got / x.bytes) * 100) : 0;
   const fill = el('span', { class: 'dl-fill' });
   fill.style.width = `${pct}%`;
+  const key = `${x.pc}|${x.id}`;
+  const where = x.pc === 'here' ? 'this PC' : x.pcName;
   const act = dlOpen(x)
-    ? el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', title: running ? 'Stops it and takes it out of the list: the next one starts.' : 'Takes it out of the list.', onclick: () => dlDo(x.pc, x.id, 'cancel') })
-    : x.state !== 'done' && x.pcOk ? el('button', { class: 'btn quiet', type: 'button', text: 'Download again', title: 'Back at the end of the list: it carries on from what it has.', onclick: () => dlDo(x.pc, x.id, 'again') }) : null;
+    ? el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', title: running ? 'Stops it and takes it out of the list: the next one starts. What has come is kept, so Download again carries on from it.' : 'Takes it out of the list.', onclick: () => dlDo(x.pc, x.id, 'cancel') })
+    : x.state === 'done' || !x.pcOk ? null
+    // Remove asks once, on the line itself: the half file may be hours of downloading.
+    : dlAsked === key && x.canRemove ? el('span', { class: 'dl-line-acts', role: 'alert' },
+      el('span', { text: `Delete the half-downloaded file from ${where}?` }),
+      el('button', { class: 'btn danger', type: 'button', text: 'Remove', onclick: () => { dlAsked = ''; dlDo(x.pc, x.id, 'remove'); } }),
+      el('button', { class: 'btn quiet', type: 'button', text: 'Keep', onclick: () => { dlAsked = ''; dlDraw(); } }))
+    : el('span', { class: 'dl-line-acts' },
+      el('button', { class: 'btn quiet', type: 'button', text: 'Download again', title: 'Back at the end of the list: it carries on from what it has.', onclick: () => dlDo(x.pc, x.id, 'again') }),
+      // No Remove for a linked PC on an older TOMLIN with no door for it: Download again is all it can be asked.
+      !x.canRemove ? null : el('button', { class: 'btn quiet', type: 'button', text: 'Remove', title: `Deletes the half-downloaded file from ${where} and takes this line out of the list. No PIN is asked for.`, onclick: () => { dlAsked = key; dlDraw(); } }));
   const words = x.state === 'failed' ? `failed: ${x.error}` : running ? `${x.words} of ${dlGB(x.bytes)}` : x.words;
   return el('li', { class: `dl-line is-${x.state}` }, ...[
     el('span', { class: 'dl-line-pc', text: x.pcName }),
@@ -102,7 +117,7 @@ function dlCopyLine(t) {
 const DL_PROBLEMS_SHOWN = 5;
 const DL_RECENT_SHOWN = 3;
 const dlMore = { problems: false, recent: false };
-dlDlg.addEventListener('close', () => { dlMore.problems = false; dlMore.recent = false; });
+dlDlg.addEventListener('close', () => { dlMore.problems = false; dlMore.recent = false; dlAsked = ''; });
 /** A part of Finished: its heading, the first `n` lines, and See more (N more) or See less. */
 function dlPart(key, title, lines, n) {
   if (!lines.length) return [];

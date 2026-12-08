@@ -18,6 +18,7 @@ import { addEvent, allJobs, clearBeforeRepair, clearWaiting, jobView, left, jobR
 import { acceptStep, doStep, reviewStep } from './steps.ts';
 import * as verify from '../verify.ts';
 import { pictureOnlyPlan, plainPictureAsk, tieUnmadeFiles } from '../picturestep.ts';
+import { drawsPictures } from '../staff.ts';
 
 let busy = false;
 /** A job action is running here (a step, Run the rest, a plan, tests, or a change to a plan being saved). */
@@ -147,12 +148,16 @@ async function planNow(a: { fromProject: Awaited<ReturnType<typeof projectCards>
     // A Scope card with functions (Start project) has them planned in order; one made on Home holds the person's own words.
     const fns = cards && /^F\d+\./m.test(cards.scope);
     const ask = `${front.text ? `${front.text}\n\n` : ''}The goal: ${goal}${fns ? '\nPlan the functions F1, F2, … in order, name the F-number in each step\'s title, and follow the design brief for every page.' : cards ? '\nFollow the design brief for every page.' : ''}`;
-    const text = await brain.ask(jobs.planSystem(listed.map(f => `${f.path} (${f.bytes.toLocaleString()} characters)`), workers.text, folders.handedInLines(handed)), ask, 1500, t => st.send('text', { text: t }), st.signal);
+    const text = await brain.ask(jobs.planSystem(listed.map(f => `${f.path} (${f.bytes.toLocaleString()} characters)`), workers.text, folders.handedInLines(handed)), ask, jobs.PLAN_TOKENS, t => st.send('text', { text: t }), st.signal, { repeatSentences: false });
+    // A plan stopped at its length limit is missing its last steps (and its last brief is cut mid-sentence): never saved.
+    if (brain.cut) throw new Error(`${brain.label} wrote more than a plan has room for, so the plan was cut off after ${jobs.parsePlan(text).length} steps. Nothing was saved. Try again, or choose a planner that writes shorter briefs.`);
     // A writer's new text files go in specialists/writer, named with the date and time, by code (small models forget).
     const there = new Set(all.map(f => f.path));
     // No brief may name a file no step makes (a picture's name the planner made up, a page nobody writes).
     const parsed = tieUnmadeFiles(folders.writerHandIn(jobs.parsePlan(text), there).steps, there).steps;
     if (!parsed.length) throw new Error('The model did not give a plan in steps. Try again, say the goal more plainly, or choose a bigger model for the planner.');
+    // Never cut short without a word: a plan past the limit dropped its last steps, the build step among them (8 Dec 2026).
+    if (parsed.length > jobs.PLAN_STEPS) throw new Error(`${brain.label} planned ${parsed.length} steps, more than the ${jobs.PLAN_STEPS} a plan may have. Nothing was saved. Try again, or make the goal smaller (split it into two projects).`);
     // Steps whose files already exist and are too big for their worker are split now, by code.
     const sizes = Object.fromEntries(listed.map(f => [f.path, f.bytes]));
     const sized = seats.sizePlan(parsed, sizes, s => {
@@ -198,7 +203,7 @@ export async function step(res: ServerResponse, b: Record<string, unknown>) {
 }
 
 /** How a run of the waiting steps ended: all done, stopped at a step (that needs the person, or a fault), or at a picture. */
-export type RunOutcome = ({ kind: 'finished' } | { kind: 'stopped'; n: number; reason: string; needs: boolean } | { kind: 'picture'; n: number; title: string; brief: string; role: string } | { kind: 'error'; text: string }) & { saved: number };
+export type RunOutcome = ({ kind: 'finished' } | { kind: 'stopped'; n: number; reason: string; needs: boolean } | { kind: 'picture'; n: number; title: string; brief: string; role: string } | { kind: 'pictures'; n: number } | { kind: 'error'; text: string }) & { saved: number };
 
 /** Runs the waiting steps one after another, saving each one whose checks all pass, and stops at the first that needs the person. */
 export async function runRest(res: ServerResponse, b: Record<string, unknown>) {
@@ -217,13 +222,17 @@ export async function runRest(res: ServerResponse, b: Record<string, unknown>) {
  * LETS GO!!! for the queue (src/server/queue.ts): the same run with no page open. A picture step ends the run (the
  * queue draws it, marks the step done and runs the project again). `busy`: another job action runs now.
  */
-export async function runQueued(id: string, review: boolean, signal: AbortSignal, write: Send): Promise<RunOutcome | { busy: true }> {
+/**
+ * `drawing`: the steps whose pictures the queue is drawing now on the artist's PC. The writer's steps run meanwhile;
+ * when only steps that wait for those pictures are left, it comes back as 'pictures' (the queue waits for them).
+ */
+export async function runQueued(id: string, review: boolean, signal: AbortSignal, write: Send, drawing: number[] = []): Promise<RunOutcome | { busy: true }> {
   const job = await loadJob(id);
   if (!job) return { kind: 'error', text: 'That project is not in this workspace any more.', saved: 0 };
   const b = begin({ kind: 'run', jobId: job.id, goal: job.goal, n: null, title: '', role: null }, write);
   if (!b) return { busy: true };
   try {
-    return await inScope({ project: job.id, queue: true }, () => runSteps(job.id, review, b.send, signal, true));
+    return await inScope({ project: job.id, queue: true }, () => runSteps(job.id, review, b.send, signal, true, false, true, new Set(drawing)));
   } finally {
     b.end();
   }
@@ -309,7 +318,7 @@ async function verifyJob(id: string, send: Send, signal: AbortSignal): Promise<{
   return { added: steps.length };
 }
 
-async function runSteps(id: string, review: boolean, send: Send, signal: AbortSignal, queued: boolean, check = false, keepOn = true): Promise<RunOutcome> {
+async function runSteps(id: string, review: boolean, send: Send, signal: AbortSignal, queued: boolean, check = false, keepOn = true, drawing = new Set<number>()): Promise<RunOutcome> {
   let saved = 0;
   // Keep going: each step's earlier stops in this run (their blockers), so the same check failing twice stops it.
   const stops = new Map<number, string[][]>();
@@ -318,7 +327,13 @@ async function runSteps(id: string, review: boolean, send: Send, signal: AbortSi
     for (let guard = 0; guard < jobs.MAX_STEPS * (1 + jobs.KEEP_GOING_STOPS) + jobs.VERIFY_ROUNDS * 2; guard++) {
       const job = await loadJob(id);
       if (!job) return { kind: 'error', text: 'That project is not in this workspace any more.', saved };
-      const i = jobs.nextIndex(job);
+      let i = jobs.nextIndex(job);
+      // Its picture is being drawn on the artist's PC: the writer's next step runs meanwhile, else the queue waits.
+      if (i >= 0 && queued && drawing.has(i)) {
+        const j = jobs.nextBesidePictures(job.steps, drawing);
+        if (j < 0) return { kind: 'pictures', n: i, saved };
+        i = j;
+      }
       if (i < 0) {
         // All steps done: when asked, run the project and repair what running it shows (the queue never does: no one is there to ask).
         if (check && !queued && job.steps.length) {
@@ -516,7 +531,8 @@ async function changeNow(b: Record<string, unknown>): Promise<{ status: number; 
     if (!job.hidden) delete job.hidden;
   } else if (b.action === 'team') {
     // The job's Overview: the project manager, the three roles and the final audit's expectations.
-    job.team = jobs.cleanTeam(b.team ?? {}, chatHires().map(m => m.id), teamOf(job));
+    // The artist seat may name only a hire who draws (artists never chat, so they are not among chatHires).
+    job.team = jobs.cleanTeam(b.team ?? {}, chatHires().map(m => m.id), teamOf(job), d.staff.list().filter(m => drawsPictures(m.role)).map(m => m.id));
   } else if (b.action === 'web') {
     // The job's Overview: Web on or off for its steps.
     if (b.on === true) job.web = true;

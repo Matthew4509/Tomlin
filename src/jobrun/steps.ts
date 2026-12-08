@@ -160,7 +160,8 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
     }
   }
   const pageNote = jobs.pageNote(pageTexts, step.files);
-  const first = jobs.workerUser(step, texts, job.notes, ownerNotes, edit) + (pageNote ? `\n\n${pageNote}` : '');
+  // A code step is told every picture drawn so far by its file name (the notes keep only their newest lines).
+  const first = jobs.workerUser(step, texts, job.notes, ownerNotes, edit, step.role === 'coder' ? jobs.picturesDrawn(job.steps) : []) + (pageNote ? `\n\n${pageNote}` : '');
   await saveHandoff(job, i, brain, front.parts, system, first);
   await started(brain.label);
   let user = first;

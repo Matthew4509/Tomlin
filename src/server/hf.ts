@@ -1,11 +1,12 @@
 // Chat models from Hugging Face: search, sizes, the downloads list (one at a time, in order: src/dlqueue.ts); and models
 // in another folder.
-import { readFileSync, renameSync, statSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { plainFault } from '../plainfault.ts';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
-import { cursorPlaces, fetchChecked, hfUrl, lookUpHf, searchHf, usualModel, type HfLookup } from '../download.ts';
+import { cursorPlaces, fetchChecked, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
+import { rangesOf } from '../dlranges.ts';
 import { hasVisionFlags, isMoe, ordered, pick } from '../hflist.ts';
 import { capsPass, cleanKinds } from '../capabilities.ts';
 import { GB, HOME, type Routes, chatModels, hfList, json, modelsHome } from './core.ts';
@@ -223,6 +224,34 @@ export function againDl(id: string): void {
 export function clearDl(): void {
   dlSet(DQ.cleared(dlNow()));
 }
+/**
+ * Remove: a stopped, failed or cancelled download is taken out of the list and its half-downloaded files are deleted
+ * (the .part and its range notes; never a whole model). Cancel keeps them so Download again can carry on; this is how
+ * the person gets the room back without waiting for the old parts to be cleared away. It asks for no PIN: only a file
+ * that is not yet a model goes, and it can be downloaded again.
+ */
+export async function removeDl(id: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const r = DQ.removed(dlNow(), id);
+  if (r.why === 'gone') return { status: 404, json: { error: 'That download is not in the list any more.' } };
+  if (r.why === 'open') return { status: 409, json: { error: 'That download is running or waiting. Press Cancel first, then Remove.' } };
+  if (r.why === 'done') return { status: 409, json: { error: 'That download finished: there is no half-downloaded file. To delete the model, use Models.' } };
+  const x = r.item!;
+  for (const f of r.files) {
+    const dest = dlTarget(x, f.path);
+    // Something writes it this moment (a copy from a linked PC, or a download still letting go of it): left alone.
+    if (writerOf(dest)) return { status: 409, json: { error: `${x.name} is being written to just now. Try Remove again in a moment.` } };
+    try {
+      // Windows can hold a file for a moment after its download stopped: tried a few times.
+      await rm(`${dest}.part`, { force: true, maxRetries: 5, retryDelay: 100 });
+      await rm(rangesOf(dest), { force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (e) {
+      return { status: 500, json: { error: `The half-downloaded file of ${x.name} could not be deleted (${plainFault(e)}). Close any program that has it open, then press Remove again.` } };
+    }
+  }
+  // The list may have changed while the files went: the line is taken out of the list as it is now.
+  dlSet(dlNow().filter(y => y.id !== id));
+  return { status: 200, json: { lines: dlLines() } };
+}
 
 /**
  * Adds one chat model to this PC's downloads list (Download on the Models page, a linked main PC's Download to that PC,
@@ -276,11 +305,12 @@ async function addHf(repo: string, rev: string, name: string, place: { to?: DQ.D
  * is needed (since 2.0.56); the node's door refuses it while someone there is using that PC (src/jobrun/node.ts).
  */
 export async function fetchHere(p: string, b: Record<string, unknown>, by = 'A linked PC'): Promise<{ status: number; json: Record<string, unknown> }> {
-  // The downloads list, for the PC that shows every PC's list, with its Cancel, Download again and Clear.
+  // The downloads list, for the PC that shows every PC's list, with its Cancel, Download again, Remove and Clear.
   if (p === '/worker/dl-queue') return { status: 200, json: { lines: dlLines() } };
   if (p === '/worker/dl-cancel') return cancelDl(String(b.id ?? '')) ? { status: 200, json: { lines: dlLines() } } : { status: 404, json: { error: 'That download is not in the list there any more.' } };
   if (p === '/worker/dl-again') return againDl(String(b.id ?? '')), { status: 200, json: { lines: dlLines() } };
   if (p === '/worker/dl-clear') return clearDl(), { status: 200, json: { lines: dlLines() } };
+  if (p === '/worker/dl-remove') return removeDl(String(b.id ?? ''));
   const image = b.kind === 'image';
   const id = String(b.id ?? '');
   const repo = String(b.repo ?? '');
@@ -352,7 +382,7 @@ export const hfPost: Routes = {
     // A whole drive (D:\) would be walked file by file on every listing: a folder on it is asked for instead.
     if (/^[a-z]:[\\/]?$/i.test(dir) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?$/.test(dir)) return json(res, 400, { error: `${dir} is a whole drive. Pick the folder on it that holds the models (for example D:\\Models), then try again.` });
     try {
-      if (!statSync(dir).isDirectory()) throw new Error('not a folder');
+      if (!(await stat(dir)).isDirectory()) throw new Error('not a folder');
     } catch {
       return json(res, 400, { error: `There is no folder at ${dir}. Copy its path from File Explorer's address bar, then try again.` });
     }
@@ -407,6 +437,9 @@ export const hfPost: Routes = {
       let at = Number.isInteger(b.cursor) && Number(b.cursor) >= 0 ? Number(b.cursor) : 0;
       const found: object[] = [];
       let limited = false;
+      // Hugging Face not reached at all (no internet, or the site is down): the page stops at that model too, and says
+      // so. Left unsaid, every size read failed quietly and the page answered "Nothing on Hugging Face matches".
+      let unreached = '';
       for (let read = 0; at < picked.length && found.length < 20 && read < 60 && !limited; ) {
         const lot = picked.slice(at, at + Math.max(6, 20 - found.length));
         const sized = await inTurns(lot, 6, async ([repo, downloads, likes, params]) => {
@@ -414,7 +447,8 @@ export const hfPost: Routes = {
             const s = await hfSizes(repo);
             return { ...s, repo, downloads, likes, gated: false, params: s.params ?? params };
           } catch (error) {
-            return /\b429\b/.test((error as Error).message) ? 'limited' : null;
+            if (hfUnreached(error)) unreached = (error as Error).message;
+            return /\b429\b/.test((error as Error).message) || hfUnreached(error) ? 'limited' : null;
           }
         });
         const stop = sized.indexOf('limited');
@@ -424,6 +458,9 @@ export const hfPost: Routes = {
         at += kept.length;
         read += kept.length;
       }
+      // Nothing read at all: said as a fault, so pressing Search asks again. Some read (looked up earlier): they show, with the fault under them.
+      if (unreached && !found.length) return json(res, 502, { error: unreached });
+      if (unreached) return json(res, 200, { found, next: at < picked.length ? at : null, total: picked.length, listAt: list.scannedAt, note: `${unreached} Next carries on from here.` });
       const note = limited ? 'Hugging Face is turning this PC away for asking too often just now (429), so this page stops here. Wait a minute, then press Next to carry on from here.' : '';
       return json(res, 200, { found, next: at < picked.length ? at : null, total: picked.length, listAt: list.scannedAt, note });
     }
@@ -492,4 +529,5 @@ export const hfPost: Routes = {
   '/api/download-queue/cancel': async ({ res, b }) => (cancelDl(String(b.id ?? '')) ? json(res, 200, { lines: dlLines() }) : json(res, 404, { error: 'That download is not in the list any more.' })),
   '/api/download-queue/again': async ({ res, b }) => (againDl(String(b.id ?? '')), json(res, 200, { lines: dlLines() })),
   '/api/download-queue/clear': async ({ res }) => (clearDl(), json(res, 200, { lines: dlLines() })),
+  '/api/download-queue/remove': async ({ res, b }) => { const r = await removeDl(String(b.id ?? '')); json(res, r.status, r.json); },
 };

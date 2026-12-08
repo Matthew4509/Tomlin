@@ -108,7 +108,7 @@ function workingCards() {
   const w = d.working;
   if (w) {
     const open = el('button', { class: 'btn', type: 'button', text: 'Open the job', 'data-key': 'working-job' });
-    open.addEventListener('click', () => (w.job ? app.openJob(w.job) : $('#jobs-open').click()));
+    open.addEventListener('click', () => app.openPlanner?.(w.job ?? ''));
     out.push(el('article', { class: 'home-item k-working' },
       el('div', { class: 'home-item-text' },
         el('strong', { text: w.text }),
@@ -285,6 +285,8 @@ async function refreshPcs() {
   try {
     const got = await api('/api/home/pcs');
     homeUi.pcs = got.pcs;
+    // The names given to PCs here, read again now and then (public/faces.js loadPcProfiles).
+    await app.loadPcProfiles?.();
     homeUi.cluster = got.cluster ?? { on: false, members: [] };
     drawRail();
   } catch {
@@ -330,10 +332,11 @@ for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAl
     else if (b.dataset.setup === 'agents') app.openAgents?.();
     else if (b.dataset.setup === 'roles') app.openRoles?.();
     // The memory editor's own way in, at the team notebook (there before anybody is hired).
-    else if (b.dataset.setup === 'memory') app.openMemory?.('team');
+    else if (b.dataset.setup === 'memory') app.openMemory?.('team', { choose: true });
     else if (b.dataset.setup === 'thispc') openThisPc();
     else if (b.dataset.setup === 'updates') app.openUpdateInstall?.();
-    else if (b.dataset.setup === 'jobs') $('#jobs-open').click();
+    // The Jobs window is replaced by the Planner page (planner.js).
+    else if (b.dataset.setup === 'jobs') app.openPlanner?.();
     else if (b.dataset.setup === 'files') $('#files-open').click();
     else if (b.dataset.setup === 'data') app.openDataLock?.();
     else if (b.dataset.setup === 'perms') app.openPermissions?.();
@@ -502,10 +505,6 @@ $('#home-ask').addEventListener('submit', async e => {
   }
 });
 
-// Developer notes (above Recent projects and the Project planner): what may be phased out, each one still opening from here. Planner is
-// "Advanced / job planner"; Jobs has no Settings line now, so this is its way in.
-$('#devnotes-planner').addEventListener('click', () => $('#project-open').click());
-$('#devnotes-jobs').addEventListener('click', () => $('#jobs-open').click());
 
 
 // Getting started? (top of Home): 1 Hire staff, 2 Install a model, 3 Start chatting, each opening where that is done.

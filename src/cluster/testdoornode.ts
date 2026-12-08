@@ -3,7 +3,7 @@
 // and a short-lived RPC server for one test stream (started on 127.0.0.1 only, stopped when the stream ends).
 import { spawn } from 'node:child_process';
 import { connect, createServer } from 'node:net';
-import { existsSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { cpus, freemem, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { libDirEnv } from '../libdir.ts';
@@ -104,18 +104,18 @@ async function startRpc(p: maxlend.RpcProgram, node = -1): Promise<{ port: numbe
 /** The app folder (src/cluster is two below it). */
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** This copy's distributed-llama program for this CPU, or null when the copy has none. */
-function dllamaExe(root = APP, cpu = cpus()[0]?.model ?? ''): string | null {
+/** This copy's distributed-llama program for this CPU, or null when the copy has none (asked without holding up the rest of TOMLIN). */
+async function dllamaExe(root = APP, cpu = cpus()[0]?.model ?? ''): Promise<string | null> {
   const exe = join(root, ...dllamaFile(cpu).split('/'));
-  return existsSync(exe) ? exe : null;
+  return access(exe).then(() => exe, () => null);
 }
 
 /** One distributed-llama worker for one test stream, on 127.0.0.1 only (no new firewall rule: the stream comes in on
  * the worker port). It ends when the stream ends, or by itself when its root goes. Null: this copy has none. */
-function startDllama(threads: number): Promise<{ port: number; stop: () => void }> | null {
-  const exe = dllamaExe();
-  if (!exe) return null;
+function startDllama(threads: number): Promise<{ port: number; stop: () => void } | null> {
   return (async () => {
+    const exe = await dllamaExe();
+    if (!exe) return null;
     const port = await freePort();
     // Its threads: the ones asked for, else one per core as Windows counts them (a processor without hyper-threading has
     // one thread a core, so half the threads would leave half its cores idle); half the threads when not read.

@@ -3,7 +3,7 @@
 // crashed gets the fault to show (local, or from a linked PC over the link), and the page reads the history here.
 // Nothing changes a runner on its own: the notice offers, and only a yes there sets the Runner setting (runnerSetHere) or
 // runs Test now (testStart), here or, through the same doors, on a linked PC.
-import { existsSync } from 'node:fs';
+import { exists, foundFirst } from './disk.ts';
 import { join } from 'node:path';
 import { answered } from '../engine.ts';
 import { cleanFault, fallbackPick, faultHook, faultNamed, makeFault, modelFileGone, orderTries, runnerTesting, RunHistory, tryOptions, type FaultRecord, type TryOption } from '../faults.ts';
@@ -12,6 +12,8 @@ import { onExit } from '../exithook.ts';
 import { Pane, type PaneFault } from '../pane.ts';
 import { crashedHere, pinOfRunner, pinWhy, type Device, type HeldRunner } from '../runtimes.ts';
 import { runnerSetAsk } from '../runset.ts';
+import { learnTooNew } from '../runnerneed.ts';
+import { tooNewForRunner } from '../llama.ts';
 import { HOME, chatModels, hardware, json, runtimes, store, type Routes } from './core.ts';
 import { shareState } from '../jobrun/node.ts';
 import { checkBusy, tryRunner, unsafeWhy, type Row } from './runnercheck.ts';
@@ -74,9 +76,15 @@ async function fallBack(f: FaultRecord): Promise<Pick<FaultRecord, 'fallbackSaid
 
 /** Faults this PC kept lately, so a chat that saw its runner go can find the one it was answering on. */
 export async function keepFault(p: PaneFault): Promise<FaultRecord> {
-  const gone = modelFileGone(p.model, chatModels, existsSync);
+  const gone = await foundFirst(there => modelFileGone(p.model, chatModels, there), exists, false);
   const f = makeFault({ pc: thisPc(), model: p.model, modelName: p.modelName, runner: p.pin, runnerName: runtimes.pins[p.pin]?.name ?? '', device: p.device as Device | '', kind: p.kind, tail: p.tail, ...(gone ? { gone } : {}) });
   log.error('runner fault', `${f.modelName} on ${f.runnerName || 'an unknown runner'}: ${f.fault}`);
+  // Too new a kind of model for that runner: remembered, so the next load goes to a newer runner or is refused at once.
+  if (tooNewForRunner(p.tail ?? '')) {
+    const build = runtimes.buildOfPin(p.pin);
+    const kind = learnTooNew(p.model, build, p.tail ?? '');
+    if (build) log.info('runner', `${f.modelName}${kind ? ` (its kind: "${kind}")` : ''} cannot be read by llama.cpp ${build}: from now on it starts only on a newer runner.`);
+  }
   const fb = await fallBack(f).catch(e => ({ fallbackSaid: `The automatic fallback could not be saved: ${(e as Error).message}` }));
   const ep = p.kind === 'crash' && !f.gone ? epCrashKept(p, f.modelName) : '';
   return history.failure({ ...f, ...fb, ...(ep ? { fallbackSaid: [fb.fallbackSaid, ep].filter(Boolean).join(' ') } : {}) });

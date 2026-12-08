@@ -445,7 +445,12 @@ export const picturesPost: Routes = {
       return json(res, 200, { ok: true, ...(going ? {} : { ended: true }) });
     }
     const here = images.jobView();
-    if (want && here?.id !== want) return json(res, 200, { ok: true, ended: true });
+    // One waiting in the queue behind the one drawing is taken out of it; one not there any more has ended.
+    if (want && here?.id !== want) {
+      const queued = images.isQueued(want);
+      if (queued) await images.cancel(want);
+      return json(res, 200, { ok: true, ...(queued ? {} : { ended: true }) });
+    }
     // Named, so the pictures waiting behind it (another chat's, the queue's) are never cancelled with it.
     return json(res, 200, await images.cancel(want ?? undefined));
   },

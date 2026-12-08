@@ -1,8 +1,7 @@
 // Profile photos, one per person: TOMLIN, each hire, and the owner ("me"). Each is its own small square copy in
 // data/faces/ (index.json + <who>.png), so deleting a chat's pictures never takes a face with it and one person's photo
 // is never shown for another. The plain functions are tested in test/faces.test.ts.
-import { mkdir, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { access, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fitTo } from './imaging.ts';
 import { readData, writeAtomic } from './atomic.ts';
@@ -45,7 +44,9 @@ export class Faces {
   async all(): Promise<FaceMap> {
     const raw = await readData<FaceMap | null>(join(this.dir, 'index.json'), null);
     if (!raw || typeof raw !== 'object') return {};
-    return Object.fromEntries(Object.entries(raw).filter(([who]) => isFaceKey(who) && existsSync(join(this.dir, faceFile(who)))));
+    // Each photo asked of the disk at once, without holding the app up; the order of the index is kept.
+    const kept = await Promise.all(Object.entries(raw).map(async ([who, f]) => (isFaceKey(who) && (await access(join(this.dir, faceFile(who))).then(() => true, () => false)) ? [[who, f] as const] : [])));
+    return Object.fromEntries(kept.flat());
   }
 
   private async write(map: FaceMap): Promise<void> {

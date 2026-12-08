@@ -2,10 +2,11 @@
 // for example; the files stay where they are). A model's id is its path inside its folder; one from the other folder
 // starts "*/" (a character no Windows file name can hold, so the two can never be confused).
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { writeAtomicSync } from './atomic.ts';
 import { listModels, listModelsAsync, type ModelFile } from './llama.ts';
-import { listOllama, ollamaDir } from './ollama.ts';
+import { listOllama, listOllamaAsync, ollamaDir, type OllamaModel } from './ollama.ts';
 
 const OTHER = '*/';
 /** A walk of the models folders the caller waited this long for is said in the log (the disk was slow to answer). */
@@ -147,6 +148,17 @@ export class Models {
     return dir || null;
   }
 
+  /** named(), read without holding up the rest of TOMLIN (the background walk). */
+  private async namedAsync(): Promise<string | null> {
+    let dir: string | undefined;
+    try {
+      dir = (await readFile(this.settingFile, 'utf8')).split(/\r?\n/)[0].trim().replace(/^"|"$/g, '');
+    } catch {
+      dir = this.envOther;
+    }
+    return dir || null;
+  }
+
   /**
    * The other folder as it is set, when it is not there now (its drive is unplugged or came back under another
    * letter, or the folder was moved): the page says so, where an empty list would give no reason. Else null.
@@ -174,6 +186,14 @@ export class Models {
     return resolve(dir).toLowerCase() === resolve(this.own).toLowerCase() ? null : dir;
   }
 
+  /** other(), asked without holding up the rest of TOMLIN (the background walk). */
+  private async otherAsync(): Promise<string | null> {
+    const dir = await this.namedAsync();
+    if (!dir) return null;
+    if (!(await stat(dir).then(s => s.isDirectory(), () => false))) return null;
+    return resolve(dir).toLowerCase() === resolve(this.own).toLowerCase() ? null : dir;
+  }
+
   /** Uses `dir` as the other folder (written to models-folder.txt), or none. */
   setOther(dir: string | null): void {
     this.forget();
@@ -198,7 +218,7 @@ export class Models {
       return [...this.listed.list];
     }
     const t0 = Date.now();
-    const all = this.walk(listModels);
+    const all = this.walk(listModels, this.other(), () => (this.ollama ? listOllama(this.ollama) : []));
     const took = Date.now() - t0;
     if (took >= SLOW_WALK_MS) this.slow?.(took);
     if (this.cacheMs > 0) this.listed = { at: Date.now(), list: all };
@@ -213,9 +233,12 @@ export class Models {
     if (this.walking) return;
     const since = this.forgotten;
     this.walking = (async () => {
+      // Every disk read here is awaited: the settings file, the other folder, the folders, and Ollama's index.
+      const other = await this.otherAsync();
       const found = new Map<string, ModelFile[]>();
-      for (const dir of this.folders()) found.set(dir, await listModelsAsync(dir));
-      const all = this.walk(dir => found.get(dir) ?? []);
+      for (const dir of this.folders(other)) found.set(dir, await listModelsAsync(dir));
+      const ollama = this.ollama ? await listOllamaAsync(this.ollama) : [];
+      const all = this.walk(dir => found.get(dir) ?? [], other, () => ollama);
       if (since === this.forgotten) this.listed = { at: Date.now(), list: all };
     })()
       .catch(() => undefined)
@@ -224,13 +247,12 @@ export class Models {
       });
   }
 
-  /** Every folder a walk reads. */
-  private folders(): string[] {
-    const other = this.other();
+  /** Every folder a walk reads (`other`: the other folder, as other() gives it). */
+  private folders(other: string | null): string[] {
     return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : []), ...(other ? [other] : [])];
   }
 
-  private walk(read: (dir: string) => ModelFile[]): ModelEntry[] {
+  private walk(read: (dir: string) => ModelFile[], dir: string | null, ollamaModels: () => OllamaModel[]): ModelEntry[] {
     // A split model's part count and missing parts go with it (src/llama.ts listModels).
     const split = (m: { parts?: number; missing?: number[] }) => ({ ...(m.parts ? { parts: m.parts } : {}), ...(m.missing?.length ? { missing: m.missing } : {}) });
     const own: ModelEntry[] = read(this.own).map(m => ({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
@@ -240,9 +262,8 @@ export class Models {
     }
     // A model streamed into memory: listed with the others, marked. One also on a drive is the drive's.
     if (this.memory) for (const m of read(this.memory)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m), memory: true as const });
-    const dir = this.other();
     const other: ModelEntry[] = dir ? read(dir).map(m => ({ id: OTHER + m.file, file: m.file, bytes: m.bytes, where: 'other' as const, ...split(m) })) : [];
-    const ollama = this.ollama ? listOllama(this.ollama).map(m => ({ id: OLLAMA + m.name, file: m.name, bytes: m.bytes, where: 'ollama' as const })) : [];
+    const ollama = ollamaModels().map(m => ({ id: OLLAMA + m.name, file: m.name, bytes: m.bytes, where: 'ollama' as const }));
     return [...own, ...other, ...ollama].sort((a, b) => a.bytes - b.bytes);
   }
 

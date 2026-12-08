@@ -3,12 +3,13 @@
 import { readdirSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { driveAdvice } from '../driveadvice.ts';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { modelParts } from '../carry.ts';
 import { ModelsHome, SPARE, byDrive, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
 import { isNetworkPath, NETWORK_WHY, overlaps } from '../workspace.ts';
 import { HOME, ROOT, type Routes, chatModels, json, modelsHome } from './core.ts';
+import { foundFirst } from './disk.ts';
 import { hfBusy } from './hf.ts';
 import { images, loadShapes, runOn, runners } from './panes.ts';
 import { drivesHere } from '../jobrun/storage.ts';
@@ -35,8 +36,11 @@ images.registry.noHome = () => noHomeWhy();
 void driveKinds().catch(() => undefined);
 void drives().catch(() => undefined);
 
-/** Every file a loaded model is using now (lower case, full paths): never moved. */
-export function inUseNow(): Set<string> {
+/**
+ * Every file a loaded model is using now (lower case, full paths): never moved. `listed` reads a folder's names; a route
+ * gives it the names read already (inUseRead), so it does not wait on the disk.
+ */
+export function inUseNow(listed: (dir: string) => string[] = dir => readdirSync(dir)): Set<string> {
   const out = new Set<string>();
   const add = (p: string | null | undefined) => {
     if (p) out.add(resolve(p).toLowerCase());
@@ -49,7 +53,7 @@ export function inUseNow(): Set<string> {
       add(path);
       let names: string[] = [];
       try {
-        names = readdirSync(dirname(path));
+        names = listed(dirname(path));
       } catch {
         // its folder cannot be read: the file itself is still kept
       }
@@ -68,7 +72,10 @@ export function inUseNow(): Set<string> {
   return out;
 }
 
-const downloading = () => hfBusy() || images.registry.allDownloads().some(d => !d.done && !d.error);
+/** inUseNow with the folders it reads read first, off the thread. */
+const inUseRead = (): Promise<Set<string>> => foundFirst(listed => inUseNow(listed), dir => readdir(dir), [] as string[]);
+
+const downloading =() => hfBusy() || images.registry.allDownloads().some(d => !d.done && !d.error);
 
 let move: { state: MoveState; ac: AbortController } | null = null;
 /** A Move to SSD between its first check and its start (it reads the drives and tests the folder meanwhile). */
@@ -243,7 +250,7 @@ async function toSsd(res: Parameters<Routes[string]>[0]['res'], b: Record<string
     if (!m || !path) return json(res, 404, { error: 'That model is not on this PC any more.' });
     const name = basename(m.file).replace(/\.gguf$/i, '');
     if (m.where !== 'own') return json(res, 400, { error: `${name} is kept in another program's folder, so TOMLIN does not move it: that program would lose it. Move it in that program, or copy it into TOMLIN's models folder.` });
-    if (inUseNow().has(resolve(path).toLowerCase())) return json(res, 409, { error: `${name} is loaded now: press Drop in the top bar first, then Move to SSD.` });
+    if ((await inUseRead()).has(resolve(path).toLowerCase())) return json(res, 409, { error: `${name} is loaded now: press Drop in the top bar first, then Move to SSD.` });
     // Free space now, not as last read (an action waits for the whole reading, unlike the list).
     forgetDrives();
     await Promise.all([drives(), driveKinds()]);
@@ -264,7 +271,7 @@ async function toSsd(res: Parameters<Routes[string]>[0]['res'], b: Record<string
     // The model's files (all its parts), at the same place inside the new folder's chat/.
     let names: string[] = [];
     try {
-      names = readdirSync(dirname(path));
+      names = await readdir(dirname(path));
     } catch {
       // its folder cannot be read now: the file itself still moves
     }

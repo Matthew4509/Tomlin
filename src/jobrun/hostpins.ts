@@ -10,15 +10,24 @@ import { wireFor } from './copies.ts';
 
 let keyP: Promise<hostpin.HostKey> | null = null;
 /**
- * This PC's admin key (src/hostpin.ts HostKey): used only while this PC's app lock is set and open. With no app lock there
- * is no unlocked state, so anyone at this PC could use it: none is used until a PIN is set.
+ * This PC's admin key (src/hostpin.ts HostKey): used while this PC's app lock is open, so typing the PIN that opens TOMLIN
+ * here is the admin step. With no app lock here (2.2.56) the owner chose no PIN, so it is used with none, and then only
+ * for what TOMLIN's own page asks (see notFromPage). The old "Manage my linked PCs with no app lock here" tick is not needed.
  */
 function hostKey(): Promise<hostpin.HostKey> {
-  return (keyP ??= d.store.readJson<unknown>(hostpin.KEY_FILE, null).then(raw => new hostpin.HostKey(raw, f => d.store.writeJson(hostpin.KEY_FILE, f), () => d.appLockOn() && !d.appLocked())).catch(e => {
+  return (keyP ??= d.store.readJson<unknown>(hostpin.KEY_FILE, null).then(raw => new hostpin.HostKey(raw, f => d.store.writeJson(hostpin.KEY_FILE, f), () => (d.appLockOn() ? !d.appLocked() : true))).catch(e => {
     keyP = null;
     throw e;
   }));
 }
+
+/**
+ * The bodies of asks that came from a program on this PC rather than TOMLIN's own page (no Origin header: the server
+ * refuses any other site's). With no app lock here, the key is never sent for those. A program can fake the header, so
+ * this stops scripts and other tools, not a program written to get round it: the app lock is the real guard.
+ */
+const notPage = new WeakSet<object>();
+export const notFromPage = (b: Record<string, unknown>) => void notPage.add(b);
 
 /** The linked PCs this PC is the admin of (a guest link can never take the key). */
 async function hostedPcs(): Promise<Remote[]> {
@@ -29,15 +38,27 @@ async function hostedPcs(): Promise<Remote[]> {
  * What goes to one linked PC for an update, a turn-off, a delete or a permission change: this PC's key when nothing was
  * typed and that PC holds this key (`keyId`, the id it says it holds), else the PIN typed on this page for that PC
  * (`nodePin`), sent as that PC's own app lock PIN. `_holds` is kept for the callers' shape (it said a typed host PIN was held).
+ * `r` (2.2.56): a PC that holds no key from this one yet, and takes one with nothing typed (hostpin.FREE_CAN), is given it
+ * now, so unlocking this PC is the only PIN typed for it.
  */
-export async function pinTyped(b: Record<string, unknown>, _holds: boolean, keyId = ''): Promise<{ hostPin: string } | { appPin: string }> {
+export async function pinTyped(b: Record<string, unknown>, _holds: boolean, keyId = '', r?: Remote): Promise<{ hostPin: string } | { appPin: string }> {
   const typed = typeof b.nodePin === 'string' && b.nodePin ? b.nodePin : '';
   // Made and kept only while this PC is unlocked; with a shut lock nothing is sent.
-  if (keyId && !typed) {
-    const k = (await hostKey().catch(() => null))?.peek();
-    if (k && k.id === keyId) return { hostPin: k.secret };
+  if (!typed && !(notPage.has(b) && !d.appLockOn())) {
+    const k = await hostKey().catch(() => null);
+    const now = k?.peek();
+    if (keyId && now && now.id === keyId) return { hostPin: now.secret };
+    if (k && r && r.role !== 'guest' && lastHello(r.id)?.can.includes(hostpin.FREE_CAN)) {
+      const made = await k.use();
+      if (made && (await giveKey(r, '', true).catch(() => false))) return { hostPin: made.secret };
+    }
   }
   return { appPin: typed };
+}
+
+/** This PC's key can be sent now (this PC unlocked, or no app lock with the owner's tick): made first when there is none. */
+export async function keyUsable(): Promise<boolean> {
+  return !!(await (await hostKey().catch(() => null))?.use());
 }
 
 /** A linked PC took what was typed as its own PIN: the one time it is typed, the key goes to it. */
@@ -70,9 +91,9 @@ export async function hostPinView() {
   const k = await hostKey();
   const pcs = (await hostedPcs()).map(r => {
     const h = lastHello(r.id);
-    return { id: r.id, name: r.name, heard: !!h, can: !!h?.can.includes(hostpin.CAN), keyHeld: !!k.id && h?.hostKey === k.id };
+    return { id: r.id, name: r.name, heard: !!h, can: !!h?.can.includes(hostpin.CAN), free: !!h?.can.includes(hostpin.FREE_CAN), keyHeld: !!k.id && h?.hostKey === k.id };
   });
-  return { pcs, key: { made: k.made, id: k.id, at: k.at, unlocked: !d.appLocked(), lock: d.appLockOn(), wasOff: k.wasOff } };
+  return { pcs, key: { made: k.made, id: k.id, at: k.at, unlocked: !d.appLocked(), lock: d.appLockOn(), wasOff: k.wasOff, noLock: k.noLock } };
 }
 
 /**
@@ -81,10 +102,15 @@ export async function hostPinView() {
  */
 export async function hostPinOn(b: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   if (b.action === 'view') return { status: 200, body: await hostPinView() };
-  if (b.action !== 'key-reset' && b.action !== 'key-give') return { status: 400, body: { error: 'Unknown action.' } };
+  if (b.action !== 'key-reset' && b.action !== 'key-give' && b.action !== 'no-lock') return { status: 400, body: { error: 'Unknown action.' } };
   const k = await hostKey();
   if (d.appLocked()) return { status: 423, body: { error: 'TOMLIN is locked. Open it with its PIN first: the admin key works only while this PC is unlocked.' } };
-  if (!d.appLockOn()) return { status: 409, body: { error: 'The admin PC needs an app lock: set a PIN first (Settings, Data and lock).', needAppLock: true } };
+  // The owner's tick, from TOMLIN's own page only (a program on this PC cannot turn it on for itself).
+  if (b.action === 'no-lock') {
+    if (notPage.has(b)) return { status: 403, body: { error: "Only TOMLIN's own page can change this." } };
+    await k.setNoLock(b.on === true);
+    return { status: 200, body: await hostPinView() };
+  }
   if (b.action === 'key-reset') {
     await k.reset();
     return { status: 200, body: await hostPinView() };
@@ -92,6 +118,7 @@ export async function hostPinOn(b: Record<string, unknown>): Promise<{ status: n
   const r = (await hostedPcs()).find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more.' } };
   const nodePin = typeof b.nodePin === 'string' ? b.nodePin : '';
+  if (notPage.has(b) && !d.appLockOn()) return { status: 403, body: { error: "Only TOMLIN's own page can give the admin key." } };
   if (!nodePin) return { status: 409, body: { error: `Type the app lock PIN of "${r.name}" (the one that opens TOMLIN there) once, so it takes this PC's admin key.`, needNodePin: true } };
   try {
     if (!(await giveKey(r, nodePin, true))) return { status: 409, body: { error: `"${r.name}" cannot hold an admin key: its TOMLIN is too old for one (update it first), or it is linked as a guest.` } };

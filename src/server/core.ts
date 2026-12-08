@@ -9,7 +9,9 @@ import { readdir, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hardwareChanges, readHardware, Sampler } from '../hardware.ts';
-import { log, logConsole, openLog } from '../log.ts';
+import { log, logConsole, openLog, setPcLine, writePcLine } from '../log.ts';
+import { pcLine } from '../pcline.ts';
+import { pcFacts, readCpuFlags } from '../pcfacts.ts';
 import { endBecause, startLastWords } from '../lastwords.ts';
 import { overlaps, setOnSaved, systemFolderWhy } from '../workspace.ts';
 import { setKeptFolders } from '../externalfolder.ts';
@@ -257,6 +259,16 @@ setOnSaved(full => modelSaved.mark(full));
 logConsole();
 // Every end of this run leaves a line saying why; a run before this one that ended without one is placed now.
 startLastWords(join(HOME.data, 'logs'), VERSION);
+// The [pc] line (src/pcline.ts): what this machine is, written after "started" once the processor has said what it can
+// do (asked off the start, so the start does not wait for it), and as the first entry of each new day's log file.
+let cpuFlags: { avx: boolean; avx2: boolean } | null = null;
+/** This PC's [pc] line now: no name, address or folder is in it. */
+export const pcLineHere = (): string => pcLine(pcFacts({ root: ROOT, hardware, runtimes, modelsDir: modelsHome.dir(), flags: cpuFlags }));
+setPcLine(pcLineHere);
+void readCpuFlags().then(f => {
+  cpuFlags = f;
+  writePcLine();
+});
 // A fatal error (Node out of memory) ends the process before any handler runs: Node writes its own report into the logs
 // folder instead (without the environment, which can hold keys), and the next start names it (src/lastwords.ts).
 process.report.reportOnFatalError = true;

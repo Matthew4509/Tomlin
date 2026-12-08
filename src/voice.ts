@@ -5,7 +5,7 @@
 // test/voice.test.ts; the server side is src/server/voice.ts.
 import { readFile } from 'node:fs/promises';
 import { phonemize, sayInWords } from './phonemes.ts';
-import { VCRT_URL, vcrtMissing } from './vcrt.ts';
+import { VCRT_URL, vcrtMissingAsync } from './vcrt.ts';
 
 /** The voice model's id in the registry (registry/kokoro-82m.json, a helper on the Models page). */
 export const VOICE_MODEL_ID = 'kokoro-82m';
@@ -178,7 +178,7 @@ export function kokoroEngine(files: { model: string; voice: (id: string) => stri
       try {
         ort = await import('onnxruntime-node');
       } catch (e) {
-        if (vcrtMissing().length) throw new Error(`The voice could not start: this PC does not have the Microsoft Visual C++ Runtime. Install it from Microsoft (${VCRT_URL}), then try again.`);
+        if ((await vcrtMissingAsync()).length) throw new Error(`The voice could not start: this PC does not have the Microsoft Visual C++ Runtime. Install it from Microsoft (${VCRT_URL}), then try again.`);
         throw e;
       }
     }

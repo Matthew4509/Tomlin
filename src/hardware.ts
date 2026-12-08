@@ -424,6 +424,19 @@ export function smiRows(stdout: string): SmiRow[] {
   });
 }
 
+/**
+ * nvidia-smi's list of the programs holding card memory ("pid, MB" a line): bytes per process, added up over the cards.
+ * A line it cannot put a figure to ("[N/A]") is left out.
+ */
+export function smiApps(stdout: string): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const l of stdout.split(/\r?\n/)) {
+    const [pid, mb] = l.split(',').map(s => s.trim());
+    if (/^\d+$/.test(pid ?? '') && /^\d+(\.\d+)?$/.test(mb ?? '')) out.set(Number(pid), (out.get(Number(pid)) ?? 0) + Number(mb) * 2 ** 20);
+  }
+  return out;
+}
+
 /** How long nvidia-smi is left alone after no place answered (an Optimus card asleep, an antivirus holding it). */
 export const SMI_RETRY = 60_000;
 
@@ -466,6 +479,19 @@ export class SmiReader {
     // No place answered: no NVIDIA card, no driver tool, or one too slow now. One that worked before may answer again.
     if (this.at === null) this.failedAt = this.now();
     return [];
+  }
+
+  /**
+   * Card memory per process (smiApps), asked on its own as caps(): empty when it cannot say. Used where Windows'
+   * counters are not there to say it (Linux), so a loaded model is not counted as another program's memory.
+   */
+  async apps(): Promise<Map<number, number>> {
+    if (!this.at) return new Map();
+    try {
+      return smiApps(await this.ask(this.at, ['--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits']));
+    } catch {
+      return new Map();
+    }
   }
 
   /** True once after nvidia-smi answers having not answered before. */
@@ -611,6 +637,7 @@ export class Sampler {
   private pidsChanged = 0;
   private timer: NodeJS.Timeout | null = null;
   private nvidia = false;
+  private smiApps = new Map<number, number>();
 
   constructor(info: HardwareInfo) {
     this.info = info;
@@ -765,8 +792,11 @@ export class Sampler {
         // Every NVIDIA card together: a model is split across them, so what fits is what all of them hold.
         if (readDue(t, this.askedAt, this.smiAt)) {
           this.smiLast = await smi.rows();
+          // Not Windows (a PC started from a stick): no counters say which process holds the card's memory, nvidia-smi does.
+          if (process.platform !== 'win32') this.smiApps = this.pids.length ? await smi.apps() : new Map();
           this.smiAt = t;
         }
+        for (const [pid, bytes] of this.smiApps) if (!perPid.has(pid)) perPid.set(pid, { dedicated: bytes, shared: 0 });
         const rows = this.smiLast;
         if (smi.takeBack()) {
           // nvidia-smi answered late: the cards' true memory, sm level and the driver, read again in place.

@@ -4,6 +4,7 @@
 // (Windows' "DLL not found", 0xC0000135). The installer checks for them and offers Microsoft's own installer; the
 // panes say so in plain words when a runner ends that way. Tested in test/vcrt.test.ts.
 import { existsSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /** The files the shipped runners import from System32 (read from their import tables, 2.0.43). */
@@ -26,6 +27,13 @@ export function systemDir(env: NodeJS.ProcessEnv = process.env): string {
 export function vcrtMissing(dir = systemDir(), platform = process.platform): string[] {
   if (platform !== 'win32') return [];
   return VCRT_DLLS.filter(f => !existsSync(join(dir, f)));
+}
+
+/** vcrtMissing, asked without holding up the rest of TOMLIN. */
+export async function vcrtMissingAsync(dir = systemDir(), platform = process.platform): Promise<string[]> {
+  if (platform !== 'win32') return [];
+  const there = await Promise.all(VCRT_DLLS.map(f => access(join(dir, f)).then(() => true, () => false)));
+  return VCRT_DLLS.filter((f, i) => !there[i]);
 }
 
 /** The line a runner's log gets when it ended for want of the runtime: the panes' reasons look for it. */

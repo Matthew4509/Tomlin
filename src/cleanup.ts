@@ -33,6 +33,8 @@ export interface CleanInput {
   files?: string[];
   /** The drive its files are on ("D:"), when known: deleting it frees room there only. */
   drive?: string;
+  /** In the models folder as a link to another drive (`drive` is where the files really are), from linkedFrom's drive. */
+  linkedFrom?: string;
 }
 
 /** A Windows path's drive ("D:"), or '' (a share, or not known). */

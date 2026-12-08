@@ -8,8 +8,8 @@
 // - run: without a shell, in the folder, with a time limit that ends the whole process tree, output capped, one at a
 //   time, with an environment that holds no key, token or password and that cannot sign in to push.
 import { pendingWhy } from './modelsaved.ts';
-import { existsSync, realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { access, readFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { ToolDef } from './webtools.ts';
 import type { CardExtra, Tier } from './permits.ts';
@@ -205,10 +205,13 @@ export function parseExtra(line: string): Named | { error: string } {
 }
 
 /** npm's own program, run by Node, so `npm run` needs no shell. Null when this Node came without npm. */
-export function npmCli(): string | null {
+export async function npmCli(): Promise<string | null> {
   const at = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-  return existsSync(at) ? at : null;
+  return (await there(at)) ? at : null;
 }
+
+/** Whether a file or folder is there (asked of the disk without holding the app up). */
+const there = (p: string): Promise<boolean> => access(p).then(() => true, () => false);
 
 /** The named commands of a folder: the four built-in names its package.json has, and the person's lines. `shown` is the real text, for the card. */
 export async function namedCommands(root: string, extra: string[] = []): Promise<Named[]> {
@@ -248,10 +251,10 @@ export async function scriptsOf(root: string): Promise<string> {
 }
 
 /** Runs a program without a shell (src/checks.ts run: the time limit ends the whole tree with taskkill /T). npm goes through Node. */
-export const realExec: Exec = (exe, args, o) => {
+export const realExec: Exec = async (exe, args, o) => {
   if (exe === 'npm' || exe === 'npx') {
-    const cli = npmCli();
-    if (!cli) return Promise.resolve({ code: -1, out: 'npm was not found beside Node on this PC.', timedOut: false });
+    const cli = await npmCli();
+    if (!cli) return { code: -1, out: 'npm was not found beside Node on this PC.', timedOut: false };
     return runProgram(process.execPath, [exe === 'npx' ? cli.replace(/npm-cli\.js$/, 'npx-cli.js') : cli, ...(exe === 'npm' ? npmArgs(args) : args)], { ...o, shell: false });
   }
   return runProgram(exe === 'node' ? process.execPath : exe, args, { ...o, shell: false });
@@ -333,7 +336,16 @@ export class CodeTurn {
     }
     if (name === 'git_read') {
       const root = this.o.root;
-      const g = gitArgs(a.verb, a.args, (await subOfRepo(root)) ? { isPath: w => existsSync(join(root, w)) } : undefined);
+      let sub: { isPath: (word: string) => boolean } | undefined;
+      if (await subOfRepo(root)) {
+        // Which of the words name a file or folder there, asked of the disk first (gitArgs itself waits on nothing).
+        // A list too long or not of words is refused by gitArgs before any word is looked at.
+        const words = Array.isArray(a.args) && a.args.length <= 16 ? a.args.filter((w): w is string => typeof w === 'string').map(w => w.trim()) : [];
+        const found = new Set<string>();
+        await Promise.all(words.map(async w => { if (await there(join(root, w))) found.add(w); }));
+        sub = { isPath: w => found.has(w) };
+      }
+      const g = gitArgs(a.verb, a.args, sub);
       const shown = `git ${String(a.verb ?? '').slice(0, 20)} ${(Array.isArray(a.args) ? a.args : []).join(' ')}`.trim();
       if ('error' in g) return done('git_read', false, shown, g.error.split('.')[0], `Not read: ${g.error}`);
       const r = await exec('git', g.argv, { cwd: this.o.root, env: codeEnv(), timeoutMs: 30_000, maxChars: Math.max(this.o.perCall * 2, 8000) });

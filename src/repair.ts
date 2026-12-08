@@ -11,15 +11,14 @@
 // It only reads and writes the install folder, the shortcuts, the Startup file and the Apps entry: never the home folder
 // (chats, staff, pictures, models). Plain steps with the Windows parts passed in, tested in test/repair.test.ts.
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import * as inst from './installer.ts';
 import { STARTUP_FILE, startupDir, startupFileIn, writeStartup } from './autostart.ts';
 import { cscBuild, oldExe, renameSoon, STAMP, traySum, type Build } from './trayfresh.ts';
 import { appFiles, launcherIn, newFolder } from './update.ts';
-import { systemDir, VCRT_URL, vcrtMissing } from './vcrt.ts';
+import { systemDir, VCRT_URL, vcrtMissingAsync } from './vcrt.ts';
 import { psQuote } from './psquote.ts';
 
 /** The Windows parts, passed in (tests use stand-ins). */
@@ -69,6 +68,10 @@ export interface RepairPlan {
   installed: boolean;
 }
 
+/** True when something is at `path` (asked without holding up the rest of TOMLIN). */
+const there = (path: string) => access(path).then(() => true, () => false);
+/** The paths of `paths` that are there, in their order. */
+const thereOf = async (paths: string[]) => (await Promise.all(paths.map(there))).flatMap((y, i) => (y ? [paths[i]] : []));
 const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
 /** PowerShell's path for a reg.exe key ("HKCU\..." -> "Registry::HKEY_CURRENT_USER\..."). */
 const regPath = (key: string) => `Registry::${key.replace(/^HKCU\\/i, 'HKEY_CURRENT_USER\\').replace(/^HKLM\\/i, 'HKEY_LOCAL_MACHINE\\')}`;
@@ -77,7 +80,7 @@ const q = psQuote;
 
 /** Where a shortcut points ('' when there is none, or Windows does not say). */
 async function shortcutTarget(d: RepairDeps, lnk: string): Promise<string> {
-  if (!existsSync(lnk)) return '';
+  if (!(await there(lnk))) return '';
   return (await d.ps(inst.shortcutTargetScript(lnk)).catch(() => '')).trim();
 }
 
@@ -103,7 +106,7 @@ export async function planRepair(o: { here: string; version: string; env?: NodeJ
   const hereIn = same(dirname(here), P.root);
   const cur = inst.currentCopy(P.root);
   const curMissing = cur ? inst.missingFiles(cur.dir) : [];
-  const installed = existsSync(exe) || !!cur;
+  const installed = (await there(exe)) || !!cur;
   const plan: RepairPlan = { steps, left, root: P.root, exe, copy: null, version: null, outside: !hereIn, installed };
 
   // The copy the program will run: `target.dir` is known only once a copy has been made.
@@ -116,7 +119,7 @@ export async function planRepair(o: { here: string; version: string; env?: NodeJ
     else Object.assign(target, { dir: here, version: o.version });
   } else if (cur && !curMissing.length && !inst.newer(o.version, cur.version)) {
     Object.assign(target, { dir: cur.dir, version: cur.version });
-  } else if (existsSync(join(here, '.git'))) {
+  } else if (await there(join(here, '.git'))) {
     // The source folder (a git working tree) is never copied in: an install comes from a release.
     left.push(installed
       ? `The installed TOMLIN ${cur ? `(${cur.version}) ${curMissing.length ? 'is missing files' : 'is older than this one'}` : 'has no copy to run'}, and this copy runs from its source folder (${here}), which is never copied in. Install from a TOMLIN zip with "Install TOMLIN.cmd".`
@@ -150,7 +153,7 @@ export async function planRepair(o: { here: string; version: string; env?: NodeJ
       });
     }
   }
-  const vc = vcrtMissing(systemDir(env));
+  const vc = await vcrtMissingAsync(systemDir(env));
   if (vc.length) left.push(`This PC does not have the Microsoft Visual C++ Runtime (${vc.join(', ')} missing), so no model will load. Install it from Microsoft (${VCRT_URL}), then press Connect.`);
   if (!target.version) return plan;
   plan.copy = target.copied ? null : target.dir;
@@ -161,21 +164,22 @@ export async function planRepair(o: { here: string; version: string; env?: NodeJ
 
   // The program, and the tools/tray.cs it was built from.
   const stamp = (await readFile(join(P.root, STAMP), 'utf8').catch(() => '')).trim();
-  if (!existsSync(exe) || !existsSync(icon) || stamp !== sum) {
+  const exeThere = await there(exe);
+  if (!exeThere || !(await there(icon)) || stamp !== sum) {
     steps.push({
-      say: !existsSync(exe) ? `Build ${exeName}: it is missing` : stamp !== sum ? `Build ${exeName} again: it was built from another version's program file` : 'Put the program icon back',
+      say: !exeThere ? `Build ${exeName}: it is missing` : stamp !== sum ? `Build ${exeName} again: it was built from another version's program file` : 'Put the program icon back',
       run: async () => {
         await mkdir(P.root, { recursive: true });
-        if (!existsSync(icon)) await copyFile(join(target.dir, 'public', 'icon.ico'), icon);
-        if (existsSync(exe) && stamp === sum) return;
+        if (!(await there(icon))) await copyFile(join(target.dir, 'public', 'icon.ico'), icon);
+        if ((await there(exe)) && stamp === sum) return;
         const fresh = inst.sideExe(exe, 'new');
         await rm(fresh, { force: true });
         await d.build({ out: fresh, source: traySource(), icon });
         // A running program can be renamed, not replaced: the one running becomes TOMLIN.old.exe.
         const old = oldExe(exe);
-        if (existsSync(exe)) {
+        if (await there(exe)) {
           await rm(old, { force: true }).catch(() => undefined);
-          if (existsSync(old)) {
+          if (await there(old)) {
             await rm(fresh, { force: true });
             throw new Error(`${basename(old)} is still running. Quit TOMLIN from its icon by the clock, start it again, then repair again`);
           }
@@ -184,7 +188,7 @@ export async function planRepair(o: { here: string; version: string; env?: NodeJ
         try {
           await renameSoon(fresh, exe);
         } catch (error) {
-          if (existsSync(old)) await rename(old, exe).catch(() => undefined);
+          if (await there(old)) await rename(old, exe).catch(() => undefined);
           throw error;
         }
         await writeFile(join(P.root, STAMP), await traySum(target.dir));
@@ -215,12 +219,13 @@ export async function planRepair(o: { here: string; version: string; env?: NodeJ
   const deskLnk = desk ? join(desk, inst.LINK) : '';
   const deskTo = deskLnk ? await shortcutTarget(d, deskLnk) : '';
   // A desktop shortcut under the earlier name that opens this app: replaced by one under the new name.
-  const oldDesk = desk ? inst.OLD_LINKS.map(n => join(desk, n)).filter(l => existsSync(l)) : [];
+  const oldDesk = desk ? await thereOf(inst.OLD_LINKS.map(n => join(desk, n))) : [];
   const oldOurs: string[] = [];
-  for (const l of [...inst.OLD_LINKS.map(n => join(P.startMenu, n)).filter(x => existsSync(x)), ...oldDesk]) if (same((await shortcutTarget(d, l)) || '?', exe)) oldOurs.push(l);
-  if (deskLnk && !existsSync(deskLnk) && oldOurs.some(l => oldDesk.includes(l))) {
+  for (const l of [...(await thereOf(inst.OLD_LINKS.map(n => join(P.startMenu, n)))), ...oldDesk]) if (same((await shortcutTarget(d, l)) || '?', exe)) oldOurs.push(l);
+  const deskThere = !!deskLnk && (await there(deskLnk));
+  if (deskLnk && !deskThere && oldOurs.some(l => oldDesk.includes(l))) {
     steps.push({ say: `Add the ${inst.NAME} shortcut to the desktop (in place of the old one)`, run: async () => void (await d.ps(inst.shortcutScript(deskLnk, exe))) });
-  } else if (deskLnk && existsSync(deskLnk) && !same(deskTo || '?', exe)) {
+  } else if (deskLnk && deskThere && !same(deskTo || '?', exe)) {
     steps.push({ say: `Point the desktop shortcut at ${exeName} (it opened ${deskTo || 'nothing'})`, run: async () => void (await d.ps(inst.shortcutScript(deskLnk, exe))) });
   }
   for (const l of oldOurs) steps.push({ say: `Remove the old shortcut ${l}`, run: () => rm(l, { force: true }) });
@@ -283,7 +288,7 @@ export async function desktopShortcut(o: { here: string; version: string; env?: 
   const desk = await d.desktop();
   const lnk = desk ? join(desk, inst.LINK) : null;
   const opens = inst.installExe(o.version, o.env) ?? launcherIn(resolve(o.here));
-  return { lnk, there: !!lnk && existsSync(lnk), target: lnk ? await shortcutTarget(d, lnk) : '', opens };
+  return { lnk, there: !!lnk && (await there(lnk)), target: lnk ? await shortcutTarget(d, lnk) : '', opens };
 }
 
 /** Makes (or makes again) the desktop shortcut: the install's program when installed, else this copy's Start TOMLIN.cmd. */
@@ -293,6 +298,6 @@ export async function makeDesktopShortcut(o: { here: string; version: string; en
   const isExe = /\.exe$/i.test(s.opens);
   await d.ps(inst.shortcutScript(s.lnk, s.opens, '', isExe ? `${s.opens},0` : `${join(resolve(o.here), 'public', 'icon.ico')},0`));
   // The same shortcut under the earlier name goes, so the desktop does not show two.
-  for (const old of inst.OLD_LINKS.map(n => join(dirname(s.lnk!), n))) if (existsSync(old) && same((await shortcutTarget(d, old)) || '?', s.opens)) await rm(old, { force: true });
+  for (const old of inst.OLD_LINKS.map(n => join(dirname(s.lnk!), n))) if ((await there(old)) && same((await shortcutTarget(d, old)) || '?', s.opens)) await rm(old, { force: true });
   return s.lnk;
 }

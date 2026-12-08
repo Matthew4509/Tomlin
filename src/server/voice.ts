@@ -63,6 +63,8 @@ function modelView() {
 
 /** One voice-over at a time: Kokoro uses every CPU core it is given. */
 let reading = false;
+/** Stops the voice-over being read (Stop, the Voice window closed, or the page gone): between two parts, nothing kept. */
+let stopper: AbortController | null = null;
 
 async function speakRoute(res: ServerResponse, b: Record<string, unknown>) {
   const ask = cleanSpeak(b);
@@ -75,22 +77,30 @@ async function speakRoute(res: ServerResponse, b: Record<string, unknown>) {
   // Taken before anything is waited for: presses that arrive together each saw "not reading" while the first was
   // still checking the free space, and all were read at once.
   reading = true;
+  const stop = new AbortController();
+  stopper = stop;
+  // The page that asked went away (closed, reloaded): nobody waits for it, so it stops.
+  res.on('close', () => {
+    if (!res.writableEnded) stop.abort();
+  });
   try {
     const free = await freeOn(voiceShelf.dir).then(f => f ?? freeOn(HOME.data));
     if (free !== null && free < LOW_BYTES) return json(res, 507, { error: 'There is almost no free space where voice-overs are kept. Free some space, then try again.' });
     // The chat it was made from: kept only when it is a chat here (a project's chat hands the WAV in to its project).
     const asked = typeof b.chat === 'string' ? b.chat.slice(0, 80) : '';
     const chat = asked && (await chats.get(asked).catch(() => null)) ? asked : '';
-    return await readAloud(res, ask, plan, engine, chat);
+    return await readAloud(res, ask, plan, engine, chat, stop.signal);
   } finally {
     reading = false;
+    if (stopper === stop) stopper = null;
   }
 }
 
-async function readAloud(res: ServerResponse, ask: { text: string; voice: string; speed: number }, plan: ReturnType<typeof speechPlan>, engine: VoiceEngine, chat: string) {
+async function readAloud(res: ServerResponse, ask: { text: string; voice: string; speed: number }, plan: ReturnType<typeof speechPlan>, engine: VoiceEngine, chat: string, signal: AbortSignal) {
   const started = Date.now();
   try {
-    const samples = await speak(plan, engine, ask.voice, ask.speed);
+    const samples = await speak(plan, engine, ask.voice, ask.speed, signal);
+    if (signal.aborted) return json(res, 409, { error: 'Stopped. Nothing was kept.', stopped: true });
     if (!samples.length) return json(res, 500, { error: 'The voice gave back no sound. Try again; if it happens again, download the voice model again on the Models page.' });
     const wav = wavFile(samples, engine.rate);
     const id = randomBytes(6).toString('hex');
@@ -100,6 +110,7 @@ async function readAloud(res: ServerResponse, ask: { text: string; voice: string
     await voiceHooks.made?.(v, join(voiceShelf.dir, file)).catch(e => console.warn(`A voice-over could not be copied to its project: ${(e as Error).message}`));
     return json(res, 200, { item: v });
   } catch (e) {
+    if (signal.aborted) return json(res, 409, { error: 'Stopped. Nothing was kept.', stopped: true });
     return json(res, 500, { error: `The voice could not read that: ${(e as Error).message.replace(/\.$/, '')}. Try again.` });
   }
 }
@@ -119,6 +130,12 @@ export const voiceGet: Routes = {
 export const voicePost: Routes = {
   // {text, voice, speed, chat}: the lines read aloud, the WAV kept on the Voice shelf (and in the chat's project).
   '/api/voice/speak': ({ res, b }) => speakRoute(res, b),
+  // The voice-over being read stops after the part it is on; nothing of it is kept. Said whether one was being read.
+  '/api/voice/stop': async ({ res }) => {
+    const was = !!stopper && !stopper.signal.aborted;
+    stopper?.abort();
+    return json(res, 200, { ok: true, stopped: was });
+  },
   // {id} or {ids: [...]}: voice-overs deleted from the shelf, their files from this PC.
   '/api/voice/delete': async ({ res, b }) => {
     const ids = (Array.isArray(b.ids) ? b.ids : [b.id]).slice(0, 500).map(x => String(x ?? '').slice(0, 40)).filter(Boolean);

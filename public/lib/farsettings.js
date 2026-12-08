@@ -22,13 +22,13 @@ function farReadTime(n, perSecond) {
  */
 function farInfo(far, pcName) {
   const name = pcName || 'that PC';
-  const none = { ctx: false, cache: false, draft: false, runner: false };
+  const none = { ctx: false, cache: false, draft: false, runner: false, force: false };
   const head = `Settings on ${name}`;
   if (!far) return { head, say: `Reading the settings on ${name}…`, can: none, hint: '', ready: false };
   if (far.reachable === false) return { head, say: String(far.said || `${name} is off or not answering, so its settings cannot be read now.`), can: none, hint: '', ready: false };
   const m = far.model;
   if (!m) return { head, say: `${name} does not lend this model any more, so its settings there cannot be shown. Change the hire's model in Edit staff.`, can: none, hint: '', ready: false };
-  const can = { ctx: far.can?.ctx === true, cache: far.can?.cache === true, draft: far.can?.draft === true, runner: far.can?.runner === true };
+  const can = { ctx: far.can?.ctx === true, cache: far.can?.cache === true, draft: far.can?.draft === true, runner: far.can?.runner === true, force: far.can?.force === true };
   let say = '';
   if (far.guest) say = `${name} is linked as a guest: its settings are its owner's to change.`;
   else if (far.away) say = `${name} is being used by its owner for now, so its settings cannot be changed from here.`;

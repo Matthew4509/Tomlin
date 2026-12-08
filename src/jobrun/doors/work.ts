@@ -88,7 +88,7 @@ export const work: Door = async (c, n) => {
         const hostTools = offered && (await callsTools(d.chat.worker.base)) ? offered : null;
         const box = boxFor(hostTools ?? web?.box, guestRoom);
         if (turns) await brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send, keepOf(who), keep?.rid, guest), ...(box ? { tools: box } : {}) });
-        else await brain.ask(system, user, maxTokens, words.push, signal, box ? { tools: box } : undefined);
+        else await brain.ask(system, user, maxTokens, words.push, signal, { ...(box ? { tools: box } : {}), ...(b.repeatSentences === false ? { repeatSentences: false } : {}) });
         words.flush();
         send('done', { model: d.chat.view.modelName ?? '', speed: brain.last ?? null, thought: brain.thought ?? null, usage: usedHere(), ...(brain.cut ? { cut: true } : {}), ...(web?.turn.uses.length ? { tools: web.turn.uses } : {}), ...(offered && !hostTools ? { toolsOff: `${d.chat.view.modelName ?? 'This model'} cannot call tools` } : {}) });
       } catch (e) {

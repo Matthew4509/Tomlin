@@ -318,7 +318,7 @@ async function previewsView(projects: string[]) {
 /** GET /api/previews/picture?project= (or /icon): the picture or icon the Bridge keeps for that project's folder. */
 const previewFile = (which: 'picture' | 'icon'): Route => async ({ res, url }) => {
   const dir = await siteFolder(String(url.searchParams.get('project') ?? ''));
-  const f = dir ? bridgePictures.file(dir, which) : null;
+  const f = dir ? await bridgePictures.file(dir, which) : null;
   const data = f ? await readFile(f.file).catch(() => null) : null;
   if (!f || !data) return json(res, 404, { error: 'No picture of this project yet.' });
   res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': f.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" });

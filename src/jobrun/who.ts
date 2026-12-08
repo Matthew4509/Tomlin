@@ -35,7 +35,7 @@ export function localBrain(label: string, runner?: Pane): Brain {
     brain.thought = null;
     brain.cut = false;
     try {
-      const repeats = repeatWatch();
+      const repeats = repeatWatch(opts.repeatSentences !== false);
       const ask = (t: ChatTurn[]) => streamChat(r.worker.base!, r.view.model ?? '', t, text => {
         const cut = repeats(text);
         shown = cut ?? text;
@@ -172,7 +172,9 @@ export async function brainForRef(want: string, forWhat: string, change: string,
     }
     if (!h.model) throw new Error(`The linked PC "${r.name}" has no chat model connected. On that PC, pick a model and press Connect, then try again.`);
     stage(`${forWhat[0].toUpperCase()}${forWhat.slice(1)} is ${h.model} on the PC "${r.name}".`);
-    return { brain: remoteBrain(r, h), pc: r.name, model: h.model, here: false };
+    // `stage` goes with it, as for a model asked by name: what that PC says while this waits (its place in that PC's
+    // line, a load, a lost connection) is shown in the chat. Without it a chat waiting behind another there said nothing.
+    return { brain: remoteBrain(r, h, undefined, stage), pc: r.name, model: h.model, here: false };
   }
   const here = (label: string, model: string, runner?: Pane) => ({ brain: localBrain(label, runner), pc: 'this PC', model, here: true, pane: runner });
   if (b.kind === 'none') {

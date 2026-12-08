@@ -4,8 +4,8 @@
 // a stopped download (Stop, a fault, TOMLIN closed) carries on from there. This only fetches: the size and SHA-256
 // check of the whole file, and putting it in place, stay with fetchChecked.
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { open, rm, truncate, type FileHandle } from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
+import { access, open, readFile, rm, stat, truncate, type FileHandle } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { writeAtomic } from './atomic.ts';
 import { log } from './log.ts';
@@ -20,9 +20,17 @@ export interface RangeTune {
   tries?: number;
   /** The wait before a range tries again, times the tries so far (1.5 s). */
   waitMs?: number;
+  /** A try that adds fewer bytes than this before it fails is a slow one (64 KB). */
+  slowBytes?: number;
+  /** Slow tries of one range in a row before the range gives up (16). */
+  slowTries?: number;
 }
 export const RANGE_CONNS = 8;
 export const RANGE_MIN = 64 * 2 ** 20;
+/** A try that fails with less than this added made almost no progress. */
+export const SLOW_BYTES = 64 * 2 ** 10;
+/** That many tries in a row with almost no progress end the download. */
+export const SLOW_TRIES = 16;
 
 /** One range: [first byte, the byte after its last, bytes of it that are in]. */
 type Piece = [number, number, number];
@@ -34,6 +42,8 @@ export interface RangePlan {
 
 /** The notes file of a download in ranges. Its name ends in .part, so what clears old parts away clears it too. */
 export const rangesOf = (dest: string) => `${dest}.ranges.part`;
+/** Whether a file is there, asked of the disk without holding the app up. */
+const there = (p: string): Promise<boolean> => access(p).then(() => true, () => false);
 const full = (p: Piece) => p[2] >= p[1] - p[0];
 export const planGot = (plan: RangePlan) => plan.pieces.reduce((n, p) => n + p[2], 0);
 /** Bytes from the start of the file with no gap in them: what one connection could carry on from. */
@@ -50,9 +60,9 @@ function unbroken(plan: RangePlan): number {
  * The notes of `dest`'s download, when they are of this very file (same size and hash) and its .part holds what they
  * say; null otherwise (no notes, damaged ones, another file's, or a .part shorter than the notes claim).
  */
-export function readPlan(dest: string, bytes: number, hash: string): RangePlan | null {
+export async function readPlan(dest: string, bytes: number, hash: string): Promise<RangePlan | null> {
   try {
-    const o = JSON.parse(readFileSync(rangesOf(dest), 'utf8')) as RangePlan;
+    const o = JSON.parse(await readFile(rangesOf(dest), 'utf8')) as RangePlan;
     if (o.bytes !== bytes || o.sha256 !== hash || !Array.isArray(o.pieces) || !o.pieces.length) return null;
     let at = 0;
     let top = 0;
@@ -63,7 +73,7 @@ export function readPlan(dest: string, bytes: number, hash: string): RangePlan |
       if (p[2]) top = p[0] + p[2];
     }
     if (at !== bytes) return null;
-    if (top && statSync(`${dest}.part`).size < top) return null;
+    if (top && (await stat(`${dest}.part`)).size < top) return null;
     return { bytes, sha256: hash, pieces: o.pieces };
   } catch {
     return null;
@@ -96,13 +106,13 @@ export function partHave(dest: string): number {
  */
 export async function oneWriter(dest: string): Promise<void> {
   const side = rangesOf(dest);
-  if (!existsSync(side)) return;
+  if (!(await there(side))) return;
   const part = `${dest}.part`;
   try {
-    const o = JSON.parse(readFileSync(side, 'utf8')) as RangePlan;
+    const o = JSON.parse(await readFile(side, 'utf8')) as RangePlan;
     const keep = unbroken(o);
     if (!Number.isSafeInteger(keep) || keep < 0) throw new Error('not notes');
-    if (existsSync(part)) await truncate(part, Math.min(keep, statSync(part).size));
+    if (await there(part)) await truncate(part, Math.min(keep, (await stat(part)).size));
   } catch {
     await rm(part, { force: true });
   }
@@ -163,6 +173,8 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
   const conns = Math.max(1, Math.floor(job.tune?.conns ?? RANGE_CONNS));
   const tries = Math.max(1, job.tune?.tries ?? 4);
   const waitMs = job.tune?.waitMs ?? 1500;
+  const slowBytes = Math.max(1, job.tune?.slowBytes ?? SLOW_BYTES);
+  const slowTries = Math.max(1, job.tune?.slowTries ?? SLOW_TRIES);
   const part = `${dest}.part`;
   const side = rangesOf(dest);
   const plan = job.plan ?? newPlan(job.have, bytes, job.hash, conns, job.tune?.min ?? RANGE_MIN);
@@ -170,14 +182,14 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
   job.onGot(got);
   if (signal?.aborted) throw signal.reason ?? new Error('Stopped.');
 
-  let fh: FileHandle | null = await open(part, existsSync(part) ? 'r+' : 'w+');
+  let fh: FileHandle | null = await open(part, (await there(part)) ? 'r+' : 'w+');
   /** Back to a .part one connection can carry on from: its unbroken start, and no notes. */
   const toSingle = async (): Promise<'single'> => {
     clearInterval(notes);
     await saving?.catch(() => undefined);
     await fh?.close();
     fh = null;
-    await truncate(part, Math.min(unbroken(plan), statSync(part).size));
+    await truncate(part, Math.min(unbroken(plan), (await stat(part)).size));
     await rm(side, { force: true });
     return 'single';
   };
@@ -250,9 +262,14 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
       }
     };
 
-    /** A range tried until it is whole; it gives up after `tries` in a row that added no byte. */
+    /**
+     * A range tried until it is whole; it gives up after `tries` in a row that added no byte, and after `slowTries` in
+     * a row that each added only a little: a server that sends a byte or two an answer and stops would otherwise be
+     * asked again for ever, the download never ending and never failing.
+     */
     const whole = async (p: Piece, all: AbortSignal, opened: () => void): Promise<void> => {
       let fails = 0;
+      let slow = 0;
       while (!full(p)) {
         const before = p[2];
         try {
@@ -260,6 +277,8 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
         } catch (e) {
           if (all.aborted || e instanceof NoRanges) throw e;
           if (p[2] > before) fails = 0;
+          slow = p[2] - before >= slowBytes ? 0 : slow + 1;
+          if (slow >= slowTries) throw new Error(`The server is sending too slowly: ${slow} tries in a row each brought almost nothing (${got} of ${bytes} bytes are here), so the download was stopped. Press Download again later to carry on from where it stopped.`);
           if (++fails >= tries) throw e;
           await sleep(waitMs * fails, undefined, { signal: all }).catch(() => undefined);
         }

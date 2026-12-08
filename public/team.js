@@ -419,7 +419,8 @@ function showMode(mode) {
   $('#staff-all').hidden = mode !== 'all';
   $('#staff-one').hidden = mode !== 'one';
   $('#team-all').hidden = mode !== 'one';
-  $('#team-close').title = mode === 'one' ? 'Back to All staff' : '';
+  $('#team-close').title = mode === 'one' ? 'Back to All staff' : 'Close';
+  $('#team-close').setAttribute('aria-label', mode === 'one' ? 'Back to All staff' : 'Close');
   // The title says which page this is (the buttons beside it are all plain, so none looks like the page you are on).
   $('#team-title').textContent = mode === 'all' ? `All staff (${team.data?.staff.length ?? 0})` : mode === 'one' ? 'Edit staff' : 'Staff';
 }

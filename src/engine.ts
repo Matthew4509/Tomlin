@@ -574,7 +574,7 @@ function codeRanges(text: string): [number, number][] {
  * "sentences" that came a third time, and a game's page was cut mid-file as a loop, 17 Nov 2026), so a fenced block is
  * checked on its own by repeatedCode: the same eight lines three times.
  */
-export function repeatCut(text: string): string | null {
+export function repeatCut(text: string, sentences = true): string | null {
   const run = sameRunCut(text);
   if (run !== null) return run;
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -600,6 +600,9 @@ export function repeatCut(text: string): string | null {
   // Each run of words is taken whole and kept only when a full stop, ! or ? ends it. The pattern with the stop required
   // tried again from every letter of a long run with none (a list, a run of x's): 40,000 such characters took 4 s a look,
   // and the whole app stood still while an answer like that streamed.
+  // `sentences` false: a plan's steps repeat whole sentences by design ("Link styles.css in the head." in every page's
+  // brief), and this check cut Qwen 4's plans after three or four steps (8 Dec 2026); a paragraph twice still ends it.
+  if (!sentences) return repeatedCode(text, code);
   for (const m of text.matchAll(/[^.!?\n]+[.!?]?/g)) {
     if (!/[.!?]$/.test(m[0]) || inCode(m.index)) continue;
     const s = norm(m[0]);
@@ -672,12 +675,12 @@ function sameRunCut(text: string): string | null {
  * 10 s of CPU over an 8K-token answer and 35 s over a 16K one (measured); this is linear. A loop is cut at the same place,
  * a little later in the stream.
  */
-export function repeatWatch(): (text: string) => string | null {
+export function repeatWatch(sentences = true): (text: string) => string | null {
   let at = 0;
   return text => {
     if (text.length - at < Math.max(200, at / 16)) return null;
     at = text.length;
-    return repeatCut(text);
+    return repeatCut(text, sentences);
   };
 }
 
@@ -744,6 +747,8 @@ export type ThoughtStop = 'loop' | 'long' | 'hurry';
  */
 export interface AskOpts {
   plain?: boolean;
+  /** false: the repeat watch lets a sentence come again (a plan's briefs share sentences); see repeatCut. */
+  repeatSentences?: boolean;
   think?: boolean;
   /** The working's room in word-pieces, one of THINK_SIZES (the default when not given). */
   thinkRoom?: number;

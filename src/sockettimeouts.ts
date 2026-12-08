@@ -20,6 +20,22 @@ export function keepSocketsOpen(server: Pick<Server, 'keepAliveTimeout' | 'heade
   server.maxRequestsPerSocket = REQUESTS_PER_SOCKET;
 }
 
+/**
+ * A node's door for linked PCs. The asking PC keeps a connection open between requests and uses it again; a request
+ * sent just as this side closes an idle one is lost with no answer (stress test LINK-S1: 7 of 200 calls). Both sides
+ * count the idle time from their own clock, and a busy asker counts late. So this side tells the asker a minute
+ * (it stops using a connection a little before that) and itself holds the connection half a minute longer than it
+ * said, where this Node can (keepAliveTimeoutBuffer, Node 24.6 on; an older one ignores it).
+ */
+export const LINK_KEEP_MS = 60_000;
+export const LINK_KEEP_LONGER_MS = 30_000;
+export function keepLinkSocketsOpen(server: Pick<Server, 'keepAliveTimeout' | 'headersTimeout'>): void {
+  server.keepAliveTimeout = LINK_KEEP_MS;
+  (server as { keepAliveTimeoutBuffer?: number }).keepAliveTimeoutBuffer = LINK_KEEP_LONGER_MS;
+  // Above the two together, so a connection used again is never closed while its next request's headers come.
+  server.headersTimeout = LINK_KEEP_MS + LINK_KEEP_LONGER_MS + 10_000;
+}
+
 /** How long a request body may go with less than SLOW_BODY_BYTES coming while the request waits for it. */
 export const BODY_IDLE_MS = 30_000;
 export const SLOW_BODY_BYTES = 1024;

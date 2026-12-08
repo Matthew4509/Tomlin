@@ -38,7 +38,7 @@ export function cookieValue(header: string | undefined, name: string): string | 
 /**
  * What may pass while the app is locked (or for a browser that has not opened it):
  * - 'open': the page's own files (no chats in them) and the lock's own door;
- * - 'door': the /v1 door for programs on this PC, which passes only while some browser has the app open;
+ * - 'door': the /v1 door and the app API (/app/) for programs on this PC, which pass only while some browser has the app open;
  * - 'shut': everything else.
  */
 export function gateOf(path: string): 'open' | 'door' | 'shut' {
@@ -46,6 +46,8 @@ export function gateOf(path: string): 'open' | 'door' | 'shut' {
   // The live preview's frame sends no cookie (it has no origin of its own): its key, given out behind the lock, is its pass.
   if (path.startsWith('/preview/')) return 'open';
   if (path === '/v1' || path.startsWith('/v1/')) return 'door';
+  // The app API (src/server/apps.ts): each call carries its own key, and like /v1 it answers only while a browser has TOMLIN open.
+  if (path === '/app' || path.startsWith('/app/')) return 'door';
   if (path === '/api' || path.startsWith('/api/')) return 'shut';
   // The page's files, and its helpers in /lib/ (plain scripts, no chats in them): the lock screen draws with lib/el.js,
   // so with /lib/ shut it showed no number pad and no recovery link (2.2.30, when el moved there).

@@ -70,8 +70,8 @@ function setView(view) {
   const was = homeUi.view;
   homeUi.view = view;
   shell.dataset.view = view;
-  // The person page and Memory are not kept: a reload opens where it was before them (the chat, or Home).
-  if (view !== 'rail' && view !== 'person' && view !== 'memory' && view !== 'agents' && !PAGE_VIEWS.includes(view)) store('view', view);
+  // The person page, Memory and the Planner are not kept: a reload opens where it was before them (the chat, or Home).
+  if (view !== 'rail' && view !== 'person' && view !== 'memory' && view !== 'agents' && view !== 'planner' && view !== 'queue' && !PAGE_VIEWS.includes(view)) store('view', view);
   if (view === 'home') $('#home').scrollTop = 0;
   // The Settings menu stays in the left panel on every page it opens, with this page marked (style.css).
   for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-setup]'))) {
@@ -89,7 +89,7 @@ function setView(view) {
 app.showPanes = () => setView('chat');
 
 /** The page each view shows (the chat: its message box); Staff, Jobs and Files are windows shown as pages (asPage). */
-const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', guests: '#guests-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', roles: '#settings-roles', storage: '#storage-page', help: '#help' };
+const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', guests: '#guests-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', planner: '#planner-page', queue: '#queue-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', roles: '#settings-roles', storage: '#storage-page', help: '#help' };
 /** Off for the first view at start: the page opens where it was, focus left alone. */
 let pageFocus = false;
 /**
@@ -383,6 +383,225 @@ function staffRow({ key, name, avatar, sub, level, inline = false, artist = fals
   return el('li', { class: 'rail-staff-item' }, b, edit);
 }
 
+// ---- Guest: other people's networks this PC uses with a guest pass, and the staff who chat on them ----
+
+// A guest network lends models, nothing else: its PCs are not shown, only one staff member for each model it shares
+// (made when it is connected, named after the model) and their chats. The links themselves are kept like any other
+// linked PC's (src/jobrun/linking.ts, role 'guest').
+const guestUi = { choices: /** @type {any[] | null} */ (null), staff: /** @type {any[]} */ ([]), asking: false, at: 0, formOpen: false, adding: new Set(), said: '', form: /** @type {HTMLFormElement | null} */ (null), back: /** @type {HTMLElement | null} */ (null), asks: /** @type {Map<string, HTMLElement>} */ (new Map()), sig: '' };
+$('#rail-guest-fold').open = store('guest-open') === '1';
+$('#rail-guest-fold').addEventListener('toggle', e => {
+  store('guest-open', /** @type {HTMLDetailsElement} */ (e.target).open ? '1' : '0');
+  if (/** @type {HTMLDetailsElement} */ (e.target).open) void guestModels(true);
+});
+/** The models each guest network lets this PC use, and who works on which (Hire staff's own lists), asked again after 30 seconds or when forced. */
+async function guestModels(force = false) {
+  if (guestUi.asking || (!force && Date.now() - guestUi.at < 30000)) return;
+  guestUi.asking = true;
+  try {
+    const j = await api('/api/staff');
+    guestUi.choices = j.hireChoices?.chat ?? [];
+    guestUi.staff = j.staff ?? [];
+    guestUi.at = Date.now();
+  } catch {
+    // Kept as last read.
+  } finally {
+    guestUi.asking = false;
+  }
+  drawRail();
+}
+/** The models a guest network shares that nobody here works on yet. */
+const guestMissing = pc => (guestUi.choices ?? []).filter(c => String(c.id).startsWith(`remote:${pc}:`) && c.ok !== false && !guestUi.staff.some(s => s.model === c.id || s.fallback === c.id));
+/** A guest staff member's name: the model's own (Hire staff's label says where it runs too; a guest never sees the PCs). */
+const guestName = c => String(c.name ?? 'Guest').split(' on "')[0].replace(/\.gguf$/i, '').trim().slice(0, 40) || 'Guest';
+/** One staff member for each of its models nobody works on yet, named after the model. */
+async function guestHire(pc) {
+  if (guestUi.adding.has(pc)) return;
+  guestUi.adding.add(pc);
+  drawRail();
+  try {
+    await guestModels(true);
+    // A link just made may take a few seconds to say what it shares.
+    for (let i = 0; i < 4 && !(guestUi.choices ?? []).some(c => String(c.id).startsWith(`remote:${pc}:`)); i++) {
+      await new Promise(r => setTimeout(r, 3000));
+      await guestModels(true);
+    }
+    for (const c of guestMissing(pc)) await api('/api/staff', { action: 'hire', name: guestName(c), role: 'default', level: 'default', model: c.id });
+    guestUi.said = '';
+  } catch (err) {
+    guestUi.said = err.message;
+  } finally {
+    guestUi.adding.delete(pc);
+  }
+  await app.refreshHome?.();
+  await guestModels(true);
+}
+/** The Guest fold: each guest network (state, Disconnect), its staff, then the boxes to connect to another. */
+function drawGuest(d, counts, inChat, marked) {
+  const nets = (homeUi.pcs ?? []).filter(p => p.guest);
+  const box = $('#rail-guest');
+  // Drawn again only when something in it changed: the left panel is drawn every few seconds, and a row rebuilt under
+  // the pointer loses the press.
+  const sig = JSON.stringify([nets.map(g => [g.id, g.name, g.activity, g.expires, g.passEnded]), d.staff.filter(s => nets.some(g => g.id === (s.pcId ?? ''))).map(s => [s.id, s.name, s.modelName, s.state, s.text, s.busy, s.speed, counts[s.id], inChat && marked(`staff:${s.id}`, s.active)]),
+    guestUi.choices && nets.map(g => guestMissing(g.id).length), [...guestUi.adding], guestUi.said, guestUi.formOpen]);
+  if (sig === guestUi.sig && box.childElementCount) return;
+  $('#rail-guest-title').textContent = nets.length ? `Guest (${nets.length})` : 'Guest';
+  if ($('#rail-guest-fold').open && (guestUi.choices === null || Date.now() - guestUi.at > 30000)) void guestModels();
+  const parts = [];
+  for (const g of nets) {
+    const until = g.expires ? `, until ${new Date(g.expires).toLocaleDateString([], { day: 'numeric', month: 'short' })}` : '';
+    const state = g.passEnded ? 'The pass ended' : g.activity === 'offline' ? 'Not connected now' : `Connected${until}`;
+    // Its question box is kept between draws, so a Disconnect being asked is never wiped by the next one.
+    const ask = guestUi.asks.get(g.id) ?? el('div', { class: 'ask-box', hidden: true });
+    guestUi.asks.set(g.id, ask);
+    const off = el('button', { class: 'link', type: 'button', text: 'Disconnect', title: `Stops using "${g.name}". Its staff are kept and work again when you connect with a guest pass.`, onclick: async () => {
+      if (!(await askHere(ask, `Disconnect from "${g.name}"? Its staff are kept, without a model, and work again when you connect with a new guest pass from its owner.`, 'Disconnect', 'Stay connected'))) return;
+      try {
+        await api('/api/remotes', { action: 'remove', id: g.id });
+      } catch (err) {
+        guestUi.said = err.message;
+      }
+      await app.refreshPcs?.();
+    } });
+    parts.push(el('div', { class: 'rail-guest-net' }, el('strong', { text: pcName(g.id, g.name) }), el('span', { class: 'hint', text: state }), off), ask);
+    const rows = d.staff.filter(s => (s.pcId ?? '') === g.id).map(s => staffRow({
+      key: `staff:${s.id}`, name: s.name, avatar: initials(s.name), inline: true, sub: s.modelName || 'no model given', state: s.state, stateText: s.text, activity: staffActivity(s), activityWord: staffWord(s),
+      busy: s.busy ? `Working: ${s.busy}` : null, count: counts[s.id], active: inChat && marked(`staff:${s.id}`, s.active),
+      title: `Chats on "${g.name}" (guest)${tokSub(s.speed)}. Press: a new chat, or one of their recent chats`,
+      onClick: () => (app.openPerson ? app.openPerson(s.who ?? `staff:${s.id}`, s.name) : talkTo(s)), onEdit: () => app.editStaff?.(s.id),
+    }));
+    const missing = guestUi.choices ? guestMissing(g.id) : [];
+    if (missing.length) rows.push(el('li', { class: 'rail-empty' }, el('button', { class: 'link', type: 'button', disabled: guestUi.adding.has(g.id), text: guestUi.adding.has(g.id) ? 'Adding staff…' : `Add staff for its ${missing.length} model${missing.length > 1 ? 's' : ''}`, title: missing.map(c => c.name).join(', '), onclick: () => void guestHire(g.id) })));
+    if (!rows.length) rows.push(el('li', { class: 'rail-empty' }, el('span', { class: 'hint', text: g.passEnded ? 'Ask its owner for a new guest pass.' : guestUi.choices === null ? 'Reading what it shares…' : 'It shares no chat models with this PC now.' })));
+    parts.push(el('ul', { class: 'rail-list', 'aria-label': `Staff on ${g.name}` }, ...rows));
+  }
+  // What the last connect or staff step said (a link made, or why not), until the next one.
+  if (guestUi.said) parts.push(el('p', { class: 'rail-guest-say hint', role: 'status', text: guestUi.said }));
+  // Connect: find their guest network, then the code. With no guest network yet the boxes are open.
+  const open = !nets.length || guestUi.formOpen;
+  if (!open) parts.push(el('button', { class: 'link rail-see-all', type: 'button', text: 'Connect to another', onclick: () => { guestUi.formOpen = true; drawRail(); } }));
+  else parts.push(guestForm(nets.length > 0));
+  // Typing in the boxes is never cut off by a redraw: moving the form would take the focus away, so the fold is left
+  // as it is while something in the form has the focus (it is drawn again on the next change).
+  if (guestUi.form?.contains(document.activeElement) || [...guestUi.asks.values()].some(a => !a.hidden && box.contains(a))) return;
+  guestUi.sig = sig;
+  box.replaceChildren(...parts);
+}
+
+/**
+ * The guest networks a scan found (src/jobrun/linking.ts scan: each PC says the hosts it takes guests for, `guests`):
+ * one per host, with its PCs not linked here yet, named after the host when the host answered too. Biggest first.
+ */
+function guestGroups(found) {
+  const by = new Map();
+  for (const f of found ?? []) {
+    for (const net of f.guests ?? []) {
+      const g = by.get(net) ?? { net, host: '', pcs: [] };
+      if (f.self === net) g.host = f.name;
+      if (!f.linked) g.pcs.push(f);
+      by.set(net, g);
+    }
+  }
+  return [...by.values()].filter(g => g.pcs.length).sort((a, b) => b.pcs.length - a.pcs.length);
+}
+/** "Guest network of "Office": 3 PCs (Office, Desk, Server)". */
+const guestGroupWords = g => `${g.host ? `Guest network of "${g.host}"` : 'A guest network'}: ${g.pcs.length} PC${g.pcs.length === 1 ? '' : 's'} (${g.pcs.map(p => p.name).join(', ')})`;
+
+/**
+ * The connect boxes: made once and kept between draws, so what is typed and what it says are never lost to the left
+ * panel being drawn again. Cancel shows only when there is a guest network already. Find guest networks scans this
+ * network for PCs that take guests; the code is then typed once and every PC of that network it is for is linked (a
+ * PC the pass is not for stays out). An address can still be typed, folded, for a PC the scan cannot reach.
+ */
+function guestForm(cancel) {
+  if (!guestUi.form) {
+    const code = el('input', { id: 'rail-guest-code', type: 'text', maxlength: '9', placeholder: 'ABCD-EFGH', autocomplete: 'off', 'aria-label': 'Guest pass code' });
+    const addr = el('input', { id: 'rail-guest-addr', type: 'text', placeholder: '192.168.1.20:8741', autocomplete: 'off', 'aria-label': 'Its address' });
+    const say = el('p', { class: 'rail-guest-say hint', role: 'status' });
+    const nets = el('div', { class: 'rail-guest-nets' });
+    const go = el('button', { class: 'btn primary', type: 'submit', text: 'Connect' });
+    const back = el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: () => { guestUi.formOpen = false; say.textContent = ''; drawRail(); } });
+    const typed = el('details', { class: 'rail-guest-typed' }, el('summary', { text: 'Not found? Type its address' }), addr);
+    /** @type {any} */
+    let picked = null;
+    const pick = g => {
+      picked = g;
+      for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (nets.querySelectorAll('input[type=radio]'))) r.checked = r.value === g.net;
+    };
+    const find = el('button', { class: 'btn', type: 'button', text: 'Find guest networks', onclick: async () => {
+      find.disabled = true;
+      picked = null;
+      nets.replaceChildren();
+      say.textContent = 'Looking for guest networks on this network…';
+      try {
+        const groups = guestGroups((await api('/api/remotes', { action: 'scan' })).found);
+        if (!groups.length) say.textContent = 'No guest network answered here. Check that this PC is on their network (their Wi-Fi), that their PCs are on, then press Find guest networks again; or type an address below.';
+        else {
+          say.textContent = groups.length === 1 ? 'Guest network found: type the code you were given.' : `${groups.length} guest networks found: pick yours, then type the code you were given.`;
+          nets.replaceChildren(...groups.map(g => groups.length === 1
+            ? el('p', { class: 'rail-guest-net', text: guestGroupWords(g) })
+            : el('label', { class: 'rail-guest-net' }, el('input', { type: 'radio', name: 'rail-guest-net', value: g.net, onchange: () => pick(g) }), ` ${guestGroupWords(g)}`)));
+          pick(groups[0]);
+          code.focus();
+        }
+      } catch (err) {
+        say.textContent = err.message;
+      }
+      find.disabled = false;
+    } });
+    guestUi.form = el('form', { class: 'rail-guest-form', onsubmit: async e => {
+      e.preventDefault();
+      const url = addr.value.trim();
+      const pass = code.value.trim();
+      if (!pass) return void (say.textContent = 'Type the guest pass code you were given.');
+      if (!url && !picked) return void (say.textContent = 'Press Find guest networks first (or type an address).');
+      go.disabled = true;
+      /** @type {string[]} */
+      let ids = [];
+      if (url) {
+        // An address typed: that one PC, as before.
+        const full = /^https?:\/\//.test(url) ? url : `http://${url}`;
+        const ok = await app.linkPc?.(full, pass, '', say, null, false, true);
+        if (ok) ids = typeof ok === 'string' ? [ok] : [];
+        else return void (go.disabled = false);
+        // The link's own next steps (name the PC, Get started - add staff) are not for a guest network: its staff are made here.
+        while (say.nextSibling) say.nextSibling.remove();
+      } else {
+        say.textContent = `Connecting to ${picked.pcs.length} PC${picked.pcs.length === 1 ? '' : 's'}…`;
+        try {
+          const r = await api('/api/remotes', { action: 'guest-join', code: pass, urls: picked.pcs.map(p => p.url) });
+          ids = r.joined.map(x => x.id);
+          const out = r.refused?.length ? ` ${r.refused.length} did not take this code: the pass is not for ${r.refused.length === 1 ? 'it' : 'them'}, or ${r.refused.length === 1 ? 'it is' : 'they are'} off.` : '';
+          say.textContent = `Linked as a guest to ${r.joined.map(x => `"${x.name}"`).join(', ')}. You can use the models its host picked for you; its owner can see what runs there.${out}`;
+        } catch (err) {
+          say.textContent = err.message;
+          return void (go.disabled = false);
+        }
+      }
+      go.disabled = false;
+      guestUi.said = say.textContent;
+      say.textContent = '';
+      guestUi.formOpen = false;
+      addr.value = code.value = '';
+      picked = null;
+      nets.replaceChildren();
+      typed.open = false;
+      /** @type {HTMLElement | null} */ (document.activeElement)?.blur();
+      await app.refreshPcs?.();
+      // One staff member for each model each PC shares, so its chats are ready.
+      for (const id of ids) await guestHire(id);
+    } },
+      el('span', { class: 'hint', text: 'Someone gave you a guest pass: find their guest network, then type the code.' }),
+      find, nets, code, typed, el('div', { class: 'row' }, go, back), say);
+    guestUi.back = back;
+  }
+  if (guestUi.back) guestUi.back.hidden = !cancel;
+  return guestUi.form;
+}
+
+/** The left panel and the network map drawn again (a PC's name changed: public/faces.js). */
+app.redrawPcs = () => drawRail();
+
 function drawRail() {
   // A hire being dragged: the left panel is not drawn again under the pointer (that drops them); drawn when the drag ends.
   if (homeUi.dragging) return void (homeUi.railLater = true);
@@ -438,7 +657,10 @@ function drawRail() {
   })]);
   const rows = [];
   const showing = $('#panes').dataset.show;
+  // Staff on a guest network are listed under Guest (drawGuest), not here, and its PC is not drawn as a desk.
+  const guestPcs = new Set((homeUi.pcs ?? []).filter(p => p.guest).map(p => p.id));
   for (const s of d.staff) {
+    if (guestPcs.has(s.pcId ?? '')) continue;
     const li = staffRow({
       key: `staff:${s.id}`, name: s.name, avatar: initials(s.name), inline: true, artist: s.kind === 'image', sub: s.modelName || 'no model given', state: s.state, stateText: s.text, activity: staffActivity(s), activityWord: staffWord(s),
       busy: s.busy ? `Working: ${s.busy}` : null, count: counts[s.id], active: inChat && (s.kind === 'image' ? s.active && showing === 'image' : marked(`staff:${s.id}`, s.active)),
@@ -462,8 +684,10 @@ function drawRail() {
       } })));
   }
   if (!rows.length) rows.push(el('li', { class: 'rail-empty' }, themeWords.put(el('span', { class: 'hint' }), 'nobody-hired', 'Nobody hired yet.'), el('button', { class: 'btn primary rail-hire', type: 'button', text: 'Hire staff', onclick: () => app.openHire() })));
-  $('#rail-staff-title').textContent = d.staff.length ? `Staff (${d.staff.length})` : 'Staff';
+  const ownStaff = d.staff.filter(s => !guestPcs.has(s.pcId ?? '')).length;
+  $('#rail-staff-title').textContent = ownStaff ? `Staff (${ownStaff})` : 'Staff';
   keepFocus($('#rail-staff'), rows);
+  drawGuest(d, counts, inChat, marked);
   app.drawChats?.();
   // The hardware: this PC, then each linked PC, each a desk with the staff who work on it sitting on top (their icon,
   // with the same dot). A hire is dragged onto another PC to move them there. Under each PC's name: what it can hold
@@ -483,6 +707,7 @@ function drawRail() {
   // those cards start their second line with the computer's own name, else their address (pcTwinWords).
   const twinWords = pcTwinWords();
   for (const p of homeUi.pcs) {
+    if (p.guest) continue;
     if (p.ram) homeUi.pcMem[p.id] = { ram: p.ram, vram: p.vram };
     const name = pcName(p.id, p.name);
     const at = twinWords[p.id] ?? '';
@@ -551,7 +776,8 @@ ${p.name} at ${p.url}` : `${flag ? `${flag}
   railFast.onclick = () => app.openManage?.();
   const toUpdate = `${behind} linked PC${behind === 1 ? '' : 's'} to update`;
   railFast.replaceChildren('Manage', ...(behind ? [el('span', { class: 'rail-flag', role: 'img', 'aria-label': toUpdate, title: toUpdate, text: '!' })] : []));
-  keepFocus($('#rail-pcs'), desks.slice(1).map(card));
+  // Offline PCs go to the bottom of the list; the others keep their order (a stable sort).
+  keepFocus($('#rail-pcs'), desks.slice(1).sort((a, b) => Number(a.activity === 'offline') - Number(b.activity === 'offline')).map(card));
   // The office in Staff overview (office.js): the same desks and staff; in a chat it follows the person talked to.
   app.office?.update({
     staff: d.staff,
@@ -1011,12 +1237,14 @@ function drawStaffOverview(counts) {
   const follow = s => app.office?.select(s.id);
   const ramOf = s => (s.pcId ? homeUi.pcMem[s.pcId]?.ram : hw?.ram?.total) ?? 0;
   const card = s => {
-    const doing = breaks.includes(s.id) ? 'On a break: in a deck chair on the beach' : s.doingText ?? (s.busy ? `Working: ${s.busy}` : ACTIVITY_WORD[s.activity] ?? s.text ?? '');
+    // The same dot and word as the left panel (staffActivity): a hire whose model went to sleep is Asleep, not Available.
+    const a = staffActivity(s);
+    const doing = breaks.includes(s.id) ? 'On a break: in a deck chair on the beach' : a !== s.activity ? staffWord(s) ?? ACTIVITY_WORD[a] : s.doingText ?? (s.busy ? `Working: ${s.busy}` : staffWord(s) ?? ACTIVITY_WORD[a] ?? s.text ?? '');
     const ram = ramOf(s);
     const where = `${s.pc || pcName('here', 'My PC')}${ram ? ` · ${Math.round(ram / 2 ** 30)} GB RAM` : ''}`;
     const hover = [s.modelName || 'No model given', counts[s.id] ? `${doing} · ${counts[s.id]} waiting for you` : doing].filter(Boolean).join('\n');
     return el('li', { class: 'so-card', title: hover, onclick: e => { if (!e.target.closest('button')) follow(s); } },
-      app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name), activityDot(s.activity)) : el('span', { class: 'rail-avatar', 'aria-hidden': 'true' }, initials(s.name), activityDot(s.activity)),
+      app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name), activityDot(a)) : el('span', { class: 'rail-avatar', 'aria-hidden': 'true' }, initials(s.name), activityDot(a)),
       el('button', { class: 'so-name', type: 'button', title: hover, 'aria-label': `${s.name}, ${where}. ${hover.replace('\n', '. ')}. Show ${s.name} in the office.`, onclick: () => follow(s) },
         el('strong', { text: s.name }), el('span', { class: 'so-where', text: where })),
       el('button', { class: 'icon-btn so-chat', type: 'button', title: `Chat with ${s.name}`, 'aria-label': `Chat with ${s.name}`, onclick: () => talkTo(s) }, chatBubble(18)));
@@ -1050,15 +1278,20 @@ function deskModels(s, pc) {
  * models, each with its fit there, and that PC's memory), so nothing is asked of the server on the drag. null when not
  * known (no staff list yet, a PC not in it, its memory not told, or a model's size unknown): the card lights as it
  * always has. fit: 'ok' (strong), 'tight' (lighter), 'maybe' (no model fits, but the move window still offers copying
- * their model there or downloading it: droppable, dimmed), 'no' (nothing for them there: refused). The window and the
- * server check again at the move.
+ * their model there or downloading it: droppable, dimmed), 'big' (it has a model for them, but every one is too big for
+ * its memory: droppable, red; the drop asks what to do, deskTooBig, with `model` the one Load it anyway would use),
+ * 'no' (nothing for them there: refused). A model set to load even if it does not seem to fit (its `force`) counts as
+ * a tight fit. The window and the server check again at the move.
  */
 function deskFit(s, pc) {
   const d = team.data;
   const mem = !d ? null : pc ? d.pcs?.find(p => p.id === pc) : d.here;
   if (!mem?.ram) return null;
   const kind = workOf(s);
-  const fitOf = c => c.ramFit ?? moveFit(c.need, mem);
+  const fitOf = c => {
+    const f = c.ramFit ?? moveFit(c.need, mem);
+    return f === 'no' && c.force ? 'tight' : f;
+  };
   const models = deskModels(s, pc);
   const short = n => String(n ?? '').replace(/ on ".*$/, '').toLowerCase();
   const same = models.find(c => short(c.name) === short(s.modelName));
@@ -1068,6 +1301,10 @@ function deskFit(s, pc) {
   if (fits.includes('ok')) return { fit: 'ok', drop: true, hint: 'Fits: another model here' };
   if (fits.includes('tight')) return { fit: 'tight', drop: true, hint: 'Tight fit: may load slowly' };
   if (fits.includes(null)) return null;
+  // Too big, every one: their own model there first, else the smallest (a model named, not "whatever it has loaded").
+  const named = models.filter(c => !(pc && c.id === `remote:${pc}`)).sort((a, b) => a.need - b.need);
+  const near = same && named.includes(same) ? same : named[0];
+  if (near && kind === 'chat') return { fit: 'big', drop: true, hint: 'Too big for its memory: drop for choices', model: near };
   // The move window's other ways: copying their own model there (when it would fit), or downloading one deleted here.
   // Their own model on this PC, or (a hire on a linked PC's model) this PC's copy of the same file.
   const ownId = s.model && !String(s.model).startsWith('remote:') ? (s.modelGone ? '' : s.model) : s.sendId || '';
@@ -1078,7 +1315,7 @@ function deskFit(s, pc) {
 }
 app.deskFit = (s, pc) => deskFit(s, pc);
 
-const DESK_MARKS = ['drop-ok', 'drop-no', 'drop-over', 'drop-fit', 'drop-tight', 'drop-maybe', 'drop-nofit'];
+const DESK_MARKS = ['drop-ok', 'drop-no', 'drop-over', 'drop-fit', 'drop-tight', 'drop-maybe', 'drop-big', 'drop-nofit'];
 /** Takes every mark and hint the drag put on the PC cards off again. */
 function deskClear() {
   for (const c of document.querySelectorAll('.pc-card')) {
@@ -1114,7 +1351,7 @@ function deskDrag(node, s) {
       c.classList.toggle('drop-ok', ok);
       c.classList.toggle('drop-no', !ok);
       if (!f) continue;
-      c.classList.add({ ok: 'drop-fit', tight: 'drop-tight', maybe: 'drop-maybe', no: 'drop-nofit' }[f.fit]);
+      c.classList.add({ ok: 'drop-fit', tight: 'drop-tight', maybe: 'drop-maybe', big: 'drop-big', no: 'drop-nofit' }[f.fit]);
       c.append(el('span', { class: 'drop-hint', text: f.hint }));
       c.setAttribute('aria-description', f.hint);
     }
@@ -1185,8 +1422,61 @@ function deskDrop(li, x) {
     homeUi.dragging = null;
     deskClear();
     railAfterDrag();
-    deskMove(s, x.id, x.name ?? 'My PC');
+    deskGo(s, x.id, x.name ?? 'My PC');
   });
+}
+
+/** A hire dropped on a PC (or its tile pressed): the move window, or first the too-big question when nothing there fits (deskFit 'big'). */
+function deskGo(s, pc, pcName) {
+  const f = deskFit(s, pc);
+  return f?.fit === 'big' ? deskTooBig(s, pc, pcName, f.model) : deskMove(s, pc, pcName);
+}
+
+/** RAM free on a PC now (this PC: '', or a linked PC's id), from what the page has; null when not known. */
+function deskFree(pc) {
+  const r = pc ? (homeUi.pcs ?? []).find(x => x.id === pc)?.memory?.ram : app.status?.hardware?.ram;
+  return r?.total && typeof r.used === 'number' ? Math.max(0, r.total - r.used) : null;
+}
+
+/**
+ * Every model for this hire on that PC is too big for its memory: asked what to do. Move them elsewhere (nothing
+ * changes), Change model (the usual move window), or Load it anyway: model `m` is set to load even if it does not seem
+ * to fit, on that PC (its run's `force`), and they are moved onto it. It loads when they are first asked something.
+ */
+function deskTooBig(s, pc, pcName, m) {
+  const label = String(m.label || m.name).replace(/ on ".*$/, '');
+  const free = deskFree(pc);
+  const where = pc ? `"${pcName}"` : 'this PC';
+  const box = /** @type {HTMLDialogElement} */ (el('dialog', { class: 'help desk-big-dlg', 'aria-labelledby': 'desk-big-title' }));
+  const close = () => { box.close(); box.remove(); };
+  const said = el('p', { class: 'hint', role: 'status' });
+  const anyway = /** @type {HTMLButtonElement} */ (el('button', { class: 'btn danger', type: 'button', text: 'Load it anyway', title: `Sets ${label} to load on ${where} even if it does not seem to fit, then moves ${s.name} there. Parts of it are then read from the disk as it answers, so it can be very slow.`, onclick: async () => {
+    anyway.disabled = true;
+    said.textContent = `Setting ${label} to load even if it does not seem to fit…`;
+    try {
+      if (pc) await api('/api/network/run-set', { pc, model: String(m.id).slice(`remote:${pc}:`.length), force: true });
+      else await api('/api/settings', { runModel: m.id, run: { force: true } });
+      said.textContent = `Moving ${s.name}…`;
+      team.data = await api('/api/staff', { action: 'change', id: s.id, model: m.id, move: true });
+      close();
+      refresh();
+    } catch (err) {
+      said.textContent = err.message;
+      anyway.disabled = false;
+    }
+  } }));
+  box.append(el('div', { class: 'help-body' },
+    el('div', { class: 'dlg-top' }, el('h2', { id: 'desk-big-title', text: `Move ${s.name} to ${pcName}?` }),
+      el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: close })),
+    el('p', { text: `${label} is too big for ${where}: it needs about ${gb(m.need)}${free === null ? '' : ` and ${gb(free)} of RAM is free`}.` }),
+    el('div', { class: 'team-actions' },
+      el('button', { class: 'btn primary', type: 'button', text: 'Move them elsewhere', title: `${s.name} stays where they are: drag them to another PC.`, onclick: close }),
+      el('button', { class: 'btn', type: 'button', text: 'Change model', title: `The move window: the other models on ${where}, or their own copied there.`, onclick: () => { close(); deskMove(s, pc, pcName); } }),
+      anyway),
+    said));
+  box.addEventListener('cancel', close);
+  document.body.append(box);
+  box.showModal();
 }
 
 /** The hire the chat pane is with (their id), or null: the open chat's person, else the one picked for a new chat. */
@@ -1213,7 +1503,7 @@ app.personInfo = id => {
 };
 
 // The office (office.js) moves people with the same window, and takes a person dragged from the left panel.
-app.deskMove = (s, pc, name) => deskMove(s, pc, name);
+app.deskMove = (s, pc, name) => deskGo(s, pc, name);
 app.deskDragging = () => homeUi.dragging;
 
 /** The move window: the software on that PC for them (their own model first when it is there), or why there is none. */
@@ -1306,7 +1596,8 @@ async function deskMove(s, pc, pcName) {
   // Each model against that PC's memory as a whole (the server sends ramFit; src/calc.ts): one that will not fit is
   // shown but cannot be picked, and says what it needs and what the PC has.
   const mem = pc ? team.data?.pcs?.find(p => p.id === pc) : team.data?.here;
-  const wontFit = c => c.ramFit === 'no';
+  // One set to load even if it does not seem to fit (its `force`) can be picked: the server lets it through.
+  const wontFit = c => c.ramFit === 'no' && !c.force;
   const fits = models.filter(c => !wontFit(c));
   // A hire on a linked PC's model (that PC may be gone: no name is said for it then) is matched by the model's own name.
   const same = models.find(c => short(c.name) === short(s.modelName || s.modelFile));

@@ -10,6 +10,7 @@ const voiceText = $('#voice-text');
 const voicePick = $('#voice-pick');
 const voiceSpeed = $('#voice-speed');
 const voiceSpeakBtn = $('#voice-speak');
+const voiceStopBtn = /** @type {HTMLButtonElement} */ ($('#voice-stop'));
 const voiceLine = $('#voice-line');
 const voiceKeep = (k, v) => {
   try {
@@ -154,6 +155,8 @@ voiceSpeakBtn.addEventListener('click', async () => {
   if (!text) return voiceFault('Type a line to read first.');
   voiceFault(null);
   voiceSpeakBtn.disabled = true;
+  voiceStopBtn.hidden = false;
+  voiceStopBtn.disabled = false;
   voiceLine.textContent = 'Reading it aloud on this PC…';
   try {
     const r = await api('/api/voice/speak', { text, voice: voicePick.value, speed: Number(voiceSpeed.value), chat: voiceChat });
@@ -161,17 +164,27 @@ voiceSpeakBtn.addEventListener('click', async () => {
     await app.drawVoiceShelf($('#voice-list'));
     $('#voice-list audio')?.focus();
   } catch (error) {
-    voiceLine.textContent = '';
-    voiceFault(error.message);
+    voiceLine.textContent = error.data?.stopped ? error.message : '';
+    if (!error.data?.stopped) voiceFault(error.message);
     if (error.data?.needModel) loadVoiceOptions();
   } finally {
     voiceSpeakBtn.disabled = !voiceOptions?.ready;
+    voiceStopBtn.hidden = true;
   }
+});
+/** Stops the voice-over being read (after the sentence it is on). */
+const voiceStop = () => api('/api/voice/stop', {}).catch(() => undefined);
+voiceStopBtn.addEventListener('click', () => {
+  voiceStopBtn.disabled = true;
+  voiceLine.textContent = 'Stopping after this sentence…';
+  voiceStop();
 });
 $('#voice-open').addEventListener('click', () => app.openVoice(app.chatId ?? ''));
 // A player left playing in a closed window stops; a download being followed is no longer asked about.
 voiceDlg.addEventListener('close', () => {
   clearTimeout(voiceTimer);
+  // Closed while one is being read: it stops, as nobody is waiting for it.
+  if (!voiceStopBtn.hidden) voiceStop();
   for (const a of voiceDlg.querySelectorAll('audio')) a.pause();
   // The gallery's Voice shelf, when it shows, gets the new ones too.
   const shelf = $('.g-shelf[data-shelf="voice"][aria-pressed="true"]');

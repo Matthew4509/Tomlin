@@ -2,16 +2,18 @@
 import type { ServerResponse } from 'node:http';
 import { cleanSearch } from '../webtools.ts';
 import { cleanPermissions } from '../permits.ts';
-import { existsSync, readdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
+import { exists } from './disk.ts';
 import { dirname, join, resolve } from 'node:path';
 import * as inst from '../installer.ts';
 import { installedExe } from '../autostart.ts';
-import { hostname, release, userInfo } from 'node:os';
+import { release } from 'node:os';
+import { reportNames, sendReportZip } from './reportzip.ts';
 import { lastLines, log, logFile } from '../log.ts';
 import { buildReport, issueLink, scrub } from '../report.ts';
 import { repoOf } from '../release.ts';
 import { toneOf } from '../persona.ts';
+import { cleanBackupMinutes } from '../store.ts';
 import { drawsPictures } from '../staff.ts';
 import * as claude from '../claude.ts';
 import { DEFAULT_RULES, PROJECT_RULES_MAX, RULES_MAX, getRules, readProjectRules, saveProjectRules, rulesBlock, resetRules, saveRules, projectRulesForModel } from '../rules.ts';
@@ -22,6 +24,7 @@ import { backupRunning } from './bridge.ts';
 import { askedOf, chatList, cleanRun, images, runOf, threadsOf } from './panes.ts';
 import { setWho, whoId } from './people.ts';
 import { jobRoutes } from './jobs.ts';
+import { appKeyPin, appKeys } from './apps.ts';
 
 /** The Import question, while it is unanswered (the page asks it once). */
 let offer = ready.state === 'offer' ? ready.sources : null;
@@ -39,24 +42,18 @@ const startedAt = Date.now();
  * Connect Claude (src/claude.ts): the prompt that makes Claude the project manager of this PC's network. Nothing secret
  * goes in it: no PIN, setup code or link key (the linked PCs are reached through this copy's own API).
  */
-async function claudeView() {
+async function claudeView(appKey?: string) {
   const node = jobRoutes.shareView();
   // Handovers are kept in docs/handoffs (2.0.35); older copies kept them in the app folder itself.
-  const listed = (dir: string) => {
-    try {
-      return readdirSync(dir);
-    } catch {
-      return [];
-    }
-  };
-  const kept = claude.newestHandoff(listed(join(ROOT, 'docs', 'handoffs')));
-  const handoff = kept ? `docs\\handoffs\\${kept}` : claude.newestHandoff(listed(ROOT));
+  const listed = (dir: string) => readdir(dir).catch(() => [] as string[]);
+  const kept = claude.newestHandoff(await listed(join(ROOT, 'docs', 'handoffs')));
+  const handoff = kept ? `docs\\handoffs\\${kept}` : claude.newestHandoff(await listed(ROOT));
   // Read on each ask, so it is right after an update, a move or a repair: the app folder is this running copy; the
   // install folder is the one it sits in, else this PC's install (when there is one), as the Startup file finds it.
   const inInstall = installedExe(ROOT) !== null;
   const folder = inInstall ? dirname(ROOT) : inst.places().root;
-  const install = existsSync(join(folder, inst.CURRENT)) ? { folder, current: inst.currentCopy(folder) } : null;
-  const kind = claude.copyKind({ inInstall, git: existsSync(join(ROOT, '.git')) });
+  const install = (await exists(join(folder, inst.CURRENT))) ? { folder, current: inst.currentCopy(folder) } : null;
+  const kind = claude.copyKind({ inInstall, git: await exists(join(ROOT, '.git')) });
   const prompt = claude.claudePrompt({
     version: VERSION,
     appFolder: ROOT,
@@ -68,9 +65,13 @@ async function claudeView() {
     rules: rulesBlock(),
     kind,
     install,
+    ...(appKey ? { appKey } : {}),
   });
+  // The key made for Claude, if there is one: when it was made and last used (never the key: TOMLIN does not keep it).
+  const key = appKeys.list().find(k => k.name.toLowerCase() === claude.CLAUDE_KEY_NAME.toLowerCase());
   return {
     prompt,
+    key: key ? { made: key.made, expires: key.expires, last: key.last ?? null, paused: key.paused === true, expired: Date.parse(key.expires) <= Date.now() } : null,
     where: { appFolder: ROOT, kind, version: VERSION, homeFolder: HOME.home, installFolder: install?.folder ?? null, current: install?.current?.dir ?? null, port: PORT },
   };
 }
@@ -175,7 +176,7 @@ async function keepAction(res: ServerResponse, b: Record<string, unknown>) {
     case 'open-log': {
       // Today's log in the PC's own text viewer (Notepad), or the logs folder when nothing was logged today.
       const file = logFile();
-      const there = file && existsSync(file);
+      const there = !!file && (await exists(file));
       const folder = join(HOME.data, 'logs');
       // Without Notepad (it can be removed in Windows 11) the logs folder opens instead.
       const inNotepad = process.platform === 'win32' && !!file && there && (await openOnPc('notepad', [file]));
@@ -205,6 +206,17 @@ export const settingsGet: Routes = {
 
 /** POST requests answered here, by path (the body is read already). */
 export const settingsPost: Routes = {
+  // Generate key (Connect Claude): an app key named "Claude" with a project manager's ticks, for this PC and the PCs
+  // linked as its own (never a guest link). This PC's app lock PIN is needed, as for any app key. One made before is
+  // removed in the same step. The answer is the prompt with the key in it, this once: TOMLIN keeps only its hash.
+  '/api/claude/key': async ({ res, b }) => {
+    const refused = await appKeyPin(b.appPin);
+    if (refused) return json(res, refused.status, refused);
+    const linked = (await store.settings()).remotes.filter(r => r.role !== 'guest').map(r => r.id);
+    const r = await appKeys.make({ name: claude.CLAUDE_KEY_NAME, ticks: [...claude.CLAUDE_TICKS], pcs: ['here', ...linked] }, id => linked.includes(id), true);
+    if ('error' in r) return json(res, 400, r);
+    return json(res, 200, { ...(await claudeView(r.key)), made: true });
+  },
   '/api/settings': async ({ res, b }) => {
     const pane = b.pane === 'image' ? 'image' : 'chat';
     const change: Record<string, unknown> = {};
@@ -234,6 +246,7 @@ export const settingsPost: Routes = {
       const m = staff.get(v);
       await store.saveSettings({ imageAs: m && drawsPictures(m.role) ? m.id : '' });
     }
+    if ('projectBackupMinutes' in b) await store.saveSettings({ projectBackupMinutes: cleanBackupMinutes(b.projectBackupMinutes) });
     if ('draftDays' in b) {
       const days = [0, 7, 30, 90].includes(Number(b.draftDays)) ? Number(b.draftDays) : 0;
       await store.saveSettings({ draftDays: days });
@@ -258,13 +271,7 @@ export const settingsPost: Routes = {
   '/api/report': async ({ res, b }) => {
     const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')) as { repository?: unknown };
     const repo = repoOf(process.env.TOMLIN_RELEASE_REPO ?? pkg.repository);
-    let who = '';
-    try {
-      who = userInfo().username;
-    } catch {
-      // No user name to hide on this PC.
-    }
-    const names = [who, hostname(), ...(await store.settings()).remotes.map(r => r.name)];
+    const names = await reportNames();
     const gpus = hardware.gpus.filter(g => !g.integrated || (g.total ?? 0) > 0);
     const edited = b.edited && typeof b.edited === 'object' ? (b.edited as Record<string, unknown>) : null;
     const r = edited && typeof edited.body === 'string' ? { title: scrub(String(edited.title ?? '').slice(0, 120), names), body: scrub(edited.body.slice(0, 20000), names) } : buildReport({
@@ -283,5 +290,13 @@ export const settingsPost: Routes = {
     if (!repo) return json(res, 200, { ...r, url: null, cut: false, repo: null });
     return json(res, 200, { ...r, ...issueLink(repo, r), repo });
   },
+  // "Download report (.zip)" (src/reportzip.ts): a summary and the last 5 days of logs of this PC and the PCs linked as
+  // its own, scrubbed, as one download. {note?, fault?}; ?pc=<id> (or {pc}): that linked PC alone, from its warning-sign
+  // window. Only TOMLIN's own page may ask (its Origin); nothing is sent anywhere but to the browser that asked.
+  '/api/report/zip': async ({ req, res, url, b }) => sendReportZip(req, res, {
+    note: typeof b.note === 'string' ? b.note : undefined,
+    fault: typeof b.fault === 'string' ? b.fault.slice(0, 1000) : undefined,
+    only: String(url.searchParams.get('pc') ?? (typeof b.pc === 'string' ? b.pc : '')).slice(0, 80) || undefined,
+  }),
   '/api/keep': async ({ res, b }) => keepAction(res, b),
 };

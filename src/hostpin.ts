@@ -19,6 +19,11 @@ export const SET_DOOR = '/worker/host-pin-set';
 export const DROP_DOOR = '/worker/host-pin-drop';
 /** In a PC's hello "can" list: it takes a host PIN. An older PC does not say it and is asked its own PIN as before. */
 export const CAN = 'host-pin';
+/**
+ * In a PC's hello "can" list: it takes the admin key from a link made with its setup code with no PIN typed (2.2.56), so
+ * the admin PC's own unlock is the only PIN asked. An older PC does not say it and is asked its own PIN once as before.
+ */
+export const FREE_CAN = 'admin-key-free';
 /** On a PC: the host PINs it holds, by link. */
 export const HELD_FILE = 'host-pins.json';
 /** On a PC: wrong PINs typed for it on other PCs, kept over a restart. */
@@ -209,13 +214,44 @@ export function cleanHeld(raw: unknown): Record<string, HeldPin> {
   return out;
 }
 
+/**
+ * The links whose key this PC's owner took away (`{ taken: when }` in the same file, which an older version skips): such a
+ * link is asked this PC's own PIN again before it holds a key, so taking it away is not undone by the next update.
+ */
+export function cleanTaken(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isLink(k) || !v || typeof v !== 'object') continue;
+    const t = (v as Record<string, unknown>).taken;
+    if (typeof t === 'string' && !('hash' in v)) out[k] = t.slice(0, 40);
+  }
+  return out;
+}
+
+export type HeldFile = Record<string, HeldPin | { taken: string }>;
+
 /** The host PINs this PC holds, one per link at most, kept as hashes only. */
 export class HostPins {
   private held: Record<string, HeldPin>;
-  private save: (f: Record<string, HeldPin>) => Promise<void>;
-  constructor(raw: unknown, save: (f: Record<string, HeldPin>) => Promise<void>) {
+  private taken: Record<string, string>;
+  private save: (f: HeldFile) => Promise<void>;
+  constructor(raw: unknown, save: (f: HeldFile) => Promise<void>) {
     this.held = cleanHeld(raw);
+    this.taken = cleanTaken(raw);
+    for (const k of Object.keys(this.held)) delete this.taken[k];
     this.save = save;
+  }
+  private async write(held: Record<string, HeldPin>, taken: Record<string, string>): Promise<void> {
+    const f: HeldFile = { ...held };
+    for (const [k, at] of Object.entries(taken)) if (!held[k]) f[k] = { taken: at };
+    await this.save(f);
+    this.held = held;
+    this.taken = taken;
+  }
+  /** This PC's owner took this link's key away, and its own PIN has not been typed for it since. */
+  wasTaken(link: string | undefined): boolean {
+    return !!link && isLink(link) && !!this.taken[link];
   }
   get(link: string | undefined): HeldPin | null {
     return link && isLink(link) ? this.held[link] ?? null : null;
@@ -224,18 +260,35 @@ export class HostPins {
   async set(link: string, name: string, kind: LockKind, secret: string, at = new Date().toISOString(), keyId?: string): Promise<void> {
     if (!isLink(link)) throw new Error('that link has no id, so it cannot hold a host PIN.');
     const next = { ...this.held, [link]: { kind, ...(await hashSecret(secret)), name: name.slice(0, 40), at, ...(keyId ? { keyId } : {}) } };
-    await this.save(next);
-    this.held = next;
+    const taken = { ...this.taken };
+    delete taken[link];
+    await this.write(next, taken);
   }
-  /** Taken away from one link (by its whole id, or the 12 characters the page shows); true when there was one. */
-  async drop(id: string): Promise<boolean> {
+  /**
+   * Taken away from one link (by its whole id, or the 12 characters the page shows); true when there was one. `byOwner`:
+   * this PC's owner took it on this PC's page, so that link must type this PC's own PIN again to hold one.
+   */
+  async drop(id: string, byOwner = false): Promise<boolean> {
     const keys = Object.keys(this.held).filter(k => (id.length === 64 ? k === id : id.length >= 12 && k.startsWith(id)));
     if (!keys.length) return false;
     const next = { ...this.held };
-    for (const k of keys) delete next[k];
-    await this.save(next);
-    this.held = next;
+    const taken = { ...this.taken };
+    const at = new Date().toISOString();
+    for (const k of keys) {
+      delete next[k];
+      if (byOwner) taken[k] = at;
+    }
+    await this.write(next, taken);
     return true;
+  }
+  /** The link is gone from this PC: nothing is kept for it. */
+  async forget(link: string): Promise<void> {
+    if (!this.held[link] && !this.taken[link]) return;
+    const next = { ...this.held };
+    const taken = { ...this.taken };
+    delete next[link];
+    delete taken[link];
+    await this.write(next, taken);
   }
   /** The id of the host key this link gave (not secret), or '' when it holds none or a typed PIN. */
   keyIdOf(link: string | undefined): string {
@@ -272,19 +325,14 @@ export async function pinGate(g: GateDeps, v: unknown, who: string, doing: Doing
   const broken = g.damaged();
   if (broken) return { status: 409, error: broken };
   const lock = g.lock();
-  if (!lock) {
-    return { status: 409, error: doing === 'power' ? 'has no app lock, so another PC cannot turn it off: set one there (the padlock, top right), then try again'
-      : doing === 'perms' ? 'has no app lock, so another PC cannot change its permissions: set one there (the padlock, top right), then try again'
-      : doing === 'host' ? 'has no app lock, so it takes no host PIN: set one there (the padlock, top right), then try again'
-      : doing ? 'has no app lock, so it deletes no model for another PC: set one there (the padlock, top right), then try again'
-      : 'has no app lock, so it takes no update from another PC: set one there (the padlock, top right), then update it again' };
-  }
-  const kind = lock.kind ?? 'pin';
+  const kind = lock?.kind ?? 'pin';
   const w = kind === 'password' ? 'password' : 'PIN';
-  const wait = g.guard.lockedFor(who) || g.guard.pausedFor();
-  if (wait) return { status: 429, error: `had too many wrong ${w}s typed for it: wait ${waitWords(wait)}, then ${doing === false ? 'update it' : 'try'} again` };
   const what = doing === 'power' ? 'turn it off' : doing === 'host' ? 'take a host PIN' : doing === 'perms' ? 'change its permissions' : doing ? 'delete a model' : 'take an update';
+  // The admin key (or an old host PIN) this link holds: checked whether or not this PC has an app lock of its own, so an
+  // admin PC manages a PC that has none (2.2.56).
   if (host && host.pin !== undefined) {
+    const wait = g.guard.lockedFor(who) || g.guard.pausedFor();
+    if (wait) return { status: 429, error: `had too many wrong ${w}s typed for it: wait ${waitWords(wait)}, then ${doing === false ? 'update it' : 'try'} again` };
     const held = g.pins.get(host.link);
     if (!held) return { status: 403, error: `holds no host PIN from this PC: type its own app lock ${w} instead (the one that opens TOMLIN there)` };
     const secret = cleanHostSecret(held.kind, host.pin);
@@ -294,6 +342,15 @@ export async function pinGate(g: GateDeps, v: unknown, who: string, doing: Doing
     await g.guard.right(who);
     return { ok: true };
   }
+  if (!lock) {
+    return { status: 409, error: doing === 'power' ? 'has no app lock, so another PC cannot turn it off: set one there (the padlock, top right), then try again'
+      : doing === 'perms' ? 'has no app lock, so another PC cannot change its permissions: set one there (the padlock, top right), then try again'
+      : doing === 'host' ? 'has no app lock, so it takes no host PIN: set one there (the padlock, top right), then try again'
+      : doing ? 'has no app lock, so it deletes no model for another PC: set one there (the padlock, top right), then try again'
+      : 'has no app lock, so it takes no update from another PC: set one there (the padlock, top right), then update it again' };
+  }
+  const wait = g.guard.lockedFor(who) || g.guard.pausedFor();
+  if (wait) return { status: 429, error: `had too many wrong ${w}s typed for it: wait ${waitWords(wait)}, then ${doing === false ? 'update it' : 'try'} again` };
   const secret = cleanSecret(kind, v);
   if (!secret) return { status: 403, error: `asks for its app lock ${w} (the one that opens TOMLIN there) to ${what}` };
   await g.guard.wrong(who);
@@ -319,10 +376,14 @@ export async function hostPinDoor(p: string, b: Record<string, unknown>, who: { 
   const kind = cleanKind(b.kind);
   const secret = cleanHostSecret(kind, b.newPin);
   if (!secret) return { status: 400, json: { error: RULE_WORDS } };
-  const ok = b.hostPin !== undefined ? await d.check(undefined, who.key, 'host', { pin: b.hostPin, link: who.link }) : await d.check(b.appPin, who.key, 'host');
-  if ('error' in ok) return { status: ok.status, json: { error: `"${pc}" ${ok.error}.`, needPin: ok.status === 403 } };
   // A host key says its short id (so the host knows later whether this PC holds the one it has now); a typed PIN says none.
   const keyId = isKeyId(b.keyId) && kind === 'password' ? b.keyId : undefined;
+  // 2.2.56: the admin key is taken from this link with nothing typed. The link is not a guest's, so it was made with this
+  // PC's setup code (shown only on this PC): whoever linked it as admin could already see this PC. Not after this PC's
+  // owner took that link's key away here: then this PC's own PIN is asked again, as before.
+  const free = !!keyId && b.hostPin === undefined && (b.appPin === undefined || b.appPin === '') && !d.pins.wasTaken(who.link);
+  const ok = free ? ({ ok: true } as const) : b.hostPin !== undefined ? await d.check(undefined, who.key, 'host', { pin: b.hostPin, link: who.link }) : await d.check(b.appPin, who.key, 'host');
+  if ('error' in ok) return { status: ok.status, json: { error: `"${pc}" ${ok.error}.`, needPin: ok.status === 403 } };
   await d.pins.set(who.link, who.name, kind, secret, undefined, keyId);
   console.log(`"${who.name}" gave this PC its ${keyId ? 'host key' : 'host PIN'}.`);
   return { status: 200, json: { ok: true, said: `"${pc}" holds the ${keyId ? 'host key' : 'host PIN'} now.` } };
@@ -336,6 +397,11 @@ export interface KeyFile {
   at: string;
   /** Made where the owner had turned admin access off before 2.1.31: said once on the Admin PC row until a new key is made. */
   offBefore?: boolean;
+  /**
+   * The owner's tick "Manage my linked PCs with no app lock here": the key is used with no app lock set on this PC (with
+   * one set, it is still used only while it is open). Anyone at this PC can then manage the linked PCs.
+   */
+  noLock?: boolean;
 }
 
 /** The short id of a key (12 hex of its SHA-256): told to PCs and shown, it gives nothing of the key. */
@@ -347,23 +413,23 @@ export function cleanKeyFile(raw: unknown): KeyFile | null {
   // Before 2.1.31 the owner could turn the key off (`{ off: true }`): there is no switch now, so that reads as no key
   // yet, and one is made the next time a linked PC needs it.
   if (typeof f.key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(f.key)) return null;
-  return { key: f.key, at: typeof f.at === 'string' ? f.at : '', ...(f.offBefore === true ? { offBefore: true } : {}) };
+  return { key: f.key, at: typeof f.at === 'string' ? f.at : '', ...(f.offBefore === true ? { offBefore: true } : {}), ...(f.noLock === true ? { noLock: true } : {}) };
 }
 
 /**
  * The admin PC's key (the "host key"): a random secret made here when the first linked PC needs it, given to each linked
  * PC over its sealed link, and used only while this PC's app lock is open (`open`), so unlocking this PC is the admin
- * step. There is no switch to turn it off (2.1.31): a linked PC's owner takes it away there. It is kept whole in the data
+ * step; or, with no app lock set here, only when the owner ticked "Manage my linked PCs with no app lock here" (noLock). There is no switch to turn it off (2.1.31): a linked PC's owner takes it away there. It is kept whole in the data
  * folder (it has to be sent): anyone who can read this PC's data folder has it, and that is the trade for typing nothing.
  * Two admin PCs each give their own key, held by link, so either one manages the PCs it is linked to.
  */
 export class HostKey {
   private f: KeyFile | null;
   private save: (f: KeyFile) => Promise<void>;
-  private open: () => boolean;
+  private open: (noLock: boolean) => boolean;
   /** The file said `{ off: true }` (turned off before 2.1.31, no key made since). */
   private off: boolean;
-  constructor(raw: unknown, save: (f: KeyFile) => Promise<void>, open: () => boolean = () => true) {
+  constructor(raw: unknown, save: (f: KeyFile) => Promise<void>, open: (noLock: boolean) => boolean = () => true) {
     this.f = cleanKeyFile(raw);
     this.off = !this.f && !!raw && typeof raw === 'object' && (raw as Record<string, unknown>).off === true;
     this.save = save;
@@ -372,6 +438,18 @@ export class HostKey {
   /** Admin access had been turned off here before there was no switch: the Admin PC row says it is on now (A5). */
   get wasOff(): boolean {
     return this.off || !!this.f?.offBefore;
+  }
+  /** The owner's "Manage my linked PCs with no app lock here" tick (KeyFile.noLock). */
+  get noLock(): boolean {
+    return this.f?.noLock === true;
+  }
+  /** Sets that tick, written first; a key is made for it when there is none yet. */
+  async setNoLock(on: boolean): Promise<void> {
+    if (!this.f) await this.reset(undefined, this.off);
+    const { noLock: _was, ...rest } = this.f as KeyFile;
+    const next: KeyFile = { ...rest, ...(on ? { noLock: true } : {}) };
+    await this.save(next);
+    this.f = next;
   }
   /** Made already. */
   get made(): boolean {
@@ -386,19 +464,20 @@ export class HostKey {
   }
   /** The key, made first when there is none; null while this PC's app lock is shut (or not set). */
   async use(): Promise<{ secret: string; id: string } | null> {
-    if (!this.open()) return null;
+    if (!this.open(this.noLock)) return null;
     if (!this.f) await this.reset(undefined, this.off);
     const f = this.f as KeyFile;
     return { secret: f.key, id: keyIdOf(f.key) };
   }
   /** The key as it is now, never made here (null with none or a shut lock). */
   peek(): { secret: string; id: string } | null {
-    if (!this.open() || !this.f) return null;
+    if (!this.open(this.noLock) || !this.f) return null;
     return { secret: this.f.key, id: keyIdOf(this.f.key) };
   }
   /** A new key in place of any: written first. PCs holding the old one take the new one the next time their PIN is typed. */
   async reset(at = new Date().toISOString(), offBefore = false): Promise<void> {
-    const next: KeyFile = { key: randomBytes(32).toString('base64url'), at, ...(offBefore ? { offBefore: true } : {}) };
+    // A new key keeps the owner's no-lock tick.
+    const next: KeyFile = { key: randomBytes(32).toString('base64url'), at, ...(offBefore ? { offBefore: true } : {}), ...(this.f?.noLock ? { noLock: true } : {}) };
     await this.save(next);
     this.f = next;
     this.off = false;

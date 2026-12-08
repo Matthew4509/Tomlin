@@ -10,10 +10,10 @@
 /** What the last admin key step said (Make a new key): stays through every refresh, until the next one. */
 let hostKeySaid = '';
 $('#host-key-new').addEventListener('click', async () => {
-  if (!confirm('Make a new admin key?\n\nThe linked PCs that hold the old one ask for their own app lock PIN once more, and then take the new one.')) return;
+  if (!confirm('Make a new admin key?\n\nEach linked PC takes the new one at its next update, delete or turn-off, with nothing typed. A PC on TOMLIN 2.2.55 or older asks for its own app lock PIN once.')) return;
   try {
     await api('/api/network/host-pin', { action: 'key-reset' });
-    hostKeySaid = 'Made a new key. Each PC takes it the next time its own app lock PIN is typed here.';
+    hostKeySaid = 'Made a new key. Each linked PC takes it at its next update, delete or turn-off.';
   } catch (e) {
     hostKeySaid = e.message;
   }
@@ -22,8 +22,8 @@ $('#host-key-new').addEventListener('click', async () => {
 $('#host-key-lock').addEventListener('click', () => openAppLockNew());
 
 /**
- * The Admin PC row under Linked PCs: always on while this PC's app lock is set and open (there is no switch), and which
- * linked PCs hold this PC's key (as each last said). With no app lock there is no unlocked state, so it says to set one.
+ * The Admin PC row under Linked PCs: the PIN that opens TOMLIN here is the admin step (there is no switch); with no PIN
+ * here, none is asked. Which linked PCs hold this PC's key (as each last said), and which still ask their own PIN once.
  */
 async function drawHostPin() {
   const v = await api('/api/network/host-pin', { action: 'view' }).catch(() => null);
@@ -31,24 +31,22 @@ async function drawHostPin() {
   // Two linked PCs with one name are told apart by their computer name (app.pcShown).
   const names = list => list.map(p => `"${app.pcShown(p.id, p.name)}"`).join(', ');
   const noLock = v.key.lock === false;
-  $('#host-key-title').textContent = noLock ? 'Admin PC: needs an app lock' : 'Admin PC: manages the linked PCs while unlocked';
+  $('#host-key-title').textContent = noLock ? 'Admin PC: manages the linked PCs, with no PIN here' : 'Admin PC: manages the linked PCs while unlocked';
   $('#host-key-lock').hidden = !noLock;
-  if (noLock) {
-    $('#host-key-line').textContent = 'With no app lock, anyone at this PC could update, turn off or delete models on the linked PCs, so it does not. Set a PIN, and unlocking TOMLIN here lets it.';
-    $('#host-key-pcs').textContent = '';
-    $('#host-key-new').hidden = true;
-    $('#host-key-said').hidden = true;
-    return;
-  }
   const keyed = v.pcs.filter(p => p.keyHeld);
-  const waiting = v.pcs.filter(p => p.can && !p.keyHeld);
+  const free = v.pcs.filter(p => p.can && !p.keyHeld && p.free);
+  const asks = v.pcs.filter(p => p.can && !p.keyHeld && !p.free);
   const old = v.pcs.filter(p => p.heard && !p.can);
-  $('#host-key-line').textContent = `Unlocking TOMLIN here lets this PC update, turn off or delete models on the linked PCs, with no PIN typed.${keyed.length ? ` ${keyed.length} of ${v.pcs.length} linked PC${v.pcs.length > 1 ? 's' : ''} hold${keyed.length > 1 ? '' : 's'} this PC's key.` : ''}`;
+  const held = keyed.length ? ` ${keyed.length} of ${v.pcs.length} linked PC${v.pcs.length > 1 ? 's' : ''} hold${keyed.length > 1 ? '' : 's'} this PC's key.` : '';
+  $('#host-key-line').textContent = noLock
+    ? `There is no PIN on this PC, so it updates, turns off or deletes models on the linked PCs with no PIN asked. Anyone at this PC can do that: set a PIN to make it the admin step.${held}`
+    : `The PIN that opens TOMLIN here lets this PC update, turn off or delete models on the linked PCs. Nothing else is asked.${held}`;
   $('#host-key-pcs').textContent = [
     // Admin access was turned off here before there was no switch (2.1.31): said until a new key is made.
-    v.key.wasOff ? 'Admin access was turned off on this PC before. There is no switch for it now, so it is on while TOMLIN here is unlocked. A linked PC\'s owner can take the key away there.' : '',
+    v.key.wasOff ? 'Admin access was turned off on this PC before. There is no switch for it now, so it is on. A linked PC\'s owner can take the key away there.' : '',
     keyed.length ? `Holding the key: ${names(keyed)}.` : '',
-    waiting.length ? `Not yet: ${names(waiting)}. Each takes it the first time its own app lock PIN is typed here for an update, a delete or a turn-off.` : '',
+    free.length ? `Not yet: ${names(free)}. Each takes it at its next update, delete or turn-off, with nothing typed.` : '',
+    asks.length ? `Asks for its own app lock PIN once: ${names(asks)} (it runs TOMLIN 2.2.55 or older, or its owner took the key away there).` : '',
     old.length ? `Too old to hold one until updated: ${names(old)}.` : '',
   ].filter(Boolean).join(' ');
   $('#host-key-new').hidden = !v.key.made;
@@ -71,7 +69,7 @@ async function nodeOnDone() {
   if (store('node-on-done') !== '1') return;
   store('node-on-done', '');
   await openThisPc();
-  const box = el('dialog', { class: 'help', 'aria-labelledby': 'node-done-title' });
+  const box = el('dialog', { id: 'node-done', class: 'help', 'aria-labelledby': 'node-done-title' });
   const close = () => { box.close(); box.remove(); };
   box.append(el('div', { class: 'help-body' },
     el('h2', { id: 'node-done-title', text: 'This PC is a node' }),

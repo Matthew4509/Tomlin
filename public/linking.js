@@ -129,7 +129,8 @@ async function linkPc(url, code, pin, fault, needPin, adminKey = false, asGuest 
     if (r?.linked?.pull) void pullFromGuest(r.linked, fault);
     refreshOthers();
     refreshPcs();
-    return true;
+    // The new link's id (truthy, as true was): the Guest fold makes its staff from it.
+    return r?.linked?.id ?? true;
   } catch (e) {
     fault.textContent = e.message;
     if (e.data?.needPin || /link PIN, shown|A link PIN is 6 digits/.test(e.message)) needPin?.();
@@ -164,7 +165,7 @@ async function pullFromGuest(pc, fault) {
       el('p', { class: 'pull-head', text: `This PC runs TOMLIN ${pc.mine ?? ''}`.trim() + `. A newer one can be installed:` }),
       el('div', { class: 'pull-tiles' },
         tile({ name: 'Update from GitHub (recommended)', icon: PULL_GIT_ICON, best: true, off: gitOff, version: gitVersion,
-          about: git?.error ? 'No internet here, it seems: connect, then link again or use Check for updates (Manage updates).' : 'The newest release from TOMLIN\'s maker, signed and checked before it is installed.',
+          about: git?.error ? 'No internet here, it seems: connect, then link again or use Check online (Manage updates).' : 'The newest release from TOMLIN\'s maker, signed and checked before it is installed.',
           title: git?.error ? git.error : 'Downloads the signed release, checks it, then asks before it installs',
           go: () => fromGit(git.version) }),
         tile({ name: 'Update from this network', icon: PULL_NET_ICON, version: `TOMLIN ${pc.pull.version}, the same as "${pc.name}"`,
@@ -416,6 +417,8 @@ app.openPcs = async () => app.openAddPc();
  * TOMLIN on another PC and Create a Linux USB, then Find other PCs (scan, type its address, the link helper).
  */
 app.openAddPc = () => showSettingsPage('addpc', '#settings-addpc');
+// The left panel's Guest fold links with a guest pass through the same steps (home.js drawGuest).
+app.linkPc = linkPc;
 $('#net-add-open').addEventListener('click', () => app.openAddPc());
 $('#addpc-scan').addEventListener('click', () => $('#node-scan').click());
 $('#addpc-usb').addEventListener('click', () => app.openUsb?.());
@@ -466,6 +469,34 @@ function pcSpecs(p) {
   ].filter(Boolean);
   return lines.length ? lines : ['Nothing is known about this PC yet: it has not told this PC what it is.'];
 }
+
+/**
+ * Remove linked PC `p` ({ id, name, ok }) from this PC's list, asked in `box` first: with staff on it, Release for now (they
+ * go back on it when it is linked again) or Remove for good; with none, a plain yes. It works with that PC off: only
+ * this PC's list changes, and that PC drops the link the next time it hears from this one. True when removed.
+ * Used by the Network card's Remove and the PC window's More menu (pcs.js).
+ */
+async function removePc(p, box) {
+  let done = false;
+  try {
+    const { hires } = await api('/api/remotes', { action: 'on-it', id: p.id });
+    const again = 'To use it again you will need its setup code.';
+    const off = p.ok === false ? ` It is off now: it will still think it is linked until it hears from this PC.` : '';
+    // With hires on it there is something to keep or forget; with none, stopping is all there is.
+    const choice = hires.length
+      ? await askPick(box, `Stop using "${p.name}"? ${listNames(hires)} ${hires.length > 1 ? 'work' : 'works'} on it, and would move to their second model, or have none until you pick one. Release for now puts them back on it when you link it again; Remove for good does not. ${again}${off}`, [{ label: 'Release for now', value: 'release' }, { label: 'Remove for good', value: 'good', danger: true }], 'Keep it linked')
+      : (await askHere(box, `Stop using "${p.name}"? ${again}${off}`, `Stop using ${p.name}`, 'Keep it linked')) && 'good';
+    if (!choice) return false;
+    await api('/api/remotes', { action: 'remove', id: p.id, ...(choice === 'good' ? { forGood: true } : {}) });
+    done = true;
+  } catch (err) {
+    sayHere(box, err.message);
+  }
+  refreshOthers();
+  refreshPcs();
+  return done;
+}
+app.removePc = removePc;
 
 function drawOthers(pcs) {
   homeUi.others = pcs;
@@ -671,23 +702,7 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
         }
         e.target.disabled = false;
         refreshOthers();
-      } }) : null, el('button', { class: 'link', type: 'button', text: 'Remove', onclick: async () => {
-        const box = $('#node-others-ask');
-        try {
-          const { hires } = await api('/api/remotes', { action: 'on-it', id: p.id });
-          const again = 'To use it again you will need its setup code.';
-          // With hires on it there is something to keep or forget; with none, stopping is all there is.
-          const choice = hires.length
-            ? await askPick(box, `Stop using "${p.name}"? ${listNames(hires)} ${hires.length > 1 ? 'work' : 'works'} on it, and would move to their second model, or have none until you pick one. Release for now puts them back on it when you link it again; Remove for good does not. ${again}`, [{ label: 'Release for now', value: 'release' }, { label: 'Remove for good', value: 'good', danger: true }], 'Keep it linked')
-            : (await askHere(box, `Stop using "${p.name}"? ${again}`, `Stop using ${p.name}`, 'Keep it linked')) && 'good';
-          if (!choice) return;
-          await api('/api/remotes', { action: 'remove', id: p.id, ...(choice === 'good' ? { forGood: true } : {}) });
-        } catch (err) {
-          sayHere(box, err.message);
-        }
-        refreshOthers();
-        refreshPcs();
-      } })));
+      } }) : null, el('button', { class: 'link', type: 'button', text: 'Remove', onclick: () => removePc(p, $('#node-others-ask')) })));
   };
   homeUi.pcCard = pcCard;
   const stateOf = p => (p.ok && !p.away ? (p.model ? 'on' : 'asleep') : 'off');
@@ -803,8 +818,6 @@ async function refreshOthers() {
     drawOthers([]);
   }
 }
-/** "This PC settings" in this PC's window: This PC (its node setup and permissions); a linked PC's: Network. */
-app.pcMore = id => (id === 'here' ? openThisPc() : app.openPcs());
 
 function openNodes() {
   setView('nodes');

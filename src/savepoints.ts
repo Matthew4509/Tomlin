@@ -23,6 +23,8 @@ export const OFF = 'tomlin-savepoints-off';
 export const MAX_FILE_BYTES = 50 * 2 ** 20;
 /** At most this many files are kept in one save point (a folder bigger than this is not a project's own files). */
 export const MAX_FILES = 20_000;
+/** A file changed this recently before a save point looked is read again at the next one (see savePoint): its time cannot yet tell two writes apart. */
+export const FRESH_MS = 3000;
 /** Folders never kept: git's own, downloaded packages and the usual build output (all can be made again). */
 export const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', '.nuxt', 'target', '__pycache__', '.venv', 'venv', '.cache', 'coverage', '.tomlin-trash']);
 /** Files never kept: TOMLIN's one-step undo copies and half-written files. */
@@ -313,6 +315,7 @@ export function savePoint(root: string, message: string | ((changed: string[]) =
     const before = await mendedHead(dir);
     const old = new Map<string, string>();
     if (before) for (const e of await listTree(dir, (await readCommit(dir, before)).tree).catch(() => [] as Entry[])) old.set(e.path, e.id);
+    const looked = Date.now();
     const { files, left, own, more } = await filesToKeep(root, new Set(old.keys()));
     if (more) return none(`This folder has more than ${MAX_FILES.toLocaleString('en-GB')} files, so TOMLIN keeps no save points in it.`);
     // A file unchanged since the last save point (same size and time) is not read again.
@@ -331,7 +334,10 @@ export function savePoint(root: string, message: string | ((changed: string[]) =
           id = (await blobIdOfFile(f.full)).id;
           if (!(await storeBlobFile(dir, f.full, id))) throw new Error('it changed while it was read');
         }
-        rows.push({ ...f, id });
+        // Changed moments before this look (or dated ahead): written again at once with the same size, it would carry
+        // the same file time (Windows stamps files by a clock that ticks every 1 to 16 ms, some USB drives every 2 s),
+        // and the next save point would take it for unchanged. So its time is not kept: it is read again next time.
+        rows.push(f.mtimeMs > looked - FRESH_MS ? { ...f, id, mtimeMs: 0, ctimeMs: 0 } : { ...f, id });
       } catch {
         busy.push(f.path);
         const was = old.get(f.path);

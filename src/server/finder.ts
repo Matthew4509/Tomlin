@@ -223,6 +223,9 @@ async function keep(id: string, k: Kept): Promise<void> {
 
 const lastView = (k: Kept) => ({ at: k.at, size: k.size, run: k.run, applied: k.applied ?? null });
 
+/** Each model's last speed test kept here (by model id), for the downloaded report (src/server/reportzip.ts): figures only. */
+export const savedTests = async (): Promise<Record<string, { at: string; size: 'quick' | 'full'; run: FinderRun }>> => Object.fromEntries(Object.entries(await saved()).filter(([, k]) => k && typeof k === 'object' && k.run && Array.isArray(k.run.rows)).map(([id, k]) => [id, { at: k.at, size: k.size, run: k.run }]));
+
 /** True while a test runs here: chats and linked PCs wait, with this said. */
 export const finderBusy = () => (job && !job.run?.now?.startsWith('Putting') && (!job.run || job.run.state === 'running') ? `a speed test of ${job.name} is running here${job.by !== 'this PC' ? ` (asked by "${job.by}")` : ''}` : '');
 
@@ -266,6 +269,8 @@ export async function start(id: string, size: 'quick' | 'full', contexts: number
   const holder = runnerFor(id);
   if (holder && answeringBusy(holder)) return { status: 409, body: { error: `${f.model.name} is answering something now. Wait for it to finish, then start the test.` } };
   const wasLoaded = holder?.view.state === 'connected';
+  // The context it was loaded with, so it is put back with that one (not one picked again from what is free then).
+  const ctxBefore = wasLoaded && holder ? runOn(holder).ctx : undefined;
   const asked = s.chat.asked;
   const threads = s.chat.threads;
   const ctxs = contexts.filter(n => CONTEXTS.includes(n));
@@ -338,7 +343,7 @@ export async function start(id: string, size: 'quick' | 'full', contexts: number
           // Every runner with this model, a try that failed to start too (its "failed" would stay in the top bar).
           for (const p of runners.filter(r => r.view.model === id)) await p.disconnect();
           if (wasLoaded) {
-            const c = await connectChat(id, asked, threads);
+            const c = await connectChat(id, asked, threads, false, undefined, undefined, ctxBefore ? { ctx: ctxBefore } : {});
             if ('error' in c) throw new Error(c.error);
           }
         });
@@ -373,7 +378,8 @@ export async function apply(id: string, rowId: string): Promise<{ status: number
   const s = await store.settings();
   const before = runOf(s, id);
   const card = cardNow();
-  const chosen = cleanRun({ ...row.run, found: { at: k.at, build: shortBuild(BUILD), runner: lastStart?.runner ?? lastStart?.device ?? 'cpu', card: card ? `${card.name} ${Math.round(card.total / GB)} GB` : 'CPU', write: honestWrite(row), read: row.read ?? 0 } }, id);
+  // "Load even if it does not seem to fit" is the person's own tick, not part of a tested setup: it stays as it was.
+  const chosen = cleanRun({ ...row.run, ...(before.force ? { force: true } : {}), found: { at: k.at, build: shortBuild(BUILD), runner: lastStart?.runner ?? lastStart?.device ?? 'cpu', card: card ? `${card.name} ${Math.round(card.total / GB)} GB` : 'CPU', write: honestWrite(row), read: row.read ?? 0 } }, id);
   await store.saveSettings({ run: { [id]: chosen } });
   if (row.write) speeds.add(hereKey(id), nameOf(chatModels.list().find(m => m.id === id)?.file ?? id), 'this PC', { write: honestWrite(row), tokens: 220, ...(row.read ? { read: row.read } : {}), ...(row.firstWord ? { first: row.firstWord } : {}) }, 'test');
   await keep(id, { ...k, before, appliedAt: new Date().toISOString(), applied: rowId });

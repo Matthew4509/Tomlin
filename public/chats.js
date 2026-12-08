@@ -26,8 +26,8 @@ async function loadChats() {
     // The projects a chat can belong to (the jobs in the workspace that are not hidden), by name.
     // and the ones saved on Home that are not planned yet (plan: false, for the Project tab's Make the plan).
     const j = await api('/api/jobs').catch(() => null);
-    const planned = (j?.jobs ?? []).filter(x => !x.hidden && !x.damaged).map(x => ({ id: x.id, name: x.name || x.goal, goal: x.name ? x.goal ?? '' : '', folder: x.folder || '' }));
-    chatUi.projects = [...planned, ...(j?.unplanned ?? []).filter(x => !planned.some(p => p.id === x.id)).map(x => ({ id: x.id, name: x.name || x.goal, goal: x.name ? x.goal ?? '' : '', about: x.about ?? '', folder: '', plan: false }))];
+    const planned = (j?.jobs ?? []).filter(x => !x.hidden && !x.damaged).map(x => ({ id: x.id, name: x.name || x.goal, goal: x.name ? x.goal ?? '' : '', folder: x.folder || '', at: x.created || x.updated || '' }));
+    chatUi.projects = [...planned, ...(j?.unplanned ?? []).filter(x => !planned.some(p => p.id === x.id)).map(x => ({ id: x.id, name: x.name || x.goal, goal: x.name ? x.goal ?? '' : '', about: x.about ?? '', folder: '', plan: false, at: x.at || '' }))];
   } catch {
     // The top bar says when the server is not answering; the list keeps what it had.
   }
@@ -197,17 +197,20 @@ async function pinProject(project, on) {
     app.chatNote?.(e.message);
   }
 }
-/** A small menu under a … button: [words, what it does, danger] rows; Escape or a press elsewhere closes it. */
+/**
+ * A small menu under a … button: [words, what it does, danger] rows (null: a dividing line); Escape or a press elsewhere
+ * closes it. `host`: where it is put (a window open on top: the page's body sits under it), the body by default.
+ */
 /** @type {{ menu: HTMLElement, button: HTMLElement, close: () => void } | null} */
 let railMenuOpen = null;
-function railMenu(button, rows) {
+function railMenu(button, rows, host = document.body) {
   const was = railMenuOpen;
   railMenuOpen?.close();
   if (was?.button === button) return;
-  const menu = el('div', { class: 'rail-menu', role: 'menu' }, ...rows.map(([text, go, danger]) => el('button', { class: `rail-menu-item${danger ? ' danger' : ''}`, type: 'button', role: 'menuitem', text, onclick: () => {
+  const menu = el('div', { class: 'rail-menu', role: 'menu' }, ...rows.map(row => row === null ? el('hr', { class: 'rail-menu-sep', role: 'separator' }) : ((([text, go, danger]) => el('button', { class: `rail-menu-item${danger ? ' danger' : ''}`, type: 'button', role: 'menuitem', text, onclick: () => {
     close();
     go();
-  } })));
+  } }))(row))));
   const r = button.getBoundingClientRect();
   menu.style.top = `${Math.round(r.bottom + 4)}px`;
   menu.style.left = `${Math.round(Math.max(8, r.right - 180))}px`;
@@ -232,7 +235,7 @@ function railMenu(button, rows) {
     document.removeEventListener('keydown', key, true);
     if (railMenuOpen?.menu === menu) railMenuOpen = null;
   }
-  document.body.append(menu);
+  host.append(menu);
   // Kept inside the window at the foot of the screen.
   const h = menu.getBoundingClientRect().height;
   if (r.bottom + 4 + h > innerHeight - 8) menu.style.top = `${Math.round(Math.max(8, r.top - h - 4))}px`;
@@ -1044,9 +1047,11 @@ $('#person-page-show').addEventListener('click', () => {
 // a second with many chats). Only the first time, with nobody known yet, does it wait.
 // ---- New chat's Project fold: closed, its line says where the chat goes; open, a tile per project ----
 // Tiles 5 across (fewer when narrow), names cut to 20 characters, the full name and its description on hover. Default
-// first, + New project last (a name and a mini description: every project made here gets its one line). The projects
-// used most recently come first; 15 at first, then Show all, and a search box when there are more than 10.
-const PROJECT_TILES = 15;
+// first, + New project last (a name and a mini description: every project made here gets its one line). Newest to
+// oldest: a project counts from when it was made or its last chat, whichever is later. Two rows at first, then See
+// more, and a search box when there are more than 10.
+/** How many project tiles fill two rows beside Default and + New project: 5 across, 3 or 2 on a narrow window (style.css). */
+const newChatTileCount = () => 2 * (matchMedia('(max-width: 480px)').matches ? 2 : matchMedia('(max-width: 760px)').matches ? 3 : 5) - 2;
 const pickUi = { project: '', all: false, q: '' };
 const projectShort = (name, max = 20) => (name.length > max ? `${name.slice(0, max).trimEnd()}…` : name);
 /** The project the New chat window has picked ('' = Default). */
@@ -1054,7 +1059,8 @@ const newChatProject = () => pickUi.project;
 function projectsByUse() {
   const used = new Map();
   for (const c of chatUi.list) if (c.project && (used.get(c.project) ?? '') < (c.updated ?? '')) used.set(c.project, c.updated ?? '');
-  return [...chatUi.projects].sort((a, b) => (used.get(b.id) ?? '').localeCompare(used.get(a.id) ?? ''));
+  const last = p => [used.get(p.id) ?? '', p.at ?? ''].sort().at(-1) ?? '';
+  return [...chatUi.projects].sort((a, b) => last(b).localeCompare(last(a)));
 }
 function drawNewChatProject(want = pickUi.project) {
   pickUi.project = chatUi.projects.some(p => p.id === want) ? want : '';
@@ -1065,7 +1071,7 @@ function drawNewChatProject(want = pickUi.project) {
   $('.new-chat-pfind').hidden = all.length <= 10;
   const words = ($('.new-chat-pfind').hidden ? '' : pickUi.q).toLowerCase().split(/\s+/).filter(Boolean);
   const hits = all.filter(p => words.every(w => `${p.name} ${p.goal ?? ''}`.toLowerCase().includes(w)));
-  const shown = pickUi.all || words.length ? hits : hits.slice(0, PROJECT_TILES);
+  const shown = pickUi.all || words.length ? hits : hits.slice(0, newChatTileCount());
   const tile = (id, name, title, cls = '') => {
     const b = el('button', { class: `new-chat-ptile${cls}`, type: 'button', 'data-key': `p:${id}`, title, 'aria-pressed': String(id === pickUi.project), text: name });
     b.addEventListener('click', () => {
@@ -1082,7 +1088,7 @@ function drawNewChatProject(want = pickUi.project) {
   ]);
   const more = hits.length - shown.length;
   $('#new-chat-pmore-row').hidden = more <= 0 && !pickUi.all;
-  $('#new-chat-pmore').textContent = more > 0 ? `Show all (${hits.length})` : 'Show fewer';
+  $('#new-chat-pmore').textContent = more > 0 ? `See more (${more})` : 'See less';
 }
 function openNewChatProjectForm() {
   $('#new-chat-pname').value = '';

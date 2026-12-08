@@ -508,7 +508,7 @@
 
   // ---- This PC: what it is (admin, node, network backup) and where its models and backups are kept ----
   // One element kept across redraws, so a folder typed and not yet kept stays typed; the figures are read again each time it is drawn.
-  const here = { el: /** @type {HTMLElement | null} */ (null), share: /** @type {any} */ (null), linked: /** @type {any} */ (null), models: /** @type {any} */ (null), backups: /** @type {any} */ (null), form: /** @type {string | null} */ (null), said: { models: '', backups: '' }, fault: '', shareFault: '', timer: 0, wasMoving: false };
+  const here = { el: /** @type {HTMLElement | null} */ (null), share: /** @type {any} */ (null), linked: /** @type {any} */ (null), models: /** @type {any} */ (null), backups: /** @type {any} */ (null), form: /** @type {string | null} */ (null), said: { models: '', backups: '' }, fault: '', shareFault: '', timer: 0, wasMoving: false, moreOpen: false };
 
   /** Saves a change to this PC's sharing as the Network page does (a node asks for the app lock PIN): the new state, or null when cancelled. */
   async function saveShare(body) {
@@ -601,16 +601,21 @@
     // In the window only (on This PC the ticks are on the page): what linked PCs may do here, and Change opens them.
     const perms = dlg.open ? el('div', { class: 'pc-perms-row' }, el('b', { text: 'Permissions' }), el('span', { class: 'hint', id: 'pc-perms-said', text: permsWords(sh) }),
       el('button', { class: 'btn quiet', type: 'button', text: 'Change', title: 'Opens This PC at the sharing and cluster permissions', onclick: () => { dlg.close(); app.openSharePermissions?.(); } })) : null;
-    /** @type {HTMLElement} */ (here.el).replaceChildren(...[title, roles, perms,
-      // A refusal of the backup switch shows beside it, on This PC only: the window has no switch to answer for.
-      (dlg.open ? '' : here.shareFault) || here.fault ? el('p', { class: 'fault-line', role: 'alert', text: (dlg.open ? '' : here.shareFault) || here.fault }) : null,
-      // Each kind of storage under its own heading; the backups part only on a PC that is a network backup (the switch
-      // above turns it on), so a PC that keeps no one's backups shows only its models.
-      el('div', { class: 'pc-store' },
-        el('h4', { class: 'pc-store-head', text: 'Model storage (admin PC):' }),
-        where('models', 'Models are kept in', here.models, false, ''),
-        backup ? el('h4', { class: 'pc-store-head', text: 'Network backup storage (backup PC only):' }) : null,
-        backup ? where('backups', 'Backups from other PCs are kept in', here.backups, false, '') : null)].filter(Boolean));
+    // A refusal of the backup switch shows beside it, on This PC only: the window has no switch to answer for.
+    const fault = (dlg.open ? '' : here.shareFault) || here.fault ? el('p', { class: 'fault-line', role: 'alert', text: (dlg.open ? '' : here.shareFault) || here.fault }) : null;
+    // Each kind of storage under its own heading; the backups part only on a PC that is a network backup (the switch
+    // above turns it on), so a PC that keeps no one's backups shows only its models.
+    const store = el('div', { class: 'pc-store' },
+      el('h4', { class: 'pc-store-head', text: 'Model storage (admin PC):' }),
+      where('models', 'Models are kept in', here.models, false, ''),
+      backup ? el('h4', { class: 'pc-store-head', text: 'Network backup storage (backup PC only):' }) : null,
+      backup ? where('backups', 'Backups from other PCs are kept in', here.backups, false, '') : null);
+    if (!dlg.open) return /** @type {HTMLElement} */ (here.el).replaceChildren(...[title, roles, perms, fault, store].filter(Boolean));
+    // In the My PC window (inside its "See more options for this PC" fold): the role and permissions in one half, where
+    // models are kept in the other.
+    /** @type {HTMLElement} */ (here.el).replaceChildren(el('div', { class: 'pc-this-tiles' },
+      el('div', { class: 'pc-this-tile' }, ...[title, roles, perms, fault].filter(Boolean)),
+      el('div', { class: 'pc-this-tile' }, store)));
   }
 
   /** Keeps models or backups in `dir` (null: the usual folder), and says how it went in the row. */
@@ -728,6 +733,66 @@
     return el('section', { class: 'pc-part' },
       el('div', { class: 'pc-part-head' }, el('h3', { text: 'Most-used models' }), el('span', { class: 'hint', text: 'Last 7 days' })),
       rows.length ? el('ul', { class: 'pc-tops' }, ...rows) : el('p', { class: 'hint', text: 'Nothing counted yet. Each answer from now on is counted here, for whoever it was for. Pictures are not counted.' }));
+  }
+
+  /**
+   * The warning sign at the top right of a PC's head: shown when today's log of that PC has warnings (src/pcwarnings.ts),
+   * with how many. Pressed, a window says what each kind means and what to try, and lists the newest 10; Open the log
+   * opens the Log fold of this window. `logFold` gives that fold once it is drawn.
+   */
+  function pcWarnSign(v, logFold) {
+    const count = el('span', { class: 'pc-warn-n' });
+    const sign = el('button', { class: 'btn quiet pc-warn', type: 'button', hidden: true, 'aria-label': `Warnings on ${v.name}` },
+      // A triangle with its mark cut out (team.js svgIcon fills it).
+      svgIcon('M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z', 18),
+      count);
+    /** @type {{ lines: { at: string, level: string, text: string }[], kinds: { title: string, means: string, count: number }[], total: number, off?: boolean } | null} */
+    let got = null;
+    api(`/api/pc/warnings?pc=${encodeURIComponent(v.here ? 'here' : v.id)}`).then(w => {
+      got = w;
+      if (!w.total) return;
+      count.textContent = String(w.total);
+      sign.title = `${w.total} warning${w.total === 1 ? '' : 's'} in today's log: ${w.kinds.map(k => k.title.toLowerCase()).join('; ')}. Press to see what they mean.`;
+      sign.hidden = false;
+    }).catch(() => undefined);
+    sign.addEventListener('click', () => {
+      if (!got) return;
+      const box = el('dialog', { class: 'help pc-warn-dlg', 'aria-labelledby': 'pc-warn-title' });
+      const close = () => { box.close(); box.remove(); };
+      // A linked PC's window: Download report (.zip) for that PC alone (chatview.js app.downloadReport, src/reportzip.ts).
+      const zipSaid = el('p', { class: 'hint', role: 'status', text: 'The zip holds a summary and the last 5 days of logs from this linked PC, with names and addresses taken out. Open it to check before you share it.' });
+      const zip = el('button', { class: 'btn', type: 'button', text: 'Download report (.zip)', onclick: async () => {
+        zip.disabled = true;
+        try {
+          await app.downloadReport({ pc: v.id }, text => { zipSaid.textContent = text; });
+        } finally {
+          zip.disabled = false;
+        }
+      } });
+      box.append(el('div', { class: 'help-body' },
+        el('div', { class: 'dlg-top' }, el('h2', { id: 'pc-warn-title', text: `Warnings on "${v.name}" today` }),
+          el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: close })),
+        ...got.kinds.map(k => el('section', { class: 'pc-warn-kind' },
+          el('h3', { text: `${k.title} (${k.count})` }),
+          el('p', { text: k.means }))),
+        el('h3', { text: got.total > got.lines.length ? `The newest ${got.lines.length} of ${got.total}` : 'Each one, newest first' }),
+        el('ul', { class: 'pc-warn-lines' }, ...got.lines.map(l => el('li', { class: l.level === 'ERROR' ? 'is-error' : '' },
+          el('span', { class: 'pc-warn-at', text: l.at }), ' ', el('span', { text: l.text })))),
+        el('div', { class: 'team-actions' },
+          // This PC's window has no Log fold (its log is in Settings): the button is for a linked PC's window.
+          v.here ? null : el('button', { class: 'btn', type: 'button', text: 'Open the log', onclick: () => {
+            close();
+            const f = logFold();
+            if (f) { f.open = true; f.scrollIntoView({ block: 'start' }); }
+          } }),
+          v.here ? null : zip,
+          el('button', { class: 'btn primary', type: 'button', text: 'Close', onclick: close })),
+        v.here ? null : zipSaid));
+      box.addEventListener('cancel', close);
+      document.body.append(box);
+      box.showModal();
+    });
+    return sign;
   }
 
   /** Its photo, or a computer. */
@@ -932,7 +997,8 @@
       el('span', { class: `pc-head-ver${v.fault ? ' fault-line' : ''}${!fine && !v.fault ? ' long-line' : ''}` },
         fine ? el('strong', { text: `TOMLIN ${v.version ?? ''}` }) : version,
         fine && !v.here ? el('span', { class: 'pc-head-ok', text: '✓ Up to date' }) : null),
-      manage);
+      manage,
+      pcWarnSign(v, () => logFold));
 
     // ---- The actions of a linked PC, under its head: Update (Up to date when it is), Scan and Shut down, in the order and
     // with the marks of Settings, Manage (manage.js), so they are known at a glance ----
@@ -942,11 +1008,8 @@
     if (!v.here) {
       const upBtn = go ?? el('button', { class: 'btn', type: 'button', disabled: true, title: v.fault ? 'It is not answering, so it cannot be updated now.' : older ? (v.update.why ? `${v.update.why.charAt(0).toUpperCase()}${v.update.why.slice(1)}.` : '') : 'It runs the same TOMLIN as this PC: nothing to update.', text: older ? 'Update' : 'Up to date' });
       upBtn.prepend(mark('update') ?? '');
-      // Scan: that PC reads its processor, RAM and cards again and says what changed (src/jobrun/hwscan.ts).
-      const scanBtn = el('button', { class: 'btn', type: 'button', disabled: !on, title: on ? 'Reads its processor, RAM and graphics cards again, and says what changed. TOMLIN otherwise reads them only when it starts.' : 'It is not answering, so it cannot be scanned now.' }, mark('scan') ?? '', 'Scan');
-      scanBtn.addEventListener('click', async () => {
-        scanBtn.disabled = true;
-        /** @type {ChildNode} */ (scanBtn.lastChild).textContent = 'Scanning…';
+      // Scan (in More): that PC reads its processor, RAM and cards again and says what changed (src/jobrun/hwscan.ts).
+      const scan = async () => {
         say('Reading its hardware…');
         try {
           const said = (await api('/api/network/hardware-scan', { pc: v.id })).said;
@@ -959,9 +1022,7 @@
           if (!current()) return;
           say(e.message, true);
         }
-        /** @type {ChildNode} */ (scanBtn.lastChild).textContent = 'Scan';
-        scanBtn.disabled = false;
-      });
+      };
       /** @type {HTMLButtonElement | null} */
       let offBtn = null;
       // The question before a shut down, asked in the window (the browser's own confirm box is silently refused in some
@@ -994,19 +1055,40 @@
       const findBtn = !on && typeof app.findAgainButton === 'function' ? app.findAgainButton({ id: v.id, name: title, answered: /^It answered but said/.test(String(v.fault ?? '')) }, nearSay(v.id), now => { if (current()) load(now || v.id); }) : null;
       // What is loaded there now can be let go from this window too (as Free its memory on its Network card does): that PC
       // never cuts one answering or drawing, nor one its own owner loaded, and says why not in its own words.
-      const freeBtn = app.freeOffered({ answers: on, away: look.activity === 'owner', backupsOnly: v.backupsOnly, can: v.can, loaded: loadedThere(v).listed.length > 0 || loadedThere(v).other }) ? el('button', { class: 'btn', type: 'button', text: 'Free its memory', 'data-key': `pc-free:${v.id}`, title: `Lets "${title}" unload the models it loaded for linked PCs, now, so another model can load there. One answering or drawing is left to finish.` }) : null;
-      freeBtn?.addEventListener('click', async () => {
+      const canFree = app.freeOffered({ answers: on, away: look.activity === 'owner', backupsOnly: v.backupsOnly, can: v.can, loaded: loadedThere(v).listed.length > 0 || loadedThere(v).other });
+      // Asked once at a time: More can be opened again while the first answer is still out.
+      let freeing = false;
+      const free = async () => {
+        if (freeing) return;
+        freeing = true;
         const tell = nearSay(v.id);
-        freeBtn.disabled = true;
         tell(`Asking "${title}" to unload…`);
         try {
           tell((await api('/api/network/free', { pc: v.id })).said);
         } catch (e) {
           tell(e.message, true);
         }
+        freeing = false;
         if (current()) load(v.id);
+      };
+      // More: what is used less often, so the row keeps Update and Shut down (and Find it again when it is off) at hand.
+      // Remove is last, under a line, and asks first (linking.js removePc); it works with that PC off.
+      const removeAsk = el('div', { class: 'pc-off-ask', hidden: true });
+      const more = el('button', { class: 'btn pc-more', type: 'button', 'data-key': `pc-more:${v.id}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', text: 'More ▾', title: 'Scan its hardware, free its memory, or remove it from this PC\'s list' });
+      more.addEventListener('click', () => {
+        const rows = [];
+        // Scan and Free need that PC to answer; Remove does not.
+        // Each keeps the keyboard on More (the item it was on goes with the menu), so it stays in the window.
+        if (on) rows.push(['Scan its hardware', () => { more.focus(); void scan(); }]);
+        if (canFree) rows.push(['Free its memory', () => { more.focus(); void free(); }]);
+        if (rows.length) rows.push(null);
+        rows.push([`Remove from this PC's list…`, async () => {
+          if (await app.removePc({ id: v.id, name: title, ok: on }, removeAsk)) dlg.close();
+        }, true]);
+        // Put inside the window: the page's body sits under a window open on top.
+        railMenu(more, rows, dlg);
       });
-      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, scanBtn, freeBtn ?? '', offBtn ?? '', offAsk);
+      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, offBtn ?? '', more, offAsk, removeAsk);
     }
 
     // ---- The strip: TOMLIN, tokens, time worked, power cost ----
@@ -1162,7 +1244,13 @@
           say(err.message, true);
         }
       } })) : null;
-    body.replaceChildren(head, actions ?? '', waiting ?? '', away ?? '', near, testBox ?? '', loadedLine ?? '', !v.here && on ? livePart(v) : '', lowDisk ?? '', v.here ? installBox : '', v.here ? thisPcPart() : '', modelsPart(v), peoplePart(v), detailsFold, nameFold, fold, logFold ?? ''
+    // This PC's own window: what is seldom needed (This PC is, its storage, Details, Name and photo, Power costs) waits
+    // under one fold, "See more options for this PC", kept open while the window is drawn again.
+    const more = v.here ? el('details', { class: 'pc-fold pc-this-more', open: here.moreOpen === true },
+      el('summary', {}, el('span', { text: 'See more options for this PC' })),
+      thisPcPart(), detailsFold, nameFold, fold) : null;
+    more?.addEventListener('toggle', () => { here.moreOpen = more.open; });
+    body.replaceChildren(head, actions ?? '', waiting ?? '', away ?? '', near, testBox ?? '', loadedLine ?? '', !v.here && on ? livePart(v) : '', lowDisk ?? '', v.here ? installBox : '', modelsPart(v), peoplePart(v), ...(more ? [more] : [detailsFold, nameFold, fold]), logFold ?? ''
     );
     if (held !== null && !body.contains(document.activeElement)) {
       const same = held ? /** @type {HTMLButtonElement[]} */ ([...body.querySelectorAll('[data-key]')]).find(b => b.getAttribute('data-key') === held && !b.disabled) : null;
@@ -1259,8 +1347,6 @@
     $('#pc-title').textContent = app.pcLabel?.(id || 'here') ?? (id && id !== 'here' ? 'A linked PC' : 'My PC');
     body.replaceChildren(el('p', { class: 'hint', text: 'Reading…' }));
     if (!dlg.open) dlg.showModal();
-    // "This PC settings" only in this PC's own window (dropped from a linked PC's).
-    $('#pc-more').hidden = !!id && id !== 'here';
     load(id || 'here', true);
   };
   /**
@@ -1294,8 +1380,4 @@
     host.replaceChildren(el('p', { class: 'hint', text: 'Reading…' }));
     return load('here');
   };
-  $('#pc-more').addEventListener('click', () => {
-    dlg.close();
-    app.pcMore?.(showing);
-  });
 }

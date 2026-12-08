@@ -67,7 +67,38 @@ export interface FinderRun {
   why: Record<string, string>;
   /** Full: row a measured again at the end moved more than 10% (something else was running?). */
   drift: boolean;
+  /** The recommended setup started again the way a chat starts it (null: the test did not get that far). */
+  check: CheckRun | null;
 }
+
+/** How a model's file is read (RunOptions.load; 'auto': not set). */
+export type LoadWay = 'auto' | 'resident' | 'lazy' | 'whole';
+export const LOAD_WORDS: Record<LoadWay, string> = { auto: 'Auto', resident: 'lazy mode off', lazy: 'lazy mode on', whole: 'the whole file read into RAM at the start' };
+
+/**
+ * The check after the rows: the recommended setup started fresh, with no warm-up, and asked twice as a chat asks (new
+ * words, the chat's sampling). The rows are each warmed first and measured on a fixed prompt, so a setup can win them
+ * and still write slower in a real chat (Qwen 4 on Worker PC: 26 t/s in the test, 10-14 in chats, Dec 2026). When the
+ * chat falls under CHECK_SHORT of the test's figure, the other ways of reading the file are tried the same way, and one
+ * that writes clearly faster (CHECK_GAIN) is recommended in its place.
+ */
+export interface CheckRun {
+  /** The row checked: the one the rows' own figures recommended. */
+  row: string;
+  /** That row's figure in the test (the slower of its fixed-prompt and chat-ask speeds). */
+  expect: number;
+  /** The two chat asks straight after the fresh start: the first and the second (null: not timed). */
+  first: number | null;
+  then: number | null;
+  /** The other ways of reading the file, tried because the chat fell short: the slower of their two chat asks. */
+  tried: { load: LoadWay; chat: number | null; why: string }[];
+  /** ok: within CHECK_SHORT of the test; short: under it, and no other way did clearly better; fixed: another way did,
+   *  and is recommended (row `check-<way>`); stopped: Stop, a fault or the time limit cut it off. */
+  verdict: 'ok' | 'short' | 'fixed' | 'stopped';
+  said: string;
+}
+export const CHECK_SHORT = 0.85;
+export const CHECK_GAIN = 1.1;
 
 export const LIMIT_MS = 45 * 60_000;
 
@@ -137,7 +168,7 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
   const start = clock();
   const d = o.deps;
   const blank = { why: '', write: null, read: null, copy: null, code: null, chat: null, firstWord: null, loadSeconds: null, cardBytes: null, ramBytes: null, borrowed: null, cardFree: null, accepted: null, sameWords: null, spilled: false, ramFit: 'ok' as const, slowLoad: false };
-  const run: FinderRun = { state: 'running', said: '', now: 'Loading the model once, to read its file into memory…', rows: o.rows.map(s => ({ ...s, ...blank, why: '', state: 'waiting' })), best: null, keep: false, why: {}, drift: false };
+  const run: FinderRun = { state: 'running', said: '', now: 'Loading the model once, to read its file into memory…', rows: o.rows.map(s => ({ ...s, ...blank, why: '', state: 'waiting' })), best: null, keep: false, why: {}, drift: false, check: null };
   const tell = () => o.onChange?.(run);
   const stopped = () => o.stopped?.() === true;
   let a = run.rows[0];
@@ -212,7 +243,20 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
         const best = run.rows.filter(r => r.sweep !== undefined && r.state === 'done' && r.write).sort((x, y) => y.write! - x.write!)[0];
         if (best?.run.moeCpu) row.run = { ...row.run, moeCpu: best.run.moeCpu + (row.plus ?? 0) };
       }
-      await measure(row);
+      // A row whose model stops part-way (a card driver that resets, "device lost") fails alone: the next row loads afresh.
+      // Row a is the measure every row is judged by, so its fault still ends the test; two such faults end it too, so a
+      // card that keeps resetting is not asked again and again.
+      if (row === a) await measure(row);
+      else {
+        try {
+          await measure(row);
+        } catch (e) {
+          if (stopped()) throw e;
+          row.state = 'failed';
+          row.why = `It stopped part-way: ${(e as Error).message}`;
+          if (run.rows.filter(r => r.why.startsWith('It stopped part-way')).length >= 2) throw new Error(`two setups stopped part-way (${(e as Error).message})`);
+        }
+      }
       tell();
     }
     if (o.again && !stopped() && a.state === 'done' && clock() - start < LIMIT_MS) {
@@ -237,13 +281,6 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
       r.why = run.state === 'stopped' ? 'Stopped before this one finished.' : 'Not tried: the test stopped.';
     }
   }
-  run.now = 'Putting it back as it was…';
-  tell();
-  try {
-    await d.putBack();
-  } catch (e) {
-    run.said = `${run.said ? `${run.said} ` : ''}It could not be loaded again as it was: ${(e as Error).message}`;
-  }
   // A row is judged by the slower of its two writing speeds: the fixed prompt's, and the chat ask's, whose words are new
   // every time. The fixed prompt alone said 26 t/s for a setup whose chats wrote 10-14 (Qwen 4, Worker PC, Dec 2026).
   const honest = (r: RowRun) => (r.write !== null && r.chat !== null && r.chat > 0 && r.chat < r.write ? r.chat : r.write);
@@ -251,7 +288,77 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
   const rec = recommend(results);
   // Row a not measured (the test stopped before it): nothing to compare with, so nothing is recommended.
   const measured = run.rows[0]?.state === 'done';
-  Object.assign(run, { best: measured ? rec.best : null, keep: measured && rec.keep, why: rec.why, now: '' });
+  Object.assign(run, { best: measured ? rec.best : null, keep: measured && rec.keep, why: rec.why });
+
+  // The check (CheckRun): the recommended setup started the way a chat starts it.
+  const picked = run.rows.find(r => r.id === run.best && r.state === 'done');
+  const expect = picked ? honest(picked) : null;
+  if (run.state === 'done' && picked && expect) {
+    const c: CheckRun = { row: picked.id, expect, first: null, then: null, tried: [], verdict: 'stopped', said: '' };
+    run.check = c;
+    // Still running while it checks: the model stays held (finderHolds), and a caller waiting for the end keeps waiting.
+    run.state = 'running';
+    const out = () => stopped() || clock() - start >= LIMIT_MS;
+    /** A fresh start with this setup, no warm-up, then two chat asks: the slower of the two (null: it did not start). */
+    const fresh = async (r: RunOptions): Promise<{ first: number; then: number; chat: number } | { error: string }> => {
+      const l = await d.load(r);
+      if ('error' in l) return l;
+      const first = (await d.ask('chat')).write;
+      const then = (await d.ask('chat')).write;
+      return { first, then, chat: Math.min(first, then) };
+    };
+    try {
+      run.now = `Checking it the way a chat starts it: ${picked.name}…`;
+      tell();
+      const got = out() ? null : await fresh(picked.run);
+      if (got && !('error' in got)) {
+        Object.assign(c, { first: got.first, then: got.then });
+        if (got.chat >= expect * CHECK_SHORT) {
+          c.verdict = 'ok';
+          c.said = `Checked the way a chat starts it: ${got.first} and ${got.then} t/s, against ${expect} in the test.`;
+        } else {
+          const now: LoadWay = picked.run.load ?? 'auto';
+          // The whole file read in only where the test itself offered it (the PC has the RAM for it).
+          const ways = (['resident', 'lazy', 'whole'] as LoadWay[]).filter(w => w !== now && (w !== 'whole' || run.rows.some(r => r.run.load === 'whole')));
+          for (const w of ways) {
+            if (out()) break;
+            run.now = `A chat wrote slower than the test: trying ${LOAD_WORDS[w]}…`;
+            tell();
+            const t = await fresh({ ...picked.run, load: w as Exclude<LoadWay, 'auto'> });
+            c.tried.push('error' in t ? { load: w, chat: null, why: t.error } : { load: w, chat: t.chat, why: '' });
+            tell();
+          }
+          const top = c.tried.filter(t => t.chat !== null).sort((x, y) => y.chat! - x.chat!)[0];
+          const short = `A chat started fresh wrote ${got.first} and ${got.then} t/s, under the ${expect} the test measured.`;
+          if (top && top.chat! >= got.chat * CHECK_GAIN) {
+            const w = top.load as Exclude<LoadWay, 'auto'>;
+            const row: RowRun = { ...picked, id: `check-${w}`, name: `${picked.name}, with ${LOAD_WORDS[w]}`, why: `Added by the check: ${short} With ${LOAD_WORDS[w]} it wrote ${top.chat}.`, run: { ...picked.run, load: w }, chat: top.chat, state: 'done' };
+            run.rows.push(row);
+            Object.assign(run, { best: row.id, keep: false });
+            c.verdict = 'fixed';
+            c.said = `${short} With ${LOAD_WORDS[w]} it wrote ${top.chat}, so that is recommended instead.`;
+          } else if (!out() || c.tried.length === ways.length) {
+            c.verdict = 'short';
+            c.said = `${short} ${c.tried.length ? `No other way of reading the file did clearly better (${c.tried.map(t => `${LOAD_WORDS[t.load]}: ${t.chat ?? 'did not start'}`).join('; ')}), so lazy mode is not the cause here.` : ''} The model may be spilling past the card, or the drive the file is on may be slow.`.trim();
+          }
+        }
+      } else if (got) c.said = `The check could not start it again: ${got.error}`;
+      if (c.verdict === 'stopped' && !c.said) c.said = 'The check was cut off (Stop or the 45-minute limit).';
+    } catch (e) {
+      c.verdict = 'stopped';
+      c.said = stopped() ? 'Stopped during the check.' : `The check stopped: ${(e as Error).message}`;
+    }
+    run.state = 'done';
+  }
+
+  run.now = 'Putting it back as it was…';
+  tell();
+  try {
+    await d.putBack();
+  } catch (e) {
+    run.said = `${run.said ? `${run.said} ` : ''}It could not be loaded again as it was: ${(e as Error).message}`;
+  }
+  run.now = '';
   tell();
   return run;
 }

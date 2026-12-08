@@ -85,7 +85,7 @@
     return el('section', { class: 'set-card storage-tile roles-tile', 'aria-labelledby': `roles-tile-${r.id}` },
       el('h3', { id: `roles-tile-${r.id}` }, el('span', { class: 'role-icon', 'aria-hidden': 'true' }, roleIcon(r.id)), r.name),
       el('p', { class: 'set-about', text: r.hint }),
-      el('p', { class: 'set-about', text: r.edited ? 'Your text. Reset puts back TOMLIN\'s own.' : 'TOMLIN\'s own text.' }),
+      el('p', { class: 'set-about', text: r.edited ? 'Your text. Reset puts back TOMLIN\'s own.' : 'Current Text' }),
       ...(editing ? [editForm(r)] : sentView(r.preview)),
       editing ? null : asking
         ? el('div', { class: 'tile-acts', role: 'group', 'aria-label': `Reset ${r.name}` },
@@ -101,10 +101,10 @@
     const body = $('#roles-body');
     if (!ui.view) return void body.replaceChildren(ui.fault ? el('p', { class: 'fault', text: ui.fault }) : el('p', { class: 'hint', text: 'Reading the roles…' }));
     body.replaceChildren(
-      el('p', { class: 'set-lead', text: 'Each tile shows the exact text a hire with that role is given before you say anything. Edit changes it for every hire that uses the default. A hire can also have text of their own: Edit staff, Customise.' }),
+      el('p', { class: 'set-lead', text: 'Each tile shows global defaults that can be changed here, additionally you can customise it per staff from their profile page' }),
       ui.fault ? el('p', { class: 'fault', text: ui.fault }) : '',
       el('p', { class: 'set-said', role: 'status', text: ui.said }),
-      el('div', { class: 'storage-tiles roles-tiles' }, ...ui.view.roles.map(roleTile)),
+      el('div', { class: `storage-tiles roles-tiles${ui.editing ? ' roles-editing' : ''}` }, ...ui.view.roles.map(roleTile)),
       el('p', { class: 'set-about roles-note', text: 'The Default role is the model by itself: no role text is sent, only today\'s date. Hires who draw or make video are given your words, not a role text.' }));
   }
 

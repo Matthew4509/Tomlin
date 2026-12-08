@@ -1,10 +1,12 @@
 // Finds .gguf models already on this PC: where model apps keep them (LM Studio, also a moved LM Studio folder; Jan;
 // GPT4All), then the drives, for a limited time. Used by the Model menu and by tools/find-models.ts.
-import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { access, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { listModels } from './llama.ts';
+import { listModelsAsync } from './llama.ts';
+
+/** Whether a folder or drive is there, asked without holding the app up (an empty card reader or a lost network drive can take seconds to answer). */
+const there = (p: string): Promise<boolean> => access(p).then(() => true, () => false);
 
 /** Where model apps keep their files by default, plus LM Studio's own setting if its folder was moved. */
 export async function knownPlaces(): Promise<string[]> {
@@ -63,9 +65,11 @@ function rootOf(dir: string): string {
   return dir;
 }
 
-function drives(): string[] {
+async function drives(): Promise<string[]> {
   if (process.platform !== 'win32') return [homedir()];
-  return 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(l => `${l}:\\`).filter(d => existsSync(d));
+  const all = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(l => `${l}:\\`);
+  const found = await Promise.all(all.map(there));
+  return all.filter((_, i) => found[i]);
 }
 
 export interface FoundFolder {
@@ -76,15 +80,14 @@ export interface FoundFolder {
 /** Folders on this PC holding .gguf models, other than `ownDir`, each once. `timedOut`: the drive search stopped early. */
 export async function searchModels(ownDir: string, seconds = 60): Promise<{ folders: FoundFolder[]; timedOut: boolean }> {
   const hits = new Set<string>();
-  for (const p of await knownPlaces()) if (existsSync(p)) await scan(p, 4, Date.now() + 15_000, hits);
+  for (const p of await knownPlaces()) if (await there(p)) await scan(p, 4, Date.now() + 15_000, hits);
   const until = Date.now() + seconds * 1000;
-  for (const d of drives()) await scan(d, 5, until, hits);
+  for (const d of await drives()) await scan(d, 5, until, hits);
   const roots = [...new Set([...hits].map(rootOf))].sort((a, b) => a.length - b.length);
   const inside = (r: string, o: string) => r.toLowerCase().startsWith(o.toLowerCase().replace(/[\\/]$/, '') + (r.includes('\\') ? '\\' : '/'));
-  const folders = roots
+  const wanted = roots
     .filter((r, i) => !roots.slice(0, i).some(o => inside(r, o)))
-    .filter(r => resolve(r).toLowerCase() !== resolve(ownDir).toLowerCase())
-    .map(r => ({ dir: r, models: listModels(r) }))
-    .filter(f => f.models.length);
+    .filter(r => resolve(r).toLowerCase() !== resolve(ownDir).toLowerCase());
+  const folders = (await Promise.all(wanted.map(async r => ({ dir: r, models: await listModelsAsync(r) })))).filter(f => f.models.length);
   return { folders, timedOut: Date.now() > until };
 }

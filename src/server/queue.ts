@@ -2,7 +2,7 @@
 // for hours. Kept in data/queue.json; each PC does one item at a time, items for different PCs run side by side. What
 // comes back waits on Home ("Review photos for …", "Review documents for …", "Reply and answer"), written by code.
 import { randomBytes } from 'node:crypto';
-import { stepCount } from '../jobs.ts';
+import { stepCount, workerRole } from '../jobs.ts';
 import { join } from 'node:path';
 import { readData, updateData } from '../atomic.ts';
 import * as brains from '../brains.ts';
@@ -13,7 +13,7 @@ import { drawsPictures, roleOf } from '../staff.ts';
 import { log } from '../log.ts';
 import { HOME, type Routes, chats, json, notifier, staff, staffId, store } from './core.ts';
 import { expandForProject, pictureToCard, withAvoid } from './cards.ts';
-import { images } from './panes.ts';
+import { chat, images } from './panes.ts';
 import { answeringBusy, imageSpecialist } from './answering.ts';
 import { jobRoutes } from './jobs.ts';
 import { awayBusy, queuedPicture } from './pictures.ts';
@@ -21,7 +21,7 @@ import { isArtistWho } from './people.ts';
 import { ridOf } from '../outbox.ts';
 import { promptWhy, typedWhy } from '../images.ts';
 import { seedWhy } from '../drawrefs.ts';
-import { handInOnce } from './places.ts';
+import { handInOnce, replaceCopy } from './places.ts';
 import { picturePrompt, stepArtist } from '../picturestep.ts';
 import { queuedMessage } from './chat.ts';
 import { pickedStyle, SAMPLE_PROMPT, sampleItems, sampleStyles } from '../styles.ts';
@@ -176,6 +176,12 @@ async function run(id: string): Promise<void> {
 
 /** One picture: drawn by its artist (here or on their PC), kept in the gallery and handed in to its project. */
 async function runPicture(it: QItem, signal: AbortSignal, st: { stage: string; step?: number; steps?: number; eta?: number | null }): Promise<Partial<QItem> & { state: QItem['state'] }> {
+  // Drawn on this PC: a chat model loaded here and not answering is let go first, so the picture model gets the card and
+  // the memory (8 Dec 2026: the writer's 35B model stayed loaded beside the picture model). It loads again when next asked.
+  if ((it.lanes ?? []).includes('here') && chat.view.state === 'connected' && !chat.busy() && !answeringBusy()) {
+    st.stage = 'Letting the idle chat model go first';
+    await chat.disconnect().catch(() => undefined);
+  }
   // The request id is the item and what it asks: the same item tried again (after a lost link or a restart) collects the
   // picture its PC kept; an item changed since asks for a new one.
   const chosen = { ...(it.quality ? { quality: it.quality } : {}), ...(it.seed !== undefined ? { seed: it.seed } : {}) };
@@ -198,7 +204,9 @@ async function runPicture(it: QItem, signal: AbortSignal, st: { stage: string; s
   // Kept, and shown in the chat it was asked from (Make a sheet in an artist's chat).
   await images.gallery.update(got.pic.id, { kept: true, ...(it.chat ? { chat: it.chat } : {}) });
   // Handed in once: a picture collected after a restart keeps the copy it was given then.
-  const handed = it.project ? await handInOnce(it.project, got.pic) : null;
+  let handed = it.project ? await handInOnce(it.project, got.pic) : null;
+  // A Redo: the new picture goes over the old copy, so the pages that show it get the new one (the old is in the gallery).
+  if (it.replace && handed && 'path' in handed) handed = await replaceCopy(got.pic.id, handed, it.replace);
   // A sheet's view goes into its character's or location's folder, so its best views can be ticked as references. A
   // card renamed, removed or full meanwhile only leaves a note: the picture is still in the gallery and the project.
   const carded = it.card && it.project ? await pictureToCard(it.project, it.card.kind, it.card.name, got.pic.id) : null;
@@ -260,23 +268,63 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
     if ('error' in p) return { state: 'needs', error: `The plan was not made: ${p.error}` };
     if (signal.aborted) return { state: 'failed', error: 'Stopped.' };
   }
+  // Its pictures: the ones that came back mark their steps done; one that did not come out stops the project for him;
+  // the ones with no line yet are all added now, so the artist's PC draws them while the writer's PC writes.
+  const planned = await jobRoutes.loadJob(it.project);
+  const drawing: number[] = [];
+  if (planned) {
+    const ps = Q.pictureSteps(now, it.project, planned.steps, n => !workerRole(planned.steps[n]));
+    for (const { n, item } of ps.done) {
+      const marked = await jobRoutes.changeJob({ id: it.project, action: 'mark', n, status: 'done', summary: `${item.result ?? 'Drawn by the queue.'}${item.handed && !item.handed.startsWith('Not ') ? ` ${item.handed}` : ''}` });
+      if (marked.status !== 200) return { state: 'failed', error: `Step ${n + 1}'s picture came back, but the step could not be marked done: ${String((marked.body as { error?: unknown }).error ?? marked.status)}` };
+    }
+    const bad = ps.failed[0];
+    if (bad) return { state: 'needs', error: `Step ${bad.n + 1}'s picture ${bad.item.state === 'cancelled' ? 'was cancelled' : `did not come out${bad.item.error ? ` (${bad.item.error.replace(/\.$/, '')})` : ''}`}. Draw it in an artist's chat and press Mark done in the job, or add the project to the queue again to draw it again.` };
+    drawing.push(...ps.drawing.map(x => x.n));
+    if (ps.missing.length) {
+      const hires = staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) }));
+      const drawAs = (await imageSpecialist())?.id;
+      const pics: QItem[] = ps.missing.map((n, k) => {
+        const s = planned.steps[n];
+        const as = stepArtist(s.role, hires, drawAs, planned.team?.artist);
+        const prompt = picturePrompt(s.title, s.brief);
+        // A millisecond apart, so the newest line of each step is told apart however fast they are made.
+        return { id: newId(), kind: 'picture', state: 'waiting', title: prompt, prompt, ...(as ? { as } : {}), added: new Date(Date.now() + k).toISOString(), project: it.project, projectName: it.projectName, step: n };
+      });
+      // Straight after the project, in step order, so they are next in line for the artist's PC.
+      await change(q => {
+        const i = q.items.findIndex(x => x.id === it.id);
+        q.items.splice(i + 1, 0, ...pics);
+      });
+      drawing.push(...ps.missing);
+      void pump();
+    }
+  }
   let onStep = '';
   const r = await jobRoutes.runQueued(it.project, it.review === true, signal, (event, data) => {
     const x = data as { text?: string; n?: number; title?: string };
     if (event === 'step' && typeof x.n === 'number') st.stage = onStep = `Step ${x.n + 1}: ${String(x.title ?? '').replace(/^\d+\s*[-.:]\s*/, '')}`;
     if (event === 'stage' && typeof x.text === 'string') st.stage = onStep ? `${onStep} · ${x.text}` : x.text;
     if (event === 'saved') saved++;
-  });
+  }, drawing);
   if ('busy' in r) return { state: 'failed', error: 'Another project is working now (busy)' };
   const job = await jobRoutes.loadJob(it.project);
   const total = job?.steps.length ?? 0;
   const count = stepCount(job?.steps ?? []);
   const far = count.words;
+  // Done: its earlier lines that stopped for him (the same project, queued again since) are seen, so Home no longer asks.
+  if (r.kind === 'finished') await change(q => { for (const x of q.items) if (x.id !== it.id && x.kind === 'project' && x.project === it.project && (x.state === 'needs' || x.state === 'failed')) x.seen = true; });
   if (r.kind === 'finished') return { state: 'done', result: `${count.skipped ? count.words : `All ${total} step${total === 1 ? '' : 's'} done`}${saved ? `, ${saved} saved by the queue` : ''}.` };
+  if (r.kind === 'pictures') {
+    // Only steps that need its pictures are left: it waits for the first one still being drawn, then goes on.
+    const wait = Q.pictureSteps(now, it.project, job?.steps ?? [], n => !!job && !workerRole(job.steps[n])).drawing.find(x => x.n === r.n) ?? Q.pictureSteps(now, it.project, job?.steps ?? [], n => !!job && !workerRole(job.steps[n])).drawing[0];
+    if (!wait) return { state: 'waiting', note: `Its pictures are back: it goes on (${far}).` };
+    return { state: 'waiting', waitFor: wait.item.id, note: `Waiting for step ${wait.n + 1}'s picture (${far}).` };
+  }
   if (r.kind === 'picture') {
     // Drawn by the hire with the step's role (the artist, or the designer for an icon), not whoever the Images window
     // draws as; the picture model is given what the picture shows, not the planner's brief about files and pages.
-    const as = stepArtist(r.role, staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) })), (await imageSpecialist())?.id);
+    const as = stepArtist(r.role, staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) })), (await imageSpecialist())?.id, job?.team?.artist);
     const prompt = picturePrompt(r.title, r.brief);
     const pic: QItem = { id: newId(), kind: 'picture', state: 'waiting', title: prompt, prompt, ...(as ? { as } : {}), added: new Date().toISOString(), project: it.project, projectName: it.projectName, step: r.n };
     // Straight after the project, so its picture is next in line for the artist's PC.
@@ -356,8 +404,11 @@ async function itemFrom(raw: Record<string, unknown>): Promise<QItem | { error: 
     // Draft, Mid or High and the seed, as the Images window had them (cleanItem keeps only good ones).
     // A style picked (src/styles.ts) names its mode; a sample is one only with a style, and its prompt is the samples' own.
     const look = pickedStyle(raw.style);
+    // A Redo: the copy to write over must be in this project's own specialists/images folder.
+    const replace = Q.replaceOf(raw.replace);
+    if (raw.replace !== undefined && (!replace || !job || !replace.startsWith(`${job.folder ? `${job.folder}/` : ''}specialists/images/`))) return { error: "That picture is not in this project's images folder." };
     if (raw.sample === true && (!look || prompt !== SAMPLE_PROMPT)) return { error: 'A style sample is drawn from the sample prompt, with a style.' };
-    return Q.cleanItem({ ...base, kind: 'picture', title: raw.sample === true && look ? `${look.name} sample: ${prompt}` : prompt, prompt, as, mode: look && look.mode !== 'auto' ? look.mode : typeof raw.mode === 'string' && raw.mode !== 'auto' ? raw.mode : undefined, ...(look ? { look: look.id } : {}), ...(raw.sample === true ? { sample: true } : {}), width: size(raw.width), height: size(raw.height), negative, quality: raw.quality, seed: raw.seed, project: projectId, projectName, ...(e.refsAt.length ? { refs: e.refsAt } : {}), ...(card ? { card } : {}), ...(chat ? { chat } : {}) })!;
+    return Q.cleanItem({ ...base, kind: 'picture', title: raw.sample === true && look ? `${look.name} sample: ${prompt}` : prompt, prompt, as, mode: look && look.mode !== 'auto' ? look.mode : typeof raw.mode === 'string' && raw.mode !== 'auto' ? raw.mode : undefined, ...(look ? { look: look.id } : {}), ...(raw.sample === true ? { sample: true } : {}), width: size(raw.width), height: size(raw.height), negative, quality: raw.quality, seed: raw.seed, project: projectId, projectName, ...(e.refsAt.length ? { refs: e.refsAt } : {}), ...(card ? { card } : {}), ...(chat ? { chat } : {}), ...(replace ? { replace } : {}) })!;
   }
   if (raw.kind === 'project') {
     if (!projectId) return { error: 'Pick the project to run.' };
@@ -479,9 +530,17 @@ export async function reassignWaiting(ids: string[], as: string): Promise<number
 // ---- What the page reads ----
 
 async function view() {
+  // Each line's PC as a lane id ('here' or 'pc:<id>'), for the Queue page's one column per PC: a running line's own,
+  // a waiting line's as it would start now (a project's: its next step's worker).
+  const where = new Map<string, string[]>();
+  for (const it of now.items) {
+    if (it.state === 'running') where.set(it.id, it.lanes ?? []);
+    else if (it.state === 'waiting') where.set(it.id, (await lanesOf(it).catch(() => ({ lanes: [] as string[] }))).lanes);
+  }
   const items = now.items.map(it => {
     const l = live.get(it.id);
     return {
+      at: (where.get(it.id) ?? []).filter(x => x !== 'jobs'), as: it.as ?? '', ...(typeof it.step === 'number' ? { pstep: it.step } : {}),
       id: it.id, kind: it.kind, state: it.state, title: it.title, project: it.project, projectName: it.projectName ?? '', pc: it.laneName || it.lanes?.length ? Q.laneWords(it) : '',
       added: it.added, started: it.started ?? null, ended: it.ended ?? null, result: it.result ?? '', error: it.error ?? '', note: it.note ?? '', handed: it.handed ?? '', output: it.output ?? '', chat: it.chat ?? '',
       waitFor: it.waitFor ?? '', review: it.review === true, card: it.card ?? null, ...(it.sample ? { sample: true } : {}), here: (it.lanes ?? []).includes('here'), tries: it.tries ?? 0,
@@ -500,6 +559,29 @@ export async function queueHome() {
 }
 
 // ---- Routes ----
+
+/**
+ * ask_artist from a chat (src/artisttool.ts): a picture for the chat's project, drawn through the queue by the project's
+ * artist, shown in that chat and handed in to the project; with `replace` (a path from the project's folder), written
+ * over that picture of the project. The words go back to the model: what was queued, or why not.
+ */
+export async function askArtist(o: { chat: string; prompt: string; replace: string }): Promise<string> {
+  const info = await chats.get(o.chat).catch(() => null);
+  const project = info?.project ?? '';
+  const job = project ? await jobRoutes.loadJob(project).catch(() => null) : null;
+  if (o.replace && !job) return 'Not queued: a picture can be replaced only in a planned project, and this chat is not in one. Ask without `replace` for a new picture.';
+  const replace = o.replace && job ? `${job.folder ? `${job.folder}/` : ''}${o.replace}` : '';
+  if (replace && !Q.replaceOf(replace)) return `Not queued: ${o.replace} is not a picture in this project's specialists/images folder. Give the path the page uses, such as specialists/images/<name>.png.`;
+  if (replace && now.items.some(x => x.replace === replace && (x.state === 'waiting' || x.state === 'running'))) return `Not queued again: ${o.replace} is being redrawn already.`;
+  const hires = staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) }));
+  const as = stepArtist('artist', hires, (await imageSpecialist())?.id, job?.team?.artist);
+  if (!as) return 'Not queued: there is no artist on the team. Tell the person to hire one under Staff.';
+  const r = await addToQueue([{ kind: 'picture', prompt: o.prompt, as, chat: o.chat, ...(project ? { project } : {}), ...(replace ? { replace } : {}) }]);
+  if (r.status !== 200) return `Not queued: ${String((r.body as { error?: unknown }).error ?? r.status)}`;
+  const who = staff.get(as)?.name.split(/\s+/)[0] ?? 'The artist';
+  const where = replace ? `The new picture goes over ${o.replace}, so the pages that show it get the new one; the old one stays in the gallery.` : project ? 'It goes into the project\'s specialists/images folder.' : 'It is kept in the gallery.';
+  return `Queued: ${who} draws it on their PC when it is free (a few minutes). ${where} It shows in this chat once drawn. Do not wait for it and do not save a picture file yourself: tell the person it is queued.`;
+}
 
 export const queueGet: Routes = {
   '/api/queue': async ({ res }) => json(res, 200, await view()),
@@ -522,6 +604,33 @@ export const queuePost: Routes = {
     if (now.items.some(x => x.sample && x.as === as && (x.state === 'waiting' || x.state === 'running'))) return json(res, 409, { error: `${m.name.split(/\s+/)[0]}'s style samples are in the queue already.` });
     const r = await addToQueue(sampleItems(as, sampleSide(m)));
     return json(res, r.status, r.status === 200 ? { ...(r.body as object), said: `${sampleStyles().length} style samples for ${m.name.split(/\s+/)[0]} are in the queue. Each is kept as it is drawn.` } : r.body);
+  },
+  '/api/queue/redo': async ({ res, b }) => {
+    // {project, n, brief?}: a finished item done again. A picture: drawn again by its artist from its brief, written over the
+    // copy the pages use. Any other item: set back to To do, and the project queued to run it.
+    const id = typeof b.project === 'string' ? b.project : '';
+    const job = /^[\w-]{1,40}$/.test(id) ? await jobRoutes.loadJob(id) : null;
+    const n = typeof b.n === 'number' ? b.n : -1;
+    const s = job?.steps[n];
+    if (!job || !s) return json(res, 404, { error: 'That item is not in the plan any more.' });
+    if (s.status !== 'done') return json(res, 409, { error: 'Only a finished item can be done again.' });
+    const name = job.name || job.goal.slice(0, 80);
+    if (!workerRole(s)) {
+      const replace = Q.redoCopyOf(s.summary, job.folder ?? '');
+      if (!replace) return json(res, 409, { error: "Which picture file this item made is not known: draw it in an artist's chat and save it over the file instead." });
+      if (now.items.some(x => x.replace === replace && (x.state === 'waiting' || x.state === 'running'))) return json(res, 409, { error: 'That picture is being drawn again already.' });
+      const hires = staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) }));
+      const as = stepArtist(s.role, hires, (await imageSpecialist())?.id, job.team?.artist);
+      // What to draw: the item's brief, or the words he changed it to for this time (the plan keeps its brief).
+      const brief = typeof b.brief === 'string' && b.brief.trim() ? b.brief.replace(/\s+/g, ' ').trim().slice(0, 2000) : s.brief;
+      const r = await addToQueue([{ kind: 'picture', prompt: picturePrompt(s.title, brief), ...(as ? { as } : {}), project: id, replace }]);
+      return json(res, r.status, r.status === 200 ? { ...(r.body as object), said: `Item ${n + 1} is in the queue: the new picture goes over ${replace.split('/').at(-1)}, and the old one stays in the gallery.` } : r.body);
+    }
+    const marked = await jobRoutes.changeJob({ id, action: 'mark', n, status: 'todo' });
+    if (marked.status !== 200) return json(res, marked.status, marked.body);
+    if (now.items.some(x => x.kind === 'project' && x.project === id && (x.state === 'waiting' || x.state === 'running'))) return json(res, 200, { said: `Item ${n + 1} is To do again: ${name} is in the queue already and runs it.` });
+    const r = await addToQueue([{ kind: 'project', project: id }]);
+    return json(res, r.status, r.status === 200 ? { ...(r.body as object), said: `Item ${n + 1} is To do again, and ${name} is in the queue to run it.` } : r.body);
   },
   '/api/queue/add': async ({ res, b }) => {
     // {items: [...]} (a pasted list) or one item's fields.

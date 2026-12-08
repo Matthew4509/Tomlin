@@ -19,7 +19,7 @@ import type { Option } from '../runnermatch.ts';
 import { noCardStart } from '../runnerpush.ts';
 import { chatArgs, fileFault, TEMPLATE_FAULT, VISION_FAULT, whyItFailed, type ChatRun } from '../llama.ts';
 import { startSeconds } from '../loadlimit.ts';
-import { buildNeededFor, buildNo, needWords, pinForNeed } from '../runnerneed.ts';
+import { buildNeededFor, buildNo, needWith, needWords, pinForNeed } from '../runnerneed.ts';
 import { Pane } from '../pane.ts';
 import * as runnersOf from '../runners.ts';
 import { readings, runnerFetch, runnerJson, streamChat } from '../engine.ts';
@@ -113,7 +113,7 @@ function fileHeld(model: string | null | undefined): number {
 function runnerLooks(): runnersOf.RunnerLook[] {
   return runners.map(p => {
     const v = p.view;
-    return { model: v.model ?? null, name: shortName(v.modelName ?? v.model ?? ''), state: v.state, ram: v.pid ? sampler.latest.processes[v.pid]?.ram ?? 0 : 0, usedAt: runnerUsed.get(p) ?? 0, busy: answeringBusy(p), file: fileHeld(v.model) };
+    return { model: v.model ?? null, name: shortName(v.modelName ?? v.model ?? ''), state: v.state, ram: v.pid ? sampler.latest.processes[v.pid]?.ram ?? 0 : 0, usedAt: runnerUsed.get(p) ?? 0, busy: answeringBusy(p), file: fileHeld(v.model), card: v.pid ? sampler.latest.processes[v.pid]?.gpuDedicated ?? 0 : 0 };
   });
 }
 /** The runner that answers a chat with no model of its own (the manager, enhance, alt text, /v1 without a model). */
@@ -732,18 +732,27 @@ function runtimeList() {
 /**
  * Where a chat model would load (src/runners.ts): the runner that has it, a runner beside the loaded ones when it fits,
  * or the place of the least recently used one not answering. An error in plain words when it does not fit. With Max mode
- * on, the memory the lending PCs add counts as free here (P1-4).
+ * on, the memory the lending PCs add counts as free here (P1-4). A model set to load even if it does not seem to fit
+ * (its run's `force`) is never refused for its size here, so every door that asks this (a chat, a job step, a linked
+ * PC's ask and its line) lets it through alike.
  */
 export function chatPlace(id: string): runnersOf.Place {
+  const f = placeFacts(id);
+  if (!f) return { error: `The model ${id} is not in the models folder any more. Pick another.` };
+  return runnersOf.place(id, f.name, f.need, f.free, runnerLooks(), runnersOf.MAX_RUNNERS, f.force);
+}
+
+/** What placing chat model `id` goes by: its short name, the memory it needs with its context, what is free, and its `force`. */
+function placeFacts(id: string): { name: string; need: number; free: number; force: boolean } | null {
   const entry = chatModels.list().find(m => m.id === id);
-  if (!entry) return { error: `The model ${id} is not in the models folder any more. Pick another.` };
+  if (!entry) return null;
   const s = store.peek();
   const saved = s ? runOf(s, id) : { ...DEFAULT_RUN };
   const run = autoCache(saved, { f16Bytes: contextBytes(id, { ...saved, cache: 'f16' }), cardBytes: s?.chat.asked === 'cpu' ? 0 : cardMem().total }).run;
   // A model streamed into the memory folder (src/memmodels.ts) is in RAM already, and counts as used there: its file is
   // read from that memory where it is, not loaded a second time, so its size is free for it (a node counted it twice).
   const inRam = entry.memory ? entry.bytes : 0;
-  return runnersOf.place(id, shortName(entry.file.split('/').pop()!.replace(/\.gguf$/i, '')), chatNeed(entry.bytes + draftBytes(run), contextBytes(id, run)), freemem() + maxLent() + inRam, runnerLooks());
+  return { name: shortName(entry.file.split('/').pop()!.replace(/\.gguf$/i, '')), need: chatNeed(entry.bytes + draftBytes(run), contextBytes(id, run)), free: freemem() + maxLent() + inRam, force: saved.force === true };
 }
 
 /** The memory a chat model is expected to need: its file and context cache, a tenth more, and 0.8 GB for the runner. */
@@ -755,7 +764,7 @@ const chatNeed = (file: number, cache: number) => (file + cache) * 1.1 + 0.8 * G
  */
 /** One placement at a time: two loads asked together (a job step and a node's switch) never pick the same runner. */
 let placing: Promise<unknown> = Promise.resolve();
-export function connectChat(id: string, asked: Asked, threads: number, main = false, tryRun?: RunOptions, want?: Want, o: { max?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
+export function connectChat(id: string, asked: Asked, threads: number, main = false, tryRun?: RunOptions, want?: Want, o: { max?: boolean; ctx?: number } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
   const turn = placing.then(() => placeChat(id, asked, threads, main, tryRun, want, o));
   placing = turn.catch(() => undefined);
   return turn;
@@ -772,7 +781,7 @@ function wantDevices(devices: Device[], want: Want | undefined, run: RunOptions)
 }
 
 /** `tryRun`: the speed finder's try, used for this load only (nothing is saved). */
-async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
+async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean; ctx?: number } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
   const path = chatModels.path(id);
   if (!path) {
     // A model from the other folder whose drive is not there now: the folder is named, so it is clear what to plug in.
@@ -788,6 +797,11 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const s = await store.settings();
   const at = chatPlace(id);
   if ('error' in at) return at;
+  // Said once, at the load the size check would have refused: why it is slow is then in the log.
+  if (!at.already && at.forced) {
+    const f = placeFacts(id);
+    if (f) log.info('chat', `${name} is set to load even if it does not seem to fit: it needs about ${gbText(f.need)} and ${gbText(f.free)} of RAM is free, so parts of it will be read from the disk as it answers, slowly.`);
+  }
   await store.saveSettings({ chat: main || !s.chat.model ? { model: id, asked, threads } : { asked, threads } });
   const runner = runners[at.index] ?? addRunner();
   if (at.already) return { ok: true, runner };
@@ -798,10 +812,25 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // Each ask has its own limit: a runner that takes the connection and never answers held the load past its own (DL-S18).
   const ready = async (port: number) => (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(READY_ASK_MS) })).ok;
   // The speed finder's try is used as it is; a normal load gets q8_0 when an f16 cache would crowd the card (autoCache).
-  const saved = tryRun ?? roomyWithLenders(runOf(s, id), id, s.run[id], maxLent());
+  const own = tryRun ?? roomyWithLenders(runOf(s, id), id, s.run[id], maxLent());
+  // `o.ctx`: the context it had before (a speed test putting it back): the automatic one is picked from the memory free
+  // now, which another model held before the test and not after (gemma-4-E4B went from 8,192 to 32,768 on a 4 GB card).
+  const saved = o.ctx && !tryRun ? { ...own, ctx: o.ctx } : own;
   const picked = tryRun ? { run: tryRun, why: '' } : autoCache(saved, { f16Bytes: contextBytes(id, { ...saved, cache: 'f16' }), cardBytes: asked === 'cpu' ? 0 : cardMem().total });
   const run = picked.run;
   if (picked.why) log.info('chat', `${name} at ${run.ctx.toLocaleString('en-GB')}: ${picked.why}.`);
+  // Room on the graphics card: idle models holding part of it are let go first, so this one is not squeezed onto the
+  // processor beside them (src/runners.ts cardRoomFor). RAM room is placement's (chatPlace) as before.
+  if (asked !== 'cpu') {
+    const letGo = runnersOf.cardRoomFor(entry.bytes + contextBytes(id, run), cardMem().total, runnerLooks(), at.index);
+    if (letGo.length) {
+      const names = runnersOf.namesOf(letGo.map(i => runnerLooks()[i]));
+      for (const i of letGo) await runners[i].disconnect();
+      // The memory goes back to the card a moment after a runner ends.
+      await new Promise(r => setTimeout(r, 1500));
+      log.info('chat', `Let go of ${names} (loaded, not answering) so ${name} gets the graphics card's room.`);
+    }
+  }
   // How many processor threads it writes with, for setting a chat's speed beside a speed test's (src/speedline.ts).
   const useThreads = run.threads && run.threads > 0 ? run.threads : threads;
   log.info('chat', `${name} starts with ${useThreads > 0 ? `${useThreads} processor threads` : "llama.cpp's own number of processor threads"}${tryRun ? ' (speed test)' : ''} on a PC with ${hardware.cores} cores.`);
@@ -813,9 +842,16 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   let held = heldRunner(run);
   // A model only a newer llama.cpp reads (Qwen 4: b12977) starts on a runner that new, or is refused here with the one
   // to install: an older runner would stop within seconds on "unknown pre-tokenizer" (src/runnerneed.ts).
-  const need = await buildNeededFor(path);
+  const need = needWith(id, await buildNeededFor(path));
   if (need && !(held && buildNo(runtimes.buildOfPin(held)) >= buildNo(need))) {
-    const pick = pinForNeed(runtimes.pins, need, devicesFor('llama', asked), safePins, id => runtimes.installedPin(id));
+    const devices = devicesFor('llama', asked);
+    let pick = pinForNeed(runtimes.pins, need, devices, safePins, id => runtimes.installedPin(id));
+    // An NVIDIA card with no CUDA runner installed yet (an older Quadro, say): the CUDA runner that new is the one to install,
+    // not "none of this PC's runners is that new".
+    if ('none' in pick && asked !== 'cpu' && !devices.includes('cuda') && hardware.gpus.some(g => g.vendor === 'nvidia')) {
+      const cuda = pinForNeed(runtimes.pins, need, ['cuda'], safePins, id => runtimes.installedPin(id));
+      if ('install' in cuda) pick = cuda;
+    }
     if (!('pin' in pick)) return { error: needWords(name, need, pick, runtimes.pins) };
     held = pick.pin;
     log.info('chat', `${name} needs llama.cpp ${need} or newer: it starts on ${runtimes.pins[held].name}.`);
@@ -1012,6 +1048,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const ramFree = freemem();
   for (const device of devices as Device[]) lazyOff.set(device, lazyOffFor(run, { bytes: entry.bytes, ramFree, lazySwitch: hasLazyMode(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)) }));
   if ([...lazyOff.values()].some(Boolean)) log.info('chat', `${name}: no part of it is left on the disk to be read while it answers${run.load ? '' : ' (this PC has the RAM for the whole file)'}.`);
+  else if (run.load === 'lazy') log.info('chat', `${name}: lazy mode left on, as set in its gear (parts of the file are read from the disk as answers need them).`);
   const inMemory = (device: Device, r0: ChatRun): ChatRun => { const r = lazyOff.get(device) ? { ...r0, lazyOff: true } : r0; return entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r; };
   const ubFor = (device: Device, r0: ChatRun): ChatRun => { const r = inMemory(device, r0); return (runnerSees.set(runner, !!r.mmproj), runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r); };
   // The mixed runner (above) for a CUDA start, unless expert parallel runs its own program.

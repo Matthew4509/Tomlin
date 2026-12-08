@@ -68,7 +68,7 @@ export async function pair(req: IncomingMessage, res: ServerResponse, ip: string
   // Each link request carries a fresh random nonce: one seen before is a recording sent again, which would push a
   // working link off the end of the list. A real retry from the main PC makes a new one. Checked before the wrong-try
   // count is cleared, so a recording cannot clear it either.
-  if (!usePairNonce(String(b.nonce))) return workerJson(res, 409, { error: 'this link request was already used. Press Link again on the main PC.' });
+  if (!(await usePairNonce(String(b.nonce)))) return workerJson(res, 409, { error: 'this link request was already used. Press Link again on the main PC.' });
   guard.rightOnce(ip);
   // Linking again from the same PC replaces its old link and keeps its restore points, only when it proves it holds
   // that link's keys. Without the proof (a PC that knows only the setup code and an id) it gets a link of its own.

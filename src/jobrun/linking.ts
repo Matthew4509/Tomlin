@@ -238,6 +238,30 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     return sendPassAsk(r, text);
   } else if (b.action === 'scan') {
     return { status: 200, body: { found: await scan(Number(b.port) || share.DEFAULT_SHARE.port), own: lanList() } };
+  } else if (b.action === 'guest-join') {
+    // One guest pass code for a whole guest network (the PCs a scan found under one host: whoami `guests`): each is linked
+    // as a guest with it, one after another, as Add with "a guest pass" does. A PC the pass is not for refuses, and only
+    // the PCs it lets in are linked, so only they (and their models for this pass) are seen here.
+    const code = typeof b.code === 'string' ? b.code.trim() : '';
+    if (!code) return { status: 400, body: { error: 'Type the guest pass code you were given.' } };
+    const urls = [...new Set((Array.isArray(b.urls) ? b.urls : []).map(u => share.cleanWorkerUrl(String(u ?? ''))).filter((u): u is string => !!u))].slice(0, JOIN_MAX);
+    if (!urls.length) return { status: 400, body: { error: 'No PCs of that guest network were named. Press Find guest networks again.' } };
+    const linked: { id: string; name: string }[] = [];
+    const refused: { url: string; error: string }[] = [];
+    for (const url of urls) {
+      // The code goes only to PCs on this home network, as every link does.
+      const why = await share.homeNetworkWhy(url);
+      if (why) {
+        refused.push({ url, error: why });
+        continue;
+      }
+      const a = await remotes({ action: 'add', url, code, asGuest: true });
+      const l = (a.body as { linked?: { id?: unknown; name?: unknown } }).linked;
+      if (a.status === 200 && typeof l?.id === 'string') linked.push({ id: l.id, name: String(l.name ?? '') });
+      else refused.push({ url, error: String((a.body as { error?: unknown }).error ?? `no (${a.status})`) });
+    }
+    if (!linked.length) return { status: 400, body: { error: joinNoneWords(refused), refused } };
+    return { status: 200, body: { ...(await setup()), joined: linked, refused } };
   } else if (b.action === 'find-again') {
     // A linked PC that stopped answering, perhaps because the router gave it another address: found on the home network
     // and proved over its own link (src/findagain.ts), then only its address is saved.
@@ -524,6 +548,11 @@ async function diagnose(b: Record<string, unknown>): Promise<linkhelp.Verdict> {
  * The ports "Find it on my network" scans for a linked PC, in turn: its saved port, then the usual port when that is
  * another (a saved address that cannot be read: the usual port only).
  */
+/** PCs one guest pass code is tried on at most (a guest network found by the scan). */
+export const JOIN_MAX = 12;
+/** Why no PC of a guest network took the code: the first PC's own words, said once. */
+export const joinNoneWords = (refused: { error: string }[]): string => `None of those PCs took that code. ${refused[0]?.error ?? ''} Check the code with the person who gave it to you.`.replace(/\s+/g, ' ').trim();
+
 export function findPorts(url: string): number[] {
   const usual = share.DEFAULT_SHARE.port;
   let port = usual;
@@ -540,7 +569,7 @@ export function findPorts(url: string): number[] {
  * sharing on. Each answers only its name and whether it asks for a PIN; linking still needs its setup code. A PC
  * linked before is "broken" when its saved link cannot work (made before links were encrypted): it needs linking again.
  */
-async function scan(port: number): Promise<{ url: string; name: string; pin: boolean; linked: boolean; broken: boolean; version: string; id: string | null; state: string; stateText: string; canAsk: boolean; ask: unknown; usb: boolean; mine: boolean; heals?: { id: string; name: string; byCard: boolean; text: string }; shares?: { id: string; name: string; text: string }; moves?: { id: string; name: string; text: string }; fix?: string; old?: string; install?: { waiting?: string; why?: string } }[]> {
+async function scan(port: number): Promise<{ url: string; name: string; pin: boolean; linked: boolean; broken: boolean; version: string; id: string | null; state: string; stateText: string; canAsk: boolean; ask: unknown; usb: boolean; mine: boolean; guests: string[]; self: string | null; heals?: { id: string; name: string; byCard: boolean; text: string }; shares?: { id: string; name: string; text: string }; moves?: { id: string; name: string; text: string }; fix?: string; old?: string; install?: { waiting?: string; why?: string } }[]> {
   // This PC's admin key's tag (Bootable USB): a node minted here says so, names its stick, and is added with no setup
   // code when that stick is on this PC's list and not marked lost. A scan that finds one notes when it was last seen.
   const usb = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
@@ -602,7 +631,7 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
           : {};
         // Installed on its own Debian from one of this PC's install sticks (src/installkey.ts): checked after the scan.
         if (!mine && j.voucher && !!ownTag && Array.isArray(j.admin) && j.admin.includes(ownTag)) vouchers.push({ url, voucher: j.voucher });
-        found.push({ url, name: String(j.name ?? 'Worker PC').replace(/[^\w .'-]/g, '').slice(0, 40), pin: j.pin === true, linked: !!match && !remint, broken: broken(url) || refused, ...fix, version: String(j.version ?? '').slice(0, 20), ...standing(remint ? '' : url), usb: j.usb === true, mine, ...(other ? { shares: { id: other.id, name: other.name, text: sharedWords(other.name) } } : {}) });
+        found.push({ url, name: String(j.name ?? 'Worker PC').replace(/[^\w .'-]/g, '').slice(0, 40), pin: j.pin === true, linked: !!match && !remint, broken: broken(url) || refused, ...fix, version: String(j.version ?? '').slice(0, 20), ...standing(remint ? '' : url), usb: j.usb === true, mine, guests: guestpass.cleanNets(j.guests), self: wid || null, ...(other ? { shares: { id: other.id, name: other.name, text: sharedWords(other.name) } } : {}) });
       } catch {
         // Nothing there.
       }

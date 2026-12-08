@@ -129,15 +129,16 @@ async function upgrade(secret: string): Promise<void> {
 
 /**
  * The app lock PIN or password typed again for a change to this node (F7 E3: while it is a node, every change needs
- * it). Wrong tries count with the lock screen's. An empty answer only asks for it.
+ * it), and for making, changing or removing an app key (`forWhat` says which, in the words asked). Wrong tries count
+ * with the lock screen's. An empty answer only asks for it.
  */
-export async function appPinCheck(v: unknown): Promise<{ ok: true } | { status: number; error: string }> {
+export async function appPinCheck(v: unknown, forWhat = 'to change this node'): Promise<{ ok: true } | { status: number; error: string }> {
   if (appDamaged) return { status: 409, error: damagedLock(APP_LOCK_FILE) };
   if (!appFile) return { status: 409, error: 'There is no app lock. Set one with the padlock (top right) first.' };
   const w0 = word();
   const wait = appGuard.lockedFor('local');
   if (wait) return { status: 429, error: `Too many wrong tries. Wait ${wait} minute${wait > 1 ? 's' : ''}, then try again.` };
-  if (!cleanSecret(kindOf(), v)) return { status: 403, error: `Type the app lock ${w0} (the one that opens TOMLIN) to change this node.` };
+  if (!cleanSecret(kindOf(), v)) return { status: 403, error: `Type the app lock ${w0} (the one that opens TOMLIN) ${forWhat}.` };
   if (!(await tryPin(v))) {
     const w = appGuard.lockedFor('local');
     return { status: 403, error: w ? `Wrong ${w0}. Too many tries: wait ${w} minute${w > 1 ? 's' : ''}, then try again.` : `Wrong ${w0}. Type the app lock ${w0} again.` };
@@ -175,6 +176,8 @@ export function hostPinDoor(p: string, b: Record<string, unknown>, who: { key: s
 export const hostPinHeld = (link: string | undefined) => !!hostPins.get(link);
 /** The short id of the host key that link gave this PC (not secret), or empty for none or a typed PIN. */
 export const hostKeyHeld = (link: string | undefined) => hostPins.keyIdOf(link);
+/** This PC's owner took that link's key away: it is asked this PC's own PIN again before it holds one. */
+export const hostKeyTaken = (link: string | undefined) => hostPins.wasTaken(link);
 
 /**
  * The linked hosts that gave this PC a host PIN, for its Network page (`alive`: the ids of the links there are now; one
@@ -183,7 +186,7 @@ export const hostKeyHeld = (link: string | undefined) => hostPins.keyIdOf(link);
 export const hostPinsHere = (alive: string[]) => hostPins.list().filter(x => alive.includes(x.id));
 
 /** This PC's owner takes a host PIN away (by the link's id as the page shows it); true when there was one. */
-export const hostPinDrop = (id: string) => hostPins.drop(id);
+export const hostPinDrop = (id: string, byOwner = false) => hostPins.drop(id, byOwner);
 
 export async function appLockAction(req: IncomingMessage, res: ServerResponse, b: Record<string, unknown>): Promise<void> {
   const wait = appGuard.lockedFor('local');

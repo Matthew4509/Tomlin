@@ -10,7 +10,7 @@ import * as nodestaff from '../nodestaff.ts';
 import * as memory from '../memory.ts';
 import { scanText } from '../promptscan.ts';
 import { parseBook } from '../notebookfile.ts';
-import { existsSync } from 'node:fs';
+import { exists } from './disk.ts';
 import { join } from 'node:path';
 import { buildLayered, cleanFoldWait, LAYER_MIN_CTX, layeredFor, layerReadSpeed, type Layered } from '../layers.ts';
 import { HOST_NAME, type Routes, chatLogs, chats, json, notebooks, shortName, staff, staffId, store } from './core.ts';
@@ -354,7 +354,7 @@ export const answeringPost: Routes = {
     // Made first when it is not there yet, so Notepad opens the notebook and not an empty "new file" question.
     await notebooks.book(scope);
     const file = notebooks.fileOf(scope);
-    if (!existsSync(file)) await notebooks.saveText(scope, '', 0);
+    if (!(await exists(file))) await notebooks.saveText(scope, '', 0);
     const folder = join(store.dir, 'memory');
     if (process.platform !== 'win32') return json(res, 200, { ok: true, file, said: `The file is ${file}.` });
     if (b.folder === true) return json(res, (await openOnThisPc('explorer', [folder])) ? 200 : 500, { file, said: `Opened ${folder}.` });

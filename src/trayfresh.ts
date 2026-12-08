@@ -6,8 +6,7 @@
 // (the next sign-in, or Quit and start it again). Plain functions, tested in test/trayfresh.test.ts.
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { CURRENT, cscArgs, exeIn, mayFollow, places, sideExe } from './installer.ts';
@@ -23,11 +22,18 @@ export async function traySum(appRoot: string): Promise<string> {
   return createHash('sha256').update(text).digest('hex');
 }
 
+/** True when something is at `path` (asked without holding up the rest of TOMLIN). */
+const there = (path: string) => access(path).then(() => true, () => false);
+
 export type Build = (o: { out: string; source: string; icon: string }) => Promise<void>;
 
 /** The C# compiler that comes with Windows, as the installer runs it. */
 export const cscBuild = (csc: string[] = places().csc): Build => async o => {
-  const exe = csc.find(c => existsSync(c));
+  let exe: string | undefined;
+  for (const c of csc) if (await there(c)) {
+    exe = c;
+    break;
+  }
   if (!exe) throw new Error('the C# compiler that comes with Windows (.NET Framework 4) is not on this PC');
   await promisify(execFile)(exe, cscArgs(o), { windowsHide: true, maxBuffer: 1 << 20 }).catch(e => {
     throw new Error(String((e as { stdout?: string }).stdout || (e as Error).message).trim().slice(0, 400));
@@ -54,7 +60,7 @@ export async function refreshTray(appRoot: string, build: Build = cscBuild()): P
   const dir = dirname(resolve(appRoot));
   const exe = exeIn(dir);
   const old = oldExe(exe);
-  if (!existsSync(exe) || !existsSync(join(dir, CURRENT)) || !existsSync(join(appRoot, 'tools', 'tray.cs'))) return 'not-installed';
+  if (!(await there(exe)) || !(await there(join(dir, CURRENT))) || !(await there(join(appRoot, 'tools', 'tray.cs')))) return 'not-installed';
   // Only the copy current.txt names builds it: an older copy kept beside it (for going back) never puts its own back.
   const named = (await readFile(join(dir, CURRENT), 'utf8').catch(() => '')).trim();
   if (named && resolve(dir, named).toLowerCase() !== resolve(appRoot).toLowerCase()) return 'same';
@@ -63,10 +69,10 @@ export async function refreshTray(appRoot: string, build: Build = cscBuild()): P
   const sum = await traySum(appRoot);
   if ((await readFile(join(dir, STAMP), 'utf8').catch(() => '')).trim() === sum) return 'same';
   const fresh = sideExe(exe, 'new');
-  const icon = existsSync(join(dir, 'icon.ico')) ? join(dir, 'icon.ico') : join(appRoot, 'public', 'icon.ico');
+  const icon = (await there(join(dir, 'icon.ico'))) ? join(dir, 'icon.ico') : join(appRoot, 'public', 'icon.ico');
   await rm(fresh, { force: true });
   await build({ out: fresh, source: join(appRoot, 'tools', 'tray.cs'), icon });
-  if (existsSync(old)) {
+  if (await there(old)) {
     // The one renamed last time is still running (nothing has started again since): try again at the next start.
     await rm(fresh, { force: true });
     throw new Error(`${basename(old)} is still in use; the program is built again at the next start`);

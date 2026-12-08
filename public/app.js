@@ -655,7 +655,7 @@ function drawContext() {
   const cache = $('#ctx-cache');
   const hint = $('#ctx-hint');
   const off = !m;
-  size.disabled = cache.disabled = $('#fold-wait').disabled = off;
+  size.disabled = cache.disabled = $('#fold-wait').disabled = $('#ctx-load').disabled = $('#ctx-force').disabled = off;
   if (!m) {
     size.replaceChildren();
     hint.textContent = '';
@@ -673,6 +673,12 @@ function drawContext() {
   $('#ctx-kvram').checked = m.run.kvRam === true;
   // (cards: from the hardware list, known at once; cardList fills only after the runners are asked.)
   $('#ctx-kvram-row').hidden = !(app.models.cards?.n > 0 || (app.models.cardList ?? []).length);
+  // How the file is read (RunOptions.load): lazy mode, Auto unless set.
+  $('#ctx-load-row').hidden = false;
+  $('#ctx-load').value = ['resident', 'lazy', 'whole'].includes(m.run.load) ? m.run.load : '';
+  // Loaded even if it does not seem to fit (RunOptions.force): off unless ticked.
+  $('#ctx-force-row').hidden = false;
+  $('#ctx-force').checked = m.run.force === true;
   // Where it runs (PLAN F8): only where it makes a difference, a card with memory of its own or a mixture-of-experts model.
   const place = $('#ctx-place');
   const ways = [['auto', 'Auto: fill the card, the rest in RAM'], ['card', 'Every layer on the graphics chip'], ...(m.moe ? [['ram', 'The experts (most of this model) in RAM, the rest on the card']] : []), ...(m.run.place === 'layers' ? [['layers', `The experts of the first ${m.run.moeCpu} layers in RAM, the rest on the card`]] : [])];
@@ -733,6 +739,10 @@ async function saveContext() {
       ...(guess === 'mtp' ? { spec: 'mtp' } : was?.spec === 'mtp' ? { spec: null } : {}),
       // Only what is shown is sent: a hidden choice keeps what was saved.
       ...(!$('#ctx-kvram-row').hidden ? { kvRam: $('#ctx-kvram').checked } : {}),
+      // '' (Auto) clears a saved choice.
+      ...(!$('#ctx-load-row').hidden ? { load: $('#ctx-load').value } : {}),
+      // false clears a saved tick.
+      ...(!$('#ctx-force-row').hidden ? { force: $('#ctx-force').checked } : {}),
       ...(!$('#ctx-cards-row').hidden ? { cards: idsAt($('#ctx-cards').value) } : {}),
       // The Runner (null: Auto). Only when the row is shown: a model held to a runner keeps it otherwise.
       ...(!$('#ctx-runner-row').hidden ? { runner: $('#ctx-runner').value || null } : {}),
@@ -784,7 +794,8 @@ function drawFar(f) {
   $('#far-say').textContent = info.say;
   $('#ctx-hint').textContent = info.hint;
   $('#ctx-hint').title = '';
-  for (const id of ['#ctx-place-row', '#ctx-cards-row', '#ctx-draft-card-row', '#ctx-try-row']) $(id).hidden = true;
+  // How the file is read is not among what a linked PC lets this PC change (lib/farsettings.js): not shown.
+  for (const id of ['#ctx-place-row', '#ctx-cards-row', '#ctx-draft-card-row', '#ctx-try-row', '#ctx-load-row']) $(id).hidden = true;
   const size = $('#ctx-size');
   const cache = $('#ctx-cache');
   const draft = $('#ctx-draft');
@@ -813,6 +824,10 @@ function drawFar(f) {
   if (runner.value !== (short[held] ?? held)) runner.value = '';
   runner.disabled = !info.can.runner;
   $('#ctx-runner-row').hidden = !live || !data.runners || (pins.filter(p => p.installed && !p.why).length < 2 && !held);
+  // Loaded there even if it does not seem to fit: shown for a model that PC lends, changed where it has the door.
+  $('#ctx-force').checked = live && m.force === true;
+  $('#ctx-force').disabled = !info.can.force;
+  $('#ctx-force-row').hidden = !live;
 }
 /** Saves what changed to the linked PC (its own settings, behind its owner's tick): never to this PC. */
 async function saveFar(f) {
@@ -829,6 +844,7 @@ async function saveFar(f) {
     if (can.cache && !$('#ctx-kvram-row').hidden && $('#ctx-kvram').checked !== (m.kvRam === true)) said.push((await api('/api/network/run-set', { ...at, kvRam: $('#ctx-kvram').checked })).said);
     if (can.draft && !$('#ctx-draft-row').hidden && $('#ctx-draft').value !== (m.draft ?? '')) said.push((await api('/api/network/run-set', { ...at, draft: $('#ctx-draft').value })).said);
     if (can.runner && !$('#ctx-runner-row').hidden && $('#ctx-runner').value !== (m.runner ?? '')) said.push((await api('/api/network/run-set', { ...at, runner: $('#ctx-runner').value })).said);
+    if (can.force && !$('#ctx-force-row').hidden && $('#ctx-force').checked !== (m.force === true)) said.push((await api('/api/network/run-set', { ...at, force: $('#ctx-force').checked })).said);
     await loadFar(true);
     gearSaid('chat', `Saved on ${f.name}. ${said.filter(Boolean).join(' ')}`.trim());
   } catch (err) {
@@ -884,7 +900,7 @@ async function reconnect(name) {
   }
   poll();
 }
-for (const id of ['#ctx-size', '#ctx-cache', '#ctx-kvram', '#ctx-place', '#ctx-draft', '#ctx-cards', '#ctx-draft-card', '#ctx-runner']) $(id).addEventListener('change', saveContext);
+for (const id of ['#ctx-size', '#ctx-cache', '#ctx-kvram', '#ctx-load', '#ctx-force', '#ctx-place', '#ctx-draft', '#ctx-cards', '#ctx-draft-card', '#ctx-runner']) $(id).addEventListener('change', saveContext);
 
 // ---- The Runner a chat model starts on (src/server/faults.ts): Auto, or one card runner this PC pins and has unpacked ----
 

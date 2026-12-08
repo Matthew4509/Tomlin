@@ -2,7 +2,13 @@
 // last 7 days kept. It holds what went wrong and where (a request, a model that would not load, a chat or job step that
 // stopped), never a chat's words, a prompt or a file's text, so it can be sent to someone who helps. Everything written
 // to console.error and console.warn lands here too. Help has "Open the log". Tested in test/log.test.ts.
+// A [pc] line says what machine this is (src/pcline.ts), at each start and first in each new day's file: the server
+// gives it through setPcLine, so nothing here reads hardware (test/pcline.test.ts).
+// Lines are written in the background (queue and drain below): another program holding the file (an antivirus scan, a
+// backup) then delays the log, not the whole app. The lines not on disk yet are read with the file (pendingOf), and
+// written at once when the app closes. Only the start (openLog) and the close touch the disk while the app waits.
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { appendFile, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { onExit } from './exithook.ts';
 import * as clock from './clockguard.ts';
@@ -21,11 +27,17 @@ export function openLog(logDir: string, now = new Date(), repeat = REPEAT_MS): v
   flushLog();
   last = { key: '', at: 0, more: 0, lastAt: new Date(0) };
   repeatMs = repeat;
+  // Lines still waiting for the old place are written there first, while the app waits (it is starting or moving).
+  writeWaitingNow();
   dir = logDir;
   lastDay = '';
   if (!flushOnExit) {
     flushOnExit = true;
-    onExit(flushLog);
+    onExit(() => {
+      closing = true;
+      flushLog();
+      writeWaitingNow();
+    });
   }
   try {
     mkdirSync(dir, { recursive: true });
@@ -34,9 +46,104 @@ export function openLog(logDir: string, now = new Date(), repeat = REPEAT_MS): v
     for (const f of readdirSync(dir)) if (NAME.test(f)) times.push(statSync(join(dir, f)).mtimeMs);
     clock.witness(times, now.getTime());
     prune(now);
+    // Today's size, read now (the start) so the first line of the day does not wait on the disk for it.
+    lastDay = day(now);
+    try {
+      dayBytes = statSync(join(dir, `${lastDay}.log`)).size;
+    } catch {
+      dayBytes = 0;
+    }
   } catch {
     // A log that cannot be written must never stop the app.
   }
+}
+
+// ---- The background writer ----
+
+/** Lines waiting to be written, in order, each with its file. */
+let waiting: { file: string; text: string }[] = [];
+/** The lines being written now (taken off `waiting`), so the close can still write them if the app ends first. */
+let flying: { file: string; text: string }[] = [];
+let drainP: Promise<void> | null = null;
+/** Work for the writer that is not a line: the new day's prune. */
+let dayChores: (() => Promise<void>)[] = [];
+
+/** The app is ending: a line written now (the end line, from a later exit step) goes to disk at once, or never would. */
+let closing = false;
+
+function queue(file: string, text: string): void {
+  if (closing) {
+    try {
+      appendFileSync(file, text);
+    } catch {
+      // As above.
+    }
+    return;
+  }
+  waiting.push({ file, text });
+  drainP ??= drain();
+}
+
+/** Writes the waiting lines, a file's run of them at a time, until none wait. One drain runs at a time. */
+async function drain(): Promise<void> {
+  try {
+    while (waiting.length || dayChores.length) {
+      const chores = dayChores;
+      dayChores = [];
+      for (const c of chores) await c().catch(() => undefined);
+      if (!waiting.length) continue;
+      const file = waiting[0].file;
+      let n = 0;
+      while (n < waiting.length && waiting[n].file === file) n++;
+      flying = waiting.slice(0, n);
+      waiting = waiting.slice(n);
+      try {
+        await appendFile(file, flying.map(x => x.text).join(''));
+      } catch {
+        // A log that cannot be written must never stop the app: those lines are let go.
+      }
+      flying = [];
+    }
+  } finally {
+    drainP = null;
+  }
+}
+
+/** Every line written so far is on disk (for tests, and for a report read straight from the files). */
+export async function logSettled(): Promise<void> {
+  while (drainP) await drainP;
+}
+
+/** The app is closing or the log is moving: what waits is written now, while it waits. */
+function writeWaitingNow(): void {
+  const all = [...flying, ...waiting];
+  flying = [];
+  waiting = [];
+  dayChores = [];
+  let i = 0;
+  while (i < all.length) {
+    const file = all[i].file;
+    let text = '';
+    while (i < all.length && all[i].file === file) text += all[i++].text;
+    try {
+      appendFileSync(file, text);
+    } catch {
+      // As above.
+    }
+  }
+}
+
+/**
+ * The lines of a day's file not on disk yet, for the readers below: those being written now and those waiting. `read`:
+ * the end of the file as just read; when it already ends with the lines being written, they landed and are not counted
+ * twice.
+ */
+function pendingOf(name: string, read = ''): string[] {
+  if (!dir) return [];
+  const file = join(dir, `${name}.log`);
+  const now = flying.filter(x => x.file === file).map(x => x.text).join('');
+  const landed = !!now && read.endsWith(now);
+  return [...(landed ? [] : [now]), ...waiting.filter(x => x.file === file).map(x => x.text)].flatMap(t => t.split('\n').filter(Boolean));
 }
 
 export const logDir = () => dir;
@@ -84,15 +191,16 @@ export function askLog(ask: { lines?: unknown; day?: unknown; find?: unknown }, 
   const asked = cleanLogDay(ask.day, now);
   if (!asked) return { error: `that day is not kept here: ask for one of the last ${KEEP_DAYS} days, written as 2026-11-17.` };
   const find = cleanLogFind(ask.find);
-  const days = dir ? keptDays(now).filter(x => existsSync(join(dir!, `${x}.log`))) : [];
+  const days = dir ? keptDays(now).filter(x => existsSync(join(dir!, `${x}.log`)) || pendingOf(x).length > 0) : [];
   if (!find) return { day: asked, lines: tailOf(asked, want), days, find };
   const lower = find.toLowerCase();
-  let lines: string[] = [];
+  let text = '';
   try {
-    if (dir) lines = readFileSync(join(dir, `${asked}.log`), 'utf8').split('\n').filter(l => l && l.toLowerCase().includes(lower));
+    if (dir) text = readFileSync(join(dir, `${asked}.log`), 'utf8');
   } catch {
     // No file that day: no lines.
   }
+  const lines = [...text.split('\n'), ...pendingOf(asked, text)].filter(l => l && l.toLowerCase().includes(lower));
   return { day: asked, lines: lines.slice(-want), days, find };
 }
 
@@ -116,6 +224,21 @@ export function logAnswer(status: number, got: unknown, ask: { day?: string; fin
   return { state: 'on', day: isDay(x.day) ? x.day : '', lines, days, ...(older && (ask.day || find) ? { todayOnly: true as const } : {}) };
 }
 
+/** The most lines of one day that go into a downloaded report (src/reportzip.ts). */
+export const REPORT_DAY_LINES = 5000;
+
+/**
+ * One kept day's last `most` lines (this PC's own log, for the downloaded report), and whether the day held more
+ * (`cut`). A day that is not one of the days kept, or has no file: no lines.
+ */
+export function dayLines(dayName: string, most = REPORT_DAY_LINES, now = new Date()): { day: string; lines: string[]; cut: boolean } {
+  const asked = cleanLogDay(dayName, now);
+  if (!asked) return { day: String(dayName), lines: [], cut: false };
+  const want = Math.max(1, Math.floor(most) || REPORT_DAY_LINES);
+  const got = tailOf(asked, want + 1);
+  return { day: asked, lines: got.slice(-want), cut: got.length > want };
+}
+
 /** The last `want` lines of one day's file: only its end is read. */
 function tailOf(name: string, want: number): string[] {
   if (!dir) return [];
@@ -126,15 +249,16 @@ function tailOf(name: string, want: number): string[] {
       const bytes = Math.min(size, want * (MAX_LINE + 40));
       const buf = Buffer.alloc(bytes);
       readSync(fd, buf, 0, bytes, size - bytes);
-      const lines = buf.toString('utf8').split('\n').filter(Boolean);
+      const text = buf.toString('utf8');
+      const lines = text.split('\n').filter(Boolean);
       // A read that starts mid-file starts mid-line: that part line is left out.
       if (bytes < size) lines.shift();
-      return lines.slice(-want);
+      return [...lines, ...pendingOf(name, text)].slice(-want);
     } finally {
       closeSync(fd);
     }
   } catch {
-    return [];
+    return pendingOf(name).slice(-want);
   }
 }
 
@@ -145,27 +269,48 @@ function tailOf(name: string, want: number): string[] {
  */
 export function prune(now = new Date()): number {
   if (!dir) return 0;
+  const plan = prunePlan(readdirSync(dir), now);
+  for (const f of plan.ahead) {
+    try {
+      appendFileSync(join(dir, `${day(now)}.log`), aheadText(f, readFileSync(join(dir, f), 'utf8')));
+      rmSync(join(dir, f), { force: true });
+    } catch {
+      // Left as it was: tried again at the next start or day.
+    }
+  }
+  for (const f of plan.old) rmSync(join(dir, f), { force: true });
+  return plan.old.length;
+}
+
+/** The same as prune, for a day that begins while TOMLIN runs: done by the background writer, so nothing waits on it. */
+async function pruneLater(now: Date, at: string): Promise<void> {
+  const plan = prunePlan(await readdir(at), now);
+  for (const f of plan.ahead) {
+    try {
+      await appendFile(join(at, `${day(now)}.log`), aheadText(f, await readFile(join(at, f), 'utf8')));
+      await rm(join(at, f), { force: true });
+    } catch {
+      // Left as it was: tried again at the next start or day.
+    }
+  }
+  for (const f of plan.old) await rm(join(at, f), { force: true }).catch(() => undefined);
+}
+
+const aheadText = (f: string, text: string) => `[from the file for ${NAME.exec(f)![1]}, written while this PC's clock was ahead]\n${text}`;
+
+/** Which day files are past the week kept (`old`) and which are named for a day after today (`ahead`). */
+function prunePlan(names: string[], now: Date): { old: string[]; ahead: string[] } {
   const today = day(now);
   const sure = new Date(clock.judgeNow(now.getTime()));
   const cutoff = day(new Date(sure.getFullYear(), sure.getMonth(), sure.getDate() - (KEEP_DAYS - 1)));
-  let gone = 0;
-  for (const f of readdirSync(dir)) {
+  const old: string[] = [];
+  const ahead: string[] = [];
+  for (const f of names) {
     const m = NAME.exec(f);
-    if (m && m[1] > today) {
-      try {
-        appendFileSync(join(dir, `${today}.log`), `[from the file for ${m[1]}, written while this PC's clock was ahead]\n${readFileSync(join(dir, f), 'utf8')}`);
-        rmSync(join(dir, f), { force: true });
-      } catch {
-        // Left as it was: tried again at the next start or day.
-      }
-      continue;
-    }
-    if (m && m[1] < cutoff) {
-      rmSync(join(dir, f), { force: true });
-      gone++;
-    }
+    if (m && m[1] > today) ahead.push(f);
+    else if (m && m[1] < cutoff) old.push(f);
   }
-  return gone;
+  return { old, ahead };
 }
 
 /** One line: "14:02:31 ERROR [where] what", one line per entry (line breaks inside become " | "). */
@@ -199,6 +344,28 @@ export function flushLog(): void {
 
 let flushOnExit = false;
 
+/**
+ * What this machine is, in one line (src/pcline.ts), given by the server once it has read its hardware: the log does
+ * not read hardware itself. Null: nothing to say yet.
+ */
+let pcLineOf: (() => string | null) | null = null;
+/** Sets (or, with null, takes away) where the [pc] line comes from. It is then the first entry of each new day's file. */
+export function setPcLine(from: (() => string | null) | null): void {
+  pcLineOf = from;
+}
+const pcLineNow = (): string => {
+  try {
+    return pcLineOf?.()?.trim() ?? '';
+  } catch {
+    return '';
+  }
+};
+/** Writes the [pc] line now (at the start, once the facts are read). Nothing when no line is set. */
+export function writePcLine(): void {
+  const line = pcLineNow();
+  if (line) write('info', 'pc', line);
+}
+
 function write(level: 'error' | 'warn' | 'info', where: string, what: string): void {
   if (!dir) return;
   const now = new Date();
@@ -226,21 +393,27 @@ function append(text: string, now: Date): void {
   if (!dir) return;
   try {
     const file = join(dir, `${day(now)}.log`);
-    // The first entry of a new day prunes, so a PC left on for weeks still keeps one week.
+    // The first entry of a new day prunes, so a PC left on for weeks still keeps one week (in the background).
     if (day(now) !== lastDay) {
+      // A day that begins while TOMLIN runs: its file starts with the [pc] line (a start writes its own after "started").
+      // Its file is new, so its size starts at nothing (the start reads it once in openLog).
+      const newDay = lastDay !== '';
       lastDay = day(now);
-      prune(now);
-      try {
-        dayBytes = statSync(file).size;
-      } catch {
-        dayBytes = 0;
+      dayBytes = 0;
+      const at = dir;
+      dayChores.push(() => pruneLater(now, at));
+      const pc = newDay ? pcLineNow() : '';
+      if (pc) {
+        const first = logLine('info', 'pc', pc, now);
+        dayBytes += Buffer.byteLength(first);
+        queue(file, first);
       }
     }
     if (dayBytes >= MAX_DAY_BYTES) return;
     let line = text;
     if (dayBytes + line.length >= MAX_DAY_BYTES) line = logLine('warn', 'log', `Today's log reached ${MAX_DAY_BYTES / 2 ** 20} MB, so what goes wrong for the rest of today is not written (the same fault is likely repeating: see the lines above).`, now);
     dayBytes += Buffer.byteLength(line);
-    appendFileSync(file, line);
+    queue(file, line);
   } catch {
     // As above: never let the log stop the app.
   }

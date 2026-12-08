@@ -43,6 +43,7 @@ export const DOORS: Record<string, Door> = {
   '/worker/dl-cancel': downloads,
   '/worker/dl-again': downloads,
   '/worker/dl-clear': downloads,
+  '/worker/dl-remove': downloads,
   '/worker/drive-jobs': driveJobs,
   '/worker/models-where': modelsWhere,
   '/worker/run-set': runSet,

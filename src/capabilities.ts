@@ -3,7 +3,7 @@
 // neither (General). A label is a statement about the file or its Hugging Face entry, never a test: a small model can have the
 // tools format and still ignore it. The plain functions are tested in test/capabilities.test.ts.
 import { readdirSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { readHeader } from './gguf.ts';
 
@@ -130,11 +130,11 @@ export async function modelCaps(path: string): Promise<Caps | null> {
   if (!s) return null;
   const key = `${path}|${s.size}|${s.mtimeMs}`;
   if (!cache.has(key)) {
-    cache.set(key, readHeader(path, k => k === 'general.architecture' || k === 'tokenizer.chat_template').then(h => {
+    cache.set(key, readHeader(path, k => k === 'general.architecture' || k === 'tokenizer.chat_template').then(async h => {
       const arch = String(h.get('general.architecture') ?? '');
       let folder: string[] = [];
       try {
-        folder = readdirSync(dirname(path));
+        folder = await readdir(dirname(path));
       } catch {
         // its folder cannot be read: the header and the name still say
       }

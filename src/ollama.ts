@@ -2,6 +2,7 @@
 // as a GGUF file named by its SHA-256 (models/blobs/sha256-...), with no .gguf ending, and an index of names in
 // models/manifests/<registry>/<namespace>/<model>/<tag>. llama.cpp reads those blobs as they are.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,6 +40,33 @@ export function listOllama(dir: string): OllamaModel[] {
             if (!layer?.digest || !/^sha256:[a-f0-9]{64}$/.test(layer.digest)) continue;
             const blob = join(dir, 'blobs', layer.digest.replace(':', '-'));
             const st = statSync(blob);
+            const name = host === 'registry.ollama.ai' && ns === 'library' ? `${model}:${tag}` : `${host}/${ns}/${model}:${tag}`;
+            out.push({ name, blob, bytes: st.size });
+          } catch {
+            // not a manifest, or its model file is missing
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** listOllama, read without holding up the rest of TOMLIN (the background walk of the models folders). */
+export async function listOllamaAsync(dir: string): Promise<OllamaModel[]> {
+  const out: OllamaModel[] = [];
+  const kids = (d: string) => readdir(d).catch(() => [] as string[]);
+  const root = join(dir, 'manifests');
+  for (const host of await kids(root)) {
+    for (const ns of await kids(join(root, host))) {
+      for (const model of await kids(join(root, host, ns))) {
+        for (const tag of await kids(join(root, host, ns, model))) {
+          try {
+            const manifest = JSON.parse(await readFile(join(root, host, ns, model, tag), 'utf8')) as { layers?: Array<{ mediaType?: string; digest?: string }> };
+            const layer = manifest.layers?.find(l => l.mediaType === 'application/vnd.ollama.image.model');
+            if (!layer?.digest || !/^sha256:[a-f0-9]{64}$/.test(layer.digest)) continue;
+            const blob = join(dir, 'blobs', layer.digest.replace(':', '-'));
+            const st = await stat(blob);
             const name = host === 'registry.ollama.ai' && ns === 'library' ? `${model}:${tag}` : `${host}/${ns}/${model}:${tag}`;
             out.push({ name, blob, bytes: st.size });
           } catch {

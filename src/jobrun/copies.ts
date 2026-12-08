@@ -26,7 +26,7 @@ import type { Remote } from '../store.ts';
 import { d, sleep } from './shared.ts';
 import { asksTo, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
 import * as ub from '../updatebusy.ts';
-import { keyIdHeld, ownPinTaken, pinTyped } from './hostpins.ts';
+import { keyIdHeld, keyUsable, ownPinTaken, pinTyped } from './hostpins.ts';
 import { pullHere } from './node.ts';
 import type { Hello } from '../jobrun.ts';
 import { pictureStreamWhy, streamRoomWhy, streamWhy, whereOf } from '../memmodels.ts';
@@ -863,7 +863,7 @@ export async function removeModelOn(b: Record<string, unknown>) {
   const why = carry.removeWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   try {
-    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r));
+    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
     const a = await wireFor(r).ask('/worker/model-remove', { kind: b.kind === 'image' ? 'image' : 'chat', id: String(b.id ?? ''), ...sent });
     await ownPinTaken(sent, r);
     // That PC says "this PC" of itself: here it is named (1 Dec: a stick's delete read as one on the admin PC).
@@ -894,7 +894,7 @@ export async function permSetOn(b: Record<string, unknown>) {
   if (!Array.isArray(h.can) || !h.can.includes(PERM_CAN)) return { status: 409, body: { error: `"${r.name}" runs a TOMLIN whose permissions cannot be changed from another PC: update it first.` } };
   if (h.allow?.tune !== true) return { status: 409, body: { error: `"${r.name}" does not let a host change its permissions: its owner ticks "Allow host to test and change model run settings" there (Network, Sharing permissions).` } };
   try {
-    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r));
+    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
     const a = await wireFor(r).ask(PERM_DOOR, { ...sent, set: b.set });
     await ownPinTaken(sent, r);
     return { status: 200, body: { said: String(a.said ?? `"${r.name}" saved its permissions.`), now: a.now ?? null } };
@@ -918,7 +918,7 @@ export async function powerOffOn(b: Record<string, unknown>) {
   const why = carry.powerOffWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   try {
-    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r));
+    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
     const a = await wireFor(r).ask('/worker/power-off', b.anyway === true ? { ...sent, anyway: true } : sent);
     await ownPinTaken(sent, r);
     return { status: 200, body: { said: String(a.said ?? `"${r.name}" is turning off.`) } };
@@ -995,7 +995,15 @@ export async function runSetOn(b: Record<string, unknown>) {
   const cacheAsk = b.cache !== undefined || typeof b.kvRam === 'boolean';
   if (cacheAsk && !runset.CACHE_TYPES.some(c => c === b.cache) && typeof b.kvRam !== 'boolean') return { status: 400, body: { error: 'Say f16, q8_0 or q4_0 for its context, or whether it is kept in RAM.' } };
   if (cacheAsk && !pc.can.includes('cache-set')) return { status: 409, body: { error: `"${pc.name}" runs an older TOMLIN that cannot change its context cache from here: update it there first.` } };
+  // "Load even if it does not seem to fit": only for a PC that says it has the door, so an older one is never sent an
+  // ask it would read as a guessing model.
+  const forceAsk = typeof b.force === 'boolean';
+  if (forceAsk && !pc.can.includes('force-set')) return { status: 409, body: { error: `"${pc.name}" runs an older TOMLIN that cannot be told to load a model that does not seem to fit: update it there first.` } };
   try {
+    if (forceAsk) {
+      const a = await wireFor(r).ask('/worker/run-set', { model: String(b.model ?? ''), force: b.force });
+      return { status: 200, body: { said: String(a.said ?? 'Saved there.'), letGo: false } };
+    }
     if (cacheAsk) {
       const a = await wireFor(r).ask('/worker/run-set', { model: String(b.model ?? ''), ...(runset.CACHE_TYPES.some(c => c === b.cache) ? { cache: b.cache } : {}), ...(typeof b.kvRam === 'boolean' ? { kvRam: b.kvRam } : {}) });
       // `loading`: that PC was loading the model with the old setting, and lets it go once that load is done.
@@ -1041,7 +1049,7 @@ export async function farSettings(b: Record<string, unknown>) {
     // Where the PC's own owner stands: nothing here can be saved until its run-settings tick is on.
     tune, tuneOff: admin && h.allow?.tune !== true,
     cpu: h.cpu ?? null,
-    model: m ? { id: m.id, name: m.name, bytes: m.bytes, ctx: m.ctx, loaded: m.loaded, cache: m.cache ?? null, kvRam: m.kvRam === true, draft: m.draft ?? null, guessers: (m.guessers ?? []).map(g => ({ id: g, name: h.models.find(x => x.id === g)?.name ?? g })), read: m.read ?? null, trained: m.trained ?? null, runner: m.runner ?? null } : null,
+    model: m ? { id: m.id, name: m.name, bytes: m.bytes, ctx: m.ctx, loaded: m.loaded, cache: m.cache ?? null, kvRam: m.kvRam === true, draft: m.draft ?? null, guessers: (m.guessers ?? []).map(g => ({ id: g, name: h.models.find(x => x.id === g)?.name ?? g })), read: m.read ?? null, trained: m.trained ?? null, runner: m.runner ?? null, force: m.force === true } : null,
     contexts: CONTEXT_SIZES,
     runners: h.runner?.pins ? runners : null,
     can: {
@@ -1049,6 +1057,7 @@ export async function farSettings(b: Record<string, unknown>) {
       cache: h.can.includes('cache-set') && !!m?.cache,
       draft: !!m && Array.isArray(m.guessers),
       runner: h.can.includes('cache-set') && !!h.runner?.pins,
+      force: !!m && h.can.includes('force-set'),
     },
   } };
 }
@@ -1198,7 +1207,7 @@ export async function busyOn(r: Remote, h: Hello): Promise<string[]> {
 
 const behindWhy = (r: Remote, h: Hello) => update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
 /** That PC asks for something typed on this page before an update (its own PIN, with no key of this PC held there). */
-const asksTyped = async (h: Hello) => h.usb !== true && h.can.includes('update-pin') && !('hostPin' in (await pinTyped({}, false, h.hostKey ?? '')));
+const asksTyped = async (h: Hello) => h.usb !== true && h.can.includes('update-pin') && !(h.can.includes(hostpin.FREE_CAN) && (await keyUsable())) && !('hostPin' in (await pinTyped({}, false, h.hostKey ?? '')));
 
 /**
  * "Update once it's done": the asks kept on this PC, one per linked PC, in memory only (a restart of TOMLIN here drops
@@ -1328,10 +1337,11 @@ export async function updatePc(b: Record<string, unknown>) {
   // one is said before anything starts. An older PC asks none.
   const asksPin = !stick && Array.isArray(h.can) && h.can.includes('update-pin');
   // Or this PC's admin key (src/hostpin.ts HostKey) in its place, with nothing typed, to a PC that holds it from this one.
-  const typed = stick ? { appPin: '' } : await pinTyped(b, h.can.includes(hostpin.CAN) && h.hostPin === true && !h.hostKey, h.hostKey ?? '');
+  const typed = stick ? { appPin: '' } : await pinTyped(b, h.can.includes(hostpin.CAN) && h.hostPin === true && !h.hostKey, h.hostKey ?? '', r);
   const pin = 'appPin' in typed ? typed.appPin : '';
   const hostPin = 'hostPin' in typed ? typed.hostPin : '';
-  if (hostPin && !(h.can.includes(hostpin.CAN) && h.hostPin)) return { status: 409, body: { error: `"${r.name}" holds no host PIN from this PC: type its own app lock PIN to update it.`, needNodePin: true } };
+  // (Given just now when that PC takes the key with nothing typed, so its hello above does not say it holds one yet.)
+  if (hostPin && !h.can.includes(hostpin.CAN)) return { status: 409, body: { error: `"${r.name}" holds no host PIN from this PC: type its own app lock PIN to update it.`, needNodePin: true } };
   // Work in progress there that the update would end: said before any PIN is asked or anything is sent, with what it
   // is. The page then offers Update now anyway (this again with `anyway`) and Update once it's done (updateLater).
   if (b.anyway !== true) {
@@ -1722,7 +1732,7 @@ export async function projectsBack(b: Record<string, unknown>) {
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
 }
 
-/** Every 10 minutes: the projects go to each linked PC that keeps backups, when something changed since the last one. */
+/** Every 10 minutes, an hour or a day (Settings, Data and lock): the projects go to each linked PC that keeps backups, when something changed since the last one. */
 export function startProjectBackups(): void {
   let running = false;
   const round = async () => {
@@ -1740,8 +1750,12 @@ export function startProjectBackups(): void {
       if (!pcs.length) return;
       const done = await projectsDone();
       const sig = set.sig;
+      // How often, as chosen under Settings, Data and lock: a PC backed up less than that long ago waits (the check stays
+      // every 10 minutes, so a change of choice counts at once).
+      const every = ROUND_TEST_MS ? 0 : (await d.store.settings()).projectBackupMinutes * 60_000;
       for (const pc of pcs) {
         if (done[pc.id]?.sig === sig) continue;
+        if (Date.now() - (done[pc.id]?.at ?? 0) < every - 60_000) continue;
         const r = (await d.store.settings()).remotes.find(x => x.id === pc.id);
         if (!r) continue;
         const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: r.name }, (progress, signal) => sendProjects(r, progress, signal));

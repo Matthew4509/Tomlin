@@ -1,6 +1,6 @@
 // A chat turn: a message, Continue and the handoff, documents in a chat, Send to.
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { exists, foundFirst } from './disk.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join, resolve } from 'node:path';
 import { TooLarge, dropBody, readBody } from '../bodyread.ts';
@@ -39,6 +39,7 @@ import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
 import { callWords, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
 import * as savePoints from '../savepoints.ts';
+import { ARTIST_LINE, ASK_ARTIST, artistArgs, artistCallWords } from '../artisttool.ts';
 import { FILES_HELD_NOTE, FILE_ROUNDS, FILE_TOOLS, FileTurn, asksChange, deniedFor, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
 import { withLine } from '../screentools.ts';
@@ -942,8 +943,16 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     const webRounds = turnWeb ? (research ? RESEARCH_BUDGET.rounds : WEB_ROUNDS) : 0;
     const baseRounds = files && turnWeb ? Math.max(FILE_ROUNDS, webRounds + 2) : files ? FILE_ROUNDS : webRounds;
     const tools = turnWeb || files || turnKit ? {
-      defs: [...(turnWeb ? WEB_TOOLS : []), ...(files ? FILE_TOOLS : []), ...(turnKit?.defs ?? [])],
+      defs: [...(turnWeb ? WEB_TOOLS : []), ...(files ? [...FILE_TOOLS, ASK_ARTIST] : []), ...(turnKit?.defs ?? [])],
       run: async (n: string, a: string, sig: AbortSignal, round: number) => {
+        // A picture from the artist through the queue: asked like a save, since it can write over a picture of the project.
+        if (n === 'ask_artist' && files) {
+          const got = artistArgs(a);
+          if ('error' in got) return got.error;
+          if (!(await gate.save(artistCallWords(a).replace(/…$/, '')))) return 'The person did not allow asking the artist for this answer, so nothing was queued. Say what picture you would ask for, and that they can allow it next time.';
+          const { askArtist } = await import('./queue.ts');
+          return guardWords('ask_artist', await askArtist({ chat: openId, ...got }));
+        }
         if (turnKit?.has(n)) return guard(`the tool ${n}`, await turnKit.run(n, a, sig));
         if (!files && !turnWeb) return `There is no tool called "${n}".`;
         const toFiles = !!files && (isFileTool(n) || !turnWeb);
@@ -975,13 +984,13 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         return got;
       },
       // Web calls in one go run side by side: each site keeps its own pace, so pages on two sites take turns.
-      parallel: (n: string) => !isFileTool(n) && !turnKit?.has(n),
+      parallel: (n: string) => !isFileTool(n) && n !== 'ask_artist' && !turnKit?.has(n),
       rounds: Math.max(baseRounds, turnKit?.rounds ?? 0),
       // A long research answer: older results are cut down and the working notes handed back (src/researchtools.ts).
       ...(turnKit?.fold ? { fold: turnKit.fold } : {}),
-      onCall: (n: string, a: string) => i.say(turnKit?.has(n) ? turnKit.words(n, a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a)),
+      onCall: (n: string, a: string) => i.say(turnKit?.has(n) ? turnKit.words(n, a) : n === 'ask_artist' ? artistCallWords(a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a)),
     } : undefined;
-    return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(turnKit?.lines ?? [])], withFiles: !!i.filesRoot };
+    return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(files ? [ARTIST_LINE] : []), ...(turnKit?.lines ?? [])], withFiles: !!i.filesRoot };
   };
   try {
     if (target && !target.here) {
@@ -1165,7 +1174,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const permNotes = [filesSmall, filesNoTools, ctxNotes.filter(n => !/^Web is on: starting /.test(n)).join(' '), webWhy, webNo, target?.brain.toolsOff ? `${target.brain.toolsOff}, so it answered from what it knows.` : ''].filter(Boolean);
   // The answer says it saved a file that no save_file call saved (and the chat's folder does not have): said under it.
   const turnFiles = fileTurn as FileTurn | null;
-  const notSaved = mode === 'message' && shown.trim() ? unsavedNote(shown, turnFiles?.saved ?? [], name => !!filesFolder && existsSync(join(filesFolder, ...name.split(/[\\/]/)))) : '';
+  const notSaved = mode === 'message' && shown.trim() ? await foundFirst(there => unsavedNote(shown, turnFiles?.saved ?? [], name => !!filesFolder && there(join(filesFolder, ...name.split(/[\\/]/)))), exists, false) : '';
   // Its working ran to the end of what this chat's context leaves (the room was cut to it): said in those words, as the
   // context is the one limit nothing can lift (2 Dec 2026).
   const stoppedSaid = !thought?.stopped || !shown.trim() ? '' : thought.stopped === 'long' && thinkRoom < thinkAsked ? STOPPED_AT_CONTEXT : STOPPED_WORKING[thought.stopped];

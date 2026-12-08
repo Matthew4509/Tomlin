@@ -4,7 +4,7 @@ import type { Job, Team } from '../jobs.ts';
 import * as ws from '../workspace.ts';
 import { TESTS } from '../checks.ts';
 import * as brains from '../brains.ts';
-import { nowModel, paramsB, roleOf, type StaffMember } from '../staff.ts';
+import { drawsPictures, nowModel, paramsB, roleOf, type StaffMember } from '../staff.ts';
 import * as seats from '../seats.ts';
 import { workAs } from '../meter.ts';
 import { type Send, d } from './shared.ts';
@@ -140,8 +140,12 @@ export async function seatBrain(team: Team, seat: 'pm' | 'coder' | 'writer' | 'a
 }
 
 /** The doer of each seat in words, for the job's Overview: nothing is asked or loaded. */
-export async function teamWords(team: Team): Promise<Record<'pm' | 'coder' | 'writer' | 'audit', string>> {
-  const out = {} as Record<'pm' | 'coder' | 'writer' | 'audit', string>;
+export async function teamWords(team: Team): Promise<Record<'pm' | 'coder' | 'writer' | 'audit' | 'artist', string>> {
+  const out = {} as Record<'pm' | 'coder' | 'writer' | 'audit' | 'artist', string>;
+  // The artist: the one picked while they still draw, else who the queue would give a picture to (picturestep.stepArtist).
+  const drawers = d.staff.list().filter(m => drawsPictures(m.role));
+  const artist = drawers.find(m => m.id === team.artist) ?? drawers.find(m => m.role === 'artist') ?? drawers[0];
+  out.artist = artist ? `${artist.name.split(/\s+/)[0]}${team.artist === artist.id ? '' : ' (the first artist on the staff)'}.` : 'Nobody draws: hire an artist for the pictures.';
   for (const seat of ['pm', 'coder', 'writer', 'audit'] as const) {
     const who = whoDoes(team, seat);
     if (!who) { out[seat] = 'Nobody: no review and no end-of-job report on this job.'; continue; }
@@ -208,8 +212,9 @@ export const laneOfRef = (ref: string) => {
  * back; the queue marks it done as the project goes on).
  */
 export async function nextLane(job: Job, skip = -1): Promise<string | null> {
-  const i = job.steps.findIndex((s, k) => s.status === 'todo' && k !== skip);
-  if (i < 0 || !jobs.workerRole(job.steps[i])) return null;
+  // Pictures are drawn by their own queue lines on the artist's PC, so the project runs on its next worker's PC.
+  const i = job.steps.findIndex((s, k) => s.status === 'todo' && k !== skip && !!jobs.workerRole(s));
+  if (i < 0) return null;
   const seat = await ownSeat(teamOf(job), job.steps[i].role, true);
   return seat ? laneOfRef(seat.ref) : 'here';
 }
@@ -243,5 +248,7 @@ export async function setup() {
     share: shareView(),
     // The hires who can take a seat (the Project manager, Coder, Writer, Auditing): their id, name and role.
     staff: chatHires().map(m => ({ id: m.id, name: m.name, role: roleOf(m.role).name })),
+    // The hires who draw, for the artist seat (the Planner page).
+    artists: d.staff.list().filter(m => drawsPictures(m.role)).map(m => ({ id: m.id, name: m.name, role: roleOf(m.role).name })),
   };
 }

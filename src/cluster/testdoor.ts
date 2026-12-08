@@ -132,8 +132,8 @@ export interface DoorDeps {
   /** Starts an RPC server for one test stream (127.0.0.1 only) and says how to stop it. */
   /** `node`: the CPU socket to keep it on (-1: none). */
   startRpc: (p: maxlend.RpcProgram, node: number) => Promise<{ port: number; stop: () => void }>;
-  /** Starts a distributed-llama worker for one test stream (127.0.0.1 only); absent or null when this copy has none. */
-  startDllama?: (threads: number) => Promise<{ port: number; stop: () => void }> | null;
+  /** Starts a distributed-llama worker for one test stream (127.0.0.1 only); absent, null, or giving null when this copy has none. */
+  startDllama?: (threads: number) => Promise<{ port: number; stop: () => void } | null> | null;
   say: (line: string) => void;
   /** Below this a stream the asking PC closes is counted, not written (SHORT_MS; the tests write every one with 0). */
   shortMs?: number;

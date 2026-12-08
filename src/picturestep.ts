@@ -57,12 +57,14 @@ export function picturePrompt(title: string, brief: string): string {
 }
 
 /**
- * The hire who draws a project's picture step: a hire with the step's own role (artist, or designer for an icon),
- * else any hire who draws, else the Images window's "Draw as" hire. Undefined: nobody on the team draws.
+ * The hire who draws a project's picture step: the project's chosen artist (its team's artist seat, the Planner page)
+ * while that hire still draws, else a hire with the step's own role (artist, or designer for an icon), else any hire
+ * who draws, else the Images window's "Draw as" hire. Undefined: nobody on the team draws. Before the artist seat the
+ * pictures went to the first artist in the staff list, whoever was picked (8 Dec 2026).
  */
-export function stepArtist(role: string, hires: { id: string; role: string; draws: boolean }[], drawAs: string | null | undefined): string | undefined {
+export function stepArtist(role: string, hires: { id: string; role: string; draws: boolean }[], drawAs: string | null | undefined, chosen?: string | null): string | undefined {
   const draws = hires.filter(h => h.draws);
-  return (draws.find(h => h.role === role) ?? draws.find(h => h.role === 'artist') ?? draws.find(h => h.id === drawAs) ?? draws[0])?.id;
+  return (draws.find(h => !!chosen && h.id === chosen) ?? draws.find(h => h.role === role) ?? draws.find(h => h.role === 'artist') ?? draws.find(h => h.id === drawAs) ?? draws[0])?.id;
 }
 
 /** A file name written in a brief or a check, pictures included ("helicopter.jpg", "css/style.css"). */
@@ -81,13 +83,16 @@ export function tieUnmadeFiles<S extends Step>(steps: S[], existing: Set<string>
   const fixed = new Set<string>();
   const out = steps.map((s, i) => {
     const picBefore = steps.slice(0, i).map((x, n) => ({ x, n })).reverse().find(({ x }) => !x.files.length && (x.role === 'artist' || x.role === 'designer'));
+    // Several picture steps: the nearest one before is not the one meant (every page got the last picture, 8 Dec 2026);
+    // the step that uses them is given every drawn picture by its step's title instead (jobs.picturesDrawn).
+    const manyPics = steps.filter(x => !x.files.length && (x.role === 'artist' || x.role === 'designer')).length > 1;
     const mend = (text: string) => {
       const names = (text.match(NAMED_FILE) ?? []).filter(n => !there(n));
       if (!names.length) return text;
       let t = text;
       for (const name of names) {
         fixed.add(name);
-        if (PICTURE_FILE.test(name) && picBefore) t = t.split(name).join(`the picture from step ${picBefore.n + 1} (its file name is in step ${picBefore.n + 1}'s summary once it is drawn)`);
+        if (PICTURE_FILE.test(name) && picBefore) t = t.split(name).join(manyPics ? 'the matching picture (every drawn picture\'s file name is listed with this step, by the title of the step that drew it)' : `the picture from step ${picBefore.n + 1} (its file name is in step ${picBefore.n + 1}'s summary once it is drawn)`);
       }
       const left = (t.match(NAMED_FILE) ?? []).filter(n => !there(n));
       if (!left.length) return t;

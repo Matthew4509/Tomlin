@@ -1,7 +1,8 @@
 // Where work goes in the workspace (src/folders.ts): a chat's Save, a quick chat's files going into a project, a note
 // saved from the right panel, a picture kept in a project's chat, and the work handed in to a project.
-import { constants, existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rename, rmdir, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { exists, foundFirst } from './disk.ts';
+import { copyFile, mkdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { cleanSource, ignoreSources, sourceName, writeSource } from '../sources.ts';
 import * as folders from '../folders.ts';
@@ -96,7 +97,7 @@ export async function moveChatFiles(c: ChatInfo): Promise<string> {
     }
     // Looked at on the disk just before the move: Windows' rename writes over a file of that name (in any case of
     // letters) without a word.
-    if (existsSync(b)) {
+    if (await exists(b)) {
       plan.stay.push(m.from);
       continue;
     }
@@ -173,12 +174,34 @@ async function handInIconSizes(icoFiles: string[], copy: string): Promise<void> 
   }
 }
 
+/**
+ * A Redo's picture: its new copy `got` (just handed in) is written over `old` (a copy the pages use, same project), and
+ * the new copy's own file goes, so the folder keeps one file per picture. The picture is written on as saved to `old`.
+ * The old picture itself stays in the gallery. When `old` is gone or cannot be written, the new copy stays as it is.
+ */
+export async function replaceCopy(picId: string, got: { project: string; name: string; path: string }, old: string): Promise<PictureSaved> {
+  const root = await workspaceDir();
+  const from = await ws.inside(root, got.path, false);
+  const to = await ws.inside(root, old, false);
+  if (!from || !to || from === to || !(await exists(to))) return got;
+  try {
+    await copyFile(from, to);
+    await rm(from, { force: true });
+    await rm(`${from}.source.json`, { force: true });
+  } catch {
+    return got;
+  }
+  const was = (await images.gallery.get(picId))?.savedTo ?? [];
+  await images.gallery.update(picId, { savedTo: [...was.filter(s => s.project !== got.project), { ...got, path: old }] }).catch(() => undefined);
+  return { ...got, path: old };
+}
+
 /** The copy this picture already has in that project, while its file is still there. */
 async function savedIn(p: Picture, project: string): Promise<{ project: string; name: string; path: string } | null> {
   const s = p.savedTo?.find(x => x.project === project);
   if (!s) return null;
   const at = await ws.inside(await workspaceDir(), s.path, false);
-  return at && existsSync(at) ? s : null;
+  return at && (await exists(at)) ? s : null;
 }
 
 /**
@@ -232,7 +255,7 @@ export async function handInTo(project: string, prompt: string, file: string | n
     const at = await ws.inside(where.root, first, false);
     if (!at) return { error: 'its folder is outside the workspace' };
     // Two pictures of one prompt kept in the same minute have the same name: the second gets " 2", never written over.
-    const rel = folders.freeName(first, r => existsSync(join(dirname(at), r.split('/').pop()!)));
+    const rel = await foundFirst(there => folders.freeName(first, r => there(join(dirname(at), r.split('/').pop()!))), exists, false);
     const dest = join(dirname(at), rel.split('/').pop()!);
     await mkdir(dirname(dest), { recursive: true });
     await copyFile(file, dest, constants.COPYFILE_EXCL);
@@ -388,7 +411,7 @@ export const placesPost: Routes = {
     const at = rel ? await ws.inside(root, `${rel}/x`, false) : join(root, 'x');
     if (!at) return json(res, 400, { error: "That project's folder is outside the workspace, so it is not opened." });
     const dir = dirname(at);
-    if (!existsSync(dir)) return json(res, 404, { error: `Nothing has been saved there for ${await projectName(project)} yet.` });
+    if (!(await exists(dir))) return json(res, 404, { error: `Nothing has been saved there for ${await projectName(project)} yet.` });
     if (!(await folderOpener.open(dir))) return json(res, 500, { error: `Windows could not open the folder. It is ${dir}.` });
     return json(res, 200, { ok: true, dir });
   },
@@ -401,7 +424,7 @@ export const placesPost: Routes = {
     const at = await ws.inside(there.root, `${folders.projectImages(there.folder)}/x`, false);
     if (!at) return json(res, 400, { error: "That project's pictures folder is outside the workspace, so it is not opened." });
     const dir = dirname(at);
-    if (!existsSync(dir)) return json(res, 404, { error: `No pictures have been saved to ${await projectName(project)} yet.` });
+    if (!(await exists(dir))) return json(res, 404, { error: `No pictures have been saved to ${await projectName(project)} yet.` });
     if (!(await folderOpener.open(dir))) return json(res, 500, { error: `Windows could not open the folder. It is ${dir}.` });
     return json(res, 200, { ok: true, dir });
   },

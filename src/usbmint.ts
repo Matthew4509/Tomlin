@@ -11,8 +11,8 @@
 // TOMLIN itself, so a stick PC is an ordinary linked PC.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
-import { copyFile, cp, rm } from 'node:fs/promises';
+import { createReadStream, createWriteStream, existsSync, readFileSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { access, copyFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -35,11 +35,15 @@ export interface Pin { file: string; url: string; bytes: number; sha256: string;
 
 /** An npm package's .tgz unpacked into `dest` (its "package/" folder laid flat), with Windows' own tar or the system's. */
 export async function unpackNpm(tgz: string, dest: string): Promise<void> {
-  mkdirSync(dest, { recursive: true });
+  await mkdir(dest, { recursive: true });
   const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
   await new Promise<void>((ok, fail) => execFile(tar, ['-xzf', tgz, '-C', dest, '--strip-components=1'], { windowsHide: true, timeout: 120_000 }, e => (e ? fail(new Error(`${basename(tgz)} could not be unpacked (${e.message}).`)) : ok())));
 }
 export interface Pins { parts: Record<string, Pin>; debianIso: Pin }
+
+/** True when something is at `path`; the size of a file there, or -1 (asked without holding up the rest of TOMLIN). */
+const there = (path: string) => access(path).then(() => true, () => false);
+const sizeAt = (path: string) => stat(path).then(s => s.size, () => -1);
 
 export const readPins = (dir = USB_DIR): Pins => JSON.parse(readFileSync(join(dir, 'pins.json'), 'utf8')) as Pins;
 
@@ -62,11 +66,11 @@ export function sha256File(path: string, onBytes?: (n: number) => void): Promise
  */
 export async function fetchPin(p: Pin, dir: string, o: { say?: (l: string) => void; progress?: (got: number, of: number) => void; signal?: AbortSignal; fetcher?: typeof fetch } = {}): Promise<string> {
   const say = o.say ?? (() => undefined);
-  mkdirSync(dir, { recursive: true });
+  await mkdir(dir, { recursive: true });
   const dest = join(dir, p.file);
-  if (existsSync(dest) && statSync(dest).size === p.bytes) {
+  if ((await sizeAt(dest)) === p.bytes) {
     if ((await sha256File(dest)) === p.sha256) return dest;
-    rmSync(dest, { force: true });
+    await rm(dest, { force: true });
   }
   say(`${p.file}: downloading ${(p.bytes / MB).toFixed(0)} MB from ${new URL(p.url).host}...`);
   const res = await (o.fetcher ?? fetch)(p.url, { redirect: 'follow', signal: o.signal });
@@ -81,16 +85,16 @@ export async function fetchPin(p: Pin, dir: string, o: { say?: (l: string) => vo
     });
     await pipeline(counted, createWriteStream(part));
   } catch (e) {
-    rmSync(part, { force: true });
+    await rm(part, { force: true });
     throw new Error(`${p.file}: the download was cut short (${(e as Error).message}). Press it again: it starts afresh.`);
   }
   const sum = await sha256File(part);
   if (sum !== p.sha256) {
-    rmSync(part, { force: true });
+    await rm(part, { force: true });
     throw new Error(`${p.file}: the file that arrived is not the pinned one (SHA-256 ${sum.slice(0, 12)}...), so it was deleted.`);
   }
-  rmSync(dest, { force: true });
-  renameSync(part, dest);
+  await rm(dest, { force: true });
+  await rename(part, dest);
   say(`${p.file}: done and checked.`);
   return dest;
 }
@@ -103,10 +107,10 @@ export function partsHere(cache: string, cuda: boolean, pins = readPins()): { fi
 /** Copies under a .part name and renames: a copy cut short (the stick pulled) never has the real name, so it is redone. */
 async function copyWhole(from: string, to: string): Promise<void> {
   const part = `${to}.part`;
-  rmSync(part, { force: true });
+  await rm(part, { force: true });
   await copyFile(from, part);
-  rmSync(to, { force: true });
-  renameSync(part, to);
+  await rm(to, { force: true });
+  await rename(part, to);
 }
 
 /** Writes a whole file under a .part name and renames it: a stick pulled mid-write never leaves a menu cut short. */
@@ -115,6 +119,14 @@ function writeWhole(to: string, text: string): void {
   writeFileSync(part, text);
   rmSync(to, { force: true });
   renameSync(part, to);
+}
+
+/** writeWhole, without holding up the rest of TOMLIN while the stick is written. */
+async function writeWholeSoon(to: string, text: string): Promise<void> {
+  const part = `${to}.part`;
+  await writeFile(part, text);
+  await rm(to, { force: true });
+  await rename(part, to);
 }
 
 /** The menu files a Debian live stick has that hold a live entry, and which patcher each takes. */
@@ -258,8 +270,8 @@ export interface MintOptions {
  * The error to show when writing failed: when the stick itself is gone (pulled out, or its drive letter dropped), says
  * so; anything else as it was. Files are copied under .part names, so what is on the stick is whole or redone next time.
  */
-function stickGone(root: string, e: unknown): unknown {
-  if (existsSync(join(root, 'live', 'filesystem.squashfs'))) return e;
+async function stickGone(root: string, e: unknown): Promise<unknown> {
+  if (await there(join(root, 'live', 'filesystem.squashfs'))) return e;
   return new Error(`The stick at ${root} went away while it was being written (${(e as Error)?.message ?? e}). Plug it back in and press Mint again: what was copied whole is kept, the rest is copied again.`);
 }
 
@@ -282,18 +294,19 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
   const config = stickConfig(o);
   const pins = readPins(join(o.app ?? APP_DIR, 'tools', 'usbnode'));
   const parts = wanted(pins, o.cuda === true);
-  const missing = parts.filter(p => !existsSync(join(o.cache, p.file)));
+  const cached = await Promise.all(parts.map(p => there(join(o.cache, p.file))));
+  const missing = parts.filter((p, i) => !cached[i]);
   if (missing.length) throw new Error(`Not downloaded yet: ${missing.map(p => p.file).join(', ')}. Press "Get the parts" first.`);
+  const modelBytes = new Map<string, number>();
   for (const m of o.models ?? []) {
     if (!/\.gguf$/i.test(m)) throw new Error(`${basename(m)} is not a .gguf model.`);
-    if (statSync(m).size > FAT32_MAX) throw new Error(`${basename(m)} is over 4 GB, which the stick's FAT32 part cannot hold. Send it to the node once it is linked instead (Models, Send to a PC).`);
+    modelBytes.set(m, (await stat(m)).size);
+    if (modelBytes.get(m)! > FAT32_MAX) throw new Error(`${basename(m)} is over 4 GB, which the stick's FAT32 part cannot hold. Send it to the node once it is linked instead (Models, Send to a PC).`);
   }
-  const onStick = (name: string, folder: string, bytes: number) => {
-    const f = join(root, 'tomlin', folder, name);
-    return existsSync(f) && statSync(f).size === bytes;
-  };
-  const need = parts.filter(p => !onStick(p.file, 'downloads', p.bytes)).reduce((s, p) => s + p.bytes, 0)
-    + (o.models ?? []).filter(m => !onStick(basename(m), 'models', statSync(m).size)).reduce((s, m) => s + statSync(m).size, 0) + 400 * MB;
+  const onStick = async (name: string, folder: string, bytes: number) => (await sizeAt(join(root, 'tomlin', folder, name))) === bytes;
+  let need = 400 * MB;
+  for (const p of parts) if (!(await onStick(p.file, 'downloads', p.bytes))) need += p.bytes;
+  for (const m of o.models ?? []) if (!(await onStick(basename(m), 'models', modelBytes.get(m)!))) need += modelBytes.get(m)!;
   if (look.free !== null && look.free < need) throw new Error(`The stick has ${(look.free / 2 ** 30).toFixed(1)} GB free on its first part; Mint needs ${(need / 2 ** 30).toFixed(1)} GB. In Rufus, make the persistent partition smaller, or leave models off.`);
 
   if (!o.trust) {
@@ -307,48 +320,49 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
   const usb = join(app, 'tools', 'usbnode');
   try {
     const t = join(root, 'tomlin');
-    mkdirSync(join(t, 'downloads'), { recursive: true });
-    mkdirSync(join(t, 'models'), { recursive: true });
+    await mkdir(join(t, 'downloads'), { recursive: true });
+    await mkdir(join(t, 'models'), { recursive: true });
     // TOMLIN itself, replaced whole each time (under app.part, then renamed: a stick pulled mid-copy keeps the old one).
     say('Copying TOMLIN onto the stick (a few minutes on a slow stick)...');
     const appPart = join(t, 'app.part');
     await rm(appPart, { recursive: true, force: true });
     for (const p of APP_PARTS) {
       const from = join(app, p);
-      if (!existsSync(from)) continue;
+      if (!(await there(from))) continue;
       await cp(from, join(appPart, p), { recursive: true, filter: src => !leftOff(src.slice(app.length)) });
     }
     // sharp's Linux build (the picture tools: without it TOMLIN stops at its start on Linux).
     for (const p of parts.filter(x => x.npm)) await (o.unpack ?? unpackNpm)(join(o.cache, p.file), join(appPart, 'node_modules', ...p.npm!.split('/')));
     await rm(join(t, 'app'), { recursive: true, force: true });
-    renameSync(appPart, join(t, 'app'));
-    mkdirSync(join(t, 'stick'), { recursive: true });
+    await rename(appPart, join(t, 'app'));
+    await mkdir(join(t, 'stick'), { recursive: true });
     // The scripts in Linux line ends (a Windows checkout may hold them with CRLF, which sh cannot run).
-    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh']) writeWhole(join(t, 'stick', f), readFileSync(join(usb, f), 'utf8').replace(/\r\n/g, '\n'));
-    writeWhole(join(t, 'hook.sh'), readFileSync(join(usb, 'hook.sh'), 'utf8').replace(/\r\n/g, '\n'));
-    writeWhole(join(t, 'tomlin-node.json'), JSON.stringify(o.install ? { ...config, install: o.install } : config, null, 2));
+    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh']) await writeWholeSoon(join(t, 'stick', f), (await readFile(join(usb, f), 'utf8')).replace(/\r\n/g, '\n'));
+    await writeWholeSoon(join(t, 'hook.sh'), (await readFile(join(usb, 'hook.sh'), 'utf8')).replace(/\r\n/g, '\n'));
+    await writeWholeSoon(join(t, 'tomlin-node.json'), JSON.stringify(o.install ? { ...config, install: o.install } : config, null, 2));
     say(`This stick is ${adminkey.showId(config.stick.id)}, for the admin with tag ${adminkey.keyTag(config.adminPub)} only. No admin secret is on it.`);
 
     // Downloads: copied when missing or a different size; old versions of the same part removed.
     const files = parts.filter(p => !p.npm);
     const keep = new Set(files.map(p => p.file));
-    for (const f of readdirSync(join(t, 'downloads'))) if (!keep.has(f)) rmSync(join(t, 'downloads', f), { force: true });
+    for (const f of await readdir(join(t, 'downloads'))) if (!keep.has(f)) await rm(join(t, 'downloads', f), { force: true });
     for (const p of files) {
       const dest = join(t, 'downloads', p.file);
-      if (existsSync(dest) && statSync(dest).size === p.bytes) continue;
+      if ((await sizeAt(dest)) === p.bytes) continue;
       say(`Copying ${p.file} (${(p.bytes / MB).toFixed(0)} MB)...`);
       await copyWhole(join(o.cache, p.file), dest);
     }
     for (const m of o.models ?? []) {
       const dest = join(t, 'models', basename(m));
-      if (existsSync(dest) && statSync(dest).size === statSync(m).size) continue;
+      const have = await sizeAt(dest);
+      if (have !== -1 && have === (await stat(m)).size) continue;
       say(`Copying model ${basename(m)}...`);
       await copyWhole(m, dest);
     }
     for (const f of patchMenus(root)) say(`Boot menu: ${f.slice(root.length).replace(/^[\\/]/, '')} has the TOMLIN node entries (the default).`);
     if (!madeWithPersistence(menuFiles(root).map(m => readFileSync(m.path, 'utf8')))) say(NO_PARTITION_WORDS);
   } catch (e) {
-    throw stickGone(root, e);
+    throw await stickGone(root, e);
   }
   say('Minted. Take the stick out, boot a PC from it (F9, F12 or Esc for its boot menu), then use "Scan the network" under Network, Add another PC.');
   return lines;

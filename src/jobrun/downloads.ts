@@ -7,7 +7,7 @@ import type { DlLine } from '../dlqueue.ts';
 import { SPARE } from '../modelhome.ts';
 import type { Remote } from '../store.ts';
 import { d } from './shared.ts';
-import { remoteStatus } from './links.ts';
+import { remoteStatus, seen } from './links.ts';
 import { wireFor } from './copies.ts';
 import { storageView } from './storage.ts';
 
@@ -17,6 +17,8 @@ export interface PcDownloads {
   ok: boolean;
   /** Why its list is not shown ('' when it is): off, or an older TOMLIN with no list. */
   why: string;
+  /** Whether Remove (a half-downloaded file) can be asked of it from here: not of an older TOMLIN with no such door. */
+  canRemove: boolean;
   lines: DlLine[];
 }
 
@@ -26,12 +28,19 @@ const lastSaid = new Map<string, DlLine[]>();
 const ASK_MS = 4000;
 
 const inTime = <T>(p: Promise<T>): Promise<T> => Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error('did not answer in time')), ASK_MS))]);
+/** What a PC's hello says when it has the Remove door (/worker/dl-remove). */
+export const REMOVE_CAN = 'dl-remove';
+/**
+ * Why Remove cannot be passed on to a linked PC, from what its hello said last ('' when it can, or when it has not
+ * been heard from yet): an older TOMLIN has no such door and would refuse in words that explain nothing.
+ */
+export const removeOlderWhy = (name: string, can: readonly string[] | undefined): string => (can && !can.includes(REMOVE_CAN) ? `"${name}" runs an older TOMLIN that cannot remove a half-downloaded file from here: update it there first.` : '');
 const linesOf = (v: unknown): DlLine[] => (Array.isArray((v as { lines?: unknown })?.lines) ? ((v as { lines: DlLine[] }).lines) : []);
 
 /** GET /api/network/downloads: this PC's list, then each linked PC's. */
 export async function downloadsView(): Promise<{ pcs: PcDownloads[] }> {
   const here = await d.fetch('/worker/dl-queue', {}, 'This PC');
-  const mine: PcDownloads = { pc: 'here', pcName: 'This PC', ok: true, why: '', lines: linesOf(here.json) };
+  const mine: PcDownloads = { pc: 'here', pcName: 'This PC', ok: true, why: '', canRemove: true, lines: linesOf(here.json) };
   const s = await d.store.settings();
   const status = await remoteStatus({ known: true });
   const others = await Promise.all(status.filter(r => r.role !== 'guest').map(async (r): Promise<PcDownloads> => {
@@ -41,13 +50,13 @@ export async function downloadsView(): Promise<{ pcs: PcDownloads[] }> {
       try {
         const lines = linesOf(await inTime(wireFor(remote).ask('/worker/dl-queue', {})));
         lastSaid.set(r.id, lines);
-        return { pc: r.id, pcName: r.name, ok: true, why: '', lines };
+        return { pc: r.id, pcName: r.name, ok: true, why: '', canRemove: can.includes(REMOVE_CAN), lines };
       } catch {
         // Said below as not answering, with its last list.
       }
     }
     const why = r.ok && can && !can.includes('dl-queue') ? 'Runs an older TOMLIN with no downloads list: update it to see one here.' : 'Not answering now: its list as it was last seen. It carries on by itself while it is on.';
-    return { pc: r.id, pcName: r.name, ok: false, why, lines: lastSaid.get(r.id) ?? [] };
+    return { pc: r.id, pcName: r.name, ok: false, why, canRemove: false, lines: lastSaid.get(r.id) ?? [] };
   }));
   return { pcs: [mine, ...others.filter(p => p.lines.length || p.ok)] };
 }
@@ -59,12 +68,15 @@ const linked = async (pc: unknown): Promise<Remote | { error: string; status: nu
   return r;
 };
 
-const DOORS = { cancel: '/worker/dl-cancel', again: '/worker/dl-again', clear: '/worker/dl-clear' } as const;
+const DOORS = { cancel: '/worker/dl-cancel', again: '/worker/dl-again', clear: '/worker/dl-clear', remove: '/worker/dl-remove' } as const;
 
-/** POST /api/network/download-line { pc, id, act: 'cancel' | 'again' | 'clear' }: passed on to that PC's list. */
+/**
+ * POST /api/network/download-line { pc, id, act: 'cancel' | 'again' | 'clear' | 'remove' }: passed on to that PC's list.
+ * No PIN is asked for any of them: Remove deletes only a half-downloaded file, never a model.
+ */
 export async function downloadLineOn(b: Record<string, unknown>) {
-  const act = b.act === 'cancel' || b.act === 'again' || b.act === 'clear' ? b.act : null;
-  if (!act) return { status: 400, body: { error: 'Choose Cancel, Download again or Clear.' } };
+  const act = b.act === 'cancel' || b.act === 'again' || b.act === 'clear' || b.act === 'remove' ? b.act : null;
+  if (!act) return { status: 400, body: { error: 'Choose Cancel, Download again, Remove or Clear.' } };
   const ask = { id: String(b.id ?? '') };
   if (b.pc === 'here' || !b.pc) {
     const a = await d.fetch(DOORS[act], ask, 'This PC');
@@ -72,6 +84,9 @@ export async function downloadLineOn(b: Record<string, unknown>) {
   }
   const r = await linked(b.pc);
   if ('error' in r) return { status: r.status, body: { error: r.error } };
+  // Remove came later than the list: a PC that does not say it has the door is never asked.
+  const older = act === 'remove' ? removeOlderWhy(r.name, seen.get(r.id)?.can) : '';
+  if (older) return { status: 409, body: { error: older } };
   try {
     return { status: 200, body: await wireFor(r).ask(DOORS[act], ask) };
   } catch (e) {

@@ -1,7 +1,8 @@
 // This PC as a node for other PCs: its share settings and its worker door. Linking other PCs to this one is
 // linking.ts; giving way to its owner ("I need to use the pc") is giveway.ts.
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFile, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync, writeFile, writeFileSync } from 'node:fs';
+import { access, appendFile, rename, writeFile as writeFileNow } from 'node:fs/promises';
 import { TooLarge, readBody } from '../bodyread.ts';
 import { callWords, cleanWebAsk, WEB_ROUNDS, WEB_TOOLS, WebTurn } from '../webtools.ts';
 import { webGuard } from '../promptscan.ts';
@@ -10,6 +11,7 @@ import { cpus, freemem, networkInterfaces, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import * as share from '../share.ts';
+import { keepLinkSocketsOpen } from '../sockettimeouts.ts';
 import * as link from '../link.ts';
 import * as guestpass from '../guestpass.ts';
 import * as peerlink from '../peerlink.ts';
@@ -132,18 +134,33 @@ function writePairNonces(): void {
     // The disk refused: they are still held here while this app runs.
   }
 }
-export function usePairNonce(nonce: string): boolean {
+/** The nonce file's writes while the app runs, one after another, so a rewrite never loses a line added meanwhile. */
+let pairDisk: Promise<void> = Promise.resolve();
+/** As writePairNonces, without holding up the thread: for a link door. */
+async function rewritePairNonces(file: string): Promise<void> {
+  await writeFileNow(`${file}.new`, [...pairNonces].map(n => `${n}\n`).join(''));
+  await rename(`${file}.new`, file);
+  pairLines = pairNonces.size;
+}
+/**
+ * True when `nonce` is new: it is held at once (a second request with it, even one that comes while this one waits on
+ * the disk, is refused), then kept on the disk before this answers.
+ */
+export async function usePairNonce(nonce: string): Promise<boolean> {
   if (!isPairNonce(nonce) || pairNonces.has(nonce)) return false;
   pairNonces.add(nonce);
   if (pairNonces.size > PAIR_NONCES_KEPT) pairNonces.delete(pairNonces.values().next().value!);
-  if (pairFile) {
-    try {
-      // Kept before the link is made, so a crash right after cannot let it be sent again.
-      appendFileSync(pairFile, `${nonce}\n`);
-      if (++pairLines > PAIR_NONCES_KEPT * 2) writePairNonces();
-    } catch {
-      // Held here while this app runs.
-    }
+  const file = pairFile;
+  if (file) {
+    // Kept before the link is made (the link door waits for it), so a crash right after cannot let it be sent again.
+    await (pairDisk = pairDisk.then(async () => {
+      try {
+        await appendFile(file, `${nonce}\n`);
+        if (++pairLines > PAIR_NONCES_KEPT * 2) await rewritePairNonces(file);
+      } catch {
+        // Held here while this app runs.
+      }
+    }));
   }
   return true;
 }
@@ -369,10 +386,11 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
   const send = streamTo(res);
   const beat = setInterval(() => { if (!res.destroyed) res.write(': still waiting\n\n'); }, 20_000);
   let said = '';
-  const say = (text: string) => {
+  // `ahead`: how many are in front of it (running or waiting), for the asking PC to say in its own words; an older one reads only the text.
+  const say = (text: string, ahead?: number) => {
     if (text === said) return;
     said = text;
-    if (what === 'chat') send('status', { text });
+    if (what === 'chat') send('status', { text, ...(ahead === undefined ? {} : { ahead }) });
     else send('progress', { state: 'queued', text });
   };
   try {
@@ -400,6 +418,8 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
         }
         if (v === 'go') {
           line.start(entry.id);
+          // Told it waits: told that the wait is over, so the waiting line does not stay up while the model reads.
+          if (said && what === 'chat') say('Its turn has come: the answer starts now.', 0);
           const began = Date.now();
           lineEnds.set(res, () => {
             line.leave(entry.id);
@@ -416,7 +436,7 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
           return false;
         }
         say(`1st in line: ${v.wait} It starts when that is done (or press Stop).`);
-      } else say(nodeline.lineWords(line.place(entry.id), line.running().length, answerTimes.average(model)));
+      } else say(nodeline.lineWords(line.place(entry.id), line.running().length, answerTimes.average(model)), line.place(entry.id) - 1 + line.running().length);
       await lineNap(1000);
     }
   } finally {
@@ -946,7 +966,7 @@ async function sharedNow(): Promise<nodestaff.SharedModel[]> {
     runOf: id => {
       const m = chats.find(x => x.id === id);
       const run = d.runOf(s, id);
-      return { draft: run.draft ?? '', guessers: m ? runset.guessersFor(m, chats) : [], cache: run.cache, kvRam: run.kvRam === true, read: m?.reading?.perSecond, trained: m?.trained ?? undefined, runner: run.runner ?? '' };
+      return { draft: run.draft ?? '', guessers: m ? runset.guessersFor(m, chats) : [], cache: run.cache, kvRam: run.kvRam === true, read: m?.reading?.perSecond, trained: m?.trained ?? undefined, runner: run.runner ?? '', force: run.force === true };
     },
     // A model not loaded is not busy (busy() with no runner would mean "anything, anywhere").
     busy: id => {
@@ -965,6 +985,7 @@ async function sharedNow(): Promise<nodestaff.SharedModel[]> {
 async function runSetHere(b: Record<string, unknown>, by: string): Promise<{ status: number; json: Record<string, unknown> }> {
   if (typeof b.runner === 'string' || typeof b.fallback === 'boolean') return runnerSetHere(b, by);
   if (b.cache !== undefined || b.kvRam !== undefined) return cacheSetHere(b, by);
+  if (b.force !== undefined) return forceSetHere(b, by);
   const chats = d.chatList();
   const ask = runset.runSetAsk(b, chats);
   if ('error' in ask) return { status: ask.status, json: { error: ask.error } };
@@ -1010,6 +1031,24 @@ async function runnerSetHere(b: Record<string, unknown>, by: string): Promise<{ 
   if (letGo) await p!.disconnect();
   const when = letGo ? 'It was loaded there and not answering, so it was let go: its next answer starts it on this runner.' : p ? 'It is answering there now: it uses this runner from its next load.' : 'It uses this runner from its next load.';
   return { status: 200, json: { said: `${ask.model.name} on "${shareState.name}": runner ${name}. ${when}`, letGo } };
+}
+
+/**
+ * "Load even if it does not seem to fit" for one of this PC's models, set by a linked PC (src/runset.ts forceSetAsk):
+ * kept in this PC's own settings, as if ticked at its own Model settings. Nothing is let go: it only decides whether
+ * the model's next load is refused for its size.
+ */
+async function forceSetHere(b: Record<string, unknown>, by: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const ask = runset.forceSetAsk(b, d.chatList());
+  if ('error' in ask) return { status: ask.status, json: { error: ask.error } };
+  const s = await d.store.settings();
+  const { force: _was, ...rest } = d.runOf(s, ask.model.id);
+  await d.store.saveSettings({ run: { [ask.model.id]: { ...rest, ...(ask.force ? { force: true } : {}) } } });
+  noted(`"${by}" set ${ask.model.name} on this PC to ${ask.force ? 'load even if it does not seem to fit' : 'load only when it fits'}.`);
+  const said = ask.force
+    ? `${ask.model.name} on "${shareState.name}": it loads even if it does not seem to fit. Parts of it are then read from the disk while it answers, so it can be very slow.`
+    : `${ask.model.name} on "${shareState.name}": it loads only when it fits in the memory free there.`;
+  return { status: 200, json: { said, force: ask.force } };
 }
 
 /**
@@ -1093,12 +1132,15 @@ async function ctxSetHere(b: Record<string, unknown>, by: string): Promise<{ sta
   const s = await d.store.settings();
   const run = d.runOf(s, id);
   const fits = (ctx: number) => d.fit(id, { ...run, ctx }).level === 'ok';
+  // A model set to load even if it does not seem to fit has no size that fits: the size its settings ask for is kept
+  // as asked (the web's own ask below still only grows a context that fits).
+  const forced = run.force === true;
   // `exact` (a linked PC's chat settings, can word 'ctx-exact'): that size itself, larger or smaller, when it fits and the
   // model was trained for it. Without it, only ever larger (the web's ask).
   if (b.exact === true) {
     const trained = model.trained ?? 0;
     if (trained > 0 && asked > Math.max(8192, trained) && asked !== run.ctx) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${model.name} on "${shareState.name}" was trained for ${trained.toLocaleString('en-GB')} tokens at most, so ${asked.toLocaleString('en-GB')} was not set.` } };
-    if (asked !== run.ctx && !fits(asked)) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${asked.toLocaleString('en-GB')} tokens would not fit in the memory free on "${shareState.name}", so ${model.name} stays at ${run.ctx.toLocaleString('en-GB')}.` } };
+    if (asked !== run.ctx && !forced && !fits(asked)) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${asked.toLocaleString('en-GB')} tokens would not fit in the memory free on "${shareState.name}", so ${model.name} stays at ${run.ctx.toLocaleString('en-GB')}.` } };
     if (asked === run.ctx) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${model.name} on "${shareState.name}" already runs with ${run.ctx.toLocaleString('en-GB')} tokens.` } };
     await d.store.saveSettings({ run: { [id]: { ...run, ctx: asked } } });
     noted(`"${by}" set the context for ${model.name} on this PC to ${asked} (it was ${run.ctx}).`);
@@ -1336,7 +1378,7 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
       const hostTools = offered && (await callsTools(got.pane?.worker.base ?? d.runnerFor(id)?.worker.base ?? d.chat.worker.base)) ? offered : null;
       const box = boxFor(hostTools ?? web?.box, guestRoom);
       if (turns) await got.brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send, link, keep?.rid, isGuest), ...(box ? { tools: box } : {}) });
-      else await got.brain.ask(ask.system, ask.user, maxTokens, words.push, signal, box ? { tools: box } : undefined);
+      else await got.brain.ask(ask.system, ask.user, maxTokens, words.push, signal, { ...(box ? { tools: box } : {}), ...(b.repeatSentences === false ? { repeatSentences: false } : {}) });
       words.flush();
       send('done', { model: name, speed: got.brain.last ?? null, thought: got.brain.thought ?? null, usage: usedHere(), ...(got.brain.cut ? { cut: true } : {}), ...(web?.turn.uses.length ? { tools: web.turn.uses } : {}), ...(offered && !hostTools ? { toolsOff: `${name} cannot call tools` } : {}) });
       answered = true;
@@ -1627,7 +1669,11 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     if (req.method === 'POST' && p === '/worker/pair') return await pair(req, res, ip, nodeSide);
     // Only enough to be found on the home network: that this is TOMLIN, its name, whether it asks for a PIN. Its id (no
     // secret: it is in every hello, and only the link's keys prove it) tells apart two systems on one box at one address.
-    if (req.method === 'GET' && p === '/worker/whoami') return workerJson(res, 200, { app: 'smart-manager', name: shareState.name, version: d.version, pin: shareState.pinOn, link: link.LINK_VERSION, id: shareState.id, ...whoamiExtra() });
+    // `guests`: the guest networks this PC takes guests for (src/guestpass.ts guestNets), so a guest's scan finds a host's PCs as one.
+    if (req.method === 'GET' && p === '/worker/whoami') {
+      const guests = shareState.on ? guestpass.guestNets(shareState) : [];
+      return workerJson(res, 200, { app: 'smart-manager', name: shareState.name, version: d.version, pin: shareState.pinOn, link: link.LINK_VERSION, id: shareState.id, ...(guests.length ? { guests } : {}), ...whoamiExtra() });
+    }
     // The link is named by its token's fingerprint: the token itself never crosses the network after linking.
     const named = /^Link ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
     const who = share.pairedByHash(shareState, named);
@@ -1776,6 +1822,7 @@ async function applyNow(): Promise<void> {
     return;
   }
   const srv = createServer(workerRoute);
+  keepLinkSocketsOpen(srv);
   // Max mode's sealed stream (src/jobrun/maxnode.ts) opens as an Upgrade on the same port, and so does the cluster test
   // door (src/cluster/testdoor.ts: timing the network and this PC's RPC server for the cluster engine).
   srv.on('upgrade', (req, socket, head) => void (isClusterTest(req) ? clusterTestUpgrade(req, socket, head, nodeTestDeps()) : maxUpgrade(req, socket, head)));
@@ -2053,8 +2100,9 @@ export async function setShare(b: Record<string, unknown>) {
   if ('atOnce' in b) shareState.atOnce = slotsLib.cleanAtOnce(b.atOnce);
   if (b.newPin === true || (shareState.pinOn && !shareState.pin)) shareState.pin = share.newPin();
   if (b.newCode === true) shareState.code = share.newCode();
-  // This PC's owner takes a linked host's host PIN away (src/hostpin.ts), by the link's id: that host asks this PC's own PIN again.
-  if (typeof b.hostPinDrop === 'string' && b.hostPinDrop) await d.hostPinDrop(b.hostPinDrop);
+  // This PC's owner takes a linked host's key away (src/hostpin.ts), by the link's id: that host asks this PC's own PIN
+  // again, and does not get a key back with nothing typed (HostPins wasTaken).
+  if (typeof b.hostPinDrop === 'string' && b.hostPinDrop) await d.hostPinDrop(b.hostPinDrop, true);
   // By the link's own id (its token's fingerprint): the list can change while the page shows it (a PC links meanwhile).
   const before = shareState.paired;
   if (typeof b.unpairId === 'string' && b.unpairId) shareState.paired = shareState.paired.filter(x => String(x.hash ?? '').slice(0, 12) !== b.unpairId);
@@ -2211,7 +2259,7 @@ export function startNode(): void {
       // A stick: its start script reads "next" and starts that copy (after the service's 30 seconds), and goes back to
       // the copy before it if the new one never says it started (stickupdate.confirmCopy).
       if (usbStick && stickApps) {
-        writeFileSync(join(stickApps, 'next'), basename(dir));
+        await writeFileNow(join(stickApps, 'next'), basename(dir));
         setTimeout(() => process.exit(update.RESTART_INTO), 1500).unref();
         return;
       }
@@ -2237,17 +2285,17 @@ export function startNode(): void {
     // Linux: the stick's start script turns it off as root when asked (no question to answer); a stick minted before that
     // asks logind, which says first whether it would.
     cannot: async () => {
-      if (process.platform === 'win32' || existsSync(STICK_OFF_DOOR)) return null;
+      if (process.platform === 'win32' || (await access(STICK_OFF_DOOR).then(() => true, () => false))) return null;
       return new Promise<string | null>(done => execFile('busctl', ['call', 'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'CanPowerOff'], { timeout: 4000 }, (e, out) => done(e ? null : linuxOffWhy(String(out)))));
     },
     run: (seconds, by) => {
       noted(`"${by}" turned this PC off: it shuts down in ${seconds} seconds.`);
       const failed = (how: string) => (e: Error | null, _out?: unknown, err?: unknown) => { if (e) noted(`This PC did not turn off (${how}): ${String(err || e.message).trim().slice(0, 300)}`); };
       if (process.platform === 'win32') execFile('shutdown.exe', shutdownArgs(seconds, by), { windowsHide: true }, failed('shutdown.exe'));
-      else setTimeout(() => {
-        if (existsSync(STICK_OFF_DOOR)) writeFile(STICK_OFF_ASK, `${by}\n`, e => failed('the stick\'s turn-off')(e));
+      else setTimeout(() => void access(STICK_OFF_DOOR).then(() => true, () => false).then(there => {
+        if (there) writeFile(STICK_OFF_ASK, `${by}\n`, e => failed('the stick\'s turn-off')(e));
         else execFile('systemctl', ['poweroff'], failed('systemctl poweroff'));
-      }, seconds * 1000).unref();
+      }), seconds * 1000).unref();
     },
   });
   permNode = permSetSide({

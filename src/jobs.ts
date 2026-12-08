@@ -6,10 +6,16 @@ import { AGENTS, firstWords, keptFromModels, RESERVED, SPECIALISTS, stamp } from
 import { cleanPath } from './workspace.ts';
 
 export const ROLE_IDS = ['coder', 'writer', 'artist', 'designer'] as const;
-/** Steps the planner may make; the person (and "fix the failing tests") may add more, up to MAX_STEPS. */
-export const PLAN_STEPS = 8;
-export const MAX_STEPS = 12;
+/**
+ * Steps the planner may make; the person (and "fix the failing tests") may add more, up to MAX_STEPS. 8 was too few for a
+ * blog of five articles with a picture each (8 Dec 2026: Qwen 4 planned 12 and the last four, the build step among
+ * them, were dropped without a word); 12 was too few for three pictures a page (one picture is one step).
+ */
+export const PLAN_STEPS = 30;
+export const MAX_STEPS = 40;
 export const MAX_STEP_FILES = 4;
+/** The longest brief a step keeps (characters). */
+export const BRIEF_MAX = 4000;
 /** What a model with an 8,192-token context can take in one step: the files a step reads must fit this. */
 export const MAX_INPUT_CHARS = 8000;
 
@@ -91,14 +97,24 @@ export interface Job {
  * assigned: the project manager does the coder's or the writer's steps; nobody audits), or a hire's id. `expect`: what
  * the person expects of the final audit, given to the auditor with the end-of-job report.
  */
-export interface Team { pm: string; coder: string; writer: string; audit: string; expect: string }
-export const TEAM_DEFAULT: Team = { pm: '', coder: 'default', writer: 'default', audit: 'default', expect: '' };
+export interface Team { pm: string; coder: string; writer: string; audit: string; expect: string; artist: string }
+export const TEAM_DEFAULT: Team = { pm: '', coder: 'default', writer: 'default', audit: 'default', expect: '', artist: 'default' };
 export const SEATS = ['coder', 'writer', 'audit'] as const;
 
-/** A team from loose fields: only known hire ids (from `hires`), the three seat words, and one short line of expectations. */
-export function cleanTeam(raw: unknown, hires: string[], base: Team = TEAM_DEFAULT): Team {
+/**
+ * A team from loose fields: only known hire ids (from `hires`), the three seat words, and one short line of expectations.
+ * `artist` is the hire who draws the project's pictures ('default': the first hire in the step's role, src/picturestep.ts
+ * stepArtist). Artists never chat, so they are not in `hires`: with `artists` given, only one of those ids is kept;
+ * without it, any plain id is kept and checked when a picture is drawn (a hire who left falls back to the default there).
+ */
+export function cleanTeam(raw: unknown, hires: string[], base: Team = TEAM_DEFAULT, artists?: string[]): Team {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const out: Team = { ...TEAM_DEFAULT, ...base };
+  if ('artist' in r) {
+    const v = typeof r.artist === 'string' ? r.artist : '';
+    out.artist = /^[\w-]{1,64}$/.test(v) && v !== 'default' && (!artists || artists.includes(v)) ? v : 'default';
+  }
+  if (artists && out.artist !== 'default' && !artists.includes(out.artist)) out.artist = 'default';
   if ('pm' in r) out.pm = typeof r.pm === 'string' && hires.includes(r.pm) ? r.pm : '';
   for (const k of SEATS) {
     if (!(k in r)) continue;
@@ -135,6 +151,16 @@ export function projectFolderFrom(name: unknown, now = new Date()): string {
   return (/[\p{L}\p{N}]/u.test(text) ? cleanProjectFolder(firstWords(text)) : null) ?? stamp(now);
 }
 
+/**
+ * The Planner page's folder for a project with no name and no folder typed: the date and a letter, "2026-12-08a", then
+ * "2026-12-08b" for the next one that day; past "z", "2026-12-08z2" on.
+ * `n` counts from 1.
+ */
+export function datedFolder(now: Date, n: number): string {
+  const day = stamp(now).slice(0, 10);
+  return n <= 26 ? `${day}${String.fromCharCode(96 + n)}` : `${day}z${n - 25}`;
+}
+
 const oneLine = (s: unknown, max: number) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 export function jobId(now = new Date(), rand = Math.random()): string {
@@ -159,16 +185,19 @@ export function looksLikeFileName(path: string): boolean {
   return /^\d{4}-\d{2}-\d{2}-\d{4}(-\d+)? /.test(base) || base.split(/\s+/).length <= 5;
 }
 
-/** A list of workspace paths from "a.js, b.css" or an array: only plain relative text files, no repeats, at most four. */
-export function cleanFiles(input: unknown): string[] {
+/** A list of workspace paths from "a.js, b.css" or an array: only plain relative text files, no repeats, however many. */
+export function cleanFilesAll(input: unknown): string[] {
   const raw = Array.isArray(input) ? input.map(String) : String(input ?? '').split(/[,;\n]/);
   const out: string[] = [];
   for (const r of raw) {
     const p = cleanPath(r.replace(/^[`'"\s-]+|[`'"\s]+$/g, ''));
     if (p && looksLikeFileName(p) && !p.startsWith('jobs/') && !keptFromModels(p) && !out.includes(p)) out.push(p);
   }
-  return out.slice(0, MAX_STEP_FILES);
+  return out;
 }
+
+/** The same, at most MAX_STEP_FILES (a plan's longer list is made into parts first: parsePlan). */
+export const cleanFiles = (input: unknown): string[] => cleanFilesAll(input).slice(0, MAX_STEP_FILES);
 
 /** A file name written in prose: "app.js", "src/app.js", "`notes.md`". */
 const FILE_WORD = /[\w./-]*\w\.(?:md|txt|html?|css|m?js|jsx|tsx?|json|csv|xml|ya?ml|py|php|sql|toml)\b/gi;
@@ -189,7 +218,8 @@ export function cleanRole(word: unknown, files: string[]): string {
 export function cleanStep(raw: Record<string, unknown>): Step | null {
   const title = oneLine(raw.title, 100);
   if (!title) return null;
-  const brief = String(raw.brief ?? '').replace(/\r/g, '').trim().slice(0, 1600) || title;
+  // 1,600 cut a build step's brief (every page described) part-way, without a word (8 Dec 2026).
+  const brief = String(raw.brief ?? '').replace(/\r/g, '').trim().slice(0, BRIEF_MAX) || title;
   let role = ROLE_IDS.includes(String(raw.role) as never) ? String(raw.role) : cleanRole(raw.role, cleanFiles(raw.files));
   // A model often leaves FILES empty and names the file in the brief ("In app.js, write ..."): take it from there.
   let files = cleanFiles(raw.files);
@@ -208,6 +238,12 @@ export function cleanStep(raw: Record<string, unknown>): Step | null {
   };
 }
 
+/**
+ * The most the project manager may write for a plan. 1,500 cut a plan of detailed briefs off after three of its steps
+ * (Qwen 4, a design brief copied into the first step); PLAN_STEPS steps of two or three sentences each fit in this.
+ */
+export const PLAN_TOKENS = 12000;
+
 /** What the project manager is told. A fixed line format, because small models keep to lines better than to JSON. */
 export function planSystem(existing: string[], workers = '', handed: string[] = []): string {
   return [
@@ -216,6 +252,8 @@ export function planSystem(existing: string[], workers = '', handed: string[] = 
     'STEP: short title\nROLE: coder or writer or artist or designer\nFILES: file names this step reads or changes, separated by commas (workspace paths such as src/app.js or blog/post.md; leave empty for a picture)\nBRIEF: what the worker must do, in two or three plain sentences, with every detail the worker needs, because the worker sees only this brief and those files\nCHECK: what a person can look at to know the step worked',
     'A file too long to write out whole is changed with find-and-replace blocks, so a step may name a long file; keep each step to one change in it.',
     'Order the steps so each one only needs what earlier steps made. Name the files in the plan so later steps can find them. When two steps must agree on a name (an element id, a function, a heading), write that exact name into both briefs, because a worker never sees the other worker\'s file. Use coder for code, writer for text, artist for a picture or scene, designer for an icon or logo.',
+    'The writer writes text files only (Markdown under ' + SPECIALISTS + '/writer/), never HTML pages or code; a coder step then puts each text into its page, with the text file in that step\'s FILES.',
+    'One picture per artist or designer step: never two pictures in one step. A page with a header picture and two smaller pictures in its text needs three picture steps. Say in each picture step\'s title which page it is for and where it goes (header, or in the text), and say in the step that builds the pages which picture goes where. Give picture steps no FILES: the picture\'s file name is chosen when it is drawn and told to the later steps.',
     'Do not add a last step that only tests, only checks or only reviews: nothing is run inside a step, so such a step changes nothing and only costs time. Code checks every step\'s files as it is saved, and the person runs the tests afterwards.',
     existing.length ? `Files already in the workspace (you may plan to change them): ${existing.slice(0, 40).join(', ')}.` : 'The workspace has no files yet.',
     `Text the writer writes for people to read (chapters, articles, copy) is handed in under ${SPECIALISTS}/writer/, each file name starting with the date and time; pictures from the artist or designer go under ${SPECIALISTS}/images/.`,
@@ -248,6 +286,20 @@ export function parsePlan(text: string): Step[] {
         raw[key] = m[2];
       } else if (key !== 'title' && line.trim()) raw[key] = `${raw[key] ?? ''} ${line.trim()}`;
     }
+    // A step naming more files than one step writes becomes parts, MAX_STEP_FILES files each, with the same brief and
+    // a line saying which files this part makes (before, the files past the fourth were dropped without a word: a
+    // blog's build step lost two of its pages, 8 Dec 2026).
+    const named = cleanFilesAll(raw.files);
+    if (named.length > MAX_STEP_FILES) {
+      const parts: string[][] = [];
+      for (let i = 0; i < named.length; i += MAX_STEP_FILES) parts.push(named.slice(i, i + MAX_STEP_FILES));
+      for (const [k, files] of parts.entries()) {
+        const others = named.filter(f => !files.includes(f));
+        const part = cleanStep({ ...raw, title: `${String(raw.title).trim()} (part ${k + 1} of ${parts.length})`, files, brief: `This part makes only ${files.join(', ')}. ${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} made in the other part${parts.length > 2 ? 's' : ''} of this step.\n\n${String(raw.brief ?? '').trim()}` });
+        if (part) steps.push(part);
+      }
+      continue;
+    }
     const step = cleanStep(raw);
     const picture = step && !step.files.length && (step.role === 'artist' || step.role === 'designer');
     if (step && !(picture && !picturePromptOk(`${step.title} ${step.brief}`))) steps.push(step);
@@ -258,7 +310,36 @@ export function parsePlan(text: string): Step[] {
       if (step) steps.push(step);
     }
   }
-  return steps.slice(0, PLAN_STEPS);
+  // Every step the plan holds: more than PLAN_STEPS is refused by the planner (src/jobrun/actions.ts), never dropped here.
+  return textToWriter(steps);
+}
+
+const PAGE_FILE = /\.(html?|php|jsx|tsx|vue|svelte)$/i;
+
+/**
+ * The writer writes text files, never pages or code: a writer step that names a page writes that page's text into
+ * specialists/writer/<page name>.md instead, and the later code step that names the page is given the text file too
+ * (when it has room), so the coder puts the text in. Before, the writer was handed a whole HTML page to fill in and sent
+ * back 65 characters of 3,743 (a small model rewriting a page): refused, the project stopped (8 Dec 2026).
+ */
+export function textToWriter(steps: Step[]): Step[] {
+  const out = steps.map(s => ({ ...s, files: [...s.files] }));
+  out.forEach((s, i) => {
+    if (s.role !== 'writer') return;
+    const pages = s.files.filter(f => PAGE_FILE.test(f) || CODE_EXT.test(f));
+    if (!pages.length) return;
+    const texts = pages.map(p => `${SPECIALISTS}/writer/${p.replace(/^.*\//, '').replace(/\.[^.]+$/, '')}.md`);
+    s.files = [...s.files.filter(f => !pages.includes(f)), ...texts].filter((f, k, a) => a.indexOf(f) === k).slice(0, MAX_STEP_FILES);
+    s.brief = `Write only the text, in Markdown, into ${texts.join(', ')} (no HTML, no code): a later code step puts it into ${pages.join(', ')}.\n\n${s.brief}`.slice(0, BRIEF_MAX);
+    pages.forEach((page, k) => {
+      const build = out.slice(i + 1).find(x => x.role === 'coder' && x.files.includes(page));
+      if (build && !build.files.includes(texts[k]) && build.files.length < MAX_STEP_FILES) {
+        build.files.push(texts[k]);
+        build.brief = `Put the text from ${texts[k]} into ${page} (do not change ${texts[k]}).\n\n${build.brief}`.slice(0, BRIEF_MAX);
+      }
+    });
+  });
+  return out;
 }
 
 /**
@@ -373,6 +454,16 @@ export function applyEdit(job: Job, edited: unknown): Step[] | { error: string }
 export const nextIndex = (job: Job) => job.steps.findIndex(s => s.status === 'todo');
 
 /**
+ * While a project's pictures are drawn on the artist's PC (`drawing`: their step numbers), the step that may run at the
+ * same time: the first step still to do that is not one of those pictures, when it is the writer's. Writing never needs
+ * a picture; code after a picture puts the pictures in, so it waits. -1: nothing may run until the pictures are back.
+ */
+export function nextBesidePictures(steps: Step[], drawing: Set<number>): number {
+  const i = steps.findIndex((s, k) => s.status === 'todo' && !drawing.has(k));
+  return i >= 0 && steps[i].role === 'writer' ? i : -1;
+}
+
+/**
  * Which of a step's files go back whole and which by edit blocks (PLAN F10 G2): a new file and the shorter files go
  * whole while together they take at most 4/5 of the answer (`answerChars`); a file past that is too long to write out
  * whole, so it is changed with find-and-replace blocks that code checks before anything is saved.
@@ -416,14 +507,36 @@ export function workerSystem(rolePrompt: string, job: Job, step: Step, n: number
 /** The names read from files earlier steps saved (the indented lines of the notes). */
 export const notedFacts = (notes: string) => notes.split('\n').filter(l => l.startsWith('  ')).map(l => l.trim());
 
+/** A drawn picture's file in its step's summary, from the project folder ("specialists/images/2026-12-08-2010 a gpu.png"). */
+const DRAWN = /specialists\/images\/[^\n]*?\.(?:png|jpe?g|webp|gif|svg|ico)\b/i;
+
+/**
+ * The pictures drawn for a job so far, one line per picture step that is done: its number, title and file. The job's
+ * notes keep only their newest lines (MAX_NOTES), so with many pictures the first ones' names were gone by the time
+ * the step that puts them in the pages ran; this list comes from the steps themselves.
+ */
+export function picturesDrawn(steps: Step[]): string[] {
+  return steps.flatMap((s, i) => {
+    if (s.status !== 'done' || workerRole(s)) return [];
+    const file = DRAWN.exec(s.summary)?.[0];
+    return file ? [`Step ${i + 1} (${s.title}): ${file}`] : [];
+  });
+}
+
+/** The pictures' lines as the code step reads them, or '' when none are drawn. */
+export function picturesNote(lines: string[]): string {
+  return lines.length ? `Pictures already drawn for this project, by the step that drew each (paths from the project folder: a page in a sub-folder such as src/ links to them with ../ in front; write each space in a name as %20). Use these exact file names, and pick each by its step's title:\n${lines.map(l => `- ${l}`).join('\n')}` : '';
+}
+
 /** The owner's notes from the job room, addressed to this person: they come with the brief and weigh as much. */
 export const ownerNote = (notes: string[]) => `Owner's note${notes.length > 1 ? 's' : ''} for this step (follow ${notes.length > 1 ? 'them' : 'it'} as part of the brief):\n${notes.map(n => `- ${n.replace(/\s+/g, ' ').trim()}`).join('\n')}`;
 
 /** The worker's message: the brief, the exact names other files use (next to the brief, where a small model still reads them), and the current text of each file it may change. */
-export function workerUser(step: Step, texts: Record<string, string | null>, notes = '', ownerNotes: string[] = [], edit: string[] = []): string {
+export function workerUser(step: Step, texts: Record<string, string | null>, notes = '', ownerNotes: string[] = [], edit: string[] = [], pictures: string[] = []): string {
   const facts = notedFacts(notes).filter(f => !step.files.some(p => f.startsWith(`${p}:`)));
   const parts = [`Your step: ${step.title}\n\n${step.brief}`];
   if (ownerNotes.length) parts.push(ownerNote(ownerNotes));
+  if (pictures.length) parts.push(picturesNote(pictures));
   if (facts.length) parts.push(`Other files already made. Use exactly these names, do not invent new ones:\n${facts.map(f => `- ${f}`).join('\n')}`);
   for (const f of step.files) parts.push(texts[f] == null ? `File ${f} does not exist yet: create it.` : `Current ${f}${edit.includes(f) ? ' (too long to write out whole: change it with EDIT blocks)' : ''}:\n=== FILE: ${f} ===\n${texts[f]}\n=== END FILE ===`);
   // Last, because a small model follows the last thing it read: it otherwise rewrites the other files too.

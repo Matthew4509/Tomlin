@@ -4,7 +4,7 @@
 // the devices with every lender connected, and reads the model's parts and the PCs' speeds. Null (the layer split stays,
 // with the reason in the log) when the patched runner is not here, the lenders run another build, or the plan cannot
 // hold the model.
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { quantFamily, tensorParts } from '../gguf.ts';
@@ -26,13 +26,14 @@ const HIDDEN = 4096;
 const seen = new Map<string, boolean>();
 
 /** Whether a runner folder's llama.dll has the expert patches (it reads LLAMA_EXPERT_SPLIT); checked once per file and time. */
-export function hasExpertSplit(dir: string): boolean {
+export async function hasExpertSplit(dir: string): Promise<boolean> {
   const dll = join(dir, 'llama.dll');
-  if (!existsSync(dll)) return false;
-  const key = `${dll}|${statSync(dll).mtimeMs}`;
+  const at = await stat(dll).catch(() => null);
+  if (!at) return false;
+  const key = `${dll}|${at.mtimeMs}`;
   const was = seen.get(key);
   if (was !== undefined) return was;
-  const got = readFileSync(dll).includes('LLAMA_EXPERT_SPLIT');
+  const got = (await readFile(dll)).includes('LLAMA_EXPERT_SPLIT');
   seen.set(key, got);
   return got;
 }
@@ -41,11 +42,11 @@ export function hasExpertSplit(dir: string): boolean {
  * The patched runner's llama-server, or null: the folder TOMLIN_EXPERT_RUNNER names, else runtime/llama-cuda-experts
  * (a folder in it is looked in too, as a release zip unpacks), and only when its llama.dll has the expert patches.
  */
-export function expertRunner(runtimeDir: string | string[], said = process.env.TOMLIN_EXPERT_RUNNER ?? ''): string | null {
+export async function expertRunner(runtimeDir: string | string[], said = process.env.TOMLIN_EXPERT_RUNNER ?? ''): Promise<string | null> {
   // The home's runtime folder (where runners are put by hand or downloaded) and the app folder's own.
   for (const dir of [said.trim(), ...[runtimeDir].flat().map(r => join(r, EXPERT_RUNNER_DIR))].filter(Boolean)) {
     const exe = findServer(dir);
-    if (exe && hasExpertSplit(join(exe, '..'))) return exe;
+    if (exe && (await hasExpertSplit(join(exe, '..')))) return exe;
   }
   return null;
 }
@@ -80,7 +81,7 @@ export async function maxExperts(o: { runtimeDir: string | string[]; path: strin
   };
   if (!o.max?.endpoints.length) return null;
   if (!(o.experts > 1)) return null;
-  const exe = expertRunner(o.runtimeDir);
+  const exe = await expertRunner(o.runtimeDir);
   if (!exe) return skip(`no runner with the expert patches is installed (${EXPERT_RUNNER_DIR})`);
   if (o.max.build && o.max.build !== EXPERT_BUILD) return skip(`the lending PCs run ${o.max.build}, and the expert runner is ${EXPERT_BUILD}`);
   const parts = await tensorParts(o.path);

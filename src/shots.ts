@@ -252,7 +252,7 @@ const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x =
  * not one is left out; a missing part is given its plain value.
  */
 export function mendLists(raw: unknown): Record<string, ShotList> {
-  const out: Record<string, ShotList> = {};
+  const out: Record<string, ShotList> = Object.create(null);
   if (!isObject(raw)) return out;
   for (const [chat, l] of Object.entries(raw)) {
     if (!isObject(l)) continue;
@@ -296,7 +296,9 @@ export function mendLists(raw: unknown): Record<string, ShotList> {
 
 export class Shots {
   private deps: ShotsDeps;
-  private data: ShotsFile = { version: 1, lists: {}, speeds: {} };
+  // `lists` has no prototype: a chat id such as "constructor" is a list of its own, never an Object method.
+  // `lists` has no prototype (mendLists too): a chat id such as "constructor" is a list of its own, never an Object method.
+  private data: ShotsFile = { version: 1, lists: Object.create(null), speeds: {} };
   private turning = false;
   private again = false;
 

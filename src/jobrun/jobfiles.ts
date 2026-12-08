@@ -218,7 +218,7 @@ export async function allJobs(): Promise<Job[]> {
 }
 
 export async function listJobs() {
-  const good = (await allJobs()).map(job => ({ id: job.id, name: job.name ?? '', folder: job.folder ?? '', goal: job.goal, steps: job.steps.length, done: job.steps.filter(s => s.status === 'done').length, skipped: job.steps.filter(s => s.status === 'skipped').length, updated: job.updated, hidden: job.hidden === true, damaged: false }));
+  const good = (await allJobs()).map(job => ({ id: job.id, name: job.name ?? '', folder: job.folder ?? '', goal: job.goal, created: job.created, steps: job.steps.length, done: job.steps.filter(s => s.status === 'done').length, skipped: job.steps.filter(s => s.status === 'skipped').length, updated: job.updated, hidden: job.hidden === true, damaged: false }));
   return [...good, ...(await damagedJobs())];
 }
 

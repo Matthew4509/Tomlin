@@ -25,9 +25,10 @@ export interface Segment {
 
 /**
  * One memory bar: the models loaded, everything else on the PC, and what is free. Each part is named in words as well as
- * shaded, so colour is never the only sign.
+ * shaded, so colour is never the only sign. `os` is the PC the bar is made on (each PC makes its own): one started from
+ * a Bootable USB stick runs Linux, so its bar does not speak of Windows.
  */
-export function memoryBar(total: number, used: number, held: { name: string; bytes: number }[]): { segments: Segment[]; text: string } {
+export function memoryBar(total: number, used: number, held: { name: string; bytes: number }[], os: string = process.platform): { segments: Segment[]; text: string } {
   const t = Math.max(1, total);
   const u = Math.min(t, Math.max(0, used));
   const models = held.filter(h => h.bytes > 0);
@@ -35,7 +36,7 @@ export function memoryBar(total: number, used: number, held: { name: string; byt
   const m = Math.min(u, models.reduce((a, h) => a + h.bytes, 0));
   const segments: Segment[] = [
     { kind: 'models', label: models.length ? `Models loaded: ${models.map(h => h.name).join(', ')}` : 'Models loaded', bytes: m, share: m / t },
-    { kind: 'other', label: 'Other programs and Windows', bytes: u - m, share: (u - m) / t },
+    { kind: 'other', label: os === 'win32' ? 'Other programs and Windows' : 'Other programs and the system', bytes: u - m, share: (u - m) / t },
     { kind: 'free', label: 'Free', bytes: t - u, share: (t - u) / t },
   ];
   const words = segments.filter(s => s.bytes > 0 || s.kind === 'free').map(s => `${s.kind === 'models' ? 'models loaded' : s.kind === 'other' ? 'other programs' : 'free'} ${gbShort(s.bytes)}`);

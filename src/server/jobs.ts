@@ -11,7 +11,7 @@ import * as carry from '../carry.ts';
 import { pinWhy } from '../runtimes.ts';
 import { BUILD, GB, HOME, ROOT, SECURITY_HEADERS, restartInto, STARTED_AT, VERSION, body, chatModels, hidden, lastUsed, byModel, byStaff, hardware, rescanHardware, json, ledger, meter, notebooks, notifier, runtimes, sampler, speeds, staff, startupOf, store, uptime, workspaceDir, backupsHome } from './core.ts';
 import { scope } from '../meter.ts';
-import { appLock, appLockOn, appPinCheck, hostPinDoor, hostPinDrop, hostKeyHeld, hostPinHeld, recoveryHashes, sameAsLock, updatePinCheck, whenCodesChange } from './locks.ts';
+import { appLock, appLockOn, appPinCheck, hostPinDoor, hostPinDrop, hostKeyHeld, hostKeyTaken, hostPinHeld, recoveryHashes, sameAsLock, updatePinCheck, whenCodesChange } from './locks.ts';
 import { chat, chatCardBytes, chatList, chatPlace, connectChat, contextBytes, fit, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerFor, runnerOptions, runnerUsed, runners } from './panes.ts';
 import * as panesSlots from './panes.ts';
 import * as picmemory from '../picmemory.ts';
@@ -115,6 +115,7 @@ export function startJobs(): void {
     hostPinDoor,
     hostPinHeld,
     hostKeyHeld,
+    hostKeyTaken,
     hostPinDrop,
     unloadAll: async (still = () => true) => {
       for (const p of [...runners]) if (still() && (p.view.state === 'connected' || p.view.state === 'loading')) await p.disconnect();

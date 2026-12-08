@@ -1,5 +1,6 @@
 // The staff: the roster, Home, waking someone, speed tests and auditions.
-import { existsSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import { exists } from './disk.ts';
 import { askText } from '../share.ts';
 import { join } from 'node:path';
 import { streamChat, type ChatTurn } from '../engine.ts';
@@ -17,7 +18,7 @@ import { onShow, sameFiles } from '../models.ts';
 import { HOME, HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, staff, staffId, store } from './core.ts';
 import { gbShort as gb } from '../bytes.ts';
 import { shownName } from '../pcprofile.ts';
-import { toolGroupOf, chat, chatList, chatPlace, connectChat, images, lastUsed, main, runnerFor, runners } from './panes.ts';
+import { toolGroupOf, chat, chatList, chatPlace, connectChat, images, lastUsed, main, runOf, runnerFor, runners } from './panes.ts';
 import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats, stopOn, takeChat } from './answering.ts';
 import { answeringNow, hireModelOf, offHost, setWho, whoList } from './people.ts';
 import { fileStem, hireModelShort, sameFileHere } from '../hiremodel.ts';
@@ -69,7 +70,7 @@ async function staffView(o: { known?: boolean } = {}) {
     // hires, picture models for artists (an older node shares chat models only).
     const shared = ((r.ok ? r.models : s.remotes.find(x => x.id === r.id)?.models) ?? []).filter(x => (x.kind === 'image') === image);
     const busyWord = image ? ' (drawing now)' : ' (answering now)';
-    const named = shared.map(x => ({ id: brains.remoteRef(r.id, x.id), name: `${shortName(x.name) || x.name} on "${labels[r.id] ?? r.name}"${!r.ok ? ' (off now)' : x.busy ? busyWord : x.loaded ? ' (loaded there)' : ' (loads there when asked)'}`, ok: r.ok, nick: nickname(x.name), audition: null as ReturnType<typeof summary>, hidden: x.hidden === true, label: shortName(x.name) || x.name, bytes: x.bytes || 0, loaded: r.ok && !!x.loaded, busy: r.ok && !!x.busy, memory: r.ok && x.memory === true }));
+    const named = shared.map(x => ({ id: brains.remoteRef(r.id, x.id), name: `${shortName(x.name) || x.name} on "${labels[r.id] ?? r.name}"${!r.ok ? ' (off now)' : x.busy ? busyWord : x.loaded ? ' (loaded there)' : ' (loads there when asked)'}`, ok: r.ok, nick: nickname(x.name), audition: null as ReturnType<typeof summary>, hidden: x.hidden === true, label: shortName(x.name) || x.name, bytes: x.bytes || 0, loaded: r.ok && !!x.loaded, busy: r.ok && !!x.busy, memory: r.ok && x.memory === true, force: x.force === true }));
     return [...named, ...(!named.length || inUse(old.id) ? [old] : [])];
   });
   const usage = Object.fromEntries(await Promise.all(staff.list().map(async m => [m.id, await staffUsage(m.id)] as const)));
@@ -124,7 +125,7 @@ async function staffView(o: { known?: boolean } = {}) {
     const reg = image && model ? images.registry.get(model) : undefined;
     // A picture model on a linked PC: its fit on that PC's card, and its licence (the same registry entry as here).
     const extra = image ? { cardFit: model ? pictureFitOn(pc, model, b.bytes) : null, licence: reg?.licence ?? '', nonCommercial: !!reg?.nonCommercial } : {};
-    return { id: b.id, name: b.name, nick: b.nick, ok: b.ok, hidden: b.hidden, pc, label: b.label, bytes: b.bytes, need, fit: fitThere(pc, need), ramFit: fitThere(pc, need), loaded: b.loaded, busy: b.busy, level: image ? imageLevel(b.bytes) : chatLevel(b.label, b.bytes), ...extra };
+    return { id: b.id, name: b.name, nick: b.nick, ok: b.ok, hidden: b.hidden, pc, label: b.label, bytes: b.bytes, need, fit: fitThere(pc, need), ramFit: fitThere(pc, need), loaded: b.loaded, busy: b.busy, level: image ? imageLevel(b.bytes) : chatLevel(b.label, b.bytes), ...(!image && 'force' in b && b.force ? { force: true as const } : {}), ...extra };
   };
   return {
     sharing: jobRoutes.shareView().on,
@@ -137,7 +138,7 @@ async function staffView(o: { known?: boolean } = {}) {
     connected: chat.view.state === 'connected' ? chat.view.model : null,
     // For Hire staff (public/hire.js): every model a new hire can start on, with the short name the name box offers (src/nicknames.ts).
     hireChoices: {
-      chat: [...models.filter(x => onShow(x.id, twins)).map(x => ({ id: x.id, name: marked(shortName(x.name) || x.name, x), nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: shortName(x.name) || x.name, bytes: x.bytes, need: Math.round(chatNeed(x.bytes)), fit: x.fit.level, ramFit: ramFit(Math.round(chatNeed(x.bytes)), here), loaded: runnerFor(x.id)?.view.state === 'connected', busy: false, level: chatLevel(x.name, x.bytes), toolGroup: toolGroupOf(x.id) })), ...pcBrains(false).map(remoteChoice(false))],
+      chat: [...models.filter(x => onShow(x.id, twins)).map(x => ({ id: x.id, name: marked(shortName(x.name) || x.name, x), nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: shortName(x.name) || x.name, bytes: x.bytes, need: Math.round(chatNeed(x.bytes)), fit: x.fit.level, ramFit: ramFit(Math.round(chatNeed(x.bytes)), here), loaded: runnerFor(x.id)?.view.state === 'connected', busy: false, level: chatLevel(x.name, x.bytes), toolGroup: toolGroupOf(x.id), ...(runOf(s, x.id).force ? { force: true as const } : {}) })), ...pcBrains(false).map(remoteChoice(false))],
       video: [...videoChoices(''), ...pcs.filter(r => !r.backupsOnly && !r.heldByCluster).flatMap(r => videoChoices(r.id))],
       // Every picture model in the list, as the video list is: one not downloaded says so and cannot be picked (Get it).
       image: [...pictures.map(x => ({ id: x.id, name: x.name, nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: x.name, bytes: x.bytes, need: x.bytes, fit: x.fit.level, ramFit: ramFit(x.bytes, here), loaded: images.pane.view.model === x.id && images.pane.view.state === 'connected', busy: false, level: imageLevel(x.bytes), here: x.installed, licence: x.licence ?? '', nonCommercial: x.nonCommercial, cardFit: pictureFitOn('', x.id, x.bytes) })), ...pcBrains(true).map(remoteChoice(true))],
@@ -708,7 +709,7 @@ async function readOffice(): Promise<OfficeRaw | null> {
   try {
     const kept = asOffice(await readData<unknown>(officeFile(), {}, { leave: true }));
     // A file saved before the copies were kept gets its first one as soon as the office is opened.
-    if (Object.keys(kept).length && !existsSync(officeCopy())) await keepOfficeCopy(kept);
+    if (Object.keys(kept).length && !(await exists(officeCopy()))) await keepOfficeCopy(kept);
     return kept;
   } catch (e) {
     if (!(e instanceof DamagedFile)) throw e;
@@ -847,6 +848,11 @@ export const teamPost: Routes = {
         // Someone who left before leavers were listed may still have chats or a notebook under their id: a new
         // hire of the same name gets a fresh id, not theirs.
         const had = new Set((await chats.list()).map(c => c.who));
+        // Their notebook files, by the names in the memory folder (read here, so the hire does not wait on the disk);
+        // Windows and macOS see one file whatever the case of its letters.
+        const sameCase = (n: string) => (process.platform === 'win32' || process.platform === 'darwin' ? n.toLowerCase() : n);
+        const inMemory = new Set((await readdir(join(store.dir, 'memory')).catch(() => [] as string[])).map(sameCase));
+        const notebookThere = (f: string) => f.startsWith('memory/') && inMemory.has(sameCase(f.slice('memory/'.length)));
         // The model picked in Hire staff (they start on it): one of this PC's, or a linked PC's loaded one.
         if (typeof b.model === 'string' && b.model) {
           const ref = brains.parseRef(b.model);
@@ -855,7 +861,7 @@ export const teamPost: Routes = {
           const ok = ref.kind === 'remote' ? (await store.settings()).remotes.some(r => r.id === ref.pc) && (kind !== 'video' || !!videoModel(ref.model)) : ref.kind === 'here' && (kind === 'video' ? !!videoModel(ref.id) : image ? images.has(ref.id) : chatList().some(x => x.id === ref.id));
           if (!ok) return json(res, 400, { error: `That is not a ${kind === 'video' ? 'video' : image ? 'picture' : 'chat'} model on this PC or a linked PC. Pick again from the list.` });
         }
-        const made = await staff.hire(b.name, b.role, b.level, b.model,id => had.has(`staff:${id}`) || [memory.scopeFile(`staff:${id}`), memory.oldScopeFile(`staff:${id}`)].some(f => existsSync(join(store.dir, f))), b.look, { roleDefault: b.roleDefault, roleText: b.roleText });
+        const made = await staff.hire(b.name, b.role, b.level, b.model,id => had.has(`staff:${id}`) || [memory.scopeFile(`staff:${id}`), memory.oldScopeFile(`staff:${id}`)].some(notebookThere), b.look, { roleDefault: b.roleDefault, roleText: b.roleText });
         hired = made.id;
         // {drawAs: true}: the new artist becomes "Draw as" (as the Hire window sets it); only someone who draws can be.
         const drawAs = drawAsChange(b.drawAs, made, (await store.settings()).imageAs);
@@ -889,7 +895,8 @@ export const teamPost: Routes = {
             const pc = c.pc ? view.pcs.find(x => x.id === c.pc) : null;
             return json(res, 400, { error: `${c.label} needs about ${Math.round(c.need / 2 ** 30)} GB of graphics memory, more than the card of ${pc ? `"${pc.name}"` : 'this PC'} has. Pick a smaller video model, or another PC.` });
           }
-          if (!video && c?.ramFit === 'no') {
+          // A model set to load even if it does not seem to fit (its run's `force`, here or on that PC) is let through.
+          if (!video && c?.ramFit === 'no' && !('force' in c && c.force)) {
             const pc = c.pc ? view.pcs.find(x => x.id === c.pc) : null;
             return json(res, 400, { error: moveWontFit(c.label, c.need, pc ? `"${pc.name}"` : 'This PC', pc ?? view.here) });
           }

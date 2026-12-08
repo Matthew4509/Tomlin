@@ -36,6 +36,11 @@ export interface ModelShape {
 const WORDS_FROM = 5;
 const WORDS_TO = 32_005;
 
+/** The most entries a header list may claim: several times the largest real tokenizer list, far under a damaged count. */
+const MAX_LIST = 4_000_000;
+/** Lets the server answer other requests during a long walk of a list (a walk of buffered entries never waits by itself). */
+const breathe = () => new Promise<void>(done => setImmediate(done));
+
 /** One full-context layer in every N, for sliding-window families whose header does not say (llama.cpp's own values). */
 const SWA_EVERY: Record<string, number> = { gemma2: 2, gemma3: 6, gemma3n: 5, cohere2: 4 };
 
@@ -67,7 +72,17 @@ class Reader {
   take(n: number): Buffer { const b = this.buf.subarray(this.at, this.at + n); this.at += n; return b; }
   async u32() { await this.need(4); const v = this.buf.readUInt32LE(this.at); this.at += 4; return v; }
   async u64() { await this.need(8); const v = this.buf.readBigUInt64LE(this.at); this.at += 8; return v; }
-  async skip(n: number) { while (n > 0) { const step = Math.min(n, 1 << 20); await this.need(step); this.at += step; n -= step; } }
+  /** Bytes of the file not yet passed: no text or list in a real header is longer than this. */
+  left(): number { return this.size - this.filePos + this.buf.length - this.at; }
+  /** Passes `n` bytes without reading them from the disk (a long list of numbers is stepped over, not read through). */
+  async skip(n: number) {
+    if (!(n >= 0) || n > this.left()) throw new Error('The model file ends inside its header.');
+    const held = this.buf.length - this.at;
+    if (n <= held) { this.at += n; return; }
+    this.filePos += n - held;
+    this.buf = Buffer.alloc(0);
+    this.at = 0;
+  }
   async str(): Promise<string> {
     const n = Number(await this.u64());
     if (n > 1 << 20) throw new Error('A header text is too long.');
@@ -130,6 +145,11 @@ async function readFile(path: string, wanted: (key: string) => boolean, withTens
       if (type === 9) {
         const itemType = await r.u32();
         const n = Number(await r.u64());
+        // A damaged header can claim a list of any length. A list cannot hold more entries than the file has bytes
+        // left for them (a text takes 8 at least, for its length), nor more than any real model has (the longest are
+        // the tokenizer's, a few hundred thousand): such a file is refused here, at once, instead of being walked to
+        // its end on the server's one thread.
+        if (n > MAX_LIST || n * (itemType === 8 ? 8 : 1) > r.left()) throw new Error('The header of the model file is damaged: it claims a list longer than the file.');
         const keep = wanted(key) && itemType !== 8 && n <= 4096;
         const items: Value[] = [];
         if (itemType === 8 && wanted(key)) {
@@ -137,6 +157,7 @@ async function readFile(path: string, wanted: (key: string) => boolean, withTens
           const hash = createHash('sha1');
           for (let i = 0; i < n; i++) {
             const len = Number(await r.u64());
+            if ((i & 4095) === 4095) await breathe();
             if (i >= WORDS_FROM && i < WORDS_TO) {
               if (len > 1 << 20) throw new Error('A header text is too long.');
               await r.need(len);
@@ -145,7 +166,10 @@ async function readFile(path: string, wanted: (key: string) => boolean, withTens
             } else await r.skip(len);
           }
           out.set(key, `${n}:${hash.digest('hex').slice(0, 20)}`);
-        } else if (itemType === 8) for (let i = 0; i < n; i++) await r.skip(Number(await r.u64()));
+        } else if (itemType === 8) for (let i = 0; i < n; i++) {
+          if ((i & 4095) === 4095) await breathe();
+          await r.skip(Number(await r.u64()));
+        }
         else if (keep) for (let i = 0; i < n; i++) items.push(await r.scalar(itemType));
         else {
           const sizes: Record<number, number> = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };

@@ -194,9 +194,9 @@ function drawNet(v) {
       }
       show.disabled = false;
     } });
-    // Projects: a git repository there, backed up every 10 minutes when something changed (src/gitstore.ts).
+    // Projects: a git repository there, backed up when something changed, as often as Settings, Data and lock says (src/gitstore.ts).
     const d = p.projectsDone;
-    const projLine = p.projects ? `Projects: ${p.projects}.` : d ? `Projects: last backed up ${new Date(d.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} (${d.files} file${d.files === 1 ? '' : 's'}). Backed up every 10 minutes when something changed.` : 'Projects: not backed up there yet. Backed up every 10 minutes when something changed.';
+    const projLine = p.projects ? `Projects: ${p.projects}.` : d ? `Projects: last backed up ${new Date(d.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} (${d.files} file${d.files === 1 ? '' : 's'}). Backed up when something changed, as often as Settings, Data and lock says.` : 'Projects: not backed up there yet. Backed up when something changed, as often as Settings, Data and lock says.';
     return el('article', { class: `net-tile${p.ok ? '' : ' is-off'}` },
       el('div', { class: 'net-tile-head' }, nameOf(p), el('span', { class: 'hint', text: p.ok ? '' : lastSeen(p) })),
       netFold(`backups:${p.id}`, el('details', { class: 'net-more' }, el('summary', { text: 'See backups and restore points' }),

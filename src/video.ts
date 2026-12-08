@@ -5,8 +5,8 @@
 // with a plain sentence. Everything outside (the runner builds, model files, free disk, starting a process) comes in as
 // deps, so the tests stand in for them (test/video.test.ts, test/fakevideo.ts).
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, join, parse } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { alive } from './hardware.ts';
@@ -179,13 +179,13 @@ export class SdVideoRunner implements VideoRunner {
     making.now = true;
     try {
       if (job.startPicture && !takesStartPicture(job.model)) throw new VideoFault('missing-model', VIDEO_WORDS.wordsOnly(job.model));
-      if (job.startPicture && !existsSync(job.startPicture)) throw new VideoFault('crashed', VIDEO_WORDS.noStartPicture);
+      if (job.startPicture && !(await there(job.startPicture))) throw new VideoFault('crashed', VIDEO_WORDS.noStartPicture);
       const found = d.findExe();
       if (!found) throw new VideoFault('not-installed', VIDEO_WORDS.notInstalled);
       const files = await d.resolve(job.model);
       if (!files) throw new VideoFault('missing-model', VIDEO_WORDS.missingModel(job.model));
       for (const f of [files.diffusion, files.highNoise, files.vae, files.textEncoder]) {
-        if (f && !existsSync(f)) throw new VideoFault('missing-model', VIDEO_WORDS.missingFile(files.name, parse(f).base));
+        if (f && !(await there(f))) throw new VideoFault('missing-model', VIDEO_WORDS.missingFile(files.name, parse(f).base));
       }
       await mkdir(d.outDir, { recursive: true });
       const free = await d.freeBytes(d.outDir);
@@ -285,7 +285,7 @@ export class SdVideoRunner implements VideoRunner {
     }
     let bytes = 0;
     try {
-      bytes = statSync(out).size;
+      bytes = (await stat(out)).size;
     } catch {
       // not written
     }
@@ -293,6 +293,9 @@ export class SdVideoRunner implements VideoRunner {
     return { file: out, mime: 'video/webm', bytes, seconds: job.seconds, width: job.width, height: job.height, model: job.model, tookMs: took };
   }
 }
+
+/** True when something is at `path` (asked without holding up the rest of TOMLIN). */
+const there = (path: string) => access(path).then(() => true, () => false);
 
 // ---- The real deps (the running app's runner builds, model folder and disk) ----
 
@@ -351,7 +354,7 @@ export function folderResolver(dir: string): (model: string) => Promise<VideoMod
     const home = join(dir, model);
     let names: string[];
     try {
-      names = readdirSync(home).filter(n => /\.(gguf|safetensors)$/i.test(n));
+      names = (await readdir(home)).filter(n => /\.(gguf|safetensors)$/i.test(n));
     } catch {
       return null;
     }

@@ -1,10 +1,12 @@
 // @ts-check
 // The memory editor, a page in the middle panel (src/memory.ts on the server; each notebook is a plain .md file in the
-// data folder, src/notebookfile.ts). Left: the notebooks, the team's and each hire's, with how full each is. Middle:
-// one notebook, as a List (entries in their groups: Edit, Move, Delete, drag to reorder) or as Text (the whole file in
-// one box, read back by code before it is kept). Right: what the hire's model gets of it on the next answer. Top: Search
-// in every notebook, Add entry, Add group, Open file (Notepad) and Open folder. The Inbox group holds a model's
-// suggestions until the person keeps or drops them; a model never writes memory by itself.
+// data folder, src/notebookfile.ts). First a tile for each notebook, in rows: Chat staff, Pictures, Videos and Others
+// (the team's), each with its PC and how full it is. A tile picked: on the left that hire (or the team), with Change
+// staff back to the tiles; on the right their notebook, as a List (entries in their groups: Edit, Move, Delete, drag to
+// reorder) or as Text (the whole file in one box, read back by code before it is kept), and under it, folded, what the
+// hire's model gets of it on the next answer. Top: Search in every notebook (on the tiles too), Add entry, Add group,
+// Open file (Notepad) and Open folder. The Inbox group holds a model's suggestions until the person keeps or drops
+// them; a model never writes memory by itself.
 // Loaded after memory.js (memApi, the scan warning) and faces.js (app.avatar); its names stay inside this block.
 'use strict';
 {
@@ -14,7 +16,12 @@
   const NOBODY = 'Nobody is hired yet: the team notebook is read by everyone you hire.';
   const NOBODY_READS = 'Nobody on the team reads memory yet (the Default role reads none): the team notebook is read by everyone else you hire.';
   const num = x => Number(x).toLocaleString('en-GB');
-  const mp = { scope: 'team', who: 'manager', view: 'list', books: /** @type {any[]} */ ([]), book: /** @type {any} */ (null), back: 'chat', opened: new Set(), undo: /** @type {any} */ (null), q: '', found: /** @type {any[] | null} */ (null), folder: '', mark: '', text: /** @type {any} */ (null), picked: new Set() };
+  const mp = { scope: 'team', who: 'manager', view: 'list', books: /** @type {any[]} */ ([]), book: /** @type {any} */ (null), back: 'chat', opened: new Set(), undo: /** @type {any} */ (null), q: '', found: /** @type {any[] | null} */ (null), folder: '', mark: '', text: /** @type {any} */ (null), picked: new Set(), choosing: true, models: /** @type {Record<string, string>} */ ({}) };
+  // The rows of tiles: which roles go in which. Pictures and video are made from the words typed (src/server/chat.ts
+  // sends neither kind a chat), so their notebooks are kept but not sent to a model.
+  const PICTURE_ROLES = ['artist', 'designer'];
+  const VIDEO_ROLES = ['videographer'];
+  const NOT_SENT = 'Made from the words you type: this notebook is kept, but not sent to a model.';
   const page = $('#memory-page');
   const say = (t, bad = false) => {
     $('#memory-said').textContent = t ?? '';
@@ -72,36 +79,51 @@
    * Opens the editor at `scope` ('team' or 'staff:<id>'). `back`: the view Back goes to (the one it was opened from).
    * `mark`: an entry to bring into view (from Search). `inbox`: open at the Inbox group.
    */
+  /** `choose`: open at the tiles (Memory in the left menu), not at one notebook (a chat, a person page, the Inbox). */
   app.openMemory = async (scope = 'team', o = {}) => {
     for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) if (!d.classList.contains('as-page')) d.close();
     mp.back = o.back ?? (homeUi.view && homeUi.view !== 'memory' ? homeUi.view : mp.back);
     mp.view = 'list';
     mp.mark = o.mark ?? '';
     mp.text = null;
+    mp.q = '';
+    /** @type {HTMLInputElement} */ ($('#memory-search')).value = '';
     say('');
     setView('memory');
     page.scrollTop = 0;
     await loadBooks();
+    if (o.choose) return choose();
     await pick(mp.books.some(b => b.scope === scope) ? scope : 'team');
     if (o.inbox) $('#memory-main .mem-group[data-group="Inbox"]')?.scrollIntoView({ block: 'start' });
   };
 
   async function loadBooks() {
     try {
-      const r = await api('/api/memory/books');
+      const [r, s] = await Promise.all([api('/api/memory/books'), api('/api/staff').catch(() => null)]);
       mp.books = r.books;
       mp.folder = r.folder;
+      // Each hire's model, for the PC their tile names.
+      mp.models = Object.fromEntries((s?.staff ?? []).map(m => [`staff:${m.id}`, String(m.model ?? '')]));
     } catch (e) {
       say(e.message, true);
     }
-    drawBooks();
+    drawPick();
+  }
+
+  /** The tiles again (Change staff). */
+  function choose() {
+    mp.choosing = true;
+    mp.q = '';
+    /** @type {HTMLInputElement} */ ($('#memory-search')).value = '';
+    drawPick();
   }
 
   async function pick(scope) {
     mp.scope = scope;
     mp.who = whoOf(scope);
     mp.picked.clear();
-    drawBooks();
+    mp.choosing = false;
+    drawPick();
     await loadBook();
     loadGets();
   }
@@ -121,7 +143,7 @@
     if (r?.lines) mp.book = r;
     const b = mp.books.find(x => x.scope === mp.scope);
     if (b && r?.full) Object.assign(b, { full: r.full, inbox: r.lines.filter(l => l.group === INBOX).length, problems: r.problems.length });
-    drawBooks();
+    drawWho();
     drawMain();
     loadGets();
   }
@@ -137,20 +159,74 @@
     }
   }
 
-  // ---- Left: the notebooks ----
+  // ---- The tiles, then the one picked ----
 
-  function drawBooks() {
-    const list = $('#memory-books');
-    list.replaceChildren(...mp.books.map(b => {
-      const row = el('button', { class: 'mem-book', type: 'button', 'aria-current': b.scope === mp.scope ? 'true' : false, onclick: () => pick(b.scope) },
+  /** The PC a hire's model is on, in words ('' for the team notebook). */
+  function pcOf(b) {
+    if (b.scope === 'team') return '';
+    const ref = mp.models[b.scope] ?? '';
+    const far = /^remote:([^:]+):/.exec(ref);
+    return far ? app.pcLabel?.(far[1]) ?? 'A linked PC' : ref ? app.pcLabel?.('here') ?? 'This PC' : 'No model chosen';
+  }
+  const roleWords = b => (b.scope === 'team' ? 'Read by everyone' : `${b.role}${b.plain ? ' (Default role: reads no memory)' : ''}`);
+  const fullLine = b => `${num(b.full.entries)} entr${b.full.entries === 1 ? 'y' : 'ies'} · ${fullWords(b.full)} full`;
+  const inboxMark = b => (b.inbox ? el('span', { class: 'rail-count mem-inbox-count', title: `${b.inbox} suggested line${b.inbox === 1 ? '' : 's'} waiting in the Inbox`, text: String(b.inbox) }) : '');
+
+  /** One notebook's tile: photo, name, role, PC and how full. */
+  function bookTile(b) {
+    const pc = pcOf(b);
+    return el('button', { class: 'mem-book mem-tile', type: 'button', onclick: () => pick(b.scope) },
+      app.avatar ? app.avatar(whoOf(b.scope), b.name.slice(0, 2).toUpperCase()) : '',
+      el('span', { class: 'mem-book-text' },
+        el('span', { class: 'mem-book-name', text: b.name }),
+        el('span', { class: 'mem-book-sub', text: roleWords(b) }),
+        pc ? el('span', { class: 'mem-book-sub', text: pc }) : '',
+        el('span', { class: 'mem-book-sub', text: fullLine(b) })),
+      inboxMark(b));
+  }
+
+  /** The page as it is now: the tiles (or what Search found among them), or one notebook. */
+  function drawPick() {
+    page.classList.toggle('mem-choosing', mp.choosing);
+    $('#memory-pick').hidden = !mp.choosing;
+    $('#memory-cols').hidden = mp.choosing;
+    if (!mp.choosing) return drawWho();
+    $('#memory-page-title').textContent = 'Memory';
+    if (mp.q) return drawFound($('#memory-pick'));
+    const staff = mp.books.filter(b => b.scope !== 'team');
+    const pictures = staff.filter(b => PICTURE_ROLES.includes(b.role));
+    const videos = staff.filter(b => VIDEO_ROLES.includes(b.role));
+    const chats = staff.filter(b => !pictures.includes(b) && !videos.includes(b));
+    /** @type {[string, any[], string][]} */
+    const rows = [
+      ['Chat staff', chats, 'They read their own notebook and the team\'s in every chat and job step.'],
+      ['Pictures', pictures, NOT_SENT],
+      ['Videos', videos, NOT_SENT],
+      ['Others', mp.books.filter(b => b.scope === 'team'), ''],
+    ];
+    $('#memory-pick').replaceChildren(
+      el('p', { class: 'hint', text: 'Pick whose memory to open.' }),
+      ...rows.filter(([, list]) => list.length).map(([title, list, about]) => el('section', { class: 'mem-row', 'aria-label': String(title) },
+        el('h3', { text: String(title) }),
+        about ? el('p', { class: 'hint', text: String(about) }) : '',
+        el('div', { class: 'mem-tiles' }, ...list.map(bookTile)))));
+  }
+
+  /** Left, with a notebook open: whose it is, and Change staff back to the tiles. */
+  function drawWho() {
+    const b = mp.books.find(x => x.scope === mp.scope);
+    if (!b) return $('#memory-who').replaceChildren();
+    const pc = pcOf(b);
+    const drawn = PICTURE_ROLES.includes(b.role) || VIDEO_ROLES.includes(b.role);
+    $('#memory-who').replaceChildren(
+      el('div', { class: 'mem-who-card' },
         app.avatar ? app.avatar(whoOf(b.scope), b.name.slice(0, 2).toUpperCase()) : '',
-        el('span', { class: 'mem-book-text' },
-          el('span', { class: 'mem-book-name', text: b.name }),
-          el('span', { class: 'mem-book-sub', text: `${b.scope === 'team' ? 'Read by everyone' : b.role}${b.plain ? ' (Default role: reads no memory)' : ''}` }),
-          el('span', { class: 'mem-book-sub', text: `${num(b.full.entries)} entr${b.full.entries === 1 ? 'y' : 'ies'} · ${fullWords(b.full)} full` })),
-        b.inbox ? el('span', { class: 'rail-count mem-inbox-count', title: `${b.inbox} suggested line${b.inbox === 1 ? '' : 's'} waiting in the Inbox`, text: String(b.inbox) }) : '');
-      return el('li', {}, row);
-    }));
+        el('h3', { text: b.name }),
+        el('p', { class: 'mem-book-sub', text: roleWords(b) }),
+        pc ? el('p', { class: 'mem-book-sub', text: pc }) : '',
+        el('p', { class: 'mem-book-sub', text: fullLine(b) }),
+        drawn ? el('p', { class: 'hint', text: NOT_SENT }) : ''),
+      el('button', { class: 'btn', type: 'button', text: 'Change staff', onclick: choose }));
   }
 
   // ---- Middle: List or Text ----
@@ -422,14 +498,16 @@
 
   async function search(q) {
     mp.q = q.trim();
-    if (!mp.q) return drawMain();
+    // On the tiles, what is found shows in their place; with a notebook open, in its place.
+    const draw = () => (mp.choosing ? drawPick() : drawMain());
+    if (!mp.q) return draw();
     try {
       mp.found = (await api(`/api/memory/search?q=${encodeURIComponent(mp.q)}`)).found;
     } catch (e) {
       mp.found = [];
       say(e.message, true);
     }
-    if (mp.q === q.trim()) drawMain();
+    if (mp.q === q.trim()) draw();
   }
 
   function drawFound(main) {
@@ -493,6 +571,7 @@
   $('#memory-tools').replaceChildren(
     el('input', { id: 'memory-search', type: 'search', placeholder: 'Search every notebook', 'aria-label': 'Search every notebook', autocomplete: 'off' }),
     iconBtn('add', 'Add entry', () => {
+      if (mp.choosing) return;
       mp.q = '';
       /** @type {HTMLInputElement} */ ($('#memory-search')).value = '';
       mp.view = 'list';
@@ -535,6 +614,7 @@
 
 // The ways in: the chat's Memory window, and the person page.
 $('#notebook-editor').addEventListener('click', async () => {
+  // A chat's own notebook (or the team's): opened at once, not at the tiles.
   let scope = 'team';
   try {
     scope = (await api(readingAddress(app.chatId, app.chatWho?.()))).scope ?? 'team';

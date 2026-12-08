@@ -28,6 +28,8 @@ export interface Settings {
   timings: Record<string, { perStep: number; decode: number }>;
   /** Drafts older than this many days are cleared away; 0 = keep them forever (the default: the person decides). */
   draftDays: number;
+  /** How often the projects are backed up to the linked PCs that keep them, in minutes: 10, 60 or 1440 (only what changed is sent). */
+  projectBackupMinutes: number;
   /** Who TOMLIN is in chat (an id from persona.ts) and the tone for pieces of writing; both saved. */
   who: string;
   tone: string;
@@ -75,9 +77,15 @@ export interface RunOptions {
    * ones at 10-14, and with lazy mode off a chat wrote 19-20 (6 Dec 2026). Unset: lazy mode is turned off when the PC
    * has RAM to spare for the whole file (src/runset.ts lazyOffFor), else left to llama.cpp. `load: 'resident'`: lazy
    * mode off whatever the RAM (-lzm off). `load: 'whole'`: that, and the file read into RAM at the start, not mapped
-   * (-lm none).
+   * (-lm none). `load: 'lazy'`: llama.cpp's own way whatever the RAM (lazy mode left on), for a PC short of RAM or to compare.
    */
-  load?: 'whole' | 'resident';
+  load?: 'whole' | 'resident' | 'lazy';
+  /**
+   * "Load even if it does not seem to fit": the model is loaded although it needs more memory than is free here. The
+   * runner maps the file, so what RAM cannot hold is read from the disk as an answer needs it: it runs, slowly, where
+   * the size check would refuse it (src/runners.ts place). Unset: off.
+   */
+  force?: true;
   /** Where the weights go on a graphics device (src/llama.ts ChatRun). Settings saved before kept cpuMoe: true = 'ram'. */
   place: 'auto' | 'card' | 'ram' | 'layers';
   /** With place 'layers': the experts of the first N layers in RAM, the rest on the card. */
@@ -242,6 +250,10 @@ export function realLines(raw: unknown): { lines: ChatLine[]; dropped: number } 
   return { lines, dropped: raw.length - lines.length };
 }
 
+/** The choices for how often projects are backed up to linked PCs (minutes); anything else is every 10 minutes. */
+export const BACKUP_MINUTES = [10, 60, 1440] as const;
+export const cleanBackupMinutes = (v: unknown): number => (BACKUP_MINUTES.includes(Number(v) as 10) ? Number(v) : 10);
+
 export class Store {
   readonly dir: string;
   private cache: Settings | null = null;
@@ -282,7 +294,7 @@ export class Store {
     // A file that is not an object (null, a list) holds no settings: it reads as none, so TOMLIN still starts.
     const s = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Partial<Settings>;
     // Fields this version does not know (written by a newer copy) are carried through, so going back never erases them.
-    this.cache ??= { ...s, chat: { ...DEFAULT_PANE, ...s.chat }, image: { ...DEFAULT_PANE, ...s.image }, loadSeconds: s.loadSeconds ?? {}, timings: s.timings ?? {}, draftDays: s.draftDays ?? 0, who: s.who && s.who !== 'partner' ? s.who : 'standard', tone: s.tone ?? 'natural', imageAs: s.imageAs ?? '', workspace: s.workspace ?? '', run: s.run ?? {}, foldWait: s.foldWait && typeof s.foldWait === 'object' ? s.foldWait : {}, webSearch: cleanSearch(s.webSearch), permissions: cleanPermissions(s.permissions), jobModels: s.jobModels ?? {}, remotes: (Array.isArray(s.remotes) ? s.remotes : []).filter(r => r && typeof r === 'object').map(({ staff: _retired, ...r }: Remote & { staff?: unknown }) => ({ ...r, ...(Array.isArray(r.models) ? { models: cleanShared(r.models) } : {}) })), cluster: cleanCluster(s.cluster), keep: Array.isArray(s.keep) ? s.keep.filter(x => typeof x === 'string') : [], chatId: typeof s.chatId === 'string' ? s.chatId : '', managerName: typeof s.managerName === 'string' ? s.managerName : '', hostModel: typeof s.hostModel === 'string' ? s.hostModel : s.chat?.model ?? '', bigReads: s.bigReads === 'picked' ? 'picked' : 'biggest' };
+    this.cache ??= { ...s, chat: { ...DEFAULT_PANE, ...s.chat }, image: { ...DEFAULT_PANE, ...s.image }, loadSeconds: s.loadSeconds ?? {}, timings: s.timings ?? {}, draftDays: s.draftDays ?? 0, projectBackupMinutes: cleanBackupMinutes(s.projectBackupMinutes), who: s.who && s.who !== 'partner' ? s.who : 'standard', tone: s.tone ?? 'natural', imageAs: s.imageAs ?? '', workspace: s.workspace ?? '', run: s.run ?? {}, foldWait: s.foldWait && typeof s.foldWait === 'object' ? s.foldWait : {}, webSearch: cleanSearch(s.webSearch), permissions: cleanPermissions(s.permissions), jobModels: s.jobModels ?? {}, remotes: (Array.isArray(s.remotes) ? s.remotes : []).filter(r => r && typeof r === 'object').map(({ staff: _retired, ...r }: Remote & { staff?: unknown }) => ({ ...r, ...(Array.isArray(r.models) ? { models: cleanShared(r.models) } : {}) })), cluster: cleanCluster(s.cluster), keep: Array.isArray(s.keep) ? s.keep.filter(x => typeof x === 'string') : [], chatId: typeof s.chatId === 'string' ? s.chatId : '', managerName: typeof s.managerName === 'string' ? s.managerName : '', hostModel: typeof s.hostModel === 'string' ? s.hostModel : s.chat?.model ?? '', bigReads: s.bigReads === 'picked' ? 'picked' : 'biggest' };
     this.cache.cluster = onlyLinked(this.cache.cluster, this.cache.remotes.map(r => r.id));
     POLITE.delay = this.cache.permissions.webDelay;
     return this.cache;
@@ -294,11 +306,11 @@ export class Store {
   }
 
   /** `run` and `jobModels` are merged key by key; `remotes` is replaced whole. */
-  async saveSettings(change: { chat?: Partial<PaneSettings>; image?: Partial<PaneSettings>; loadSeconds?: Record<string, number>; timings?: Settings['timings']; draftDays?: number; who?: string; tone?: string; imageAs?: string; workspace?: string; run?: Record<string, RunOptions>; foldWait?: Record<string, number>; webSearch?: SearchSetting; permissions?: Permissions; jobModels?: Record<string, string>; remotes?: Remote[]; cluster?: ClusterSet; keep?: string[]; chatId?: string; managerName?: string; hostModel?: string; bigReads?: 'biggest' | 'picked' }): Promise<Settings> {
+  async saveSettings(change: { chat?: Partial<PaneSettings>; image?: Partial<PaneSettings>; loadSeconds?: Record<string, number>; timings?: Settings['timings']; draftDays?: number; projectBackupMinutes?: number; who?: string; tone?: string; imageAs?: string; workspace?: string; run?: Record<string, RunOptions>; foldWait?: Record<string, number>; webSearch?: SearchSetting; permissions?: Permissions; jobModels?: Record<string, string>; remotes?: Remote[]; cluster?: ClusterSet; keep?: string[]; chatId?: string; managerName?: string; hostModel?: string; bigReads?: 'biggest' | 'picked' }): Promise<Settings> {
     await this.settings();
     // Read after the wait: another save may have changed it meanwhile, and its change must stay.
     const s = this.cache!;
-    this.cache = { ...s, chat: { ...s.chat, ...change.chat }, image: { ...s.image, ...change.image }, loadSeconds: { ...s.loadSeconds, ...change.loadSeconds }, timings: { ...s.timings, ...change.timings }, draftDays: change.draftDays ?? s.draftDays, who: change.who ?? s.who, tone: change.tone ?? s.tone, imageAs: change.imageAs ?? s.imageAs, workspace: change.workspace ?? s.workspace, run: { ...s.run, ...change.run }, foldWait: { ...s.foldWait, ...change.foldWait }, webSearch: change.webSearch ?? s.webSearch, permissions: change.permissions ?? s.permissions, jobModels: { ...s.jobModels, ...change.jobModels }, remotes: change.remotes ?? s.remotes, cluster: onlyLinked(change.cluster ?? s.cluster, (change.remotes ?? s.remotes).map(r => r.id)), keep: change.keep ?? s.keep, chatId: change.chatId ?? s.chatId, managerName: change.managerName ?? s.managerName, hostModel: change.hostModel ?? s.hostModel, bigReads: change.bigReads ?? s.bigReads };
+    this.cache = { ...s, chat: { ...s.chat, ...change.chat }, image: { ...s.image, ...change.image }, loadSeconds: { ...s.loadSeconds, ...change.loadSeconds }, timings: { ...s.timings, ...change.timings }, draftDays: change.draftDays ?? s.draftDays, projectBackupMinutes: change.projectBackupMinutes ?? s.projectBackupMinutes, who: change.who ?? s.who, tone: change.tone ?? s.tone, imageAs: change.imageAs ?? s.imageAs, workspace: change.workspace ?? s.workspace, run: { ...s.run, ...change.run }, foldWait: { ...s.foldWait, ...change.foldWait }, webSearch: change.webSearch ?? s.webSearch, permissions: change.permissions ?? s.permissions, jobModels: { ...s.jobModels, ...change.jobModels }, remotes: change.remotes ?? s.remotes, cluster: onlyLinked(change.cluster ?? s.cluster, (change.remotes ?? s.remotes).map(r => r.id)), keep: change.keep ?? s.keep, chatId: change.chatId ?? s.chatId, managerName: change.managerName ?? s.managerName, hostModel: change.hostModel ?? s.hostModel, bigReads: change.bigReads ?? s.bigReads };
     POLITE.delay = this.cache.permissions.webDelay;
     const next = this.cache;
     try {

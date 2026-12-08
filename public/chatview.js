@@ -1331,6 +1331,44 @@ app.openReport = (fault = '', model = '') => {
   reportDlg.showModal();
 };
 $('#report-open').addEventListener('click', () => app.openReport());
+
+/**
+ * Download report (.zip) (src/reportzip.ts): a summary and the last 5 days of logs, made on this PC with names and
+ * addresses taken out, saved by the browser as a file. Nothing is sent anywhere. `pc`: a linked PC's id, for that PC
+ * alone (its warning-sign window, pcs.js); `say` shows what is happening beside the button.
+ * @param {{ note?: string, fault?: string, pc?: string }} ask
+ * @param {(text: string) => void} say
+ */
+app.downloadReport = async (ask, say) => {
+  if (app.lockShown) return say('TOMLIN is locked.');
+  say('Making the zip: each linked PC is asked for its log, so this can take a minute...');
+  let res;
+  try {
+    res = await fetch(`/api/report/zip${ask.pc ? `?pc=${encodeURIComponent(ask.pc)}` : ''}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: ask.note ?? '', fault: ask.fault ?? '' }) });
+  } catch {
+    return say('TOMLIN is not answering, so the zip was not made. Try again in a moment.');
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    return say(data.error?.message ?? data.error ?? `The zip was not made: TOMLIN answered ${res.status}.`);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'tomlin-report.zip';
+  const a = el('a', { href: URL.createObjectURL(await res.blob()), download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  say(`Saved as "${name}" (in Downloads). Open it to check before you share it.`);
+};
+$('#report-zip').addEventListener('click', async () => {
+  const button = $('#report-zip');
+  button.disabled = true;
+  try {
+    await app.downloadReport({ note: $('#report-note').value, fault: reportDlg.dataset.fault || '' }, reportSay);
+  } finally {
+    button.disabled = false;
+  }
+});
 $('#report-make').addEventListener('click', async () => {
   reportSay('Making the report...');
   try {

@@ -2,23 +2,34 @@
 // An X at the top right of the windows that only had Close or Cancel at the foot. When one of them opens, the X is added
 // (once); it presses that window's own Close or Cancel button, so whatever the button does still runs. Windows that
 // already have a title-row X (.dlg-x) are left alone, and so are the ones that must not be dismissed (recovery codes, claims).
+// A window a script fills (BUILT, or one of CLASSES) gets its X once its Close or Cancel is there, and again when its
+// script fills it anew while open; the speed test so has none while a test runs, as it cannot be closed then.
 'use strict';
 
 (() => {
   const IDS = new Set(['sources', 'clips-dlg', 'voice-dlg', 'clip-viewer', 'viewer', 'report-dlg', 'person-chats', 'preview-big', 'notebook',
-    'chat-find', 'snippets-dlg', 'chat-sent', 'chat-menu', 'team', 'files', 'hire-dlg', 'applock-new', 'scan-dlg', 'impact-dlg', 'node-pin',
+    'chat-find', 'snippets-dlg', 'chat-sent', 'chat-menu', 'files', 'applock-new', 'scan-dlg', 'impact-dlg', 'node-pin',
     'new-chat', 'face-pick', 'project-new', 'log-add', 'prompt-save-dlg', 'code-save', 'send-to']);
+  /** Filled by their scripts: Backup model, To Do, Test the graphics runner, This PC is a node. */
+  const BUILT = new Set(['backup-dlg', 'todo-dlg', 'runner-check-dlg', 'node-done']);
+  /** Made by their scripts with no id: Mute, Start from a picture, Employee of the month, Vending machine, Speed test. */
+  const CLASSES = ['mute-dlg', 'clip-picker', 'month-dlg', 'vend-dlg', 'speed-dlg'];
+
+  /** @param {HTMLDialogElement} dlg */
+  const covered = dlg => IDS.has(dlg.id) || BUILT.has(dlg.id) || CLASSES.some(c => dlg.classList.contains(c));
 
   /** @param {HTMLDialogElement} dlg */
   function footButton(dlg) {
     const all = [...dlg.querySelectorAll('button')].filter(b => !b.classList.contains('dlg-x-auto'));
-    const named = all.filter(b => /^(close|cancel)\b/i.test((b.textContent || '').trim()));
+    const named = all.filter(b => /^(close|cancel)/i.test((b.textContent || '').trim()));
     return named[named.length - 1] || null;
   }
 
   /** @param {HTMLDialogElement} dlg */
   function addX(dlg) {
-    if (!IDS.has(dlg.id) || dlg.querySelector('.dlg-x, .dlg-x-auto, .board-x')) return;
+    if (!covered(dlg) || dlg.querySelector('.dlg-x, .dlg-x-auto, .board-x')) return;
+    // Filled by a script: only once there is a Close or Cancel to press.
+    if (!IDS.has(dlg.id) && !footButton(dlg)) return;
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn quiet dlg-x dlg-x-auto';
@@ -32,8 +43,21 @@
     dlg.prepend(b);
   }
 
+  /** The windows whose new contents are watched, so their X comes back after a script fills them again. */
+  const watched = new WeakSet();
+  /** @param {HTMLDialogElement} dlg */
+  function opened(dlg) {
+    if (!covered(dlg)) return;
+    addX(dlg);
+    if (watched.has(dlg)) return;
+    watched.add(dlg);
+    new MutationObserver(() => {
+      if (dlg.open) addX(dlg);
+    }).observe(dlg, { childList: true, subtree: true });
+  }
+
   new MutationObserver(list => {
-    for (const m of list) if (m.target instanceof HTMLDialogElement && m.target.open) addX(m.target);
+    for (const m of list) if (m.target instanceof HTMLDialogElement && m.target.open) opened(m.target);
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['open'], subtree: true });
-  for (const d of document.querySelectorAll('dialog[open]')) addX(/** @type {HTMLDialogElement} */ (d));
+  for (const d of document.querySelectorAll('dialog[open]')) opened(/** @type {HTMLDialogElement} */ (d));
 })();

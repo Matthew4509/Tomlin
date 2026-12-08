@@ -302,28 +302,41 @@ export class Outbox {
     return done;
   }
 
+  /** Answers found with a file time ahead while the clock itself may be behind: when each was first seen (not restamped, so held here). */
+  private aheadSince = new Map<string, number>();
+
   /**
    * Answers kept longer than three days (their PC never came back for them) are removed, judged by a clock that cannot
-   * have jumped ahead (src/clockguard.ts): one sweep with the clock a year ahead removed every one. One kept while the
-   * clock was ahead (its file time days in the future) has its time set to now, so its three days run from here, not
-   * from a year on; not while the clock itself may be behind.
+   * have jumped ahead (src/clockguard.ts): one sweep with the clock a year ahead removed every one. A file time in the
+   * future (kept while the clock was ahead, by an hour or a year) counts as now: the file's time is set to now, so its
+   * three days run from here and never from the future time. While the clock itself may be behind the file is left as
+   * it is (its time may be the true one) and its three days are counted here, from when a sweep first saw it.
    */
   async sweep(now = Date.now()): Promise<number> {
     let gone = 0;
     const sure = clock.judgeNow(now);
+    const here = new Set<string>();
     for (const name of await readdir(this.dir).catch(() => [] as string[])) {
       if (!name.endsWith('.box')) continue;
       const file = join(this.dir, name);
-      const at = (await stat(file).catch(() => null))?.mtimeMs ?? sure;
-      if (clock.isAhead(at, now)) {
-        if (!clock.clockBehind()) await utimes(file, new Date(sure), new Date(sure)).catch(() => undefined);
-        continue;
+      let at = (await stat(file).catch(() => null))?.mtimeMs ?? sure;
+      if (at > sure) {
+        if (clock.clockBehind()) {
+          here.add(name);
+          if (!this.aheadSince.has(name)) this.aheadSince.set(name, sure);
+          at = this.aheadSince.get(name)!;
+        } else {
+          await utimes(file, new Date(sure), new Date(sure)).catch(() => undefined);
+          at = sure;
+        }
       }
       if (sure - at > KEEP_MS) {
-        await rm(join(this.dir, name), { force: true }).catch(() => undefined);
+        await rm(file, { force: true }).catch(() => undefined);
+        here.delete(name);
         gone++;
       }
     }
+    for (const name of [...this.aheadSince.keys()]) if (!here.has(name)) this.aheadSince.delete(name);
     return gone;
   }
 }

@@ -55,6 +55,8 @@ export interface Chosen {
 }
 
 const num = (b: string) => Number(b.replace(/\D/g, '')) || 0;
+/** The words for a device rank (DEVICE_RANK). */
+const DEVICE_WORDS = ['its card through CUDA', 'its card through Vulkan', 'the processor only', 'an unknown device'];
 const list = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} or ${xs[xs.length - 1]}`);
 const quoted = (names: string[]) => names.map(n => `"${n}"`).join(' and ');
 
@@ -67,14 +69,29 @@ function* subsets(n: number): Generator<number[]> {
   for (let size = n; size >= 0; size--) yield* from(0, size);
 }
 
-/** The best build among `candidates` for these PCs: fewest still to install, fewest untested, best average place, newest. */
+/** Faster first: a card through CUDA, then a card through Vulkan, then the processor. */
+const DEVICE_RANK: Record<string, number> = { cuda: 0, vulkan: 1, cpu: 2 };
+const rankOf = (d: string) => DEVICE_RANK[d] ?? 3;
+/** The fastest device a PC can use at all (any build), and the fastest it can use with build `b`. */
+const bestDevice = (m: Member) => Math.min(...(m.options ?? []).map(o => rankOf(o.device)));
+const deviceWith = (m: Member, b: string) => Math.min(...(m.options ?? []).filter(o => o.build === b).map(o => rankOf(o.device)));
+/** The PCs that `b` keeps off their fastest device (a card used through Vulkan where CUDA would run, or the processor). */
+const slowedBy = (b: string, who: Member[]) => who.filter(m => m.options?.length && deviceWith(m, b) > bestDevice(m));
+
+/**
+ * The best build among `candidates` for these PCs: the fewest PCs kept off their fastest device (a build already
+ * unpacked everywhere used to win even when it ran every card through Vulkan, or not at all, where CUDA was there to be
+ * installed: the cluster then ran at a fraction of its speed and nothing said why), then the fewest still to install
+ * (installing is asked first), the fewest untested, the best average place, the newest.
+ */
 function best(candidates: string[], who: Member[]): string {
   const score = (b: string) => {
     const mine = who.filter(m => m.options);
+    const slowed = slowedBy(b, mine).length;
     const installs = mine.filter(m => !m.options!.some(o => o.build === b && o.have)).length;
     const untested = mine.filter(m => !m.options!.some(o => o.build === b && o.tested)).length;
     const places = mine.reduce((n, m) => n + buildsOf(m.options!).indexOf(b), 0);
-    return [installs, untested, places, -num(b)];
+    return [slowed, installs, untested, places, -num(b)];
   };
   return [...candidates].sort((a, b) => {
     const x = score(a);
@@ -123,6 +140,9 @@ export function pickBuild(members: Member[]): Chosen {
   const lines: string[] = [];
   if (left.length) lines.push(`No single llama.cpp build runs safely on all of them. ${left.map(l => l.why).join(' ')} Left out: ${quoted(left.map(l => l.name))}. Using ${picked.build} on the rest.`);
   if (needs.length) lines.push(`${picked.build} is not installed on ${quoted(needs.map(n => (n.host ? `${n.name} (this PC)` : n.name)))} yet: installing it is asked first, and nothing is borrowed until it is there.`);
+  // A PC the shared build keeps off its fastest device is named, with the device it gets: the cluster is slower for it.
+  const slow = slowedBy(picked.build, kept);
+  if (slow.length) lines.push(`${picked.build} is the one build every PC here shares, but it runs ${slow.map(m => `"${m.host ? `${m.name} (this PC)` : m.name}" on ${DEVICE_WORDS[deviceWith(m, picked!.build)]} (it could use ${DEVICE_WORDS[bestDevice(m)]} with another build)`).join(' and ')}, so the cluster is slower than it could be. Installing one CUDA build on every PC (Models, Model runners) lets them all use it.`);
   if (unknown.length) lines.push(`${quoted(unknown)} did not say which llama.cpp builds ${unknown.length === 1 ? 'it runs' : 'they run'} (an older TOMLIN): update ${unknown.length === 1 ? 'it' : 'them'} so the builds can be matched.`);
   const kept2 = [...picked.keep, ...lenders.filter(m => !m.options)];
   return { build: picked.build, lenders: kept2.map(m => m.name), lenderIds: kept2.map(m => m.id ?? ''), left, needs, unknown, line: lines.join(' ') };

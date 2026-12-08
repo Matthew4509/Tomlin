@@ -3,8 +3,7 @@
 // 'here' for this one, a linked PC by its link id. Shown in the left panel ("Study laptop", "16 GB / 0 VRAM") and the PC
 // window. A linked PC's own name (the one it calls itself) is never changed: these are this PC's words for it.
 // Plain functions and a small store, tested in test/pcprofile.test.ts.
-import { copyFile, mkdir, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { access, copyFile, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { readData, writeAtomic } from './atomic.ts';
@@ -70,7 +69,7 @@ export class PcProfileStore {
       if (!isPcKey(k)) continue;
       const p = cleanProfile(v);
       // A photo whose file went missing is no photo.
-      if (p.photo && !existsSync(join(this.dir, `${k}.png`))) p.photo = '';
+      if (p.photo && !(await access(join(this.dir, `${k}.png`)).then(() => true, () => false))) p.photo = '';
       if (p.name || p.model || p.photo) out[k] = p;
     }
     return out;

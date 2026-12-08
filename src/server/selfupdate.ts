@@ -113,11 +113,11 @@ async function latest(): Promise<Latest | string> {
   try {
     r = await fetch(`${API}/repos/${REPO}/releases/latest`, { headers: HEADERS, signal: AbortSignal.timeout(20_000) });
   } catch (e) {
-    return `GitHub did not answer (${(e as Error).name === 'TimeoutError' ? 'it took too long' : 'no connection'}). Check this PC is online, then press Check for updates again; or use Update via zip with a zip copied from another PC.`;
+    return `GitHub did not answer (${(e as Error).name === 'TimeoutError' ? 'it took too long' : 'no connection'}). Check this PC is online, then press Check online again; or use Update via zip with a zip copied from another PC.`;
   }
   if (r.status === 404) return noRelease(REPO, VERSION);
-  if (r.status === 403 || r.status === 429) return 'GitHub is turning this PC away for asking too often just now. Wait an hour, then press Check for updates again.';
-  if (!r.ok) return `GitHub answered ${r.status}. Try Check for updates again later.`;
+  if (r.status === 403 || r.status === 429) return 'GitHub is turning this PC away for asking too often just now. Wait an hour, then press Check online again.';
+  if (!r.ok) return `GitHub answered ${r.status}. Try Check online again later.`;
   // A stand-in GitHub (TOMLIN_RELEASE_API, for checks) serves its own downloads; the real one's are on github.com.
   const l = latestOf(await r.json().catch(() => null), process.env.TOMLIN_RELEASE_API ? `${API}/` : undefined);
   return typeof l === 'string' ? `Nothing to take: ${l}.` : l;
@@ -150,19 +150,19 @@ async function fetchRelease(l: Latest): Promise<void> {
   try {
     const sigRes = await fetch(l.sig.url, { headers: { 'user-agent': HEADERS['user-agent'] }, redirect: 'follow', signal: AbortSignal.timeout(60_000) });
     const sig = sigRes.ok ? await sigRes.json().catch(() => null) : null;
-    if (!sig) return fail(`Its signature could not be downloaded (GitHub answered ${sigRes.status}). Press Check for updates again later.`);
+    if (!sig) return fail(`Its signature could not be downloaded (GitHub answered ${sigRes.status}). Press Check online again later.`);
     const sha = await download(l.zip.url, ZIP, MAX_ZIP, n => { if (git) git.got = n; });
     git = { ...git, state: 'checking' };
     // A download is never opened without the release signature (a hand-picked zip may be, after a warning).
     const c = zipCheck(sig, l.version, sha);
-    if (c.code === 'newkey') return fail(`TOMLIN ${l.version} on GitHub is signed with a key this TOMLIN does not know, so it was not opened. If TOMLIN's maker changed keys, install this one version by hand once: download tomlin-${l.version}.zip and its .sig from the releases page, then Update via zip with both (Install anyway). Check for updates takes the ones after it.`);
+    if (c.code === 'newkey') return fail(`TOMLIN ${l.version} on GitHub is signed with a key this TOMLIN does not know, so it was not opened. If TOMLIN's maker changed keys, install this one version by hand once: download tomlin-${l.version}.zip and its .sig from the releases page, then Update via zip with both (Install anyway). Check online takes the ones after it.`);
     if (c.code) return fail(`TOMLIN ${l.version} was downloaded but not opened: ${c.why}.`);
     git = { ...git, state: 'opening' };
     const opened = await openZip('git', () => c);
     if ('error' in opened) return fail(opened.error);
     git = { ...git, state: 'ready' };
   } catch (e) {
-    fail(`The download stopped: ${stoppedWhy(e)}. Press Check for updates again to start it again.`);
+    fail(`The download stopped: ${stoppedWhy(e)}. Press Check online again to start it again.`);
   } finally {
     await rm(ZIP, { force: true }).catch(() => undefined);
     busy = false;
@@ -232,7 +232,9 @@ export const selfUpdateGet: Routes = {
   // `star`: ask for a star on GitHub above it (src/starask.ts): updated before, with staff, models and chats of its own.
   '/api/install/zip': async ({ res }) => {
     const star = !!REPO && starAsk({ updated: updatedBefore({ root: ROOT, dataDir: HOME.data }), staff: staff.list().length, models: chatModels.list().length, chats: (await chats.list().catch(() => [])).length });
-    return json(res, 200, { version: VERSION, build: update.shortBuild(BUILD), restarts: restarts(), ready: ready ? { version: ready.version, build: update.shortBuild(ready.build), ...signing(ready.check) } : null, git, repo: REPO, busy, star });
+    // When this copy was put here (its folder made: each version is unzipped into a folder of its own), for "Last updated".
+    const installed = await stat(ROOT).then(s => s.birthtime.toISOString(), () => null);
+    return json(res, 200, { version: VERSION, build: update.shortBuild(BUILD), installed, restarts: restarts(), ready: ready ? { version: ready.version, build: update.shortBuild(ready.build), ...signing(ready.check) } : null, git, repo: REPO, busy, star });
   },
 };
 
@@ -250,7 +252,7 @@ export const selfUpdatePost: Routes = {
     if (busy) return json(res, 409, { error: 'An update is being downloaded or opened already. Wait for it, then try again.' });
     const l = await latest();
     if (typeof l === 'string') return json(res, 502, { error: l });
-    if (l.version !== b.version) return json(res, 409, { error: `GitHub now has TOMLIN ${l.version}, not ${String(b.version)}. Press Check for updates again.` });
+    if (l.version !== b.version) return json(res, 409, { error: `GitHub now has TOMLIN ${l.version}, not ${String(b.version)}. Press Check online again.` });
     if (!update.newer(l.version, VERSION)) return json(res, 409, { error: `This PC runs ${VERSION} already: nothing newer on GitHub.` });
     const room = roomWhy(Math.round((l.zip.bytes || 200 * 1024 ** 2) * 3.5), await freeBytes(PARENT), 'this PC');
     if (room) return json(res, 507, { error: `Not downloaded: ${room}` });

@@ -84,7 +84,7 @@ function drawNetMap() {
 
   const anyUp = pcs.some(p => p.ok);
   // Drawn again only when something shown changed (the left panel redraws every few seconds).
-  const sig = JSON.stringify([admins, [...using], isNode, nodes.length, mine, pcs.map(p => [p.id, p.ok, p.text, p.model, p.away, p.name]), netStores.at]);
+  const sig = JSON.stringify([admins, [...using], isNode, nodes.length, mine, pcs.map(p => [p.id, p.ok, p.text, p.model, p.away, p.name, app.pcLabel?.(p.id)]), app.pcLabel?.('here'), netStores.at]);
   if (sig === box.dataset.sig) return;
   box.dataset.sig = sig;
   box.replaceChildren(...[

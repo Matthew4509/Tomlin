@@ -12,7 +12,7 @@
 // An install made before the TOMLIN name (Programs\Smart Manager, Smart Manager.exe) keeps its names: see FORMER.
 // Tested in test/installer.test.ts.
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { access, readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { psQuote } from './psquote.ts';
 
@@ -286,11 +286,6 @@ export function followStarted(dir: string, env: NodeJS.ProcessEnv = process.env,
   }
 }
 
-/**
- * Removes the copies in the install folder that are not wanted any more: all but the one running and the newest other
- * (KEEP_COPIES, for going back). Only a folder named like a copy that holds TOMLIN's own package.json; the one
- * current.txt names is kept whatever its name. Returns the folders removed. Never throws.
- */
 /** Whether a copy's models/ folder holds a model file (a chat model, a picture model or a LoRA). */
 export function holdsModels(dir: string): boolean {
   try {
@@ -300,25 +295,52 @@ export function holdsModels(dir: string): boolean {
   }
 }
 
+/** holdsModels, read without holding the app up: an older copy's models/ folder can hold many files. */
+async function holdsModelsNow(dir: string): Promise<boolean> {
+  try {
+    return (await readdir(join(dir, 'models'), { recursive: true })).some(n => /\.(gguf|safetensors|ckpt)$/i.test(String(n)));
+  } catch {
+    return false;
+  }
+}
+
+/** wholeCopy, read without holding the app up. */
+async function wholeCopyNow(dir: string): Promise<boolean> {
+  const there = await Promise.all(WHOLE_FILES.map(f => access(join(dir, ...f.split('/'))).then(() => true, () => false)));
+  return there.every(Boolean);
+}
+
+/**
+ * Removes the copies in the install folder that are not wanted any more: all but the one running and the newest other
+ * (KEEP_COPIES, for going back). Only a folder named like a copy that holds TOMLIN's own package.json; the one
+ * current.txt names is kept whatever its name. Returns the folders removed. Never throws.
+ * It runs while the app answers (after its start), so the looks at the copies are made without holding the app up: an
+ * old copy's models/ folder is read through, and a scanner can hold any of these files for a while.
+ */
 export async function pruneOldCopies(root: string, running: string): Promise<string[]> {
   const gone: string[] = [];
   try {
     const keep = new Set([running.toLowerCase()]);
+    // current.txt is read at once, before anything here waits: followStarted swaps a new one in straight after calling
+    // this, and on Windows a read of it still open then makes that swap fail.
     const named = currentCopy(root)?.name;
     if (named) keep.add(basename(named).toLowerCase());
     // The copy current.txt names is judged with the others (and never removed): right after an update pushed from a
     // linked PC it is the one before the running one, so it is the copy kept for going back, not one more beside it.
-    for (const old of copiesToRemove([...readdirSync(root).filter(n => n !== running), running], running, n => wholeCopy(join(root, n)))) {
+    const names = [...(await readdir(root)).filter(n => n !== running), running];
+    const whole = new Set<string>();
+    for (const n of names) if (await wholeCopyNow(join(root, n))) whole.add(n);
+    for (const old of copiesToRemove(names, running, n => whole.has(n))) {
       if (keep.has(old.toLowerCase())) continue;
       const dir = join(root, old);
       try {
-        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string };
+        const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as { name?: string };
         if (pkg.name !== 'tomlin') continue;
       } catch {
         continue; // not a whole copy of TOMLIN: left alone
       }
       // Models kept inside an older copy are used in place (src/oldcopies.ts): that copy stays until they are moved.
-      if (holdsModels(dir)) continue;
+      if (await holdsModelsNow(dir)) continue;
       try {
         await rm(dir, { recursive: true, force: true });
         gone.push(old);

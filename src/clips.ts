@@ -3,8 +3,7 @@
 // The engine is any VideoRunner (src/videotypes.ts), given by the server: this file never runs one itself, and nothing
 // here goes over the network. Tested in test/clips.test.ts with the fake runner in test/fakeclip.ts.
 import { randomBytes, randomInt } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { copyFile, link, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { access, copyFile, link, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { firstWords, stamp, stampOf } from './folders.ts';
 import type { ChatLine } from './store.ts';
@@ -121,7 +120,9 @@ export async function keepStart(plan: StartPlan, now = new Date(), fsx: { link: 
   const words = firstWords(plan.name.replace(/^\d{4}-\d{2}-\d{2}-\d{4}(?:-\d+)?\s*/, '') || 'start');
   await mkdir(plan.into.dir, { recursive: true });
   let name = `${stamp(now)} ${words}${ext}`;
-  for (let n = 2; existsSync(join(plan.into.dir, name)); n++) name = `${stamp(now)} ${words} ${n}${ext}`;
+  const into = plan.into.dir;
+  const taken = (n: string) => access(join(into, n)).then(() => true, () => false);
+  for (let n = 2; await taken(name); n++) name = `${stamp(now)} ${words} ${n}${ext}`;
   const to = join(plan.into.dir, name);
   const rel = `${plan.into.rel}/${name}`;
   if (plan.fresh) {

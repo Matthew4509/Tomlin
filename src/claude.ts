@@ -1,6 +1,18 @@
 // Connect Claude: a prompt to paste into Claude (Claude Code) so it works as the project manager of this PC's network of
 // LLMs. It reaches the linked PCs through this copy's own API on 127.0.0.1, which already holds every link, so the
-// prompt never needs (or holds) a PIN, a setup code or a link key. Tested in test/claude.test.ts.
+// prompt never needs (or holds) a PIN, a setup code or a link key. Once "Generate key" is pressed in the window, the
+// prompt also carries an app key made for Claude (src/appkeys.ts) and the app API's routes (src/approutes.ts), so Claude
+// uses /app/v1 with only the ticks that key has. Tested in test/claude.test.ts.
+import { APP_BASE, rulesLines } from './approutes.ts';
+import type { Tick } from './appkeys.ts';
+
+/** The name of the app key the Connect Claude window makes: one at a time, a new one takes the old one's place. */
+export const CLAUDE_KEY_NAME = 'Claude';
+/**
+ * What that key is ticked for: what a project manager needs. No delete is ticked (each can be ticked in the Apps window,
+ * and still asks on screen every time).
+ */
+export const CLAUDE_TICKS: readonly Tick[] = ['pcs', 'models', 'staff', 'chat', 'staffCreate', 'staffChange', 'download', 'modelLoad'];
 
 export interface ClaudeInfo {
   version: string;
@@ -17,6 +29,8 @@ export interface ClaudeInfo {
   kind?: CopyKind;
   /** This PC's install (src/installer.ts places().root) and the copy its current.txt names; null/unset = not installed. */
   install?: { folder: string; current: { dir: string; version: string } | null } | null;
+  /** The app key just made for Claude (Generate key): in the prompt only then, since TOMLIN keeps no key. Unset: none. */
+  appKey?: string;
 }
 
 /**
@@ -95,6 +109,11 @@ export function claudePrompt(i: ClaudeInfo): string {
     '- POST /api/queue/add {"items": [{"kind": "chat", "chat": "<chat id>", "message": "..."}, {"kind": "picture", "prompt": "...", "as": "<artist id>", "project": "<project id>"}, {"kind": "project", "project": "<project id>"}]}: work for the queue; each PC works through its own lines in turn.',
     '- GET /api/queue: what is waiting, running and done, with each result and where it was handed in.',
     'An answer 423 means TOMLIN is locked on this PC: ask me to unlock it.',
+    ...(i.appKey ? [
+      '',
+      `For the PCs, the models, the staff and chats with them, use TOMLIN's app API (${APP_BASE}) with the key below, in place of the /api routes above wherever it has a route. The key is yours alone and works only from this PC. It has only the ticks you need; I see every call you make in TOMLIN's Apps window, and I can pause or remove the key there. Never print it, log it or save it in a file that is committed.`,
+      ...rulesLines(`${api}${APP_BASE}`, i.appKey),
+    ] : []),
     '',
     'How to work:',
     '1. Read START HERE, then do only what I ask.',

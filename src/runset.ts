@@ -99,7 +99,9 @@ export function cleanRunWith(raw: unknown, id: string, list: Listed[], contexts:
     ctx,
     cache,
     ...(r.kvRam === true ? { kvRam: true as const } : {}),
-    ...(r.load === 'whole' || r.load === 'resident' ? { load: r.load } : {}),
+    ...(r.load === 'whole' || r.load === 'resident' || r.load === 'lazy' ? { load: r.load } : {}),
+    // Loaded even if it does not seem to fit: only ever true (off is the field left out).
+    ...(r.force === true ? { force: true as const } : {}),
     place,
     ...(place === 'layers' ? { moeCpu } : {}),
     ...(r.fitMargin === 256 || r.fitMargin === 512 ? { fitMargin: r.fitMargin } : {}),
@@ -185,6 +187,15 @@ export function cacheSetAsk(b: Record<string, unknown>, list: Listed[]): { model
   return { model, ...(cache ? { cache } : {}), ...(kvRam !== undefined ? { kvRam } : {}) };
 }
 
+/** A host's ask to load one of this PC's models even if it does not seem to fit (true), or to go back to the size check (false). */
+export function forceSetAsk(b: Record<string, unknown>, list: Listed[]): { model: Listed; force: boolean } | { status: number; error: string } {
+  if (typeof b.model !== 'string' || !b.model || typeof b.force !== 'boolean') return { status: 400, error: 'Say which model, and whether it loads even if it does not seem to fit.' };
+  const model = list.find(m => m.id === b.model);
+  if (!model) return { status: 404, error: `${b.model.slice(0, 120)} is not on this PC (deleted or moved?).` };
+  if (model.id.startsWith(OLLAMA)) return { status: 400, error: `${model.name} is run by Ollama here, so TOMLIN's runners do not run it.` };
+  return { model, force: b.force };
+}
+
 /** How a model keeps its context, in words: "q8_0 cache in RAM". */
 export const cacheWords = (cache: CacheType, kvRam: boolean) => `${cache} cache ${kvRam ? 'in RAM' : 'on the card'}`;
 
@@ -210,11 +221,12 @@ export const hasLazyMode = (help: string): boolean => /--lazy-mode\b/.test(help)
 
 /**
  * Whether a start turns llama.cpp's lazy mode off (-lzm off), so no tensor waits on the disk for the word that first
- * needs it: only on a build that has the switch; always for a model set to 'resident' or 'whole'; otherwise when the PC
- * has room in RAM for the whole file with LOAD_SPARE over. A PC without that room keeps llama.cpp's own way.
+ * needs it: only on a build that has the switch; always for a model set to 'resident' or 'whole'; never for one set to
+ * 'lazy'; otherwise when the PC has room in RAM for the whole file with LOAD_SPARE over. A PC without that room keeps
+ * llama.cpp's own way.
  */
-export function lazyOffFor(run: { load?: 'whole' | 'resident' }, o: { bytes: number; ramFree: number; lazySwitch: boolean }): boolean {
-  if (!o.lazySwitch) return false;
+export function lazyOffFor(run: { load?: 'whole' | 'resident' | 'lazy' }, o: { bytes: number; ramFree: number; lazySwitch: boolean }): boolean {
+  if (!o.lazySwitch || run.load === 'lazy') return false;
   return run.load !== undefined || o.ramFree >= o.bytes + LOAD_SPARE;
 }
 

@@ -509,6 +509,9 @@ app.addNode = () => app.openAddPc();
 $('#net-join-guest').addEventListener('click', () => {
   app.addNode();
   $('#node-addr-box').open = true;
+  // It is someone else's PC: the guest pass choice is picked for them.
+  const guest = /** @type {HTMLInputElement | null} */ (document.querySelector('input[name="node-addr-kind"][value="guest"]'));
+  if (guest) guest.checked = true;
   $('#node-addr-box').scrollIntoView({ block: 'nearest' });
   $('#node-addr').focus();
 });
@@ -752,7 +755,7 @@ function askAppPin(fault, other, doing) {
     const kind = doing?.kind ?? (other ? 'password' : app.lockKind?.() ?? 'pin');
     const w = kind === 'password' ? 'password' : 'PIN';
     app.fitSecret?.($('#node-pin-input'), kind);
-    $('#node-pin-title').textContent = other ? `Enter pin for ${other}:` : `Type the app lock ${w}`;
+    $('#node-pin-title').textContent = other ? 'Enter in PIN' : `Type the app lock ${w}`;
     $('#node-pin-label').textContent = other ? 'PIN (or password)' : kind === 'password' ? 'Password' : 'PIN';
     // The button says what pressing it does: "Change it" read as changing the PIN (3 Nov).
     $('#node-pin-ok').textContent = other ? `Update "${other}"` : 'Apply the change';
