@@ -21,7 +21,8 @@ import { crashedHere, cudaOrder, Runtimes } from '../runtimes.ts';
 import { hardwareKey, RunnerChecks } from '../runnercheck.ts';
 import { Models } from '../models.ts';
 import { memoryDir } from '../memmodels.ts';
-import { ModelsHome } from '../modelhome.ts';
+import { ModelsHome, drivesKnown } from '../modelhome.ts';
+import { torrentDirOf, torrentDrives } from '../torrentdirs.ts';
 import * as driveJobs from '../drivejobs.ts';
 import { Store, type ChatLine, type Settings } from '../store.ts';
 import * as leftovers from '../leftovers.ts';
@@ -192,7 +193,8 @@ export const cachedCopies = () => [join(ROOT, 'models'), ...besideCopies()];
 {
   const copies = cachedCopies;
   // The folders models were kept in before another was chosen are read where they are, until their models are moved.
-  chatModels.copies = () => [...copies(), ...modelsHome.others()].map(d => join(d, 'chat'));
+  // And every drive's torrents folder (src/torrentdirs.ts): models qBittorrent downloaded there are used where they are.
+  chatModels.copies = () => [...[...copies(), ...modelsHome.others()].map(d => join(d, 'chat')), ...torrentDrives(drivesKnown()).map(torrentDirOf)];
 }
 export const staff = await Staff.load(HOME.data);
 // How fast each model answers, here and on linked PCs: every real answer, and Test speed (src/speed.ts).
@@ -408,7 +410,8 @@ export function publicSettings(s: Settings) {
 
 /** "Qwen3.5-0.8B-Q4_K_M" -> "Qwen3.5-0.8B": the name a person knows, without the file's packing. */
 // A split model's "-00001-of-00004" goes first (an older PC names its models by their first part's file).
-export const shortName = (n: string | undefined) => (n ?? '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '').replace(/\s*[(+].*$/, '').replace(/[-_.](?:i?q\d\w*|f16|bf16)$/i, '').replace(/-it$/i, '');
+// Short model names (one, and one list's): src/shortnames.ts, which tests can load without starting TOMLIN.
+export { shortName, withQuant } from '../shortnames.ts';
 
 export const DATA_DIR = HOME.data;
 

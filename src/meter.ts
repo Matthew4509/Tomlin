@@ -167,7 +167,15 @@ class Kept<T> {
   }
 }
 
-type MeterData = { since: string; total: Tally; days: Record<string, Tally> };
+/** Apps' compute jobs (src/compute.ts): how many ran here, the time they took, and the thread time (time x threads). */
+export interface ComputeTally { jobs: number; ms: number; threadMs: number }
+export function cleanComputeTally(raw: unknown): ComputeTally | undefined {
+  const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  if (!o) return undefined;
+  const n = (v: unknown) => (Number.isFinite(v) && (v as number) >= 0 ? Math.round(v as number) : 0);
+  return { jobs: n(o.jobs), ms: n(o.ms), threadMs: n(o.threadMs) };
+}
+type MeterData = { since: string; total: Tally; days: Record<string, Tally>; compute?: ComputeTally };
 const DAYS_KEPT = 92;
 
 /** This PC's own totals: everything its chat models did, for anyone, since it started counting. */
@@ -179,7 +187,8 @@ export class Meter extends Kept<MeterData> {
     return super.load(raw => {
       const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<MeterData>;
       const days = Object.fromEntries(Object.entries(r.days ?? {}).filter(([k]) => /^\d{4}-\d{2}-\d{2}$/.test(k)).map(([k, v]) => [k, cleanTally(v)]));
-      return { since: typeof r.since === 'string' && !Number.isNaN(Date.parse(r.since)) ? r.since : new Date().toISOString(), total: cleanTally(r.total), days };
+      const compute = cleanComputeTally(r.compute);
+      return { since: typeof r.since === 'string' && !Number.isNaN(Date.parse(r.since)) ? r.since : new Date().toISOString(), total: cleanTally(r.total), days, ...(compute ? { compute } : {}) };
     });
   }
   add(u: Used, now = new Date()): void {
@@ -189,8 +198,14 @@ export class Meter extends Kept<MeterData> {
     for (const k of Object.keys(this.data.days).sort().slice(0, -DAYS_KEPT)) delete this.data.days[k];
     this.changed();
   }
-  view(): { since: string; total: Tally } {
-    return { since: this.data.since, total: { ...this.data.total } };
+  /** One compute job for an app that ran here: `ms` it took, on `threads` threads. */
+  addCompute(ms: number, threads: number): void {
+    const c = this.data.compute ?? { jobs: 0, ms: 0, threadMs: 0 };
+    this.data.compute = { jobs: c.jobs + 1, ms: c.ms + Math.round(ms), threadMs: c.threadMs + Math.round(ms * threads) };
+    this.changed();
+  }
+  view(): { since: string; total: Tally; compute?: ComputeTally } {
+    return { since: this.data.since, total: { ...this.data.total }, ...(this.data.compute ? { compute: { ...this.data.compute } } : {}) };
   }
 }
 

@@ -12,6 +12,7 @@
 // - One action each 500 ms, 30 in an answer, each one (and each refusal) written to the action log without any text
 //   read from the screen.
 import type { ToolDef } from './webtools.ts';
+import { stamped } from './webtools.ts';
 import type { CardExtra, Tier } from './permits.ts';
 import { deniedWords } from './permits.ts';
 import { looksSecret } from './rules.ts';
@@ -361,7 +362,7 @@ export class ScreenTurn {
     const timed: { captureMs?: number; ocrMs?: number } = {};
     const done = (ok: boolean, input: string, said: string, result: string): string => {
       const end = this.now();
-      this.uses.push({ name, input: input.slice(0, 300), ok, said: said.slice(0, 200), start, end, ms: Math.max(0, end - start - waited), ...timed });
+      this.uses.push(stamped({ name, input: input.slice(0, 300), ok, said: said.slice(0, 200), start, end, ms: Math.max(0, end - start - waited), ...timed }));
       if (kind !== 'screen' || !ok) this.log(kind, win, input, ok ? 'done' : `refused: ${said}`);
       return result;
     };

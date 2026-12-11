@@ -34,7 +34,7 @@ export const peerPingDoor: Door = async (c, n) => {
   const { res, body, who } = c;
   const { workerJson } = n;
   if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can ask that.' });
-  const out = (n.shareState.peers?.out ?? []).find(x => x.pc === body.pc && !x.revoked);
+  const out = peerlink.outFor(n.shareState.peers ?? peerlink.NO_PEERS, body.pc, n.keepOf(who));
   if (!out) return workerJson(res, 404, { error: 'this PC has not been introduced to that PC.' });
   return workerJson(res, 200, await peerPing(out));
 };
@@ -45,6 +45,6 @@ export const peerCopyDoor: Door = async (c, n) => {
   const { res, body, who, away } = c;
   const { workerJson } = n;
   if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can order that.' });
-  const a = await peerCopy(body, !!away);
+  const a = await peerCopy(body, !!away, n.keepOf(who));
   return workerJson(res, a.status, a.body);
 };

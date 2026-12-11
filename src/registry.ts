@@ -1,11 +1,11 @@
 // The image and helper models TOMLIN knows (registry/*.json, one file per model): what each needs, where its files go,
 // whether they are here, and downloading them. Every file is pinned to one Hugging Face revision (or one release
 // asset) and checked by SHA-256 before it is kept; downloads carry on from where they stopped.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { statfs } from 'node:fs/promises';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { stat, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fetchChecked, hfUrl } from './download.ts';
-import { partHave } from './dlranges.ts';
+import { partHave, partHaveAsync } from './dlranges.ts';
 import { SPARE } from './modelhome.ts';
 
 export interface RegistryFile {
@@ -89,6 +89,47 @@ export class Registry {
   copies: () => string[] = () => [];
   /** Where a file streamed into this PC's memory lies (src/picmemory.ts), or null: a PC that holds none there. Read last: a drive copy wins. */
   inMemory: (file: string) => string | null = () => null;
+  /**
+   * How long a file's size, once read, is used as it is (0: read every time). Past it, the size kept is given and read
+   * again in the background. The model list and every linked PC's hello look at each file of every model several times:
+   * read each time on TOMLIN's thread, they waited behind a big model's load from the same disk.
+   */
+  memoMs = 0;
+  private sizes = new Map<string, { n: number; at: number }>();
+  private reading = new Set<string>();
+
+  /** Every size kept is read again at its next use (files came, went or moved). */
+  forget(): void {
+    this.sizes.clear();
+  }
+
+  /** A number about a file, kept for memoMs (see there): read now the first time, then in the background. */
+  private kept(key: string, now: () => number, later: () => Promise<number>): number {
+    if (this.memoMs <= 0) return now();
+    const had = this.sizes.get(key);
+    if (had) {
+      if (Date.now() - had.at >= this.memoMs && !this.reading.has(key)) {
+        this.reading.add(key);
+        void later()
+          .then(n => { if (this.sizes.get(key) === had) this.sizes.set(key, { n, at: Date.now() }); }, () => undefined)
+          .finally(() => this.reading.delete(key));
+      }
+      return had.n;
+    }
+    const n = now();
+    this.sizes.set(key, { n, at: Date.now() });
+    return n;
+  }
+
+  /** A file's size (-1: not there). */
+  private sizeOf(path: string): number {
+    return this.kept(path, () => sizeOf(path), () => stat(path).then(st => st.size, () => -1));
+  }
+
+  /** The bytes a download of `path` has so far. */
+  private partOf(path: string): number {
+    return this.kept(`part:${path}`, () => partHave(path), () => partHaveAsync(path));
+  }
 
   /**
    * `dir`: where model files go (models/image, models/helpers and models/video inside it). `registryDir`: the folder of
@@ -123,15 +164,15 @@ export class Registry {
   filePath(model: RegistryModel, f: RegistryFile, memory = true): string {
     const rel = this.relPath(model, f);
     const own = this.ownPath(model, f);
-    if (sizeOf(own) === f.bytes) return own;
+    if (this.sizeOf(own) === f.bytes) return own;
     // Only a whole file (the exact size) from another copy; anything else downloads here.
     for (const dir of this.copies()) {
       // A copy keeps TOMLIN's layout (image/...); a folder of loose files has them at the top.
-      for (const there of [join(dir, ...rel), join(dir, this.fileName(f))]) if (sizeOf(there) === f.bytes) return there;
+      for (const there of [join(dir, ...rel), join(dir, this.fileName(f))]) if (this.sizeOf(there) === f.bytes) return there;
     }
     // Last: a whole file held in this PC's memory (never asked for a copy to the drive, which passes memory = false).
     const held = memory ? this.inMemory(this.fileName(f)) : null;
-    if (held && sizeOf(held) === f.bytes) return held;
+    if (held && this.sizeOf(held) === f.bytes) return held;
     return own;
   }
 
@@ -141,21 +182,15 @@ export class Registry {
 
   /** All files here at their full size (their SHA-256 was checked when they were downloaded). */
   installed(model: RegistryModel): boolean {
-    return model.files.every(f => {
-      try {
-        return statSync(this.filePath(model, f)).size === f.bytes;
-      } catch {
-        return false;
-      }
-    });
+    return model.files.every(f => this.sizeOf(this.filePath(model, f)) === f.bytes);
   }
 
   /** Bytes still to download. */
   missing(model: RegistryModel): number {
     return model.files.reduce((n, f) => {
       const p = this.filePath(model, f);
-      if (existsSync(p) && statSync(p).size === f.bytes) return n;
-      return n + f.bytes - Math.min(f.bytes, partHave(p));
+      if (this.sizeOf(p) === f.bytes) return n;
+      return n + f.bytes - Math.min(f.bytes, this.partOf(p));
     }, 0);
   }
 
@@ -175,6 +210,8 @@ export class Registry {
     if (running && !running.state.done && !running.state.error) return running.state;
     const gone = this.noHome();
     if (gone) throw new Error(gone);
+    // What is missing now, read from the disk (not as kept).
+    this.forget();
     const need = this.missing(model);
     const fs = await statfs(this.dir).catch(() => null);
     const free = fs ? fs.bavail * fs.bsize : Infinity;
@@ -209,6 +246,8 @@ export class Registry {
         state.error = ac.signal.aborted ? 'Stopped. Press Download to carry on from where it stopped.' : (error as Error).message;
       } finally {
         this.busy--;
+        // Its files are whole now (or part-way): read again at their next use.
+        this.forget();
       }
     })();
     this.line = run;

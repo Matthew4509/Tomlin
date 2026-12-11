@@ -54,6 +54,15 @@ export function fileFault(tail: string): boolean {
   return !vcrtFault(tail) && !timeUpWords(tail) && !tail.includes(RUNNER_FILE_LINE) && (MISSING.test(tail) || UNKNOWN_TYPE.test(tail) || UNKNOWN_ARCH.test(tail) || DAMAGED.test(tail) || TEMPLATE_FAULT.test(tail));
 }
 
+/**
+ * The model file's bytes are incomplete or damaged (often a download that stopped part-way), as whyItFailed says it:
+ * not the runner's fault, and no runner would read it. An unknown packing, an unknown kind or a missing file is not this.
+ */
+export function fileDamaged(tail: string): boolean {
+  const s = String(tail ?? '');
+  return !vcrtFault(s) && !timeUpWords(s) && !s.includes(RUNNER_FILE_LINE) && !MISSING.test(s) && !UNKNOWN_TYPE.test(s) && !UNKNOWN_ARCH.test(s) && !TEMPLATE_FAULT.test(s) && DAMAGED.test(s);
+}
+
 /** The runner said the model is a kind newer than it can read (the file is whole): src/runnerneed.ts learnTooNew. */
 export const tooNewForRunner = (tail: string): boolean => UNKNOWN_ARCH.test(tail);
 

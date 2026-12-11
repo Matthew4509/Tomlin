@@ -1,6 +1,7 @@
 // @ts-check
 // Settings, Allow remote connections: a remote connection is using this PC's models from outside the home. The page
-// shows the switch, the three ways to connect (Mobile and Web / tunnel are not available; TOMLIN OS is), what is needed
+// shows the switch and two tabs, TOMLIN OS and Tailscale. The Tailscale tab shares TOMLIN's remote door on the
+// person's own Tailscale network for the phone app, with the same PIN or password. The TOMLIN OS tab shows what is needed
 // and how to connect (with how to install TOMLIN OS for someone who does not have it yet), and the link to the person's
 // own TOMLIN OS. Linking takes two codes: this PC's, shown here and typed
 // into TOMLIN OS, and TOMLIN OS's, typed here. The owner also chooses what remote connection requires each time the
@@ -9,7 +10,7 @@
 // mute.js's showSettingsPage.
 
 const remoteBlank = () => ({ address: '', code: '', guard: 'pin', secret: '', secret2: '' });
-const remoteUi = { view: /** @type {any} */ (null), timer: 0, said: '', busy: false, drawn: '', form: remoteBlank(), changing: false, lost: /** @type {any} */ (null), open: {} };
+const remoteUi = { view: /** @type {any} */ (null), timer: 0, said: '', busy: false, drawn: '', form: remoteBlank(), changing: false, removing: false, testing: false, lost: /** @type {any} */ (null), open: {}, tab: 'os' };
 
 const remoteWhen = at => (at ? new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never');
 const remoteClock = at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -65,17 +66,67 @@ function remoteBox(id, label, key, attrs = {}, shape = v => v) {
   return el('div', { class: 'remote-field' }, el('label', { for: id, text: label }), input);
 }
 
-/** The three ways to connect: two are not built, and say so. */
-function remoteWays() {
-  const way = (name, about, on) => el('div', { class: `share-tile remote-way${on ? ' remote-way-on' : ' remote-way-off'}`, 'aria-disabled': on ? null : 'true' },
-    el('div', { class: 'share-tile-top' }, el('div', { class: 'share-tile-name', text: name }), el('span', { class: 'remote-way-tag', text: on ? 'Available' : 'Not available' })),
-    el('p', { class: 'hint', text: about }));
-  return el('section', { class: 'set-part', 'aria-labelledby': 'remote-ways-title' },
-    el('h3', { id: 'remote-ways-title', text: 'How to connect' }),
-    el('div', { class: 'share-tiles' },
-      way('Mobile', 'An app on your phone.', false),
-      way('Web / tunnel', 'A web address or a tunnel straight to this PC.', false),
-      way('TOMLIN OS', 'Your own TOMLIN OS desktop, on your own web hosting.', true)));
+/** The two ways in, as tabs: TOMLIN OS and Tailscale. */
+function remoteTabs() {
+  const tab = (id, words) => el('button', {
+    class: `btn${remoteUi.tab === id ? ' primary' : ''}`, type: 'button', role: 'tab', id: `remote-tab-${id}`, 'aria-selected': String(remoteUi.tab === id), 'aria-controls': 'remote-panel', text: words,
+    onclick: () => { remoteUi.tab = id; remoteUi.changing = false; remoteUi.removing = false; remoteUi.form = remoteBlank(); remoteUi.said = ''; remoteDraw(true); },
+  });
+  return el('div', { class: 'usb-row remote-tabs', role: 'tablist', 'aria-label': 'How to connect' }, tab('os', 'TOMLIN OS'), tab('ts', 'Tailscale'));
+}
+
+/** The Tailscale tab: Tailscale on this PC, the PIN, the switch that shares TOMLIN there, and the address with its QR code. */
+function remoteTailscale(v) {
+  const t = v.tailscale;
+  const d = v.door;
+  const status = el('div', { class: 'set-card usb-card' },
+    el('p', { class: t.funnel || (d.on && d.shut) ? 'fault-line' : 'hint', 'aria-live': 'polite', text: t.said }),
+    !t.installed ? el('p', {}, 'Install the free Tailscale app on this PC and on your phone, and sign in to the same account on both: ', el('a', { href: t.download, target: '_blank', rel: 'noopener noreferrer', text: 'Download Tailscale' }), '.') : null,
+    d.error ? el('p', { class: 'fault-line', text: d.error }) : null);
+
+  const how = el('ol', { class: 'remote-steps' },
+    el('li', { text: 'Install Tailscale on this PC and on your phone, signed in to the same account. Your devices then reach each other privately, from anywhere.' }),
+    el('li', { text: 'Choose a PIN or password below. The phone types it each time the app is opened.' }),
+    el('li', { text: 'Switch "Share TOMLIN on my Tailscale network" on. Only your own devices can reach it, never the public internet.' }),
+    el('li', { text: 'In the TOMLIN app on your phone, scan the QR code shown here, or type the address.' }));
+
+  const f = remoteUi.form;
+  const pin = remoteUi.changing || !v.pinSet
+    ? el('form', { class: 'set-card usb-card remote-change', onsubmit: e => { e.preventDefault(); if (remoteSecretOk()) void remoteDo({ action: 'guard', guard: f.guard, secret: f.secret }); } },
+      remoteGuardPick(remoteUi.busy, true),
+      el('div', { class: 'usb-row' },
+        el('button', { class: 'btn primary', type: 'submit', id: 'remote-save', disabled: remoteUi.busy, text: 'Save' }),
+        v.pinSet ? el('button', { class: 'btn', type: 'button', id: 'remote-cancel', text: 'Cancel', onclick: () => { remoteUi.changing = false; remoteUi.form = remoteBlank(); remoteUi.said = ''; remoteDraw(true); } }) : null))
+    : el('div', { class: 'set-card usb-card' },
+      el('p', { class: v.guard === 'none' ? 'fault-line' : 'hint', text: v.guard === 'none' ? 'TOMLIN OS is set to ask for neither, so the phone cannot open TOMLIN: choose a PIN or password.' : `The phone app must type ${remoteGuardWords(v.guard)} each time it is opened.` }),
+      v.pinLocked ? el('div', { class: 'remote-paused', role: 'alert' },
+        el('p', { text: 'Remote use is paused: the wrong PIN or password was typed five times in a row.' }),
+        el('button', { class: 'btn', type: 'button', id: 'remote-allow', disabled: remoteUi.busy, text: 'Allow again', onclick: () => remoteDo({ action: 'allow' }) })) : null,
+      el('div', { class: 'usb-row' }, el('button', { class: 'btn', type: 'button', id: 'remote-change', disabled: remoteUi.busy, text: 'Change PIN or password', onclick: () => { remoteUi.changing = true; remoteUi.form = { ...remoteBlank(), guard: v.guard === 'password' ? 'password' : 'pin' }; remoteDraw(true); } })));
+
+  const sw = el('input', { type: 'checkbox', role: 'switch', id: 'remote-door-on', 'aria-labelledby': 'remote-door-label', disabled: remoteUi.busy || !v.on || (!d.on && (!t.running || !v.pinSet || v.guard === 'none')) });
+  sw.checked = d.on;
+  sw.addEventListener('change', () => remoteDo({ action: 'door', on: sw.checked }));
+  const share = el('div', { class: 'set-card' },
+    el('div', { class: 'set-row' },
+      el('span', { class: 'set-txt' }, el('b', { id: 'remote-door-label', text: 'Share TOMLIN on my Tailscale network' }),
+        el('span', { class: 'set-about', text: !v.on ? 'Switch "Allow remote connections" on first.' : d.on ? (d.open ? (t.serving ? 'On. Your phone can open TOMLIN through Tailscale.' : 'On here, but Tailscale is not sharing it: switch this off and on again.') : `On, but shut: ${d.shut || d.error || 'waiting for Tailscale'}`) : 'Off. Nothing reaches TOMLIN through Tailscale.' })),
+      el('span', { class: 'set-side' }, el('label', { class: 'set-sw' }, sw, el('i', { 'aria-hidden': 'true' })))));
+
+  const where = d.on && t.serving && t.address
+    ? el('div', { class: 'set-card usb-card remote-where' },
+      el('p', {}, el('b', { text: 'Address: ' }), el('output', { id: 'remote-ts-address', text: t.address })),
+      (() => { const q = el('div', { class: 'remote-qr', id: 'remote-qr' }); q.innerHTML = t.qr; return q; })(),
+      el('p', { class: 'hint', text: d.lastWho ? `Last opened by ${d.lastWho}, ${remoteWhen(d.lastAt)}.` : 'Not opened from a phone yet.' }))
+    : null;
+
+  return el('section', { class: 'set-part', id: 'remote-panel', role: 'tabpanel', 'aria-labelledby': 'remote-tab-ts' },
+    el('h3', { text: 'Phone access through Tailscale' }),
+    status,
+    el('h4', { class: 'remote-sub', text: 'How it works' }), how,
+    el('h4', { class: 'remote-sub', text: 'PIN or password' }), pin,
+    share, where,
+    remoteUi.said ? el('p', { class: 'fault-line', role: 'alert', text: remoteUi.said }) : null);
 }
 
 const REMOTE_OS_RELEASE = 'https://github.com/Matthew4509/tomlinos/releases/latest';
@@ -123,9 +174,9 @@ function remoteGuide(v) {
 }
 
 /** "Remote connection requires": PIN, password or neither, with the boxes the choice needs. */
-function remoteGuardPick(off) {
+function remoteGuardPick(off, noNone = false) {
   const f = remoteUi.form;
-  const picks = REMOTE_GUARDS.map(([value, words]) => {
+  const picks = REMOTE_GUARDS.filter(([value]) => !noNone || value !== 'none').map(([value, words]) => {
     const radio = el('input', { type: 'radio', name: 'remote-guard', id: `remote-guard-${value}`, value, disabled: off });
     radio.checked = f.guard === value;
     radio.addEventListener('change', () => {
@@ -145,7 +196,7 @@ function remoteGuardPick(off) {
   return el('fieldset', { class: 'remote-guard' },
     el('legend', { text: 'Remote connection requires' }),
     el('div', { class: 'remote-picks' }, ...picks),
-    el('p', { class: 'hint', text: 'TOMLIN OS asks for it each time its app is opened, and this PC checks it.' }),
+    el('p', { class: 'hint', text: 'TOMLIN OS and the phone app ask for it each time they are opened, and this PC checks it. One PIN or password for both tabs.' }),
     boxes);
 }
 
@@ -156,6 +207,20 @@ function remoteSecretOk() {
   remoteUi.said = f.guard === 'pin' ? 'The two PINs are not the same. Type them again.' : 'The two passwords are not the same. Type them again.';
   remoteDraw(true);
   return false;
+}
+
+/** What the last Test connection found, with what to look at when TOMLIN OS did not answer. */
+function remoteCheckLines(v) {
+  const c = v.check;
+  if (!c) return null;
+  return el('div', { class: 'remote-check', id: 'remote-check', 'aria-live': 'polite' },
+    el('p', { class: c.ok ? 'hint' : 'fault-line', text: `${remoteClock(c.at)}: ${c.said}` }),
+    c.advice ? el('p', { class: 'hint', text: c.advice }) : null);
+}
+
+function remoteTestButton(v, off, address) {
+  return el('button', { class: 'btn', type: 'button', id: 'remote-test', disabled: off, text: remoteUi.busy && remoteUi.testing ? 'Testing…' : 'Test connection',
+    onclick: () => { remoteUi.testing = true; void remoteDo({ action: 'test', address: address() }).finally(() => { remoteUi.testing = false; remoteDraw(true); }); } });
 }
 
 function remoteLinkForm(v) {
@@ -173,7 +238,11 @@ function remoteLinkForm(v) {
     remoteBox('remote-address', 'TOMLIN OS address', 'address', { placeholder: 'https://example.com', inputmode: 'url', disabled: off }),
     remoteBox('remote-code', 'Code from TOMLIN OS', 'code', { placeholder: 'XXXX-XXXX-XXXX-XXXX', maxlength: '19', class: 'remote-code', disabled: off }, remoteCodeShown),
     remoteGuardPick(off),
-    el('div', { class: 'usb-row' }, el('button', { class: 'btn primary', type: 'submit', id: 'remote-link-go', disabled: off, text: remoteUi.busy ? 'Linking…' : 'Link to TOMLIN OS' })));
+    el('div', { class: 'usb-row' },
+      el('button', { class: 'btn primary', type: 'submit', id: 'remote-link-go', disabled: off, text: remoteUi.busy && !remoteUi.testing ? 'Linking…' : 'Link to TOMLIN OS' }),
+      remoteTestButton(v, off, () => f.address)),
+    el('p', { class: 'hint', text: 'Test connection asks the address above whether TOMLIN OS answers there. It needs no code, and counts as one of the 10 tries TOMLIN OS allows in 10 minutes.' }),
+    remoteCheckLines(v));
 }
 
 function remoteLinked(v) {
@@ -185,18 +254,29 @@ function remoteLinked(v) {
         el('button', { class: 'btn primary', type: 'submit', id: 'remote-save', disabled: remoteUi.busy, text: 'Save' }),
         el('button', { class: 'btn', type: 'button', id: 'remote-cancel', text: 'Cancel', onclick: () => { remoteUi.changing = false; remoteUi.form = remoteBlank(); remoteUi.said = ''; remoteDraw(true); } })))
     : el('div', { class: 'usb-row' },
+      remoteTestButton(v, remoteUi.busy, () => ''),
       el('button', { class: 'btn', type: 'button', id: 'remote-change', disabled: remoteUi.busy, text: 'Change what it requires', onclick: () => { remoteUi.changing = true; remoteUi.form = { ...remoteBlank(), guard: v.guard }; remoteDraw(true); } }),
-      el('button', { class: 'btn', type: 'button', id: 'remote-remove', disabled: remoteUi.busy, text: 'Remove link', onclick: () => { if (confirm('Remove the link to TOMLIN OS? It is broken at both ends. To link again you will need new codes.')) void remoteDo({ action: 'remove' }); } }));
+      el('button', { class: 'btn', type: 'button', id: 'remote-remove', disabled: remoteUi.busy, text: 'Remove link', onclick: () => { remoteUi.removing = true; remoteDraw(true); } }));
+  // Asked on the page, not with the browser's own box: it stays through the page's redraws until a button is pressed.
+  const sure = remoteUi.removing
+    ? el('div', { class: 'page-ask', role: 'alert', id: 'remote-remove-ask' },
+      el('span', { text: 'Remove the link to TOMLIN OS? It is broken at both ends. To link again you will need new codes.' }),
+      el('button', { class: 'btn danger', type: 'button', id: 'remote-remove-yes', disabled: remoteUi.busy, text: 'Remove link', onclick: () => { remoteUi.removing = false; void remoteDo({ action: 'remove' }); } }),
+      el('button', { class: 'btn quiet', type: 'button', id: 'remote-remove-no', text: 'Cancel', onclick: () => { remoteUi.removing = false; remoteDraw(true); } }))
+    : null;
   return el('div', { class: 'set-card usb-card' },
     el('p', {}, el('b', { text: `Linked to ${l.webName}` }), ` at ${l.address}, since ${remoteWhen(l.made)}.`),
     el('p', { class: v.phase === 'trouble' ? 'fault-line' : 'hint', 'aria-live': 'polite', text: v.phase === 'connected' ? `Connected. TOMLIN OS last answered ${remoteWhen(v.lastOk)}.` : v.said }),
+    // A failed test below says the same advice: it is shown once.
+    v.advice && v.check?.ok !== false ? el('p', { class: 'hint', id: 'remote-advice', text: v.advice }) : null,
+    remoteCheckLines(v),
     el('p', { class: v.guard === 'none' ? 'fault-line' : 'hint', text: `Remote connection requires ${remoteGuardWords(v.guard)}.` }),
     v.pinLocked
       ? el('div', { class: 'remote-paused', role: 'alert' },
         el('p', { text: `Remote use is paused: the wrong ${v.guard === 'password' ? 'password' : 'PIN'} was typed in TOMLIN OS five times in a row. If that was not you, change it, or remove the link.` }),
         el('div', { class: 'usb-row' }, el('button', { class: 'btn', type: 'button', id: 'remote-allow', disabled: remoteUi.busy, text: 'Allow again', onclick: () => remoteDo({ action: 'allow' }) })))
       : null,
-    change);
+    sure ?? change);
 }
 
 function remoteRecent(v) {
@@ -214,8 +294,10 @@ function remoteDraw(force = false) {
   const v = remoteUi.view;
   if (!box) return;
   if (!v) return void box.replaceChildren(el('p', { class: 'fault-line', text: remoteUi.said || 'Reading…' }));
+  // The link went (removed at the other end) while Remove was being asked: there is nothing left to ask about.
+  if (!v.link) remoteUi.removing = false;
   // Drawn again only when something changed, so typing is never interrupted by the page asking for news.
-  const now = JSON.stringify([v, remoteUi.said, remoteUi.busy, remoteUi.changing]);
+  const now = JSON.stringify([v, remoteUi.said, remoteUi.busy, remoteUi.changing, remoteUi.removing, remoteUi.tab]);
   if (!force && now === remoteUi.drawn) return;
   remoteUi.drawn = now;
   // Where the keyboard is, so it is there again after the redraw. Focus that was on a control greyed out while the
@@ -235,13 +317,14 @@ function remoteDraw(force = false) {
           el('span', { class: 'set-about', text: v.on ? `On. This PC shows as "${v.name}" in TOMLIN OS.` : 'Off. No remote connection: nothing is asked of TOMLIN OS, and nothing outside your home network can reach this PC.' })),
         el('span', { class: 'set-side' }, el('label', { class: 'set-sw' }, sw, el('i', { 'aria-hidden': 'true' }))))));
 
-  const os = el('section', { class: 'set-part', 'aria-labelledby': 'remote-os-title' },
+  const os = el('section', { class: 'set-part', id: 'remote-panel', role: 'tabpanel', 'aria-labelledby': 'remote-os-title' },
     el('h3', { id: 'remote-os-title', text: v.link ? 'Your link to TOMLIN OS' : 'Link this PC to your TOMLIN OS' }),
     v.note && !v.link ? el('p', { class: 'hint', text: v.note }) : null,
     v.link ? remoteLinked(v) : remoteLinkForm(v),
     remoteUi.said ? el('p', { class: 'fault-line', role: 'alert', text: remoteUi.said }) : null);
 
-  box.replaceChildren(top, remoteWays(), remoteGuide(v), os, remoteRecent(v) ?? '');
+  if (remoteUi.tab === 'ts' && v.tailscale) box.replaceChildren(top, remoteTabs(), remoteTailscale(v));
+  else box.replaceChildren(top, remoteTabs(), remoteGuide(v), os, remoteRecent(v) ?? '');
   if (keep) remoteFocus(keep);
 }
 
@@ -252,7 +335,7 @@ function remoteFocus(keep) {
   if (again?.disabled) return void (remoteUi.lost = keep);
   remoteUi.lost = null;
   // Gone from the page (a form opened or closed, the link made or removed): the nearest control takes the focus.
-  const near = remoteUi.changing ? [`remote-guard-${remoteUi.form.guard}`] : ['remote-change', 'remote-address', 'remote-on'];
+  const near = remoteUi.changing ? [`remote-guard-${remoteUi.form.guard}`] : remoteUi.removing ? ['remote-remove-no'] : ['remote-change', 'remote-address', `remote-tab-${remoteUi.tab}`, 'remote-on'];
   const to = again ?? near.map(id => /** @type {HTMLInputElement | null} */ (document.getElementById(id))).find(n => n && !n.disabled);
   if (!to) return;
   to.focus();

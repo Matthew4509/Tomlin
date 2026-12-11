@@ -30,7 +30,7 @@ function pathOf(kind: string, id: string): string | null {
  * program keeps (the other folder, Ollama: moving it would take it from that program), and `loadSeconds` the time it
  * should take to load, from its own timed loads or from others on the same drive (null when neither is known).
  */
-export function diskFacts(kind: string, id: string, bytes: number): { hdd: boolean; drive: string; ssd: { drive: string; newHome: boolean } | null; canMove: boolean; loadSeconds: number | null } | null {
+export function diskFacts(kind: string, id: string, bytes: number): { hdd: boolean; drive: string; ssd: { drive: string; dir: string; newHome: boolean } | null; canMove: boolean; loadSeconds: number | null } | null {
   const path = pathOf(kind, id);
   if (!path) return null;
   const drive = driveOf(path);
@@ -49,6 +49,6 @@ export function diskFacts(kind: string, id: string, bytes: number): { hdd: boole
     const speed = driveReadSpeeds(loads)[drive];
     if (speed) loadSeconds = Math.max(1, Math.round(bytes / speed));
   }
-  return { hdd, drive, ssd: t ? { drive: t.drive, newHome: t.newHome } : null, canMove, loadSeconds };
+  return { hdd, drive, ssd: t ? { drive: t.drive, dir: t.dir, newHome: t.newHome } : null, canMove, loadSeconds };
 }
 

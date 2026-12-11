@@ -1,6 +1,7 @@
 // The model a hire would use now, and whether it is here: one answer for every screen that names it (All staff, Edit
 // staff, New chat, the chat's head, the left panel), so no two screens can disagree. Plain parts: test/hiremodel.test.ts.
 import { parseRef } from './brains.ts';
+import { withQuant } from './shortnames.ts';
 
 /**
  * here: a model on this PC. pc: a model on a linked PC (or whatever it has loaded). connected: no model given, so the
@@ -50,7 +51,7 @@ export function hireModel(ref: unknown, f: HireModelFacts): HireModel {
   }
   if (b.kind === 'remote') {
     const pc = f.pcs.find(p => p.id === b.pc);
-    const stem = b.model ? fileStem(b.model) : '';
+    const stem = b.model ? withQuant(fileStem(b.model)) : '';
     if (!pc) return { state: 'missing', name: stem, pc: 'a PC no longer linked', text: `${stem || `a ${kind}`} on a PC no longer linked`, pick: true };
     if (pc.backupsOnly) return { state: 'missing', name: stem, pc: pc.name, text: `${stem || `a ${kind}`} on "${pc.name}", which is set to Backups only`, pick: true };
     if (!b.model) {
@@ -65,7 +66,7 @@ export function hireModel(ref: unknown, f: HireModelFacts): HireModel {
   const m = f.here.find(x => x.id === b.id);
   const listed = m ? undefined : f.known?.find(x => x.id === b.id);
   if (listed) return { state: 'missing', name: listed.name, pc: 'this PC', text: `${listed.name}, not downloaded on this PC yet`, pick: true };
-  if (!m) return { state: 'missing', name: fileStem(b.id), pc: 'this PC', text: `${fileStem(b.id)}, no longer on this PC`, pick: true };
+  if (!m) return { state: 'missing', name: withQuant(fileStem(b.id)), pc: 'this PC', text: `${withQuant(fileStem(b.id))}, no longer on this PC`, pick: true };
   return { state: 'here', name: m.name, pc: 'this PC', text: m.name, pick: false };
 }
 

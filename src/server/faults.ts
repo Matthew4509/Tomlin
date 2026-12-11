@@ -13,7 +13,7 @@ import { Pane, type PaneFault } from '../pane.ts';
 import { crashedHere, pinOfRunner, pinWhy, type Device, type HeldRunner } from '../runtimes.ts';
 import { runnerSetAsk } from '../runset.ts';
 import { learnTooNew } from '../runnerneed.ts';
-import { tooNewForRunner } from '../llama.ts';
+import { fileDamaged, tooNewForRunner } from '../llama.ts';
 import { HOME, chatModels, hardware, json, runtimes, store, type Routes } from './core.ts';
 import { shareState } from '../jobrun/node.ts';
 import { checkBusy, tryRunner, unsafeWhy, type Row } from './runnercheck.ts';
@@ -49,6 +49,8 @@ export function withTries(f: FaultRecord): FaultRecord {
   const s = store.peek();
   // The model's file was gone (an unplugged drive): no runner is offered, as no runner would help.
   if (f.gone) return { ...f, tries: [], history: history.rows(f.pc, f.model) };
+  // The same for a damaged file: another runner, or the CPU, would read the same bytes.
+  if (f.fileFault) return { ...f, tries: [], history: history.rows(f.pc, f.model) };
   const shaky = history.shaky(f.pc, f.model);
   return { ...f, tries: orderTries(tryOptions({ runner: f.runner, device: f.device }, pinsHere(), shaky), { shaky, worked: history.workedOn(f.pc) }), history: history.rows(f.pc, f.model), ...(s && runOf(s, f.model).fallback ? { fallback: true } : {}) };
 }
@@ -77,7 +79,10 @@ async function fallBack(f: FaultRecord): Promise<Pick<FaultRecord, 'fallbackSaid
 /** Faults this PC kept lately, so a chat that saw its runner go can find the one it was answering on. */
 export async function keepFault(p: PaneFault): Promise<FaultRecord> {
   const gone = await foundFirst(there => modelFileGone(p.model, chatModels, there), exists, false);
-  const f = makeFault({ pc: thisPc(), model: p.model, modelName: p.modelName, runner: p.pin, runnerName: runtimes.pins[p.pin]?.name ?? '', device: p.device as Device | '', kind: p.kind, tail: p.tail, ...(gone ? { gone } : {}) });
+  // A load that ended on a damaged file: the file's fault, not the runner's (it is not counted against the runner). Only
+  // a load is marked, so the crash fallback and the expert-parallel crash record never see one.
+  const fileFault = !gone && p.kind === 'load' && fileDamaged(p.tail ?? '');
+  const f = makeFault({ pc: thisPc(), model: p.model, modelName: p.modelName, runner: p.pin, runnerName: runtimes.pins[p.pin]?.name ?? '', device: p.device as Device | '', kind: p.kind, tail: p.tail, ...(gone ? { gone } : {}), ...(fileFault ? { fileFault } : {}) });
   log.error('runner fault', `${f.modelName} on ${f.runnerName || 'an unknown runner'}: ${f.fault}`);
   // Too new a kind of model for that runner: remembered, so the next load goes to a newer runner or is refused at once.
   if (tooNewForRunner(p.tail ?? '')) {

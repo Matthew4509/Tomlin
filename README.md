@@ -147,6 +147,10 @@ Not built yet; plans can change.
   memory and a disk to fall back on.
 - **Queue assist:** one staff member's queue of work shared out over the linked PCs that are idle.
 - **Phone access:** reach TOMLIN from your phone through Tailscale.
+- **Remote connections through TOMLIN OS:** chat with the models on your home PC from a laptop or phone anywhere,
+  through your own TOMLIN OS on your own web hosting. The home PC only calls out (no port opened, nothing changed on
+  the router), every request and answer is sealed so TOMLIN OS cannot read it, and a PIN or password typed in TOMLIN OS
+  is checked by the home PC. Built and tested, but greyed out in Settings ("Coming soon") until it is ready.
 - **A stable version** around February 2027.
 
 ## What pictures to expect

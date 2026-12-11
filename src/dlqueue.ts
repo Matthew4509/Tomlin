@@ -32,7 +32,20 @@ export interface DlItem {
 
 /** Finished lines kept under the list (newest first), so he can see what came and went. */
 export const KEEP_FINISHED = 20;
-export const STORE_FOLDER = 'TOMLIN Model store';
+/** The Model store folder on a store drive, under the drive's TOMLIN folder (src/modelhome.ts DRIVE_PARENT). */
+export const STORE_FOLDER = 'TOMLIN\\Model store';
+/** Where the Model store was before 2.2.64, loose at the top of the drive: still used on a drive that has it and not the new one. */
+export const OLD_STORE_FOLDER = 'TOMLIN Model store';
+
+/**
+ * The Model store folder on a drive: <drive>\TOMLIN\Model store, or the old <drive>\TOMLIN Model store when the drive has
+ * that one and not the new one (a store filled before 2.2.64 keeps being used, and a download part way there goes on).
+ */
+export function storeRoot(drive: string, has: (path: string) => boolean): string {
+  const now = `${drive}\\${STORE_FOLDER}`;
+  const old = `${drive}\\${OLD_STORE_FOLDER}`;
+  return !has(now) && has(old) ? old : now;
+}
 
 const STATES: DlState[] = ['waiting', 'running', 'done', 'failed', 'stopped', 'cancelled'];
 const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '');

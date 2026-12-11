@@ -30,6 +30,8 @@ import { copiesWords, onShow, sameFiles } from '../models.ts';
 import { diskFacts } from './slowdisk.ts';
 import { makeNow, readMake } from '../pcmake.ts';
 import { nvStateNow, nvWords } from '../nvstate.ts';
+import { heldRefresh, seedingWhy } from '../torrentdirs.ts';
+import { GPU_BUSY } from '../pcbusy.ts';
 /** A stick's NVIDIA driver state ('' on any other PC, and on a stick with no NVIDIA card). */
 const stickNv = () => (process.platform === 'linux' && process.env.TOMLIN_USB_NODE ? nvStateNow() : '');
 
@@ -74,6 +76,9 @@ export function memoryNow() {
     ram: { total: snap.ram.total, used: snap.ram.used, bar: memoryBar(snap.ram.total, snap.ram.used, held.map(h => ({ name: h.name, bytes: h.ram }))) },
     gpu: gpu ? { ...gpu, bar: memoryBar(gpu.total, gpu.used, held.map(h => ({ name: h.name, bytes: h.gpu }))) } : null,
     held,
+    // Live load as last read (2.2.84), for an app's GET /app/v1/pcs: the CPU's use, the card's use, and whether another
+    // program (not TOMLIN's models) keeps the card busy (src/pcbusy.ts GPU_BUSY).
+    load: { cpu: Math.round(snap.cpu.percent), gpu: snap.gpu?.busy ?? null, otherGpu: snap.gpu?.busy != null && snap.gpu.busy - (snap.gpu.models ?? 0) >= GPU_BUSY },
   };
 }
 
@@ -246,7 +251,16 @@ function usersOf(id: string): string[] {
 }
 
 /** The files a model of this PC is kept in, or why it cannot be deleted from here. */
+/** filesOf, with a model kept for seeding (in a torrents folder, src/torrentdirs.ts) refused: never deleted or moved by TOMLIN. */
 async function filesOf(kind: unknown, id: string): Promise<{ name: string; files: string[] } | { error: string; status: number }> {
+  const got = await filesOfAny(kind, id);
+  if ('error' in got) return got;
+  await heldRefresh();
+  const seeding = seedingWhy(got.name, got.files);
+  return seeding ? { status: 409, error: seeding } : got;
+}
+
+async function filesOfAny(kind: unknown, id: string): Promise<{ name: string; files: string[] } | { error: string; status: number }> {
   if (kind === 'image') {
     const m = images.registry.get(id);
     if (!m || m.kind !== 'image' || !images.registry.installed(m)) return { status: 404, error: 'That picture model is not on this PC any more.' };

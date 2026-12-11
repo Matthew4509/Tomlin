@@ -30,6 +30,10 @@ import { shareState } from '../jobrun/node.ts';
 import { lentTo } from '../jobrun/maxnode.ts';
 import { maxPcs } from '../jobrun/maxhost.ts';
 
+// The move between this PC's drives, for the hello: modelhome.ts is loaded later (it imports from here), so it is asked once it is in.
+let driveMoveNow: () => import('../modelhome.ts').MoveState | null = () => null;
+void import('./modelhome.ts').then(m => { driveMoveNow = m.moveNow; }).catch(() => undefined);
+
 // ---- Jobs (src/jobrun.ts) ----
 
 /** Made by startJobs once every part of the server is in place; unset until then. */
@@ -94,6 +98,10 @@ export function startJobs(): void {
     removeModel: async (kind, id) => (await import('./thispc.ts')).deleteModelHere(kind, id),
     removeBlock: async (kind, id) => (await import('./thispc.ts')).removeBlock(kind, id),
     modelsDrive: async drive => (await import('./modelhome.ts')).chooseModelsDrive(drive),
+    toDrive: async b => (await import('./modelhome.ts')).moveToDrive(b),
+    backupDrives: async () => (await import('./backups.ts')).helloDrives(),
+    backupsDoor: async (p, b, who, o) => (await import('./backups.ts')).backupsDoor(p, b, who, o),
+    driveMove: () => driveMoveNow(),
     usedAt: id => lastUsed.get(id),
     pictureFit: id => images.list().find(m => m.id === id)?.fit.level ?? 'ok',
     pictureRoom: id => images.cardRoom(id, chatCardBytes()),
@@ -202,7 +210,12 @@ export function startJobs(): void {
       get keptRoot() { return backupsHome.dir(); },
       backupsDir: HOME.backups,
       makeBackup: (label, o) => keep.backup(HOME, label, o),
-      onInstalled: () => void loadShapes().catch(() => undefined),
+      onInstalled: () => {
+        // A picture or video model sent here is seen whole at once (their sizes are otherwise kept a while).
+        images.registry.forget();
+        videoRegistry().forget();
+        void loadShapes().catch(() => undefined);
+      },
     },
     update: {
       root: ROOT,

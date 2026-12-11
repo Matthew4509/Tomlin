@@ -35,10 +35,18 @@ export interface PowerOffDeps {
   cannot?: () => Promise<string | null>;
   /** Starts the shutdown, `seconds` from now, naming who asked. */
   run: (seconds: number, by: string) => void;
+  /** The clock (for tests); Date.now when left out. */
+  now?: () => number;
 }
+
+/** How long after its time a turn-off already asked for still counts as on its way (a person can cancel it with shutdown /a: a later request then asks again). */
+export const OFF_GRACE_MS = 60_000;
 
 /** The node's door: the answer for one request from a linked PC. Never throws. */
 export function powerOffSide(d: PowerOffDeps) {
+  const now = d.now ?? Date.now;
+  /** When the turn-off already asked for is due, or 0: a second request is answered with the time left, not run again. */
+  let offAt = 0;
   return async (body: Record<string, unknown>, who: { key: string; name: string; link?: string }): Promise<{ status: number; json: Record<string, unknown> }> => {
     const name = d.pcName();
     if (!d.allowed()) return { status: 403, json: { error: `"${name}" does not allow a host to turn it off now (its owner ticks "Allow host to turn this PC off" on This PC).` } };
@@ -56,10 +64,16 @@ export function powerOffSide(d: PowerOffDeps) {
     // The app lock PIN typed on the host: the tick alone is not enough to switch a PC off.
     const pin = await d.pinCheck(body.appPin, who.key, body.hostPin !== undefined ? { pin: body.hostPin, link: who.link } : undefined);
     if ('error' in pin) return { status: pin.status, json: { error: `"${name}" ${pin.error}.`, needPin: pin.status === 403 } };
+    // Asked again while it is already on its way off: the time left, and no second shutdown.
+    if (offAt && now() < offAt + OFF_GRACE_MS) {
+      const left = Math.max(0, Math.ceil((offAt - now()) / 1000));
+      return { status: 200, json: { said: `"${name}" is already turning off${left ? ` in ${left} seconds` : ''}.`, in: left, already: true } };
+    }
     // A PC that would not go off says so now: "is turning off" is never answered and then not done.
     const cannot = await d.cannot?.().catch(() => null);
     if (cannot) return { status: 501, json: { error: `"${name}" cannot be turned off by TOMLIN: ${cannot}.` } };
     d.run(OFF_SECONDS, who.name);
+    offAt = now() + OFF_SECONDS * 1000;
     return { status: 200, json: { said: `"${name}" is turning off in ${OFF_SECONDS} seconds.`, in: OFF_SECONDS } };
   };
 }

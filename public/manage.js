@@ -7,18 +7,40 @@
 'use strict';
 
 {
-  /** @type {{ pcs: any[]; read: boolean; offSaid: string; linuxSaid: string; linuxWait: any[] }} */
-  const mg = { pcs: [], read: false, offSaid: '', linuxSaid: '', linuxWait: [] };
+  /** @type {{ pcs: any[]; read: boolean; offSaid: string; linuxSaid: string; linuxWait: any[]; results: { title: string; at: number; said?: string; rows: { pc: string; status: string; kind?: string }[] } | null }} */
+  const mg = { pcs: [], read: false, offSaid: '', linuxSaid: '', linuxWait: [], results: null };
 
-  /** One tile (three across): a drawn mark, its name and what it does, the line it reports on, and its button at the foot. */
-  function row(key, icon, name, about, button, said) {
+  /**
+   * Results, under the tiles: the last Scan for hardware changes or Add my new sticks, one row a PC (its name, and what
+   * became of it). Kept when the page draws itself again after the run, until the page is opened again.
+   */
+  function resultsPart() {
+    const r = mg.results;
+    if (!r) return null;
+    const time = new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return el('section', { class: 'set-part', 'aria-labelledby': 'manage-results-title', 'data-manage': 'results' },
+      el('h3', { id: 'manage-results-title', text: `Results: ${r.title}, ${time}` }),
+      r.said ? el('p', { class: 'hint', text: r.said }) : null,
+      r.rows.length
+        ? el('table', { class: 'set-table manage-results' },
+          el('thead', {}, el('tr', {}, el('th', { text: 'PC' }), el('th', { text: 'Status' }))),
+          el('tbody', {}, ...r.rows.map(x => el('tr', { 'data-kind': x.kind ?? '' }, el('td', {}, el('strong', { text: x.pc })), el('td', { text: x.status })))))
+        : r.said ? null : el('p', { class: 'hint', text: 'Nothing to list.' }));
+  }
+
+  /**
+   * One tile (five across): a drawn mark, a short title, one short line, its button, the line it reports on, and the
+   * longer words folded under "More" (shown only when there are any).
+   */
+  function row(key, icon, name, about, more, button, said) {
     return el('div', { class: 'manage-tile', 'data-manage': key },
       el('span', { class: 'set-tile', 'aria-hidden': 'true' }, icon),
-      el('b', { text: name }),
+      el('b', { class: 'manage-name', text: name }),
       // `about` in words, or already drawn (a turning ring before "Checking…" while the linked PCs are asked).
       typeof about === 'string' ? el('span', { class: 'set-about', text: about }) : about,
+      el('span', { class: 'manage-go' }, button),
       said,
-      el('span', { class: 'manage-go' }, button));
+      more ? el('details', { class: 'manage-more' }, el('summary', { text: 'More' }), el('p', { class: 'hint', text: more })) : null);
   }
   // Drawn large (40 px in a 64 px square). Each path is one stroke; one with class "wave" pulses (style.css), unless the
   // person asked for less motion.
@@ -136,7 +158,9 @@
       scan.textContent = 'Scanning…';
       scanSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), 'Reading the hardware of this PC and each linked PC…');
       try {
-        scanSaid.textContent = (await api('/api/network/hardware-scan', {})).said;
+        const r = await api('/api/network/hardware-scan', {});
+        mg.results = { title: 'Scan for hardware changes', at: Date.now(), rows: (r.rows ?? []).map(x => ({ pc: x.pc, status: x.status, kind: x.changed ? 'changed' : '' })), said: r.rows ? '' : r.said };
+        if (!r.rows) scanSaid.textContent = r.said;
       } catch (e) {
         scanSaid.textContent = e.message;
       }
@@ -153,7 +177,10 @@
       sticks.textContent = 'Adding…';
       const step = t => sticksSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), t);
       try {
-        sticksSaid.textContent = await addMySticks(step);
+        const rows = [];
+        const said = await addMySticks(step, undefined, rows);
+        sticksSaid.textContent = said;
+        mg.results = { title: 'Add my new sticks', at: Date.now(), rows, said };
       } catch (e) {
         sticksSaid.textContent = e.message;
       }
@@ -195,26 +222,33 @@
       none ? el('p', { class: 'hint', text: 'No PC is linked to this one yet. Link one under Network, then its tools are here.' }) : null,
       el('div', { class: 'manage-tiles' },
         row('update', mark(ICON_UPDATE), 'Update all',
-          checking ? checkingLine('Checking which linked PCs are behind this one…') : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one. One that does not hold this PC's admin key asks for its own PIN once.` : 'Every linked PC that answers is up to date with this one.',
+          checking ? checkingLine('Checking which linked PCs are behind this one…') : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one.` : 'All up to date.',
+          'Updates every linked PC that runs an older TOMLIN than this one, one after the other. One that does not hold this PC\'s admin key asks for its own PIN once.',
           up, upSaid),
-        ...(stickPcs.length ? [row('linux', mark(ICON_UPDATE), 'Linux on the sticks',
+        ...(stickPcs.length ? [row('linux', mark(ICON_UPDATE), 'Linux updates',
+          linuxOld.length ? `${linuxOld.length} stick${linuxOld.length === 1 ? '' : 's'} must be minted again first.` : 'For the PCs started from a stick.',
           `Debian's updates for the PCs started from a stick, only when you press Check: this PC downloads them once for all the sticks (kept in the backup folder) and sends them, so the sticks never go to the internet for them. The kernel and NVIDIA's driver are held: a new kernel comes with a new Mint.${linuxOld.length ? ` Not ${linuxOld.map(p => `"${p.name}"`).join(', ')}: minted before this could be done, so mint ${linuxOld.length === 1 ? 'it' : 'them'} again (Settings, Bootable USB).` : ''}`,
           linuxInstall ? el('span', {}, linuxCheck, ' ', linuxInstall) : linuxCheck, linuxSaid)] : []),
-        row('scan', mark(ICON_SCAN), 'Scan for hardware changes',
+        row('scan', mark(ICON_SCAN), 'Hardware scan',
+          'Reads every PC\'s hardware again.',
           'Reads the processor, RAM and graphics cards of this PC and every linked PC again, and says what changed. TOMLIN otherwise reads them only when it starts.',
           scan, scanSaid),
         row('sticks', mark(ICON_STICK), 'Add my new sticks',
+          'Links sticks minted here.',
           'Finds every PC started from a stick minted here that is not linked yet, a stick minted again included, and adds it with this PC\'s admin key: no code. Then Update all takes the ones that are behind.',
           sticks, sticksSaid),
-        row('off', mark(ICON_OFF), 'Shut down all linked PCs',
-          checking ? checkingLine('Checking which linked PCs can be shut down…') : canOff.length ? `Turns off ${canOff.length} linked PC${canOff.length === 1 ? '' : 's'}, one after the other. This PC stays on.${cannotOff.length ? ` Not ${cannotOff.map(p => `"${p.name}"`).join(', ')}: off, in use by its owner, or not allowing it (its owner ticks "Allow host to turn this PC off").` : ''}` : 'No linked PC can be shut down from here now: each is off, in use by its owner, or does not allow it (its owner ticks "Allow host to turn this PC off").',
+        row('off', mark(ICON_OFF), 'Shut down all',
+          checking ? checkingLine('Checking which linked PCs can be shut down…') : canOff.length ? `${canOff.length} linked PC${canOff.length === 1 ? '' : 's'} can be shut down.` : 'None can be shut down now.',
+          `Turns off the linked PCs one after the other; this PC stays on.${cannotOff.length ? ` Not ${cannotOff.map(p => `"${p.name}"`).join(', ')}: off, in use by its owner, or not allowing it (its owner ticks "Allow host to turn this PC off").` : ''}`,
           off, offSaid)),
+      resultsPart(),
       ask].filter(Boolean));
   }
 
   app.openManage = () => {
     mg.read = false;
     mg.offSaid = '';
+    mg.results = null;
     draw();
     showSettingsPage('manage', '#settings-manage');
     void load();

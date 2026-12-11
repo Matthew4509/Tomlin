@@ -11,11 +11,16 @@ import type { Door } from './door.ts';
 import { appFiles, video } from './files.ts';
 import { hardwareRescan, hello, stats } from './hello.ts';
 import { agents, logDoor, result, stop, taken, usage } from './outbox.ts';
-import { ctxSet, downloads, driveJobs, free, load, modelRemove, modelsWhere, runSet } from './models.ts';
+import { ctxSet, downloads, driveJobs, free, load, modelRemove, modelsWhere, runSet, torrentFolder, modelToDrive } from './models.ts';
 import { askAnswer, back, claim, claimState, hostPin, ownerSetDoor, permSet, powerOff } from './owner.ts';
 import { passAnswer, passAsk, passesPut } from './passes.ts';
 import { peerCopyDoor, peerPingDoor, peerPut } from './peers.ts';
+import { BACKUP_DOORS, backups } from './backups.ts';
 import { loopAnswer, retired, toolResult, work } from './work.ts';
+import { compute, computeStop } from './compute.ts';
+import { COMPUTE_DOOR, COMPUTE_STOP_DOOR } from '../../compute.ts';
+import { gpuCompute } from './gpu.ts';
+import { GPU_DOOR } from '../../gpu.ts';
 
 export const DOORS: Record<string, Door> = {
   '/worker/hello': hello,
@@ -46,6 +51,10 @@ export const DOORS: Record<string, Door> = {
   '/worker/dl-remove': downloads,
   '/worker/drive-jobs': driveJobs,
   '/worker/models-where': modelsWhere,
+  '/worker/torrent-folder': torrentFolder,
+  '/worker/model-to-drive': modelToDrive,
+  // Backup drives on this PC, for a linked admin PC (src/jobrun/doors/backups.ts).
+  ...Object.fromEntries(BACKUP_DOORS.map(path => [path, backups])),
   '/worker/run-set': runSet,
   '/worker/model-remove': modelRemove,
   '/worker/ctx-set': ctxSet,
@@ -65,4 +74,9 @@ export const DOORS: Record<string, Door> = {
   '/worker/usage': usage,
   '/worker/agents': agents,
   '/worker/log': logDoor,
+  // An app's WebAssembly job, run on this PC's CPU and RAM (src/compute.ts).
+  [COMPUTE_DOOR]: compute,
+  [COMPUTE_STOP_DOOR]: computeStop,
+  // An app's WebGPU compute shader, run on this PC's graphics card (src/gpu.ts); stopped at COMPUTE_STOP_DOOR.
+  [GPU_DOOR]: gpuCompute,
 };

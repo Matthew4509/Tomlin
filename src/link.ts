@@ -226,7 +226,7 @@ export function pieceWhy(raw: Uint8Array, sent: PieceSum | null): { why: PieceWh
 export function pieceRefusedWords(why: PieceWhy | null): string {
   if (why === 'short') return 'a piece of a file came in at another length than was sent (cut short on the way), so it was refused.';
   if (why === 'wire') return 'a piece of a file was changed on the network between the two PCs (its bytes differ from the ones sent), so it was refused.';
-  if (why === 'seal') return 'a piece of a file came in exactly as sent but did not open: the sending PC sealed it wrongly (a fault in TOMLIN there, not the network), so it was refused.';
+  if (why === 'seal') return 'a piece of a file came in exactly as sent but did not open: the sending PC sealed it wrongly (not the network), so it was refused. That PC\'s memory or processor may be faulty: run a memory test on it.';
   return 'a piece of a file could not be opened (changed on the way), so it was refused.';
 }
 

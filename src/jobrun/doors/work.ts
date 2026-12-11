@@ -11,6 +11,7 @@ import { faultHook } from '../../faults.ts';
 import { d } from '../shared.ts';
 import { localBrain } from '../who.ts';
 import type { Door } from './door.ts';
+import { MAX_SECONDS, computeIdle, computing } from '../../compute.ts';
 
 // A linked PC from before 2.0.31 asking for one of this PC's hires: they are retired (a node lends only its models).
 export const retired: Door = async (c, n) => {
@@ -47,6 +48,16 @@ export const work: Door = async (c, n) => {
     if (!turn) return;
   }
   try {
+  // An app's compute job running here (src/compute.ts): the model's work waits for it to end (D2), at most its time
+  // limit, holding its place in the line; the line's turn is let go below as for any other end.
+  if (lined && computing()) {
+    const gone = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) gone.abort(); });
+    if (!(await computeIdle((MAX_SECONDS + 10) * 1000, gone.signal))) {
+      if (!res.writableEnded && !gone.signal.aborted) workerJson(res, 409, { error: 'Busy: running a compute job for an app.', busy: true });
+      return;
+    }
+  }
   // A linked PC from before the line: told busy during a speed test, as before (one in the line waited for it).
   const tuning = viaLine ? '' : d.tuneBusy?.() ?? '';
   if (tuning && (p === '/worker/draw' || p === '/worker/run')) return workerJson(res, 409, { error: `Busy: ${tuning}.`, busy: true });

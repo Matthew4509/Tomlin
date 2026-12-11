@@ -98,6 +98,12 @@ export function keyHits(dir: string): string[] {
 const NATIVE: { what: string; dir: string[]; file: RegExp; shown: string }[] = [
   { what: 'sharp (pictures)', dir: ['node_modules', '@img', 'sharp-win32-x64', 'lib'], file: /^sharp-win32-x64.*\.node$/i, shown: 'sharp-win32-x64-*.node' },
   { what: 'sharp (pictures)', dir: ['node_modules', '@img', 'sharp-win32-x64', 'lib'], file: /^libvips-\d+\.dll$/i, shown: 'libvips-*.dll' },
+  // Dawn (GPU compute for apps, src/gpu.ts): without it a GPU job says "no_gpu" rather than stopping TOMLIN, so a gap
+  // here would ship silently. Its Linux x64 build is for Bootable USB sticks, which are updated from this zip's list.
+  // Not d3dcompiler_47.dll: Microsoft's file is not shipped (src/gpucompiler.ts copies this PC's own, once its owner agrees).
+  { what: 'Dawn (GPU compute)', dir: ['node_modules', 'webgpu', 'dist', 'win32-x64'], file: /^dawn\.node$/, shown: 'dawn.node' },
+  { what: 'Dawn (GPU compute)', dir: ['node_modules', 'webgpu', 'dist', 'win32-x64'], file: /^dxcompiler\.dll$/i, shown: 'dxcompiler.dll' },
+  { what: 'Dawn (GPU compute, Bootable USB)', dir: ['node_modules', 'webgpu', 'dist', 'linux-x64'], file: /^dawn\.node$/, shown: 'dawn.node' },
 ];
 
 /** The Windows parts a copy of the app under `dir` cannot start or work without, each named with where it belongs. */

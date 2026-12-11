@@ -40,6 +40,7 @@ globalThis.TOMLIN_HELP = {
     { id: 'linked-pcs', group: 'network', title: 'Linked PCs', blurb: 'Using a node\'s models, two PCs on one node, what a linked PC card shows.' },
     { id: 'sharing-permissions', group: 'network', title: 'Sharing and cluster permissions', blurb: 'Each tick a node owner can give a linked host, and the admin PC.' },
     { id: 'guest-passes', group: 'network', title: 'Guest passes', blurb: 'Let another PC use chosen models, for a day, a week or no limit.' },
+    { id: 'remote-tomlinos', group: 'network', title: 'Remote connections through TOMLIN OS (coming)', blurb: 'Chat with your home PC\'s models from anywhere, through your own TOMLIN OS. Not switched on yet.' },
     { id: 'direct-links', group: 'network', title: 'Direct links between PCs', blurb: 'Two linked PCs copy a model straight to each other.' },
     { id: 'cluster', group: 'network', title: 'Max mode and Cluster', blurb: 'Borrow linked PCs to run a model too big for one, or to try to raise speed.' },
     { id: 'node-windows', group: 'network', title: 'Windows settings for a node', blurb: 'Hibernation, automatic sign-in, setup reminders, sleep and waking, start with the PC.' },

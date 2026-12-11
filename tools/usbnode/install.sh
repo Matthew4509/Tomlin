@@ -1,7 +1,9 @@
 #!/bin/sh
 # TOMLIN node, installed on a PC's own Debian from an install stick (PLAN-INSTALLED-NODE.md phase 2; a first version,
-# not yet run on a real PC). On the PC, with the stick plugged in:
-#   sudo sh /media/<you>/<stick>/tomlin/stick/install.sh
+# not yet run on a real PC). On the PC, with the stick plugged in, as root (sudo -i, or su - on a Debian set up with a
+# root password): the stick found read-only by what is on it, opened by a desktop or not (src/usbmint.ts INSTALL_LINES;
+# on the stick in plain words as tomlin/INSTALL-ON-DEBIAN.txt), then
+#   sh /mnt/stick/tomlin/stick/install.sh
 # It copies what the stick carries onto the drive (/opt/tomlin-medium), writes this PC's own node identity with the
 # stick's voucher (tools/installnode.ts: the stick's install key never leaves the stick), and adds a service that runs
 # the same start script a stick runs (start.sh setup, then run), pointed at the drive. After it, the PC needs no stick:
@@ -9,6 +11,9 @@
 # (Network, Find PCs on my network: Approve, then Add). Run again, it keeps this PC's identity and brings the stick's
 # newer files.
 set -eu
+# "su -c" keeps the user's PATH, which on Debian has no /usr/sbin (useradd).
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 STICK_TOMLIN=$(cd "$(dirname "$0")/.." && pwd)
 MEDIUM=/opt/tomlin-medium
 STATE=/var/lib/tomlin-node
@@ -19,7 +24,7 @@ say() { printf '%s\n' "$*"; }
 say "TOMLIN never formats or partitions a drive. Installing Debian is yours to do, and it can wipe the drive it goes on: back up first."
 say "This installer only adds TOMLIN to the Debian already on this PC (in $MEDIUM and $STATE)."
 say ""
-[ "$(id -u)" = 0 ] || { say "Run it as root: sudo sh $0"; exit 1; }
+[ "$(id -u)" = 0 ] || { say "Run it as root: sudo sh \"$0\""; say "(If sudo says you are not in the sudoers file, type instead: su -c 'sh \"$0\"' and give the root password.)"; exit 1; }
 grep -q '^ID=debian' /etc/os-release 2>/dev/null || { say "This installs on Debian only."; exit 1; }
 if grep -qw 'tomlin.node=1' /proc/cmdline 2>/dev/null || [ -d /run/live/medium ]; then
   say "This PC was started from the stick itself. Start it from its own drive (with Debian installed), plug the stick in, and run this again."
@@ -43,6 +48,7 @@ NODE_DIR=$MEDIUM/node
 if [ ! -x "$NODE_DIR/bin/node" ]; then
   tarball=$(ls "$MEDIUM"/downloads/node-v*-linux-x64.tar.xz 2>/dev/null | head -n1)
   [ -n "$tarball" ] || { say "Node.js is not on this stick: on the admin PC, press Mint again."; exit 1; }
+  command -v xz >/dev/null 2>&1 || { say "Node.js on the stick is packed with xz, which this Debian lacks: apt install xz-utils, then run this again."; exit 1; }
   mkdir -p "$NODE_DIR"
   tar --strip-components=1 -xJf "$tarball" -C "$NODE_DIR"
 fi
@@ -57,6 +63,11 @@ cp -f "$STATE/tomlin-node.json" "$MEDIUM/tomlin-node.json"
 chmod 0600 "$MEDIUM/tomlin-node.json"
 mkdir -p "$STATE/models"
 
+# The plain user the service runs as (its User= line). systemd looks that user up before it runs any step of the
+# service, the root setup included, so it must be there before the first start: on a stick the boot hook (hook.sh)
+# makes it; here nothing else would, and the service failed at once (status 217/USER).
+id -u tomlin-node >/dev/null 2>&1 || useradd --system --no-create-home --home-dir "$STATE" --shell /usr/sbin/nologin tomlin-node
+
 # The service: the stick's own, pointed at the drive, with no need for the stick's boot entry.
 sed -e 's#^ConditionKernelCommandLine=.*#\# Installed on this PC: no boot entry needed.#' \
     -e "s#/run/live/medium/tomlin/stick/start.sh#$MEDIUM/stick/start.sh#g" \
@@ -67,7 +78,26 @@ sed -e 's#^ConditionKernelCommandLine=.*#\# Installed on this PC: no boot entry 
 sed -i "s#^Environment=TOMLIN_STATE=#Environment=TOMLIN_MEDIUM=$MEDIUM\nEnvironment=TOMLIN_STATE=#" "$UNIT"
 systemctl daemon-reload
 systemctl enable tomlin-node-installed.service >/dev/null 2>&1
-systemctl restart tomlin-node-installed.service || true
+
+# Said as installed only once it runs: before, a service that failed at its first start was reported as installed.
+not_started() {
+  say ""
+  say "TOMLIN is copied onto this PC, but it did not start. What it said:"
+  journalctl -u tomlin-node-installed.service -n 25 --no-pager 2>/dev/null || systemctl status tomlin-node-installed.service --no-pager 2>/dev/null || true
+  if [ -f /var/log/tomlin-node-setup.log ]; then
+    say ""
+    say "The end of its setup log (/var/log/tomlin-node-setup.log):"
+    tail -n 15 /var/log/tomlin-node-setup.log
+  fi
+  say ""
+  say "Run this installer again once that is put right: it keeps this PC's identity."
+  exit 1
+}
+say "Starting TOMLIN (its first start fetches a few packages from Debian: a minute or two)..."
+systemctl restart tomlin-node-installed.service || not_started
+# A start that fails a moment later shows as not active (systemd waits 30 s before it tries again).
+sleep 15
+systemctl is-active --quiet tomlin-node-installed.service || not_started
 
 say ""
 say "TOMLIN is installed on this PC as a node. It starts at every boot; the stick can be taken out."

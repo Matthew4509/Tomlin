@@ -1,6 +1,6 @@
 {
   "name": "tomlin",
-  "version": "2.2.63",
+  "version": "2.3.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/Matthew4509/Tomlin.git"
@@ -32,7 +32,8 @@
   "dependencies": {
     "onnxruntime-node": "1.30.0",
     "pdfjs-dist": "6.4.299",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "webgpu": "0.6.2"
   },
   "devDependencies": {
     "@types/node": "24.19.0",

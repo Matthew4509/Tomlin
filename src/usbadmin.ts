@@ -41,6 +41,11 @@ export interface StickRecord {
   lastSeen?: string;
   /** Marked lost: never linked again, and its link here is removed. */
   lost?: boolean;
+  /**
+   * Minted again over an older stick of this admin's: the PC that older one was linked as. Its key is gone from the
+   * list, so only this one links; this PC's link to that PC is taken over by this stick when it is added (its staff too).
+   */
+  was?: string;
 }
 
 export interface UsbRecords {
@@ -63,6 +68,26 @@ export const stickPubOf = (r: UsbRecords, id: string): string => r.sticks.find(s
 /** The records with one stick changed (nothing when it is not on the list). */
 export const withStick = (r: UsbRecords, id: string, change: Partial<StickRecord>): UsbRecords => ({ ...r, sticks: r.sticks.map(s => (s.id === id ? { ...s, ...change } : s)) });
 
+/**
+ * A stick minted again: the new one goes on the list and the older one it was minted over (`oldId`, read from the stick
+ * before Mint wrote over it) comes off, so its old key links nothing. The PC the older one was linked as is kept on the
+ * new one as `was`, for the add that takes that PC over. `replaced`: the older record, or null when there was none.
+ */
+export function replaceStick(r: UsbRecords, oldId: string, fresh: StickRecord): { records: UsbRecords; replaced: StickRecord | null } {
+  const old = oldId ? r.sticks.find(s => s.id === oldId) ?? null : null;
+  const was = old ? old.pc ?? old.was : undefined;
+  const add: StickRecord = { ...fresh, ...(was ? { was } : {}) };
+  return { records: { ...r, sticks: [...r.sticks.filter(s => s.id !== oldId && s.id !== fresh.id), add] }, replaced: old };
+}
+
+/**
+ * A stick linked as `pc` after taking over the PC `from` (minted again on that box): any other stick record still naming
+ * `from` (the key it was minted with before) comes off, and the new one no longer needs its `was`.
+ */
+export function tookOver(r: UsbRecords, stickId: string, from: string): UsbRecords {
+  return { ...r, sticks: r.sticks.filter(s => s.id === stickId || (s.pc !== from && s.was !== from)).map(s => (s.id === stickId ? (({ was: _, ...rest }) => rest)(s) : s)) };
+}
+
 /** usb.json made safe. A key or stick that is not whole is dropped (a shared key from 2.1.18 and before is one). */
 export function cleanRecords(raw: unknown): UsbRecords {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -74,7 +99,8 @@ export function cleanRecords(raw: unknown): UsbRecords {
     if (!id || !pub) return [];
     const pc = typeof s.pc === 'string' && /^[0-9a-f]{8}$/.test(s.pc) ? s.pc : undefined;
     const lastSeen = when(s.lastSeen);
-    return [{ id, pub, at: str(s.at, 40), drive: str(s.drive, 8), name: str(s.name, 40), ...(pc ? { pc } : {}), ...(lastSeen ? { lastSeen } : {}), ...(s.lost === true ? { lost: true } : {}) }];
+    const was = typeof s.was === 'string' && /^[0-9a-f]{8}$/.test(s.was) ? s.was : undefined;
+    return [{ id, pub, at: str(s.at, 40), drive: str(s.drive, 8), name: str(s.name, 40), ...(pc ? { pc } : {}), ...(lastSeen ? { lastSeen } : {}), ...(s.lost === true ? { lost: true } : {}), ...(was ? { was } : {}) }];
   });
   const kinds = (Array.isArray(o.kinds) ? o.kinds : []).slice(0, 200).flatMap((k): HardwareKind[] => {
     if (!k || typeof k.kind !== 'string' || !k.kind) return [];

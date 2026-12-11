@@ -211,10 +211,11 @@ export function argsCalls(text: string, names: string[]): { calls: { id: string;
  * The tool calls a Qwen model wrote as text, read as calls: <tool_call>{"name": …, "arguments": {…}}</tool_call> (Qwen 3)
  * or <tool_call><function=name><parameter=key>value</parameter></function></tool_call> (Qwen 3.5 and later, Qwen3-Coder).
  * Only for a tool that was offered (`defs`); a value written as text is turned back into the number or yes/no its tool
- * asks for. `before`: the words written ahead of the first call. Used when the tools go to the chat template only
- * (toolsInTemplate), so llama.cpp does no tool work of its own for every word.
+ * asks for. `missing`: whole calls to a tool that was not offered (only when there are some), to be told it is not
+ * there rather than lost. `before`: the words written ahead of the first call of either kind. Used when the tools go to
+ * the chat template only (toolsInTemplate), so llama.cpp does no tool work of its own for every word.
  */
-export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string; name: string; args: string }[]; before: string } {
+export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string; name: string; args: string }[]; before: string; missing?: { id: string; name: string; args: string }[] } {
   const schema = new Map(defs.flatMap(d => {
     const fn = (d as { function?: { name?: unknown; parameters?: { properties?: Record<string, { type?: unknown }> } } } | null)?.function;
     return typeof fn?.name === 'string' ? [[fn.name, fn.parameters?.properties ?? {}] as const] : [];
@@ -233,6 +234,7 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
     return value;
   };
   const calls: { id: string; name: string; args: string }[] = [];
+  const missing: { id: string; name: string; args: string }[] = [];
   let first = -1;
   for (const m of text.matchAll(/<tool_call>([\s\S]*?)(?:<\/tool_call>|$)|(<function=[\w.-]+>[\s\S]*?(?:<\/function>|$))/g)) {
     const body = (m[1] ?? m[2] ?? '').trim();
@@ -256,12 +258,16 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
         call = { name: fn[1], args: JSON.stringify(args) };
       }
     }
-    if (!call || !schema.has(call.name)) continue;
+    if (!call) continue;
     if (first < 0) first = m.index ?? 0;
-    calls.push({ id: '', ...call });
+    (schema.has(call.name) ? calls : missing).push({ id: '', ...call });
   }
-  return { calls, before: first < 0 ? text : text.slice(0, first).trimEnd() };
+  return { calls, before: first < 0 ? text : text.slice(0, first).trimEnd(), ...(missing.length ? { missing } : {}) };
 }
+
+/** Told to a model that called a tool it was not given, as that call's result: it goes on with what it has. */
+export const noSuchTool = (name: string, offered: string[]): string =>
+  `There is no tool called "${name.slice(0, 60)}" here, so nothing was done.${offered.length ? ` The tools you have: ${offered.join(', ')}.` : ''} Carry on with those, or answer in words, and say plainly what you could not do.`;
 
 /**
  * The tools go to the chat template only (chat_template_kwargs.tools), not as llama.cpp's own tools: the model is told
@@ -1245,18 +1251,22 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     // A Mistral model's call written as text (name[ARGS]{…}) is run as the call it is, when the runner gave no call itself.
     const mistral = opts.tools && !why && !calls.some(c => c?.name) ? argsCalls(visibleText(raw), toolNames(opts.tools.defs)) : null;
     const written = mistral && !mistral.calls.length && opts.tools ? qwenCalls(visibleText(raw), opts.tools.defs) : mistral;
-    const asked = written?.calls.length ? written.calls : calls.filter(c => c?.name);
+    // A written call to a tool it was not offered is answered "no tool called …" (below), not taken out with the answer.
+    const notOffered = (written as { missing?: { id: string; name: string; args: string }[] } | null)?.missing ?? [];
+    const writtenAll = [...(written?.calls ?? []), ...notOffered];
+    const asked = writtenAll.length ? writtenAll : calls.filter(c => c?.name);
     if (asked.length && opts.tools && round < opts.tools.rounds && !why && !signal.aborted) {
       // The words before the calls ("I will look that up") are not the answer: the next round writes it.
       onText('');
       const ids = asked.map((c, i) => c.id || `call_${round}_${i}`);
       // Arguments that are not a JSON object (cut by the length limit, or a small model's broken JSON) are sent back as
       // {}: llama-server refuses the whole next ask over them (a 500, measured). The tool itself still gets what was written.
-      const said: Record<string, unknown>[] = [{ role: 'assistant', content: written?.calls.length ? written.before : visibleText(raw), tool_calls: asked.map((c, i) => ({ id: ids[i], type: 'function', function: { name: c.name, arguments: jsonObject(c.args) ? c.args : '{}' } })) }];
+      const said: Record<string, unknown>[] = [{ role: 'assistant', content: writtenAll.length ? written!.before : visibleText(raw), tool_calls: asked.map((c, i) => ({ id: ids[i], type: 'function', function: { name: c.name, arguments: jsonObject(c.args) ? c.args : '{}' } })) }];
       // Calls the tools say may run side by side (web pages: each site keeps its own pace, so two sites take turns) start
       // at once; the others run one after another, in order. The results go back in the order they were asked.
       const tools = opts.tools;
       const one = async (c: (typeof asked)[number]): Promise<string> => {
+        if (notOffered.includes(c)) return noSuchTool(c.name, toolNames(tools.defs));
         tools.onCall?.(c.name, c.args);
         try {
           return await tools.run(c.name, c.args, signal, round);

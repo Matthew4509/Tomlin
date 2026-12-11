@@ -11,7 +11,7 @@ import { LOOK_OPTIONS, cleanLook } from '../look.ts';
 import * as mute from '../mute.ts';
 import { cleanTitle, recentEntries, subjectFor, whoKind, type ChatInfo } from '../chats.ts';
 import * as nodestaff from '../nodestaff.ts';
-import { HOME, HOST_NAME, HOST_ON, SECURITY_HEADERS, type Route, type Routes, chatLogs, chats, decoded, faces, json, mutes, publicSettings, shortName, staff, staffId, store, workspaceDir } from './core.ts';
+import { HOME, HOST_NAME, HOST_ON, SECURITY_HEADERS, type Route, type Routes, chatLogs, chats, decoded, faces, json, mutes, publicSettings, shortName, withQuant, staff, staffId, store, workspaceDir } from './core.ts';
 import { chat, chatList, images, runners } from './panes.ts';
 import { hireModel, type HireModel } from '../hiremodel.ts';
 import { VIDEO_MODELS, isHdModel, shortVideoName, takesStartPicture, wordsOnlyLine } from '../videomodels.ts';
@@ -128,7 +128,7 @@ function modelsHere(picture: boolean, video = false): { id: string; name: string
   if (video) return (hereNow.video ??= videoList().filter(x => x.installed).map(x => ({ id: x.id, name: x.short })));
   return picture
     ? (hereNow.picture ??= images.list().filter(x => x.installed).map(x => ({ id: x.id, name: shortName(x.name.replace(/\s*\(.*\)$/, '')) || x.name })))
-    : (hereNow.chat ??= chatList().map(x => ({ id: x.id, name: shortName(x.name) || x.name })));
+    : (hereNow.chat ??= chatList().map(x => ({ id: x.id, name: withQuant(x.name) || x.name })));
 }
 
 /**
@@ -145,7 +145,7 @@ export function hireModelOf(m: StaffMember): HireModel {
     const list = h?.can?.includes('models') ? h.models : r.models ?? null;
     const loaded = picture ? h?.image?.name ?? null : h?.model ?? null;
     // A linked PC does not say which video models it has yet: a Videographer there is named from the list.
-    return { id: r.id, name: r.name, backupsOnly: r.backupsOnly === true, loaded: video ? null : loaded ? shortName(loaded) || loaded : null, models: video ? VIDEO_MODELS.map(x => ({ id: x.id, name: shortVideoName(x) })) : list ? list.filter(x => (x.kind === 'image') === picture).map(x => ({ id: x.id, name: shortName(x.name) || x.name })) : null };
+    return { id: r.id, name: r.name, backupsOnly: r.backupsOnly === true, loaded: video ? null : loaded ? (picture ? shortName(loaded) : withQuant(loaded)) || loaded : null, models: video ? VIDEO_MODELS.map(x => ({ id: x.id, name: shortVideoName(x) })) : list ? list.filter(x => (x.kind === 'image') === picture).map(x => ({ id: x.id, name: (picture ? shortName(x.name) : withQuant(x.name)) || x.name })) : null };
   });
   // No model given: the main chat runner answers (else any chat model loaded); an artist, the picture model loaded.
   const on = video ? null : picture

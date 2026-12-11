@@ -46,7 +46,10 @@
 
   function draw(s) {
     const v = s?.panes?.chat;
-    const on = v?.state === 'loading';
+    // This PC's own chat model loading is not shown in a chat whose hire answers on a linked PC: that
+    // chat's model is not this one (chats.js marks the pane away-chat).
+    const far = document.getElementById('pane-chat')?.classList.contains('away-chat') === true;
+    const on = v?.state === 'loading' && !far;
     if (!on) {
       if (!box.hidden) {
         box.hidden = true;
@@ -94,4 +97,6 @@
   }
 
   app.onStatus.push(draw);
+  // Drawn again at once when another chat is shown (chats.js), not at the next status.
+  app.loadingAgain = () => draw(app.status);
 })();

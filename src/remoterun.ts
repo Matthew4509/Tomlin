@@ -2,12 +2,16 @@
 // OS for sealed requests, answers them, and says how it is going. Everything it reaches is handed in (the file it
 // keeps, the way out to TOMLIN OS, this TOMLIN's own /v1 door), so it runs in the tests with none of the app started.
 // The sealing and the code are in src/remotelink.ts; src/server/remote.ts joins this to the app.
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readCapped } from './link.ts';
 import {
-  type RemoteLink, type RemoteState, REMOTE_VERSION, ANSWER_BOX_MOST, REMOTE_PIN_TRIES, SeenRequests, type RemoteGuard, cleanChatAsk, cleanRemoteGuard, cleanRemoteSecret, cleanRemoteAddress, cleanRemoteCode, joinRemoteCodes, newRemoteCode, shownRemoteCode, cleanRemoteName, cleanRemoteState,
+  type RemoteLink, type RemoteState, REMOTE_VERSION, ANSWER_BOX_MOST, SeenRequests, type RemoteGuard, cleanChatAsk, cleanRemoteGuard, cleanRemoteSecret, cleanRemoteAddress, cleanRemoteCode, joinRemoteCodes, newRemoteCode, shownRemoteCode, cleanRemoteName, cleanRemoteState,
+  plainRemoteWords, REMOTE_CODE_CHARS,
   codeKeys, homeAnswer, keysOfLink, openRequest, readAsk, remoteDoor, sealAnswerPart,
 } from './remotelink.ts';
+import { type GuardKeeper, type Refused, RemoteSessions, type Unlocked, newPin, unlockGuard } from './remoteguard.ts';
+
+export { REMOTE_SESSION_IDLE_MS } from './remoteguard.ts';
 
 export interface RemoteDeps {
   /** data/remote-link.json as it was read (anything), and writing it. */
@@ -44,29 +48,88 @@ export interface RemoteView {
   guard: RemoteGuard;
   /** Too many wrong PINs came from TOMLIN OS: remote use is paused until it is allowed again here. */
   pinLocked: boolean;
+  /** A PIN or password is kept (one for both tabs): the Tailscale tab's door needs one. */
+  pinSet: boolean;
   /** This PC's code for linking (typed into TOMLIN OS), shown while switched on and not linked; null otherwise. */
   homeCode: { code: string; expires: string } | null;
   /** When TOMLIN OS last answered a poll. */
   lastOk: string | null;
   /** The newest requests answered: what was asked and whether it went well. Never what was said. */
   recent: { at: string; door: string; ok: boolean }[];
+  /** While TOMLIN OS cannot be reached: what to look at, for the cause it failed with. Empty otherwise. */
+  advice: string;
+  /** The last Test connection, until the next one, a link made or a link removed. */
+  check: RemoteCheck | null;
 }
+
+/** What Test connection found: whether TOMLIN OS answered, in plain words, and what to look at when it did not. */
+export interface RemoteCheck {
+  ok: boolean;
+  said: string;
+  advice: string;
+  at: string;
+}
+
+/** A failure to reach TOMLIN OS that knows what to advise (a status, or a page that is not TOMLIN OS). */
+class Trouble extends Error {
+  advice: string;
+  constructor(words: string, advice: string) {
+    super(words);
+    this.advice = advice;
+  }
+}
+
+/** What to look at, for each way TOMLIN OS can fail to answer. */
+const ADVICE = {
+  time: 'Check this PC is on the internet. If TOMLIN OS opens in a browser here but slowly, its hosting is busy: this PC keeps trying by itself.',
+  name: 'Check the address is spelt as you open TOMLIN OS in a browser, and that this PC is on the internet.',
+  refused: 'Nothing is taking connections there. Check the address, and any port number in it, and that the hosting is running.',
+  route: 'This PC could not get through. Check its internet connection, and any firewall or security program that may be blocking TOMLIN.',
+  cert: 'Open the address in a browser on this PC. If the browser warns about the site, its certificate needs renewing (the hosting can do that). A wrong clock on this PC also causes this.',
+  redirect: 'Type the address as the browser shows it once TOMLIN OS has opened, with or without www as it shows, starting https://.',
+  wall: 'A sign-in or a protected folder is in front of TOMLIN OS. Its api folder must be open to the web: TOMLIN OS has its own sign-in.',
+  door: 'Check it is the address you open TOMLIN OS at, not a page inside it, and that TOMLIN OS there is a version that can link to TOMLIN, with \'allow_remote\' => true in its config.php.',
+  server: 'TOMLIN OS\'s server had a fault. Open TOMLIN OS in a browser: if it opens, wait a few minutes. The hosting\'s error log says more.',
+  notOs: 'Something answered that is not TOMLIN OS, such as a parked domain or a hosting notice. Check the address, and that TOMLIN OS is installed there.',
+  wait: 'TOMLIN OS asked this PC to wait (too many tries). This PC tries again by itself.',
+  account: 'The TOMLIN OS account this link belongs to is switched off there. Ask whoever runs that TOMLIN OS to switch it on again: the link is kept, and this PC carries on by itself once it is.',
+  other: 'Open the address in a browser on this PC. If TOMLIN OS opens there, press Test connection again.',
+};
+
+/** The advice for a failure thrown while asking TOMLIN OS. */
+const adviceOf = (e: unknown): string => {
+  if (e instanceof Trouble) return e.advice;
+  const err = e as { name?: string; message?: string; cause?: { code?: string } };
+  const code = err?.cause?.code ?? '';
+  if (err?.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'UND_ERR_HEADERS_TIMEOUT') return ADVICE.time;
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return ADVICE.name;
+  if (code === 'ECONNREFUSED') return ADVICE.refused;
+  if (/^(ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EPIPE|UND_ERR_SOCKET)$/.test(code)) return ADVICE.route;
+  if (/CERT|SSL|TLS/i.test(code)) return ADVICE.cert;
+  if (/redirect/i.test(err?.message ?? '')) return ADVICE.redirect;
+  return ADVICE.other;
+};
+
+/** The failure for an answer that is not what TOMLIN OS says (a status of its own, or a host's page). */
+const troubleOf = (status: number, body: Record<string, unknown>): Trouble => {
+  const said = typeof body.error === 'string' ? plainRemoteWords(body.error) : '';
+  const fromOs = said !== '';
+  if (status === 429) return new Trouble('it asked this PC to wait', ADVICE.wait);
+  // TOMLIN OS's own 403 with a time to wait: the account the link belongs to is switched off (its keys are kept). Its
+  // 403 with no wait is allow_remote off, which the door's advice covers.
+  if (status === 403 && fromOs && typeof body.next === 'number') return new Trouble(said, ADVICE.account);
+  if (status >= 500) return new Trouble(said || `its server had a fault (${status})`, ADVICE.server);
+  if ((status === 401 || status === 403) && !fromOs) return new Trouble(`a sign-in or protected folder answered (${status})`, ADVICE.wall);
+  if (status === 404 && !fromOs) return new Trouble('there is no TOMLIN OS door at that address (404)', ADVICE.door);
+  if (status === 200) return new Trouble('what answered at that address is not TOMLIN OS', ADVICE.notOs);
+  return new Trouble(said || `it answered ${status}`, fromOs ? ADVICE.door : ADVICE.notOs);
+};
 
 /** The doors this TOMLIN answers (the spec's version 1). */
 export const REMOTE_DOORS = ['hello', 'unlock', 'lock', 'status', 'chat', 'stop'] as const;
-/** An opened app is shut again after this long with nothing asked, and at most this many are open at once. */
-export const REMOTE_SESSION_IDLE_MS = 15 * 60_000;
-const SESSIONS_MOST = 5;
 /** How long this PC's code for linking lasts. */
 export const HOME_CODE_MS = 10 * 60_000;
 
-/** Slow on purpose: a copy of the file must not give the PIN up quickly. */
-const pinHash = (pin: string, salt: Buffer): Promise<Buffer> =>
-  new Promise((ok, no) => scrypt(pin, salt, 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 2 ** 20 }, (e, k) => (e ? no(e) : ok(k))));
-async function newPin(pin: string): Promise<{ salt: string; hash: string }> {
-  const salt = randomBytes(16);
-  return { salt: salt.toString('base64url'), hash: (await pinHash(pin, salt)).toString('base64url') };
-}
 /** Remote chats answered at once. */
 export const REMOTE_CHATS_MOST = 2;
 /** Requests answered at once (one whole poll's worth); more than this in hand are dropped. */
@@ -75,6 +138,10 @@ export const REMOTE_BUSY_MOST = 20;
 const TEXT_EVERY_MS = 400;
 const TEXT_MOST = 8000;
 const RECENT_MOST = 30;
+/** Of those, at most this many are requests that did not fit, so junk never pushes what was really asked off the list. */
+const RECENT_REFUSED_MOST = 5;
+/** Said when data/remote-link.json was written by a newer TOMLIN: it is left as it is, keys and all. */
+export const REMOTE_FOREIGN = 'This PC\'s remote link file was made by a newer version of TOMLIN, so this version leaves it as it is. Update TOMLIN to use the link.';
 
 const wordsOf = (e: unknown): string => {
   const err = e as { name?: string; message?: string; cause?: { code?: string; message?: string } };
@@ -84,7 +151,7 @@ const wordsOf = (e: unknown): string => {
   if (code === 'ECONNREFUSED') return 'nothing answered at that address';
   if (/CERT|SSL|TLS/i.test(code)) return 'its security certificate could not be checked';
   if (/redirect/i.test(err?.message ?? '')) return 'it sent this PC on to another address, which is not followed';
-  return err?.cause?.message ?? err?.message ?? String(e);
+  return plainRemoteWords(err?.cause?.message ?? err?.message ?? String(e));
 };
 
 export class RemoteRunner {
@@ -92,6 +159,11 @@ export class RemoteRunner {
   private state: RemoteState | null = null;
   private phase: RemotePhase = 'off';
   private trouble = '';
+  private troubleAdvice = '';
+  private check: RemoteCheck | null = null;
+  /** Test connection waiting on the next poll's outcome. */
+  private pollWaiters: ((ok: boolean) => void)[] = [];
+  private testing = false;
   private note = '';
   private lastOk: string | null = null;
   private recent: RemoteView['recent'] = [];
@@ -110,10 +182,14 @@ export class RemoteRunner {
   private loading: Promise<RemoteState> | null = null;
   /** Requests being answered now (each may be waiting on TOMLIN OS to take its answer). */
   private busy = 0;
-  /** The opened apps (a PIN was typed right): each by its random name, with when it last asked. Never kept on disk. */
-  private sessions = new Map<string, number>();
+  /** The apps opened through TOMLIN OS (a PIN was typed right). Never kept on disk. */
+  private sessions = new RemoteSessions();
+  /** Told when every opened app is shut (the PIN changed, or paused): the remote door shuts its own too. */
+  private shutHooks: (() => void)[] = [];
   /** This PC's code for linking: in memory only, one use, 10 minutes. */
   private home: { code: string; expires: number } | null = null;
+  /** The file is of a shape this version does not know (a newer TOMLIN wrote it): it is never written over. */
+  private foreign = false;
 
   /** This PC's code as it stands: a new one when there is none or it has run out. */
   private homeCode(): { code: string; expires: number } {
@@ -140,21 +216,31 @@ export class RemoteRunner {
 
   private async readFile(): Promise<RemoteState> {
     const raw = await this.deps.read();
-    const state = cleanRemoteState(raw);
+    const version = (raw as { version?: unknown } | null)?.version;
+    // A newer TOMLIN's file (put back from a backup, or this version installed over a newer one) is read as no link and
+    // never written: its keys stay for the version that knows them.
+    this.foreign = !!raw && typeof raw === 'object' && version !== undefined && version !== 1;
+    if (this.foreign) this.note = REMOTE_FOREIGN;
+    const state = cleanRemoteState(this.foreign ? {} : raw);
+    if (this.foreign) state.on = false;
     this.state = state;
+    // The requests that changed the file before TOMLIN last stopped: a copy of one handed out now is dropped.
+    for (const x of state.seen) this.seen.take(x.id, x.at);
     // The file was held at the app's start and can be read now: asking carries on with nothing pressed.
     if (this.late) {
       this.late = false;
       this.kick();
     }
     // A first run makes this PC's id; it is kept so TOMLIN OS knows the PC again.
-    if ((raw as { id?: unknown } | null)?.id !== state.id) await this.keep(state);
+    if (!this.foreign && (raw as { id?: unknown } | null)?.id !== state.id) await this.keep(state);
     return state;
   }
 
   /** A change that opens something (on, a new link, a pause ended): written first, and held here only once it is. */
   private async save(next: RemoteState): Promise<void> {
+    if (this.foreign) throw new RemoteSaid(REMOTE_FOREIGN);
     await this.deps.write(next);
+    this.guardMoved(next);
     this.state = next;
     this.unsaved = false;
   }
@@ -164,6 +250,8 @@ export class RemoteRunner {
    * the file says. A save that fails (the file held by another program, a full disk) is tried again until it is written.
    */
   private async keep(next: RemoteState): Promise<void> {
+    if (this.foreign) throw new RemoteSaid(REMOTE_FOREIGN);
+    this.guardMoved(next);
     this.state = next;
     try {
       await this.deps.write(next);
@@ -173,6 +261,12 @@ export class RemoteRunner {
       this.saveLater();
       throw e;
     }
+  }
+
+  /** The PIN or password changed, or went with the link: what the remote door opened with it is shut. */
+  private guardMoved(next: RemoteState): void {
+    const was = this.state;
+    if (was && (was.guard !== next.guard || was.pin?.hash !== next.pin?.hash)) for (const f of this.shutHooks) f();
   }
 
   private saveLater(): void {
@@ -195,10 +289,40 @@ export class RemoteRunner {
     this.startTimer.unref?.();
   }
 
-  /** Every opened app is shut, and the chats they were running end. */
+  /** Every opened app is shut, and the chats they were running end; the remote door shuts its own too. */
   private shut(): void {
     this.sessions.clear();
     for (const c of this.chats.values()) c.ac.abort();
+    for (const f of this.shutHooks) f();
+  }
+
+  /** The guard's hold on the file, as src/remoteguard.ts uses it. */
+  private get keeper(): GuardKeeper {
+    return {
+      load: () => this.load(),
+      keep: next => this.keep(next),
+      save: next => this.save(next),
+      one: work => this.one(work),
+      shutAll: () => this.shut(),
+      fault: (where, error) => this.deps.fault?.(where, error),
+    };
+  }
+
+  // ---- The guard, shared with the remote door (src/remotedoor.ts): one PIN, one count of wrong tries ----
+
+  /** The PIN typed at the remote door: right opens an app in the door's own `sessions`. */
+  unlockDoor(sessions: RemoteSessions, typed: unknown): Promise<Unlocked | Refused> {
+    return unlockGuard(this.keeper, sessions, typed, { noneOpens: false });
+  }
+
+  /** What opening asks for now: a PIN, a password, or (for the TOMLIN OS link only) neither. */
+  async guardNow(): Promise<RemoteGuard> {
+    return (await this.load()).guard;
+  }
+
+  /** `f` is called whenever every opened app is shut (the PIN changed, or five wrong tries). */
+  onShut(f: () => void): void {
+    this.shutHooks.push(f);
   }
 
   /** The link an answer is for is still this PC's link, and remote connections are on. */
@@ -247,10 +371,11 @@ export class RemoteRunner {
       : phase === 'waiting' ? 'Waiting for TOMLIN OS to confirm the link. Keep its window open.'
       : phase === 'connected' ? 'Connected.'
       : `TOMLIN OS could not be reached: ${this.trouble}. Trying again.`;
+    const advice = phase === 'trouble' ? this.troubleAdvice : '';
     return {
-      on: s.on, phase, said, note: this.note, guard: s.guard, pinLocked: s.pinLocked,
+      on: s.on, phase, said, note: this.note, guard: s.guard, pinLocked: s.pinLocked, pinSet: !!s.pin,
       homeCode: s.on && !s.link ? (h => ({ code: shownRemoteCode(h.code), expires: new Date(h.expires).toISOString() }))(this.homeCode()) : null, name: this.deps.name(), lastOk: this.lastOk, recent: this.recent,
-      link: s.link ? { address: s.link.address, webName: s.link.webName, made: s.link.made } : null,
+      link: s.link ? { address: s.link.address, webName: s.link.webName, made: s.link.made } : null, advice, check: this.check,
     };
   }
 
@@ -266,6 +391,7 @@ export class RemoteRunner {
         this.kick();
       } else if (s.on) {
         await this.keep({ ...s, on }).catch(e => {
+          if (e instanceof RemoteSaid) throw e;
           this.deps.fault?.('remote link file', e);
           throw new RemoteSaid('Remote connections are off now, but that could not be saved yet. TOMLIN keeps trying. Until it is saved, closing TOMLIN would switch them on again at its next start.');
         });
@@ -298,11 +424,14 @@ export class RemoteRunner {
       const a = cleanRemoteAddress(address);
       if ('error' in a) throw new RemoteSaid(a.error);
       const c = cleanRemoteCode(code);
+      // No code has 0, 1, O, I or L (they are easy to mix up): one typed with any of them is a typing slip, and nothing
+      // is asked of TOMLIN OS with it.
+      if (c && [...c].some(x => !REMOTE_CODE_CHARS.includes(x))) throw new RemoteSaid('That code has a 0, 1, O, I or L in it, and no code does. Check it against the one TOMLIN OS shows (it has letters like Q and digits like 2 to 9).');
       if (!c) throw new RemoteSaid('The code from TOMLIN OS is 16 letters and digits. It shows it as XXXX-XXXX-XXXX-XXXX.');
       if (!this.home || Date.now() >= this.home.expires) throw new RemoteSaid('This PC\'s code has run out. A new one is shown: type it into TOMLIN OS, then link again.');
       const keys = await codeKeys(joinRemoteCodes(c, this.home.code));
       const asked = await this.call(a.address, 'pair-ask', { v: REMOTE_VERSION, pairId: keys.pairId }, 15_000).catch(e => {
-        throw new RemoteSaid(`TOMLIN OS at ${a.address} could not be reached: ${wordsOf(e)}.`);
+        throw new RemoteSaid(`TOMLIN OS at ${a.address} could not be reached: ${wordsOf(e)}. ${adviceOf(e)}`);
       });
       if (asked.status === 404) throw new RemoteSaid('TOMLIN OS has no link waiting for these two codes. Check that this PC\'s code is typed into TOMLIN OS and its code is typed here. Codes last 10 minutes and work once.');
       if (asked.status === 429) throw new RemoteSaid('Too many tries. Wait a few minutes, then start again with new codes.');
@@ -315,12 +444,13 @@ export class RemoteRunner {
       const sent = await this.call(a.address, 'pair-answer', { v: REMOTE_VERSION, pairId: keys.pairId, answer: made.answer }, 15_000).catch(e => {
         throw new RemoteSaid(`TOMLIN OS stopped answering part way through: ${wordsOf(e)}. Start again with new codes.`);
       });
-      if (sent.status !== 200) throw new RemoteSaid(`TOMLIN OS did not take this PC's answer (${typeof sent.body.error === 'string' ? sent.body.error.slice(0, 200) : sent.status}). Start again with new codes.`);
+      if (sent.status !== 200) throw new RemoteSaid(`TOMLIN OS did not take this PC's answer (${typeof sent.body.error === 'string' ? plainRemoteWords(sent.body.error) || sent.status : sent.status}). Start again with new codes.`);
       const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64url');
       const link: RemoteLink = { address: a.address, webName: ask.name, toHome: b64(made.keys.toHome), toWeb: b64(made.keys.toWeb), token: made.keys.token, made: new Date().toISOString() };
       await this.save({ ...s, link, guard: g, pin: p.secret === null ? null : await newPin(p.secret), pinFails: 0, pinLocked: false });
       this.sessions.clear();
       this.note = '';
+      this.check = null;
       this.kick();
       return this.view();
     });
@@ -333,7 +463,6 @@ export class RemoteRunner {
   setGuard(guard: unknown, secret: unknown): Promise<RemoteView> {
     return this.one(async () => {
       const s = await this.load();
-      if (!s.link) throw new RemoteSaid('There is no link to change that for.');
       const g = cleanRemoteGuard(guard);
       if (!g) throw new RemoteSaid('Choose what remote connection requires: a PIN, a password, or neither.');
       const p = cleanRemoteSecret(g, secret);
@@ -354,7 +483,10 @@ export class RemoteRunner {
     });
   }
 
-  /** Removes the link: TOMLIN OS is told (if it can be reached), and the keys are deleted either way. */
+  /**
+   * Removes the link: TOMLIN OS is told (if it can be reached), and the keys are deleted either way. The PIN or password
+   * stays: it is the Tailscale tab's too (one PIN for both), and so does a pause from wrong tries.
+   */
   remove(): Promise<RemoteView> {
     return this.one(async () => {
       const s = await this.load();
@@ -364,16 +496,78 @@ export class RemoteRunner {
         // The keys go first, from here and from the file, so a slow TOMLIN OS (or TOMLIN closed while it is waited
         // for) never leaves the link in place, and nothing still being answered is sent.
         let unsaved = false;
-        await this.keep({ ...s, link: null, pin: null, pinFails: 0, pinLocked: false }).catch(e => {
+        await this.keep({ ...s, link: null }).catch(e => {
           unsaved = true;
           this.deps.fault?.('remote link file', e);
         });
         this.note = 'The link was removed here.';
+        this.check = null;
         await this.call(address, 'bye', { v: REMOTE_VERSION, token }, 8000).catch(() => undefined);
         if (unsaved && this.unsaved) throw new RemoteSaid('The link is removed, but that could not be saved yet. TOMLIN keeps trying. Until it is saved, closing TOMLIN would leave its keys in the file.');
       }
       return this.view();
     });
+  }
+
+  /**
+   * Test connection. Linked: TOMLIN OS is asked at once (the next poll, not a request of its own), and how that went is
+   * said. Not linked yet: `address` is asked whether TOMLIN OS answers there, with a pair id no code makes; nothing is
+   * linked or kept. Either way, what failed comes with what to look at.
+   */
+  async test(address: unknown): Promise<RemoteView> {
+    if (this.testing) throw new RemoteSaid('A test is running already.');
+    this.testing = true;
+    try {
+      const s = await this.load();
+      if (!s.on) throw new RemoteSaid('Switch "Allow remote connections" on first: while it is off, nothing is asked of TOMLIN OS.');
+      const check = s.link ? await this.testLink() : await this.testAddress(address);
+      this.check = { ...check, at: new Date().toISOString() };
+      return await this.view();
+    } finally {
+      this.testing = false;
+    }
+  }
+
+  private async testLink(): Promise<Omit<RemoteCheck, 'at'>> {
+    const heard = new Promise<boolean | null>(done => {
+      const t = setTimeout(() => {
+        this.pollWaiters = this.pollWaiters.filter(w => w !== mine);
+        done(null);
+      }, 45 * this.second);
+      t.unref?.();
+      const mine = (ok: boolean) => {
+        clearTimeout(t);
+        done(ok);
+      };
+      this.pollWaiters.push(mine);
+    });
+    // Between polls it asks now; part way through one, that poll's outcome is the test's.
+    if (this.phase === 'off' || this.phase === 'unlinked') this.kick();
+    else this.wake?.();
+    const ok = await heard;
+    if (ok === null) return { ok: false, said: 'TOMLIN OS did not answer within 45 seconds.', advice: ADVICE.time };
+    if (!ok && this.phase === 'off') return { ok: false, said: 'Remote connections were switched off, or the link was removed, during the test.', advice: '' };
+    if (!ok) return { ok: false, said: `TOMLIN OS could not be reached: ${this.trouble}.`, advice: this.troubleAdvice };
+    if (this.phase === 'waiting') return { ok: true, said: 'TOMLIN OS answered, but has not confirmed the link yet. Keep its window open until it says it is linked.', advice: '' };
+    return { ok: true, said: 'TOMLIN OS answered. The link works.', advice: '' };
+  }
+
+  private async testAddress(address: unknown): Promise<Omit<RemoteCheck, 'at'>> {
+    const a = cleanRemoteAddress(address);
+    if ('error' in a) throw new RemoteSaid(a.error);
+    // A pair id that no two codes make: TOMLIN OS answers it with its own 404, which proves its door is there.
+    const pairId = randomBytes(16).toString('base64url').slice(0, 22);
+    try {
+      const r = await this.call(a.address, 'pair-ask', { v: REMOTE_VERSION, pairId }, 15_000, 64 << 10);
+      const fromOs = typeof r.body.error === 'string';
+      if ((r.status === 404 && fromOs) || (r.status === 200 && r.body.ask)) return { ok: true, said: `TOMLIN OS answered at ${a.address}. You can link.`, advice: '' };
+      if (r.status === 429) return { ok: false, said: 'TOMLIN OS answered, but asks this network to wait: too many tries.', advice: 'Wait 10 minutes, then link.' };
+      if (r.status === 400 && fromOs) return { ok: false, said: 'TOMLIN OS answered, but did not take this PC\'s question.', advice: 'One of the two apps may need an update: both must speak version 1 of the link.' };
+      const t = troubleOf(r.status, r.body);
+      return { ok: false, said: `TOMLIN OS could not be reached at ${a.address}: ${t.message}.`, advice: t.advice };
+    } catch (e) {
+      return { ok: false, said: `TOMLIN OS could not be reached at ${a.address}: ${wordsOf(e)}.`, advice: adviceOf(e) };
+    }
   }
 
   // ---- Asking TOMLIN OS ----
@@ -395,6 +589,7 @@ export class RemoteRunner {
   private halt(): void {
     this.gen++;
     this.phase = 'off';
+    for (const done of this.pollWaiters.splice(0)) done(false);
     for (const c of this.chats.values()) c.ac.abort();
     this.sessions.clear();
     this.wake?.();
@@ -442,7 +637,7 @@ export class RemoteRunner {
           // Removed in TOMLIN OS: the keys are no use any more.
           await this.one(async () => {
             const s = await this.load();
-            if (s.link?.token === link.token) await this.keep({ ...s, link: null, pin: null, pinFails: 0, pinLocked: false }).catch(e => this.deps.fault?.('remote link file', e));
+            if (s.link?.token === link.token) await this.keep({ ...s, link: null }).catch(e => this.deps.fault?.('remote link file', e));
           });
           this.note = 'TOMLIN OS removed this link.';
           this.halt();
@@ -454,10 +649,10 @@ export class RemoteRunner {
         } else if (r.status === 429) {
           wait = next(r.body.next, 30);
         } else if (r.status !== 200) {
-          throw new Error(typeof r.body.error === 'string' ? r.body.error.slice(0, 200) : `it answered ${r.status}`);
+          throw troubleOf(r.status, r.body);
         } else {
           // A 200 that is not TOMLIN OS's answer (a parked domain's page, a host's notice) is not a connection.
-          if (!Array.isArray(r.body.requests)) throw new Error('what answered at that address is not TOMLIN OS');
+          if (!Array.isArray(r.body.requests)) throw troubleOf(200, r.body);
           fails = 0;
           this.phase = 'connected';
           this.lastOk = new Date().toISOString();
@@ -487,10 +682,13 @@ export class RemoteRunner {
         if (gen !== this.gen) return;
         fails++;
         this.phase = 'trouble';
-        this.trouble = wordsOf(e);
+        this.trouble = e instanceof Trouble ? e.message : wordsOf(e);
+        this.troubleAdvice = adviceOf(e);
         // 5, 10, 20, 40, then every 60 seconds.
         wait = Math.min(60, 5 * 2 ** Math.min(fails - 1, 4));
       }
+      // A Test connection waiting on this poll hears how it went.
+      for (const done of this.pollWaiters.splice(0)) done(this.phase === 'connected' || this.phase === 'waiting');
       await this.sleep(wait);
     }
   }
@@ -498,24 +696,36 @@ export class RemoteRunner {
   // ---- Answering ----
 
   private noted(door: string, ok: boolean): void {
-    this.recent = [{ at: new Date().toISOString(), door: door.replace(/[^\w-]/g, '').slice(0, 20) || '?', ok }, ...this.recent].slice(0, RECENT_MOST);
+    const next = [{ at: new Date().toISOString(), door: door.replace(/[^\w-]/g, '').slice(0, 20) || '?', ok }, ...this.recent];
+    // Requests that did not fit keep only their newest few lines, so a flood of junk shows, but never hides what was asked.
+    let refused = 0;
+    this.recent = next.filter(x => x.door !== 'refused' || ++refused <= RECENT_REFUSED_MOST).slice(0, RECENT_MOST);
   }
 
   /** One part of an answer, sealed and handed to TOMLIN OS (tried three times). False: it could not be handed over. */
   private async send(link: RemoteLink, id: string, n: number, event: string, data: unknown, done: boolean): Promise<boolean> {
+    return (await this.sendPart(link, id, n, event, data, done)) === 'sent';
+  }
+
+  /**
+   * As send, saying how it went: 'refused' is TOMLIN OS's own 400 (the part was not kept, so its number is free for
+   * the next), 'lost' is anything else (it may have arrived, with only the reply lost).
+   */
+  private async sendPart(link: RemoteLink, id: string, n: number, event: string, data: unknown, done: boolean): Promise<'sent' | 'refused' | 'lost'> {
     // Switched off, or the link removed, while this was being answered: nothing more goes out.
-    if (!this.live(link)) return false;
+    if (!this.live(link)) return 'lost';
     const box = await sealAnswerPart(keysOfLink(link), id, n, event, data);
     if (box.length > ANSWER_BOX_MOST) throw new Error('an answer part was too large to send');
     for (let i = 0; i < 3; i++) {
-      if (!this.live(link)) return false;
+      if (!this.live(link)) return 'lost';
       const r = await this.call(link.address, 'answer', { v: REMOTE_VERSION, token: link.token, id, n, box, done }, 20_000).catch(() => null);
-      if (r?.status === 200) return true;
+      if (r?.status === 200) return 'sent';
       // The link has gone, or the part does not fit: asking again changes nothing.
-      if (r && (r.status === 401 || r.status === 400)) return false;
+      if (r?.status === 400) return 'refused';
+      if (r?.status === 401) return 'lost';
       await this.sleep(1 + i);
     }
-    return false;
+    return 'lost';
   }
 
   private async handle(link: RemoteLink, r: Awaited<ReturnType<typeof openRequest>>): Promise<void> {
@@ -535,19 +745,14 @@ export class RemoteRunner {
     try {
       if (r.door === 'hello') return await result({ name: this.deps.name(), version: this.deps.version, doors: REMOTE_DOORS, guard: (await this.load()).guard });
       if (r.door === 'unlock') {
-        const u = await this.unlock(r.body.pin);
+        const u = await this.unlock(r.body.pin, r.id);
         return 'session' in u ? await result(u) : await fail(u.error, u.code);
       }
       // Every other door is for an opened app only: the PIN typed right, and something asked in the last 15 minutes.
       const session = typeof r.body.session === 'string' ? r.body.session : '';
-      const at = this.sessions.get(session);
-      if (at === undefined || Date.now() - at > REMOTE_SESSION_IDLE_MS) {
-        this.sessions.delete(session);
-        return await fail('Open the home PC first.', 'pin');
-      }
-      this.sessions.set(session, Date.now());
+      if (!this.sessions.touch(session)) return await fail('Open the home PC first.', 'pin');
       if (r.door === 'lock') {
-        this.sessions.delete(session);
+        this.sessions.close(session);
         // The app is closed: a chat it was running ends with it.
         for (const c of this.chats.values()) {
           if (c.session !== session) continue;
@@ -556,7 +761,7 @@ export class RemoteRunner {
         }
         return await result({ locked: true });
       }
-      if (r.door === 'status') return await result(await this.status());
+      if (r.door === 'status') return await result(await homeStatus(this.deps));
       if (r.door === 'stop') {
         const chat = this.chats.get(typeof r.body.id === 'string' ? r.body.id : '');
         if (chat) {
@@ -573,53 +778,9 @@ export class RemoteRunner {
     }
   }
 
-  /** The PIN checked here, on the home PC: right opens the app; five wrong in a row pauses remote use. */
-  private unlock(typed: unknown): Promise<{ session: string; idleMinutes: number } | { error: string; code: string }> {
-    return this.one(async () => {
-      const s = await this.load();
-      const what = s.guard === 'password' ? 'password' : 'PIN';
-      const paused = { error: `Too many wrong tries at the ${what}. Remote use is paused until it is allowed again at the home PC.`, code: 'paused' };
-      // Neither asked (the owner's choice at this PC): the app opens with nothing typed.
-      const right = s.guard === 'none' ? true : s.pinLocked || !s.pin ? null
-        : timingSafeEqual(await pinHash(typeof typed === 'string' ? typed.normalize('NFKC').slice(0, 64) : '', Buffer.from(s.pin.salt, 'base64url')), Buffer.from(s.pin.hash, 'base64url'));
-      if (right === null) return paused;
-      if (!right) {
-        const pinFails = s.pinFails + 1;
-        const pinLocked = pinFails >= REMOTE_PIN_TRIES;
-        // Counted here first: a file that cannot be written just now (held by another program, a full disk) never
-        // gives a free guess. The save is tried again until it is written.
-        await this.keep({ ...s, pinFails, pinLocked }).catch(e => this.deps.fault?.('remote link file', e));
-        if (pinLocked) {
-          this.shut();
-          return paused;
-        }
-        const left = REMOTE_PIN_TRIES - pinFails;
-        return { error: `That ${what} is not right. ${left} ${left === 1 ? 'try' : 'tries'} left.`, code: 'pin' };
-      }
-      if (s.pinFails) await this.save({ ...s, pinFails: 0 });
-      const now = Date.now();
-      for (const [k, at] of this.sessions) if (now - at > REMOTE_SESSION_IDLE_MS) this.sessions.delete(k);
-      // The oldest opened app gives way to the newest.
-      while (this.sessions.size >= SESSIONS_MOST) this.sessions.delete(this.sessions.keys().next().value!);
-      const session = randomBytes(16).toString('base64url');
-      this.sessions.set(session, now);
-      return { session, idleMinutes: REMOTE_SESSION_IDLE_MS / 60_000 };
-    });
-  }
-
-  private async status(): Promise<{ name: string; version: string; locked: boolean; models: { id: string; kind: string }[] }> {
-    const res = await this.deps.local('/v1/models', { signal: AbortSignal.timeout(10_000) });
-    const base = { name: this.deps.name(), version: this.deps.version };
-    if (res.status === 423) {
-      await res.body?.cancel().catch(() => undefined);
-      return { ...base, locked: true, models: [] };
-    }
-    const b = (await res.json().catch(() => null)) as { data?: unknown } | null;
-    const models = (Array.isArray(b?.data) ? b.data : []).slice(0, 20).flatMap(m => {
-      const x = m as { id?: unknown; kind?: unknown } | null;
-      return typeof x?.id === 'string' ? [{ id: x.id.slice(0, 200), kind: x.kind === 'image' ? 'image' : 'chat' }] : [];
-    });
-    return { ...base, locked: false, models };
+  /** The PIN checked here, on the home PC (src/remoteguard.ts): right opens the app; five wrong in a row pauses remote use. */
+  private unlock(typed: unknown, id: string): Promise<Unlocked | Refused> {
+    return unlockGuard(this.keeper, this.sessions, typed, { id, noneOpens: true });
   }
 
   /** A chat answered by a model loaded here, through this TOMLIN's own /v1 door, sent on in pieces as it comes. */
@@ -655,8 +816,15 @@ export class RemoteRunner {
           const text = pending.slice(0, TEXT_MOST);
           pending = pending.slice(TEXT_MOST);
           last = Date.now();
-          // TOMLIN OS has stopped taking the answer (the link went, or it is unreachable): the model is stopped too.
-          if (!(await this.send(link, id, n++, 'text', { text }, false))) mine.ac.abort();
+          // TOMLIN OS has stopped taking the answer (the link went, or it is unreachable): the model is stopped too. A
+          // part it refused was not kept: the part that ends the answer takes its number, or the browser (which shows
+          // parts only in order) would wait for it and never see the end.
+          const how = await this.sendPart(link, id, n++, 'text', { text }, false);
+          if (how === 'refused') n--;
+          if (how !== 'sent') {
+            pending = '';
+            mine.ac.abort();
+          }
         }
       };
       for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
@@ -695,3 +863,19 @@ export class RemoteRunner {
 
 /** This PC's name for TOMLIN OS: the name it has on the home network, else "Home PC". */
 export const remoteNameOf = (...names: (string | undefined)[]): string => names.map(cleanRemoteName).find(n => n && n !== 'Worker PC') ?? 'Home PC';
+
+/** The home PC's name, version, whether TOMLIN is locked there, and the models loaded: the status door, for both ways in. */
+export async function homeStatus(deps: Pick<RemoteDeps, 'local' | 'name' | 'version'>): Promise<{ name: string; version: string; locked: boolean; models: { id: string; kind: string }[] }> {
+  const res = await deps.local('/v1/models', { signal: AbortSignal.timeout(10_000) });
+  const base = { name: deps.name(), version: deps.version };
+  if (res.status === 423) {
+    await res.body?.cancel().catch(() => undefined);
+    return { ...base, locked: true, models: [] };
+  }
+  const b = (await res.json().catch(() => null)) as { data?: unknown } | null;
+  const models = (Array.isArray(b?.data) ? b.data : []).slice(0, 20).flatMap(m => {
+    const x = m as { id?: unknown; kind?: unknown } | null;
+    return typeof x?.id === 'string' ? [{ id: x.id.slice(0, 200), kind: x.kind === 'image' ? 'image' : 'chat' }] : [];
+  });
+  return { ...base, locked: false, models };
+}

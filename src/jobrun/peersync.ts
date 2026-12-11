@@ -147,6 +147,25 @@ async function check(b: Record<string, unknown>): Promise<Done> {
  * order and following it. `action` is start (the default), state or stop. Needs the pair introduced for "copy", both
  * PCs able to (an older TOMLIN is named), and a model `from` shares.
  */
+/**
+ * Makes sure PC `toId` may copy models straight from PC `fromId` (both linked here as admin): the pair is given "copy"
+ * (beside what it had) and both are told now. Null when it may, else the refusal. Also used by backups to a linked PC's
+ * drive (src/server/backups.ts).
+ */
+export async function copyLink(toId: string, fromId: string): Promise<Done | null> {
+  if (intros().some(x => x.from.id === toId && x.to.id === fromId && x.scopes.includes('copy'))) return null;
+  const remotes = await admins();
+  const from = remotes.find(x => x.id === fromId);
+  const to = remotes.find(x => x.id === toId);
+  if (!from || !to) return { status: 404, body: { error: 'Pick two PCs linked to this one.' } };
+  const had = intros().find(x => pairOf(x, to.id, from.id))?.scopes ?? [];
+  const made = await introduce({ a: to.id, b: from.id, scopes: [...new Set([...had, 'copy'])] });
+  if (made.status !== 200) return made;
+  // Both told now (not at their next hello), so the copy finds its direct link there.
+  await Promise.all([sendPeers(to, seen.get(to.id)), sendPeers(from, seen.get(from.id))]).catch(() => undefined);
+  return null;
+}
+
 async function copyOrder(b: Record<string, unknown>): Promise<Done> {
   const remotes = await admins();
   const from = remotes.find(x => x.id === b.from);
@@ -158,11 +177,8 @@ async function copyOrder(b: Record<string, unknown>): Promise<Done> {
   // owners let PCs their host introduces connect directly. Nobody introduces them by hand first.
   if (!intros().some(x => x.from.id === to.id && x.to.id === from.id && x.scopes.includes('copy'))) {
     if (action !== 'start') return { status: 409, body: { error: `"${to.name}" and "${from.name}" have no direct link for copying yet.` } };
-    const had = intros().find(x => pairOf(x, to.id, from.id))?.scopes ?? [];
-    const made = await introduce({ a: to.id, b: from.id, scopes: [...new Set([...had, 'copy'])] });
-    if (made.status !== 200) return made;
-    // Both told now (not at their next hello), so the copy below finds its direct link there.
-    await Promise.all([sendPeers(to, seen.get(to.id)), sendPeers(from, seen.get(from.id))]).catch(() => undefined);
+    const made = await copyLink(to.id, from.id);
+    if (made) return made;
   }
   const kind = b.kind === 'image' ? 'image' : 'chat';
   const model = String(b.model ?? '');
@@ -176,7 +192,9 @@ async function copyOrder(b: Record<string, unknown>): Promise<Done> {
     name = shared.name;
   }
   try {
-    const res = await workerPost(to, '/worker/peer-copy', { action, pc: from.id, kind, model, name }, AbortSignal.timeout(20_000));
+    // `copy`: which copy a `state` asks about (its id from the start), so the answer is for that copy, not the latest.
+    const copy = typeof b.copy === 'string' && b.copy ? { copy: b.copy.slice(0, 40) } : {};
+    const res = await workerPost(to, '/worker/peer-copy', { action, pc: from.id, kind, model, name, ...copy }, AbortSignal.timeout(20_000));
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) return { status: res.status === 404 || res.status === 403 || res.status === 503 ? res.status : 409, body: { error: `"${to.name}" said: ${String(data.error ?? `no (${res.status})`)}` } };
     return { status: 200, body: { peerCopy: { from: from.name, to: to.name, ...data } } };

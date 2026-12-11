@@ -2,7 +2,6 @@
 import { usedFromTimings } from '../meter.ts';
 import { cardFit, pictureFactsOf, pictureFit, picturePcOf, withMeasured } from '../calc.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { existsSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { programFor, type RpcProgram } from '../maxlend.ts';
@@ -11,6 +10,7 @@ import { mixedExe } from '../mixedrunner.ts';
 import { READY_ASK_MS, runnerEnv } from '../worker.ts';
 import { fileTime, oldRunnerNote, type StartedWith } from '../oldrunner.ts';
 import { log } from '../log.ts';
+import { step } from '../loopwatch.ts';
 import { memBreakdown } from '../memlog.ts';
 import * as picmemory from '../picmemory.ts';
 import type { Gpu } from '../hardware.ts';
@@ -116,6 +116,25 @@ function runnerLooks(): runnersOf.RunnerLook[] {
     return { model: v.model ?? null, name: shortName(v.modelName ?? v.model ?? ''), state: v.state, ram: v.pid ? sampler.latest.processes[v.pid]?.ram ?? 0 : 0, usedAt: runnerUsed.get(p) ?? 0, busy: answeringBusy(p), file: fileHeld(v.model), card: v.pid ? sampler.latest.processes[v.pid]?.gpuDedicated ?? 0 : 0 };
   });
 }
+/**
+ * A model loaded on this PC's graphics card now (for an app's GPU job, src/gpu.ts): its name, or ''. A runner counts
+ * when it holds over 256 MB of the card's own memory, or when that is not known for it (no figure for its process);
+ * the picture model counts when it is loaded on a card.
+ */
+export function modelOnCard(): string {
+  for (const p of runners) {
+    const v = p.view;
+    if (!v.model || (v.state !== 'connected' && v.state !== 'loading')) continue;
+    const use = v.pid ? sampler.latest.processes[v.pid] : undefined;
+    if (!use || use.gpuDedicated > 256 * 2 ** 20) return shortName(v.modelName ?? v.model) || v.model;
+  }
+  const img = images.pane.view;
+  if (img.model && (img.state === 'connected' || img.state === 'loading') && hardware.gpus.some(g => !g.integrated)) {
+    const use = img.pid ? sampler.latest.processes[img.pid] : undefined;
+    if (!use || use.gpuDedicated > 256 * 2 ** 20) return 'the picture model';
+  }
+  return '';
+}
 /** The runner that answers a chat with no model of its own (the manager, enhance, alt text, /v1 without a model). */
 export const main = (): Pane => runners[runnersOf.mainIndex(runnerLooks(), store.peek()?.chat.model ?? null)];
 /** The runner holding model `id` (connected or loading), or null. */
@@ -138,6 +157,21 @@ export const chat = {
   busy: () => main().busy(),
 };
 export const images = new Images({ root: ROOT, models: modelsHome.dir(), data: HOME.data, store, runtimes, hardware, sampler, chatPane: chat, devicesFor: (e, a) => devicesFor(e, a), sdDevice: d => sdDevice(d), fit: (b, p) => fit(b, p), version: VERSION });
+/**
+ * The picture models' file sizes are kept 10 s and then read again in the background (src/registry.ts memoMs): the
+ * model lists and every linked PC's hello look at each file several times, and on TOMLIN's thread each look waited
+ * behind a big model's load from the same disk. Whatever tells the chat models' list that files came, went or moved (a
+ * download, a delete, a move of the models folder) tells this list too.
+ */
+export const REGISTRY_MEMO_MS = 10_000;
+images.registry.memoMs = REGISTRY_MEMO_MS;
+{
+  const forgetBefore = chatModels.forget.bind(chatModels);
+  chatModels.forget = () => {
+    forgetBefore();
+    images.registry.forget();
+  };
+}
 // The folder chosen under Models > "Models in another folder" is searched for picture-model files too.
 // So are the folders models were kept in before another was chosen (Where models are kept), until their models are moved.
 images.registry.copies = () => [...cachedCopies(), ...modelsHome.others(), ...(chatModels.other() ? [chatModels.other()!] : [])];
@@ -597,7 +631,7 @@ export function rpcPrograms(): RpcProgram[] {
     const exes = safePins(device).map(id => runtimes.exePin(id)).filter((e, i, a): e is string => !!e && a.indexOf(e) === i);
     for (const exe of exes) {
       const rpc = rpcBeside(exe);
-      if (existsSync(rpc) && !out.some(p => p.exe === rpc)) out.push({ exe: rpc, device, threads: store.peek()?.chat.threads ?? 0, build: runtimes.buildOfExe(exe) });
+      if (runtimes.fileThere(rpc) && !out.some(p => p.exe === rpc)) out.push({ exe: rpc, device, threads: store.peek()?.chat.threads ?? 0, build: runtimes.buildOfExe(exe) });
     }
   }
   return out;
@@ -633,7 +667,7 @@ export function runnerOptions(only?: string): Option[] {
       if (!build || (only && pin !== only)) continue;
       const exe = runtimes.exePin(pin);
       if (!exe && device === 'cpu') continue;
-      out.push({ build, device, pin, have: !!exe && existsSync(rpcBeside(exe)), tested: passed.has(pin) || testedHere(runtimes.pins[pin], hardware.gpus, hardware.nvidiaDriver ?? null) });
+      out.push({ build, device, pin, have: !!exe && runtimes.fileThere(rpcBeside(exe)), tested: passed.has(pin) || testedHere(runtimes.pins[pin], hardware.gpus, hardware.nvidiaDriver ?? null) });
     }
   }
   return out.slice(0, 12);
@@ -782,6 +816,8 @@ function wantDevices(devices: Device[], want: Want | undefined, run: RunOptions)
 
 /** `tryRun`: the speed finder's try, used for this load only (nothing is saved). */
 async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean; ctx?: number } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
+  // Each step of a start that may wait on a disk is noted: a stop of TOMLIN's thread names it (src/loopwatch.ts).
+  step(`a chat model's start: finding ${id}`);
   const path = chatModels.path(id);
   if (!path) {
     // A model from the other folder whose drive is not there now: the folder is named, so it is clear what to plug in.
@@ -1002,6 +1038,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // No measured speed for this drive yet (and none from an earlier timed load): a short read of the file measures it now,
   // so the first estimate is the drive's own, not a fixed figure for its kind (src/diskprobe.ts).
   if (loadSpeeds.read(drive) === null && !(earlier[drive] > 0)) {
+    step(`a chat model's start: measuring the drive's speed (${name})`);
     const probed = await probeRead(path);
     if (probed) earlier[drive] = probed;
   }
@@ -1040,6 +1077,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // A model held in the memory folder is in RAM already: no repacked second copy of its weights (a runner build that has the switch).
   // Read before the start (a stick's first read after boot can take many seconds): each device's runner, once. The
   // pattern was once written with a real backspace in place of \b, so it never matched and --no-repack was never passed.
+  step(`a chat model's start: asking the runner what it can do (${name})`);
   const repackOff = new Map<Device, boolean>();
   if (entry.memory) for (const device of devices as Device[]) repackOff.set(device, slotsLib.hasNoRepack(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)));
   // Lazy mode off (no weights left on the disk to be read as a word needs them) where this PC has the RAM for the
@@ -1054,6 +1092,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // The mixed runner (above) for a CUDA start, unless expert parallel runs its own program.
   const mixHere = (device: Device) => !ep && device === 'cuda' && !!mixExe;
   if (mixExe && !ep) log.info('chat', `${name}: started over ${mixedWords(cardList, run.cards)}, in one runner.`);
+  step(`a chat model's start: starting the runner (${name})`);
   const build = (device: Device) => ({ ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : mixHere(device) ? { ...chatExe(device, held, run, want), exe: mixExe! } : chatExe(device, held, run, want)), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, mixHere(device) ? { ...ubFor(device, started), mixedCards: mixIds } : ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit });
   const loading = runner.connect({
     model: id,
@@ -1097,6 +1136,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // refused, then loaded once memory was freed) can be checked against the real figure.
   void loading.then(async () => {
     await new Promise(r => setTimeout(r, 15_000));
+    step(`a chat model's start: reading what it holds (${name})`);
     const use = runner.view.pid && runner.view.model === id ? sampler.latest.processes[runner.view.pid] : undefined;
     if (!use) return;
     const cache = contextBytes(id, run);

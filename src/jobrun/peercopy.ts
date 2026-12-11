@@ -4,7 +4,9 @@
 // sealed, written to a .part file here, carried on from where it stopped. The source answers the read doors only, and
 // only for a model it shares (its "Sharing of models" tick). When the last byte is in, both PCs hash the file in ranges
 // and it is used only when every range matches. The copy lives here: if the host goes away, it goes on.
+import { randomBytes } from 'node:crypto';
 import * as carry from '../carry.ts';
+import * as peerlink from '../peerlink.ts';
 import { destFor } from './copies.ts';
 import { peerWire } from './peerwire.ts';
 import { shareState } from './node.ts';
@@ -18,11 +20,56 @@ type Done = { status: number; body: Record<string, unknown> };
 /** The copy asked for this peer, running or the last: for the host's page. */
 const latest = (pc: string) => transfers.view().find(t => t.pc === pc) ?? null;
 
+/**
+ * A copy that came in whole and was checked against the source's file, kept on disk: a host moving a model between two
+ * linked PCs deletes it from the first PC only when this PC says so for that copy (`copy`, an id that outlives a restart).
+ */
+interface Checked { copy: string; pc: string; kind: 'chat' | 'image'; model: string; files: { path: string; bytes: number }[]; at: number }
+const CHECKED_FILE = 'peer-checked.json';
+const KEEP_CHECKED = 50;
+/** Which transfer (this run's id) carries which copy id. */
+const copyOf = new Map<string, string>();
+
+async function readChecked(): Promise<Checked[]> {
+  const kept = await d.store.readJson<unknown>(CHECKED_FILE, []).catch(() => []);
+  return Array.isArray(kept) ? (kept as Checked[]).filter(x => x && typeof x.copy === 'string' && Array.isArray(x.files)) : [];
+}
+
+/** One write at a time: copies run side by side, and each adds its line to the same file. */
+let writing: Promise<void> = Promise.resolve();
+function keepChecked(c: Checked): Promise<void> {
+  const next = writing.then(async () => {
+    const list = [c, ...(await readChecked()).filter(x => x.copy !== c.copy)].slice(0, KEEP_CHECKED);
+    await d.store.writeJson(CHECKED_FILE, list);
+  });
+  writing = next.catch(() => undefined);
+  return next;
+}
+
+/** The checked record of copy `copy`, only while every file it names is still here at its checked size. */
+async function checkedNow(copy: string): Promise<Checked | null> {
+  const c = (await readChecked()).find(x => x.copy === copy);
+  if (!c || !c.files.length) return null;
+  for (const f of c.files) if ((await carry.sizeOf(f.path)) !== f.bytes) return null;
+  return c;
+}
+
+/** `state` for one copy: its transfer while this run knows it, and whether it came in checked (kept across a restart). */
+async function stateOf(copy: string): Promise<Done> {
+  const t = transfers.view().find(x => copyOf.get(x.id) === copy) ?? null;
+  const c = await checkedNow(copy);
+  return { status: 200, body: { transfer: t && { ...t, copy }, checked: c ? { copy: c.copy, kind: c.kind, model: c.model, at: c.at } : null } };
+}
+
 /** The host's order at /worker/peer-copy: `start` a copy of model `model` from the peer `pc`, or ask its `state`, or `stop` it. */
-export async function peerCopy(b: Record<string, unknown>, away: boolean): Promise<Done> {
+export async function peerCopy(b: Record<string, unknown>, away: boolean, by?: string): Promise<Done> {
   const pc = String(b.pc ?? '');
-  const out = (shareState.peers?.out ?? []).find(x => x.pc === pc && !x.revoked);
-  if (b.action === 'state') return { status: 200, body: { transfer: latest(pc) } };
+  // The way in the asking host gave, else the newest: an older entry for the same PC may hold a key it no longer knows.
+  const out = peerlink.outFor(shareState.peers ?? peerlink.NO_PEERS, pc, by);
+  if (b.action === 'state') {
+    if (typeof b.copy === 'string' && b.copy) return stateOf(b.copy.slice(0, 40));
+    return { status: 200, body: { transfer: latest(pc) } };
+  }
   if (b.action === 'stop') {
     const t = latest(pc);
     return { status: 200, body: { stopped: !!t && t.state === 'working' && transfers.stop(t.id) } };
@@ -37,14 +84,20 @@ export async function peerCopy(b: Record<string, unknown>, away: boolean): Promi
   if (!model) return { status: 400, body: { error: 'no model was named.' } };
   const what = String(b.name ?? model).replace(/[^\w .()'-]/g, '').trim().slice(0, 120) || 'a model';
   const w = peerWire(out);
+  const copy = randomBytes(8).toString('hex');
   const t = transfers.start({ kind: 'copy', what, pc: out.pc, pcName: out.name }, async (progress, signal) => {
     const got = await carry.pull(w, { kind, model, dest: destFor(kind, model, out.name), progress, signal });
     // Proved against the source's own file before it is used: both PCs hash the same ranges.
     const why = await carry.verifyPulled(w, { kind, model, paths: got.files, progress, signal });
-    if (why) throw new Error(`the copy from "${out.name}" did not check out (${why}). Delete it here and copy it again.`);
+    if (why) throw new Error(`the copy from "${out.name}" did not check out (${why}). ${(await carry.dropPulled(got)) ? 'It was deleted here: copy it again.' : 'Delete it here and copy it again.'}`);
+    const sizes = await Promise.all(got.files.map(f => carry.sizeOf(f)));
+    // Kept before it is said done: a host deletes the first PC's copy only on this record.
+    await keepChecked({ copy, pc: out.pc, kind, model, files: got.files.map((path, k) => ({ path, bytes: sizes[k] })), at: Date.now() });
     d.carry.onInstalled();
-    const bytes = (await Promise.all(got.files.map(f => carry.sizeOf(f)))).reduce((n, x) => n + x, 0);
+    const bytes = sizes.reduce((n, x) => n + x, 0);
     return `${what} is on this PC now (${GBs(bytes)}), copied straight from "${out.name}" and checked against its file.`;
   });
-  return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+  if ('error' in t) return { status: 409, body: t };
+  copyOf.set(t.id, copy);
+  return { status: 200, body: { transfer: { ...t, copy } } };
 }

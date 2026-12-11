@@ -367,6 +367,15 @@ function drawPcBar(r) {
     : names.length ? ` Loaded there: ${names.join(', ')}.${r.chosen && !mine ? ` ${r.hire || 'This hire'} uses ${r.chosen}: it loads when you send.` : ''}`
       : r.chosen ? ` ${r.hire || 'This hire'} uses ${r.chosen}: it loads when you send.` : '';
   $('#bar-pc').title = `The top bar shows "${r.name}" while this chat is open: the answers are written there.${tip} Home, or a chat on this PC, shows this PC again.`;
+  // Drop: one click lets that PC unload what it loaded for this one (its owner's own models, and one still answering, stay).
+  const drop = /** @type {HTMLButtonElement} */ ($('#bar-pc-drop'));
+  const canDrop = r.state === 'on' && !!r.pc && names.length > 0;
+  drop.hidden = !canDrop;
+  if (canDrop && !drop.dataset.busy) drop.disabled = false;
+  drop.dataset.pc = r.pc ?? '';
+  drop.dataset.name = r.name;
+  drop.title = canDrop ? `Drop ${names.map(shortModel).join(', ')} on "${r.name}": unload ${names.length > 1 ? 'them' : 'it'} and free that PC's memory. A model still answering is left to finish; a model its owner loaded there stays.` : '';
+  drop.setAttribute('aria-label', canDrop ? `Drop the model loaded on "${r.name}"` : 'Drop');
   const st = r.state === 'on' ? r.stats : null;
   if (!st) {
     const why = r.state === 'old' ? `Its TOMLIN is too old to share its meters: update it.` : `It is not answering just now.`;
@@ -469,6 +478,23 @@ $('#loaded').addEventListener('click', async e => {
     sayHere(barBox(), `${name} was not dropped: ${err.message}`);
   }
   poll();
+});
+
+// Drop on a linked PC's part of the bar: that PC unloads what it loaded for this one, in one click.
+$('#bar-pc-drop').addEventListener('click', async e => {
+  const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
+  const { pc, name } = b.dataset;
+  if (!pc) return;
+  b.disabled = true;
+  b.dataset.busy = '1';
+  try {
+    const r = await api('/api/network/free', { pc });
+    sayHere(barBox(), r.said || `Dropped on "${name}".`);
+  } catch (err) {
+    sayHere(barBox(), `Nothing was dropped on "${name}": ${err.message}`);
+  }
+  delete b.dataset.busy;
+  b.disabled = false;
 });
 
 // ---- Panes: Connect / Disconnect ----
@@ -882,6 +908,88 @@ async function loadModel(id, body) {
   }
 }
 
+/**
+ * Under Connect's "no chat model is on this PC" line: what the network has. The chat's hire with a model that is gone
+ * here (Hazel, "model was deleted"), when a linked PC has the same file: Use it on that PC (they answer there; it loads
+ * now, and the bar shows how far). Else, for a hire: Choose a model on another PC (Edit staff, at their model). Always:
+ * Open Models, to download one here.
+ * @param {HTMLElement} box
+ */
+async function offerElsewhere(box) {
+  // A chat model on its way to this PC now (copied from a linked PC): said instead, with how far, and asked again until
+  // it has arrived; then Connect is offered as usual.
+  const coming = ((await api('/api/network/transfers').catch(() => null))?.transfers ?? []).filter(t => (t.kind === 'copy' || t.kind === 'bring') && t.state === 'working');
+  if (coming.length) {
+    const t = coming[0];
+    const pct = t.bytes ? ` (${Math.floor((t.done / t.bytes) * 100)}%)` : '';
+    showFault(box, `${t.what} is still copying to this PC from ${t.pcName}${pct}: Connect works once it has arrived.${coming.length > 1 ? ` ${coming.length - 1} more on the way too.` : ''}`);
+    const again = () => setTimeout(() => {
+      if (box.hidden || !/still copying to this PC/.test(box.textContent ?? '')) return;
+      api('/api/network/transfers').then(r => {
+        const now = (r?.transfers ?? []).find(x => x.id === t.id);
+        if (now?.state === 'working') {
+          showFault(box, `${now.what} is still copying to this PC from ${now.pcName}${now.bytes ? ` (${Math.floor((now.done / now.bytes) * 100)}%)` : ''}: Connect works once it has arrived.`);
+          again();
+        } else showFault(box, now?.state === 'done' ? `${now.what} has arrived: pick it in the list beside Connect, then press Connect.` : `${t.what} did not arrive: ${now?.said || 'the copy stopped'}.`);
+      }).catch(() => again());
+    }, 3000);
+    again();
+    return;
+  }
+  const person = app.chatPerson;
+  const stem = x => String(x ?? '').replace(/^remote:[0-9a-f]{8}:/, '').replace(/^.*[\\/]/, '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '').toLowerCase();
+  const id = person ? person.who.slice('staff:'.length) : '';
+  /** @type {any} */
+  let d = null;
+  try {
+    d = person ? await api('/api/staff') : null;
+  } catch {
+    // Not read: only Open Models is offered.
+  }
+  const m = d?.staff?.find(x => x.id === id);
+  const want = person?.use?.state === 'missing' ? stem(person.use.name || m?.model) : '';
+  const pcName = pc => d?.pcs?.find(x => x.id === pc)?.label ?? d?.pcs?.find(x => x.id === pc)?.name ?? 'another PC';
+  // The same file on a linked PC that answers now, the one with the most memory first.
+  const there = want ? (d?.hireChoices?.chat ?? []).filter(c => String(c.id).startsWith('remote:') && c.ok !== false && stem(c.id) === want)
+    .sort((a, b) => (d.pcs.find(x => x.id === b.pc)?.ram ?? 0) - (d.pcs.find(x => x.id === a.pc)?.ram ?? 0))[0] : null;
+  const row = el('div', { class: 'team-actions', 'data-connect': 'elsewhere' });
+  if (there) {
+    const pc = String(there.id).split(':')[1];
+    const use = el('button', { class: 'btn primary', type: 'button', text: `Use ${there.label ?? want} on ${pcName(pc)}`, title: `${person.name} answers on ${pcName(pc)} with the same model (nothing is copied): it loads there now`, onclick: async () => {
+      use.disabled = true;
+      try {
+        await api('/api/staff', { action: 'change', id, model: there.id });
+        showFault(box, '');
+        // The chat's line at the top reads again (they answer on that PC now).
+        const now = await app.chatAgain().catch(() => null);
+        if (now) showChat(now);
+        const a = await api('/api/network/load', { pc, model: String(there.id).replace(/^remote:[0-9a-f]{8}:/, '') }).catch(e => ({ state: 'failed', error: e.message }));
+        if (a?.state === 'failed') showFault(box, `${person.name} is on ${pcName(pc)} now, but it did not load there: ${a.error || 'it gave no reason.'} It loads when you send the first message.`);
+      } catch (err) {
+        use.disabled = false;
+        showFault(box, err.message);
+      }
+    } });
+    row.append(use);
+  } else if (person && (d?.hireChoices?.chat ?? []).some(c => String(c.id).startsWith('remote:') && c.ok !== false)) {
+    row.append(el('button', { class: 'btn primary', type: 'button', text: 'Choose a model on another PC', title: `Edit staff, at ${person.name}'s model: pick a PC, then a model on it`, onclick: () => app.editStaff?.(id) }));
+  }
+  row.append(el('button', { class: 'btn', type: 'button', text: 'Open Models', onclick: () => app.openModels?.() }));
+  if (!box.hidden) box.append(row);
+}
+
+/**
+ * The chat on screen changed, or answers on a linked PC: what Connect said under it goes, so "No chat model
+ * is on this PC yet" from Hazel's chat is not left in Coding Test Q4's, whose model runs on Worker PC.
+ * @param {string} chatId @param {boolean} far
+ */
+app.chatShown = (chatId, far) => {
+  const p = panes.chat;
+  if (!far && p.saidFor === chatId) return;
+  p.saidFor = chatId;
+  showFault(p.said, null);
+};
+
 /** Disconnect, then Connect the same model with the settings as they are now. */
 async function reconnect(name) {
   const p = panes[name];
@@ -1072,6 +1180,9 @@ for (const name of ['chat', 'image']) {
   const row = $('.pane-body > .connect-row', p.root);
   if (row) row.after(p.ask, p.said);
   else $('.pane-body', p.root).prepend(p.ask, p.said);
+  // What a Connect press found is about the chat it was pressed in: another chat on screen, or one whose hire answers on
+  // a linked PC (this PC's Connect has nothing to do with it), takes it away (chats.js calls it as each chat is drawn).
+  p.saidFor = '';
   p.connect.addEventListener('click', async () => {
     const v = app.status?.panes[name];
     showFault(p.fault, null);
@@ -1090,6 +1201,7 @@ for (const name of ['chat', 'image']) {
           showFault(p.said, none
             ? `No ${name === 'chat' ? 'chat' : 'picture'} model is on this PC yet, so there is nothing to connect. Get one under Settings, Models; it shows in the list beside Connect once it is downloaded.`
             : 'Pick a model in the list beside Connect first, then press Connect.');
+          if (none && name === 'chat') void offerElsewhere(p.said);
           return;
         }
         const m = (app.models?.[name] ?? []).find(x => x.id === p.model.value);
@@ -1924,7 +2036,9 @@ app.permissionsPage = () => {
       const p = await save({ [kind]: v });
       pick.value = p?.[kind] === 'auto' ? 'auto' : 'ask';
     });
-    return app.setRow({ icon, name: k.name, about: k.what[0].toUpperCase() + k.what.slice(1), side: pick });
+    // Files: Auto still puts a save on a card in three cases (src/permits.ts Gate.save), said here so a card is no surprise.
+    const still = kind === 'files' ? '. Auto still asks before a save when your message only asks to read or look, when the answer has read a web page, or when something it read looked like orders for an AI' : '';
+    return app.setRow({ icon, name: k.name, about: k.what[0].toUpperCase() + k.what.slice(1) + still, side: pick });
   };
   const tiers = app.tierRows(save);
   return [
@@ -2315,7 +2429,7 @@ function reconnectLine(w) {
       const r = await api('/api/chat/reconnect', { chatId });
       const now = await api(chatUrl(chatId)).catch(() => null);
       if (now?.chat?.id === chatId) showChat(now);
-      app.chatNote(r.said);
+      if (r.said) app.chatNote(r.said);
     } catch (err) {
       app.chatNote(err.message);
     } finally {

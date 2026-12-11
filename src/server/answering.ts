@@ -18,6 +18,7 @@ import { chat, lastUsed, main, runOn, runnerSlots } from './panes.ts';
 import { chatPeople, personFor, sendTarget } from './people.ts';
 import { readSpeedsNow } from './thispc.ts';
 import { chatQuery, namedChat, type ChatInfo } from '../chats.ts';
+import { computing } from '../compute.ts';
 
 // ---- Chat ----
 
@@ -115,6 +116,15 @@ export async function takeTurn(ac: AbortController, pane: Pane, chatId: string, 
       if (!told) {
         told = true;
         send('status', { text: `${await whoIsAnswering(first()!)}. This answer starts when that one ends (or press Stop there to end it sooner).` });
+      }
+      await new Promise(r => setTimeout(r, 300));
+    }
+    // An app's compute job on this PC (src/compute.ts): the answer waits for it to end (D2), at most its time limit.
+    let toldCompute = false;
+    while (computing() && !ac.signal.aborted) {
+      if (!toldCompute) {
+        toldCompute = true;
+        send('status', { text: 'This PC is running a compute job for an app. This answer starts when it ends (a few minutes at most).' });
       }
       await new Promise(r => setTimeout(r, 300));
     }

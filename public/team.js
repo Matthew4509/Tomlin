@@ -603,7 +603,10 @@ function renameForm(m) {
   form.addEventListener('submit', e => {
     e.preventDefault();
     const name = box.value.trim().replace(/\s+/g, ' ');
-    if (name && name !== m.name) teamAct({ action: 'change', id: m.id, name });
+    if (!name || name === m.name) return;
+    // Home's cards and the left panel read the staff list on their own (home.js refresh): read again too, or a card kept
+    // the old name after the rename was saved.
+    void teamAct({ action: 'change', id: m.id, name }).then(() => (typeof refresh === 'function' ? refresh() : undefined)).catch(() => undefined);
   });
   return form;
 }
@@ -1044,11 +1047,20 @@ function workPart(m, theirModels) {
   const x = pcChoices().find(p => p.id === at);
   const now = el('div', { class: 'pc-pick-here' },
     el('p', { class: 'hint', text: `${first} works on ${x?.name ?? staffPc(m)}${x?.mem ? ` (${x.mem})` : ''}.` }), theirModels);
-  const fold = el('details', { class: 'sub move-fold' },
-    el('summary', { text: 'Move to another PC, see more models' }),
-    el('p', { class: 'hint', text: `Pick a PC, then a model on it, as when hiring. A model kept on another PC, or on a Backups only PC, can be installed there first. ${first}'s chats and memory stay as they are.` }),
-    el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Choose a PC and model', onclick: () => app.openMove?.(m, at) })));
-  return el('div', { class: 'work-part' }, now, fold);
+  // Shown, not folded (it was a closed "Move to another PC, see more models" and read as no way to move them): a
+  // Move to <PC> for each linked PC that answers and has the same model file (the Move window, home.js deskMove, which
+  // checks it fits), then Choose a PC and model for any other PC or model.
+  const stem = x => String(x ?? '').replace(/^remote:[0-9a-f]{8}:/, '').replace(/^.*[\\/]/, '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '').toLowerCase();
+  const mine = stem(m.model);
+  const quick = typeof deskMove === 'function' && mine ? pcChoices().filter(p => p.id && p.id !== at && p.activity !== 'offline' && p.activity !== 'owner' && !p.backupsOnly
+    && (team.data?.hireChoices?.[m.kind === 'image' ? 'image' : 'chat'] ?? []).some(c => String(c.id).startsWith(`remote:${p.id}:`) && stem(c.id) === mine)) : [];
+  const move = el('div', { class: 'move-fold' },
+    el('h4', { text: 'Move to another PC' }),
+    el('p', { class: 'hint', text: `${quick.length ? `${quick.map(p => p.name).join(' and ')} ${quick.length === 1 ? 'has' : 'have'} ${first}'s model already. ` : ''}Or pick a PC, then a model on it, as when hiring: a model kept on another PC, or on a Backups only PC, can be installed there first. ${first}'s chats and memory stay as they are.` }),
+    el('div', { class: 'team-actions' },
+      ...quick.map(p => el('button', { class: 'btn primary', type: 'button', text: `Move to ${p.name}`, title: `${first} keeps the same model, on ${p.name}`, onclick: () => deskMove(m, p.id, p.name) })),
+      el('button', { class: 'btn', type: 'button', text: 'Choose a PC and model', onclick: () => app.openMove?.(m, at) })));
+  return el('div', { class: 'work-part' }, now, move);
 }
 
 /**

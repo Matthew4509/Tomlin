@@ -3,6 +3,7 @@
 // Listens on 127.0.0.1 only.
 // The parts live in src/server/ by area, each with its own routes; this file puts them together, guards every
 // request and sends it to the area that answers it.
+import './timernames.ts';
 import { cutSlowClients, keepSocketsOpen } from './sockettimeouts.ts';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
@@ -32,7 +33,9 @@ import { shotsGet, shotsPost } from './server/shots.ts';
 import { previewFile, projectPost, workGet, workPost } from './server/work.ts';
 import { teamGet, teamPost } from './server/team.ts';
 import { hfGet, hfPost, resumeDownloads } from './server/hf.ts';
+import { torrentsGet, torrentsPost } from './server/torrents.ts';
 import { modelHomeGet, modelHomePost } from './server/modelhome.ts';
+import { backupsGet, backupsPost } from './server/backups.ts';
 import { backupHomeGet, backupHomePost } from './server/backuphome.ts';
 import { bringInBridgePrompts, noticesGet, noticesPost, tellChat } from './server/notices.ts';
 import { SNIPPETS_MAX as notesMax } from './notes.ts';
@@ -66,7 +69,7 @@ import { videoModelFiles, videoModelsGet, videoModelsPost } from './server/video
 import { setVideoRunner } from './server/clips.ts';
 import { videoRunner } from './video.ts';
 import { videoNode } from './jobrun/node.ts';
-import { appApi, appHooks, appsGet, appsPost } from './server/apps.ts';
+import { appApi, appHooks, appsGet, appsPost, carriesAppKey } from './server/apps.ts';
 
 /** Microsoft Edge, which opens TOMLIN in a window of its own (app mode); null when it is not on this PC. */
 function appWindowBrowser(): string | null {
@@ -152,8 +155,8 @@ function routesOf(...tables: Routes[]): Map<string, Route> {
   }
   return all;
 }
-const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
-const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, appsPost, jobRoutes.postRoutes, images.postRoutes);
+const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, torrentsGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, backupsGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
+const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, torrentsPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, backupsPost, appsPost, jobRoutes.postRoutes, images.postRoutes);
 // The app API (/app/v1, src/server/apps.ts) does nothing of its own: each of its routes goes through these.
 appHooks.route = (method, path) => (method === 'GET' ? GET : POST).get(path);
 appHooks.load = (id, what, req, res) => loadModel(Object.assign(['', encodeURIComponent(id), what], { index: 0, input: '' }) as RegExpExecArray, req, res);
@@ -179,9 +182,13 @@ server.on('request', async (req, res) => {
     const url = URL.parse(req.url ?? '/', `http://${req.headers.host}`);
     if (!url) return json(res, 400, { error: 'That address cannot be read.' });
     const p = url.pathname;
+    // An app's key opens only the app API: a call carrying one is never the page, so no page route (keys, the lock,
+    // permissions, anything else) answers it. While locked, the lock's 423 comes first, as for any program.
+    const appKeyed = carriesAppKey(req) && (p === '/api' || p.startsWith('/api/') || p.startsWith(`${BRIDGE_PATH}api/`));
+    const notForApps = () => json(res, 403, { error: 'An app\'s key opens only the app API (/app/v1); TOMLIN\'s own routes do not answer it.' });
     // The app lock, before anything else: while locked only the page's files and the lock's own door answer.
     // Every reply below is awaited, so a fault in one reaches the catch at the end and is answered, never left waiting.
-    if (p === '/api/applock') return void (req.method === 'POST' ? await appLockAction(req, res, await body(req, 4096)) : json(res, 200, appLockView(req)));
+    if (p === '/api/applock') return appKeyed ? notForApps() : void (req.method === 'POST' ? await appLockAction(req, res, await body(req, 4096)) : json(res, 200, appLockView(req)));
     if (appLockOn()) {
       // The Bridge's page while locked goes to the lock screen (its files and API stay shut, below).
       if (req.method === 'GET' && (p === '/bridge' || (p.startsWith(BRIDGE_PATH) && !p.startsWith(`${BRIDGE_PATH}api/`))) && !appOk(req)) {
@@ -192,6 +199,7 @@ server.on('request', async (req, res) => {
       if (gate === 'door' && !appLock.isOpen()) return apiError(res, 423, 'TOMLIN is locked. Open it with its PIN in the browser first.', 'locked');
       if (gate === 'shut' && !appOk(req)) return json(res, 423, { error: 'TOMLIN is locked. Type the PIN to open it.', locked: true });
     }
+    if (appKeyed) return notForApps();
     if (req.method === 'GET' && p.startsWith('/preview/')) return void (await previewFile(res, p));
     // The app API for other programs on this PC: its own key on every call, its own small list of routes.
     if (p === '/app' || p.startsWith('/app/')) return void (await appApi(req, res, p));

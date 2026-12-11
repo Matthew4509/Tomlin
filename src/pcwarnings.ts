@@ -32,7 +32,9 @@ const KINDS: { kind: string; test: (cat: string, text: string) => boolean; title
   },
   {
     kind: 'card',
-    test: (cat, text) => /lost the graphics chip|device lost|card driver reset/i.test(text) || (cat === 'runner fault' && /graphics/i.test(text)),
+    // Only a real lost device (src/faults.ts faultWords: 'lost the graphics chip ... (Vulkan "device lost")', or the
+    // runner's own vk::DeviceLostError): a Vulkan load fault names "the graphics chip" too, and is a model fault.
+    test: (_cat, text) => /lost the graphics chip|device ?lost|DEVICE_LOST|\bTDR\b/i.test(text),
     title: 'The graphics card driver reset',
     means: 'The model runner lost the graphics card while a model was loaded (the driver reset, "device lost"). It often means the model and its context did not fit the card, or this card and driver cannot run that model. Try: a smaller context, a smaller model, fewer layers on the card (the model\'s gear), or a newer card driver.',
   },

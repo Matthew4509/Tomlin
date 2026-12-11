@@ -412,8 +412,11 @@ fail() {
 # Debian's live tools can make update-initramfs write the stick's own /live/initrd.img (the medium is writable while
 # the persistence file is open): a power cut then, or a bad initrd, and the stick would not start. The driver needs no
 # new initrd (nouveau is kept off on the boot line), so it is a no-op while the build runs, and put back after.
+# On a live stick only: a PC with Debian installed (install.sh) needs its own initrd made again, as Debian does it.
 UI=/usr/sbin/update-initramfs
-if [ -f "$UI" ] && [ ! -f "$UI.tomlin-real" ]; then
+LIVE=no
+[ -d "${TOMLIN_STICK_ROOT:-/run/live/medium}" ] && LIVE=yes
+if [ "$LIVE" = yes ] && [ -f "$UI" ] && [ ! -f "$UI.tomlin-real" ]; then
   mv "$UI" "$UI.tomlin-real" && printf '#!/bin/sh\nexit 0\n' > "$UI" && chmod 0755 "$UI"
 fi
 put_ui_back() { [ -f "$UI.tomlin-real" ] && mv -f "$UI.tomlin-real" "$UI"; }
@@ -439,7 +442,11 @@ apt-get install -y $NR $base libcuda1 nvidia-modprobe firmware-nvidia-gsp >> "$L
 apt-get clean >> "$LOG" 2>&1
 put_ui_back
 modprobe -r nouveau >> "$LOG" 2>&1
-modprobe nvidia >> "$LOG" 2>&1 || fail "the driver installed but did not load (see $LOG): Secure Boot on, or a card Debian's driver no longer supports"
+if ! modprobe nvidia >> "$LOG" 2>&1; then
+  # A PC with Debian installed has its desktop on nouveau until it starts again (nouveau is not kept off on its boot line).
+  [ "$LIVE" = no ] && { echo restart > "$R/state"; say "the driver is installed: restart this PC once to use the card."; exit 0; }
+  fail "the driver installed but did not load (see $LOG): Secure Boot on, or a card Debian's driver no longer supports"
+fi
 modprobe nvidia_uvm >> "$LOG" 2>&1
 command -v nvidia-modprobe >/dev/null 2>&1 && nvidia-modprobe -u -c=0 >> "$LOG" 2>&1
 nvidia-smi -L >> "$LOG" 2>&1
@@ -467,7 +474,10 @@ else
   fi
 fi
 say "restarting TOMLIN to use the card."
-systemctl restart tomlin-node >> "$LOG" 2>&1
+# The stick's service, or the one install.sh made on a PC with Debian installed.
+for u in tomlin-node tomlin-node-installed; do
+  systemctl is-active --quiet "$u" && systemctl restart "$u" >> "$LOG" 2>&1
+done
 NVBUILD
 chmod 0700 /run/tomlin-nvidia-build.sh
 mkdir -p "$NV_RUN"

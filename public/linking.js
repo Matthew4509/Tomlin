@@ -120,7 +120,8 @@ async function linkPc(url, code, pin, fault, needPin, adminKey = false, asGuest 
     const r = await api('/api/remotes', adminKey ? { action: 'add', url, adminKey: true } : { action: 'add', url, code, pin, ...(asGuest ? { asGuest: true } : {}) });
     // The other PC told which code it was: its setup code links as its admin, a guest pass as a guest.
     const as = r?.linked?.role === 'guest' ? `${r.linked.claimed ? 'That PC said this one is its admin, but you said it is a guest pass: linked here as a guest all the same. ' : ''}Linked as a guest${r.linked.expires ? `, until ${new Date(r.linked.expires).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}. You can use the models its host picked for you; its owner can see what runs there.` : 'Linked as its admin.';
-    fault.textContent = r?.sameName ? `${as} ${r.sameName}` : as;
+    // An old card of this PC (linked before under another id, not answering) was replaced: said.
+    fault.textContent = [as, r?.linked?.tookOver, r?.sameName].filter(Boolean).join(' ');
     // The next step, under the link line: Hire staff opens with this PC picked.
     fault.parentNode?.querySelector('.node-start')?.remove();
     if (r?.linked?.id) fault.after(el('button', { class: 'link node-start', type: 'button', text: 'Get started - add staff', title: 'Opens Hire staff with this PC picked: then choose one of its models', onclick: () => app.openHire?.({ pc: r.linked.id }) }));
@@ -498,6 +499,12 @@ async function removePc(p, box) {
 }
 app.removePc = removePc;
 
+/** "Not seen since 4 Dec 2026" for a linked PC that is off and silent a week or more (`quiet`: its id to when it was last seen), else ''. */
+function quietWords(p, quiet) {
+  const at = !p.ok ? quiet?.get(p.id) : null;
+  return at ? `Not seen since ${new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}` : '';
+}
+
 function drawOthers(pcs) {
   homeUi.others = pcs;
   // The grid of linked PCs (public/pcgrid.js), the same one as in Models on my other PCs.
@@ -505,6 +512,10 @@ function drawOthers(pcs) {
   drawUpdateAll(pcs);
   app.drawNetMap?.();
   drawCluster(pcs, homeUi.cluster ?? { on: false, members: [] });
+  // Not heard from for a week or more: perhaps an old card of a PC linked again under a new id. Said, with Remove.
+  const quietLine = p => quietWords(p, homeUi.quiet) ? el('div', { class: 'node-update' },
+    el('span', { class: 'hint', role: 'status', text: `${quietWords(p, homeUi.quiet)}. If this is an old card of a PC that is linked again, remove it.` }),
+    el('button', { class: 'btn', type: 'button', text: 'Remove', 'data-key': `quiet-remove:${p.id}`, onclick: () => removePc(p, $('#node-others-ask')) })) : null;
   // Each linked PC is a small tile; its whole card (memory, models, Hire staff, Remove...) opens above the tiles on request.
   const pcCard = p => {
     const mem = p.ok && p.memory?.ram?.bar;
@@ -599,6 +610,7 @@ function drawOthers(pcs) {
         el('span', { class: 'net-spec', tabindex: '0', role: 'img', 'aria-label': `About ${p.name}: ${pcSpecs(p).join(', ')}`, title: pcSpecs(p).join('\n'), text: '(!)' }),
         el('span', { class: 'hint', text: `· ${p.url.replace(/^https?:\/\//, '')}` })),
       el('span', { class: 'hint node-state', text: state }),
+      quietLine(p),
       // Behind this PC (a lower version, or the same one with different files): "Update it" sends this PC's TOMLIN there
       // (it starts the new version by itself), or why not.
       // An update going there now (or coming here from it): said, with its steps screen, in place of Update it.
@@ -706,7 +718,7 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
   };
   homeUi.pcCard = pcCard;
   const stateOf = p => (p.ok && !p.away ? (p.model ? 'on' : 'asleep') : 'off');
-  const wordOf = p => (!p.ok ? (p.seenAt ? `Off, last seen ${new Date(p.seenAt).toLocaleDateString([], { day: 'numeric', month: 'short' })}` : 'Off') : p.away ? 'Logged off' : p.backupsOnly ? 'On: backups' : p.model ? 'On' : p.loadWord ? 'Loading' : 'Asleep');
+  const wordOf = p => (quietWords(p, homeUi.quiet) || (!p.ok ? (p.seenAt ? `Off, last seen ${new Date(p.seenAt).toLocaleDateString([], { day: 'numeric', month: 'short' })}` : 'Off') : p.away ? 'Logged off' : p.backupsOnly ? 'On: backups' : p.model ? 'On' : p.loadWord ? 'Loading' : 'Asleep'));
   const tiny = p => {
     const ram = p.memory?.ram?.bar ? NODE_GB(p.memory.ram.bar.segments.reduce((n, x) => n + x.bytes, 0)) : null;
     const gpu = p.memory?.gpu?.name ? p.memory.gpu.name.replace(/^NVIDIA\s+(GeForce\s+)?/i, '') : null;
@@ -810,8 +822,10 @@ async function refreshNodes() {
 async function refreshOthers() {
   if (homeUi.view !== 'nodes' && homeUi.view !== 'cluster') return;
   try {
-    const [got, moving] = await Promise.all([api('/api/nodes/others'), api('/api/network/transfers').catch(() => null)]);
+    const [got, moving, quiet] = await Promise.all([api('/api/nodes/others'), api('/api/network/transfers').catch(() => null), api('/api/remotes', { action: 'quiet' }).catch(() => null)]);
     homeUi.cluster = got.cluster ?? homeUi.cluster;
+    // The linked PCs silent for a week or more (src/jobrun/linking.ts quietNow): each card says since when, beside Remove.
+    homeUi.quiet = new Map((quiet?.quiet ?? []).map(q => [q.id, q.since]));
     homeUi.transfers = moving?.transfers ?? [];
     drawOthers(got.pcs);
   } catch {

@@ -12,7 +12,7 @@ export const PERM_DOOR = '/worker/perm-set';
 export const PERM_CAN = 'perm-set';
 
 /** The permissions a host may change there, in the order its Network page shows them. Never `tune` (see above). */
-export const PERM_KEYS = ['lend', 'plainLinks', 'update', 'off', 'backup', 'receive', 'give', 'pull'] as const;
+export const PERM_KEYS = ['lend', 'plainLinks', 'update', 'off', 'backup', 'receive', 'give', 'pull', 'compute', 'gpu'] as const;
 export type PermKey = (typeof PERM_KEYS)[number];
 export type PermSet = Partial<Record<PermKey, boolean>>;
 
@@ -26,6 +26,8 @@ export const PERM_WORDS: Record<PermKey, string> = {
   receive: 'Accept models from linked PCs',
   give: 'Let linked PCs pull TOMLIN updates from here',
   pull: 'Sharing of models',
+  compute: 'Run compute for apps',
+  gpu: 'Run GPU compute for apps',
 };
 
 /** The changes asked for: only known permissions, each true or false; words for anything else. */

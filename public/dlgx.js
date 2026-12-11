@@ -8,7 +8,7 @@
 
 (() => {
   const IDS = new Set(['sources', 'clips-dlg', 'voice-dlg', 'clip-viewer', 'viewer', 'report-dlg', 'person-chats', 'preview-big', 'notebook',
-    'chat-find', 'snippets-dlg', 'chat-sent', 'chat-menu', 'files', 'applock-new', 'scan-dlg', 'impact-dlg', 'node-pin',
+    'chat-find', 'snippets-dlg', 'chat-sent', 'chat-menu', 'files', 'applock-new', 'scan-dlg', 'impact-dlg', 'gpuc-dlg', 'node-pin',
     'new-chat', 'face-pick', 'project-new', 'log-add', 'prompt-save-dlg', 'code-save', 'send-to']);
   /** Filled by their scripts: Backup model, To Do, Test the graphics runner, This PC is a node. */
   const BUILT = new Set(['backup-dlg', 'todo-dlg', 'runner-check-dlg', 'node-done']);

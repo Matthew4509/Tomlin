@@ -4,6 +4,7 @@
 // the folder is touched, nothing is run and nothing is deleted; a changed file keeps one .bak. Plain parts, tested in
 // test/filetools.test.ts; the model's side (calls and results) is in src/engine.ts streamChat.
 import type { ToolDef, ToolUse } from './webtools.ts';
+import { stamped } from './webtools.ts';
 import { join } from 'node:path';
 import * as ws from './workspace.ts';
 import { paramsB, withFileTools } from './staff.ts';
@@ -162,6 +163,10 @@ export const isSaveTool = (name: string): boolean => name === 'save_file' || nam
 // "save both files", "save all of them", "save each file", "save the two files" too (1 Dec, 2.2.18: "Save both files."
 // gave Mistral no file tools, and it wrote its plan in the chat).
 const SAVES = /\bsave\s+(?:it|this|that|them|these|those|both\b(?:\s+(?:of\s+)?(?:them|the\s+files|these|those|files|scripts|pages))?|(?:all|each|every)\s+(?:of\s+)?(?:them|(?:the|these|those)\s+(?:files?|scripts?|pages?)|files?|scripts?|pages?)\b|the (?:(?:two|three|four|five|\d+|new|whole)\s+)?(?:files?|code|page|game|result|scripts?)|as|to|into|in)\b(?!\s*(?:local|session|the browser|a browser|browser|memory))|\b(?:to|onto|on) (?:a |the |my )?(?:file|disk|drive|folder)\b|\bin (?:a |the |my )?(?:folder|directory)\b/i;
+// "Save story.txt with …", "store list.csv", "write a file called notes.md", "create a new file named a.txt": a save that
+// names the file it makes, or a write or create of a file by name. "Also write markdown.test.js" in a coding request
+// stays an answer in the chat, and a function call such as is_palindrome(s) is not a name.
+const SAVES_NAMED = /\b(?:save|store)\s+(?:(?:a|an|the|new|text|empty|small)\s+){0,3}(?:(?:file|document|note)\s+(?:(?:called|named)\s+)?)?["'`]?[\w.\/\\-]*[\w-]\.(?:jsx?|tsx?|mjs|cjs|py|rb|php|sh|ps1|bat|md|txt|json|csv|tsv|ya?ml|toml|xml|html?|css|sql|docx?|xlsx?|pdf|log|ini|cfg)\b(?!\s*[(\[])|\b(?:write|create|make)\s+(?:(?:a|an|the|new|text|empty|small)\s+){0,3}(?:file|document)\s+(?:(?:called|named)\s+)?["'`]?[\w.\/\\-]*[\w-]\.(?:jsx?|tsx?|mjs|cjs|py|rb|php|sh|ps1|bat|md|txt|json|csv|tsv|ya?ml|toml|xml|html?|css|sql|docx?|xlsx?|pdf|log|ini|cfg)\b(?!\s*[(\[])/i;
 
 /**
  * Whether a message needs the file tools. A request that opens with a making word (write, build, create...) and names no
@@ -177,7 +182,7 @@ function pointsAtFiles(m: string, blank: boolean, inProject: boolean): boolean {
   const path = /(?:^|[\s"'`(])(?:[\w.-]+[\\/])+[\w.-]+\.\w{1,6}\b/;
   if (!makes.test(m)) {
     // No message of its own (Continue) carries on whatever the answer was doing.
-    if (blank || inProject || SAVES.test(m) || path.test(m)) return true;
+    if (blank || inProject || SAVES.test(m) || SAVES_NAMED.test(m) || path.test(m)) return true;
     const words = /\b(?:files?|folders?|director(?:y|ies)|repos?|repositor(?:y|ies)|codebase|workspace|hard drive|disk)\b/i;
     // A file named after "my", "the", "in"... (not a method call such as console.log( or res.json( ).
     const named = /\b(?:my|the|this|that|our|in|of|from|to|open|read|edit|update|fix|see|check|into)\s+[\w.\/\\-]*[\w-]\.(?:jsx?|tsx?|mjs|cjs|py|rb|php|sh|ps1|bat|md|txt|json|csv|tsv|ya?ml|toml|xml|html?|css|sql|docx?|xlsx?|pdf)\b(?!\s*[(\[])/i;
@@ -185,7 +190,7 @@ function pointsAtFiles(m: string, blank: boolean, inProject: boolean): boolean {
     return words.test(m) || named.test(m) || looks.test(m);
   }
   const existing = /\b(?:my|the|this|that|our|these|those|existing|current)\s+(?:\w+\s+)?(?:files?|folders?|directory|directories|repo|repository|codebase|project|workspace)\b/i;
-  return SAVES.test(m) || existing.test(m) || path.test(m);
+  return SAVES.test(m) || SAVES_NAMED.test(m) || existing.test(m) || path.test(m);
 }
 
 /** "use files": the person's own way to have the tools on any message (the hint under a held answer names it). */
@@ -215,7 +220,7 @@ export function filesAsk(message: string, inProject = false): { want: boolean; h
   if (USE_FILES.test(own)) return { want: true, held: false };
   if (!pointsAtFiles(own, !m.trim(), inProject)) return { want: false, held: false };
   const here = ANSWER_HERE.test(own);
-  if (!inProject && m.trim() && (m.includes('```') || POINTS_AT_PASTE.test(own) || here) && !SAVES.test(own) && !FOLDER_JOB.test(own)) return { want: false, held: !here };
+  if (!inProject && m.trim() && (m.includes('```') || POINTS_AT_PASTE.test(own) || here) && !SAVES.test(own) && !SAVES_NAMED.test(own) && !FOLDER_JOB.test(own)) return { want: false, held: !here };
   return { want: true, held: false };
 }
 
@@ -232,6 +237,21 @@ const CHANGE_WORDS = /\b(?:change|changes|edit|fix|update|rename|add|append|inse
 export function asksChange(message: string): boolean {
   const own = message.slice(0, 4000).replace(/(?:^|\n)[ \t]*```[^\n]*(?:\n[\s\S]*?(?:\n[ \t]*```[^\n]*|$)|$)/g, '\n');
   return !own.trim() || CHANGE_WORDS.test(own) || SAVES.test(own);
+}
+
+/** A short go-ahead on its own: "go", "yes please", "ok do it", "go ahead", "sure". */
+const GO_AHEAD = /^\s*(?:(?:ok(?:ay)?|yes|yeah|yep|sure|right|great|fine|cool|good)[\s,.!]*)*(?:go(?:\s+(?:ahead|for\s+it|on))?|yes|yeah|yep|ok(?:ay)?|sure|proceed|carry\s+on|continue|start|do\s+it|please\s+do|sounds\s+good|go\s+with\s+that)?(?:[\s,.!]*(?:please|thanks|thank\s+you|then|now))*[\s.!]*$/i;
+
+/**
+ * Whether this message asks for a change, counting a bare go-ahead ("go", "yes", "do it") as the change the person
+ * asked for in one of their last few messages: "make a new page" … (the model asks a question) … "go" asked for that
+ * page, and its save was put on a card although Files was Auto (8 Dec 2026). Only the person's own earlier words count,
+ * never the model's plan, so a plan steered by a file it read still cannot turn a "yes" into a change.
+ */
+export function asksChangeIn(message: string, earlierOwn: readonly string[]): boolean {
+  if (asksChange(message)) return true;
+  if (!GO_AHEAD.test(message.slice(0, 200)) || !message.trim()) return false;
+  return earlierOwn.slice(-3).some(m => m.trim() && asksChange(m));
 }
 
 const CLAIM_EXT = 'jsx?|tsx?|mjs|cjs|py|rb|php|sh|ps1|bat|cmd|md|txt|json|csv|tsv|ya?ml|toml|xml|html?|css|scss|sql|go|rs|java|kt|cs|cpp|cc|c|h|hpp|swift|lua|ini|cfg|env|svg';
@@ -415,7 +435,7 @@ export class FileTurn {
       const said = this.okNow
         ? name === 'save_file' ? `${this.savedFiles.at(-1)!.bytes.toLocaleString('en-GB')} bytes saved` : name === 'edit_file' ? 'changed' : name === 'read_file' ? 'read' : 'listed'
         : text.replace(/\s+/g, ' ').slice(0, 160);
-      this.uses.push({ name: name as ToolUse['name'], input: name === 'list_files' ? (path ? path.slice(0, 200) : "the chat's folder") : path.slice(0, 200), ok: this.okNow, said });
+      this.uses.push(stamped({ name: name as ToolUse['name'], input: name === 'list_files' ? (path ? path.slice(0, 200) : "the chat's folder") : path.slice(0, 200), ok: this.okNow, said }));
     }
     return text;
   }

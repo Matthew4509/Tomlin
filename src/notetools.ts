@@ -5,6 +5,7 @@
 // and through checkSave, so a note holding a key or a password is refused. A note never overwrites a different note:
 // it gets a new name (-2, -3). Plain parts, tested in test/notetools.test.ts.
 import type { ToolDef } from './webtools.ts';
+import { stamped } from './webtools.ts';
 import * as ws from './workspace.ts';
 import { checkSave } from './rules.ts';
 
@@ -98,7 +99,7 @@ export class NoteTurn {
       return 'The call could not be read: its arguments are not JSON.';
     }
     const done = (tool: NoteUse['name'], ok: boolean, input: string, said: string, result: string) => {
-      this.uses.push({ name: tool, input: input.slice(0, 200), ok, said: said.slice(0, 200) });
+      this.uses.push(stamped({ name: tool, input: input.slice(0, 200), ok, said: said.slice(0, 200) }));
       return result;
     };
     if (name === 'save_note') {

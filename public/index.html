@@ -24,7 +24,7 @@
   <button class="chip dl-chip" type="button" id="dl-chip" hidden></button>
   <!-- A chat with someone on a linked PC: that PC beside this one (its name, the model loaded there, its meters). -->
   <div class="bar-node" id="bar-node" hidden>
-    <div class="bar-pc" id="bar-pc"><strong class="bar-pc-name" id="bar-pc-name"></strong><span class="bar-pc-model" id="bar-pc-model"></span></div>
+    <div class="bar-pc" id="bar-pc"><strong class="bar-pc-name" id="bar-pc-name"></strong><span class="bar-pc-line"><span class="bar-pc-model" id="bar-pc-model"></span><button class="chip-drop" type="button" id="bar-pc-drop" hidden>Drop</button></span></div>
     <div class="meters">
       <div class="ring" id="n-cpu" role="img" aria-label="CPU"><svg viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="trk" cx="18" cy="18" r="15.5"/><circle class="val" cx="18" cy="18" r="15.5" pathLength="100" stroke-dasharray="0 100"/></svg><span class="ring-v">–</span><span class="ring-k">CPU</span></div>
       <div class="ring" id="n-gpubusy" role="img" aria-label="GPU"><svg viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="trk" cx="18" cy="18" r="15.5"/><circle class="val" cx="18" cy="18" r="15.5" pathLength="100" stroke-dasharray="0 100"/></svg><span class="ring-v">–</span><span class="ring-k">GPU</span></div>
@@ -95,6 +95,7 @@
       <li><button class="link" type="button" data-setup="manage" data-about="Update, rescan or shut down every linked PC at once."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/></svg>Manage</button></li>
       <li><button class="link" type="button" data-setup="cluster" data-about="Put linked PCs together for models too big for one PC."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="4" width="7" height="6" rx="1"/><rect x="8.5" y="14" width="7" height="6" rx="1"/><path d="M10 7h4M7 10l3 4M17 10l-3 4"/></svg>Cluster</button></li>
       <li><button class="link" type="button" data-setup="storage" data-about="Choose which drive keeps models and backups."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="6" rx="1.5"/><rect x="3" y="13" width="18" height="6" rx="1.5"/><path d="M7 8h.01M7 16h.01"/></svg>Network Storage</button></li>
+      <li><button class="link" type="button" data-setup="modelstore" data-about="Every PC's drives and models; drag one to copy or move it."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/><path d="M10 12h4M12 10l2 2-2 2"/></svg>Model storage</button></li>
       <li><button class="link" type="button" data-setup="guestpass" data-about="Let someone else's PC use your models for a while."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12" stroke-dasharray="2 2"/></svg>Guest passes</button></li>
       <li><button class="link" type="button" data-setup="remote" data-about="Coming soon: your TOMLIN OS uses this PC's models." disabled title="Coming soon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Allow remote connections</button></li>
       <li class="rail-group" hidden><h3 class="rail-group-head" id="rail-group-work">Work</h3></li>
@@ -104,6 +105,7 @@
       <li><button class="link" type="button" data-setup="updates" data-about="Check for a new version and install it."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>Manage updates</button></li>
       <li><button class="link" type="button" data-setup="data" data-about="Back up your data, set a PIN and choose alerts."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Data and lock</button></li>
       <li><button class="link" type="button" data-setup="perms" data-about="Choose what a chat&#39;s model may do on its own."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>Chat permissions</button></li>
+      <li><button class="link" type="button" data-setup="api" data-about="Keys for other programs on this PC, and the calls they made."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="14" r="4"/><path d="M11 11l8-8M16 6l2 2M14 8l2 2"/></svg>API</button></li>
       <li><button class="link" type="button" data-setup="colours" data-about="Pick Day, Night, Auto or Vibe code."><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.500 0 2-1 2-2s-1-2 0-3 2-1 3-1h2c1.200 0 2-1 2-3a9 9 0 0 0-9-9z"/><circle cx="8" cy="11" r="1"/><circle cx="12" cy="8" r="1"/><circle cx="16" cy="11" r="1"/></svg>Theme</button></li>
     </ul>
   </div>
@@ -533,6 +535,16 @@
             <label class="node-plain" hidden><input type="checkbox" id="node-plain-links" aria-describedby="node-plain-why"> Allow unencrypted cluster links</label>
             <p class="hint" id="node-plain-why" hidden>A linked PC that ticks "Unencrypted cluster link" for this PC then borrows over a link that is not encrypted: faster (each step on the network took about half the time when measured), but anything on your home network could read it or send this PC's model runner commands of its own. Only on a wired home network you trust. Off unless ticked; both PCs must choose it.</p>
           </div>
+          <div class="share-tile share-tile-wide">
+            <div class="share-tile-top"><span class="share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M8 20h8M12 16v4M8 9l2 2-2 2M12 13h4"/></svg></span><span class="perm-switch"><input type="checkbox" id="allow-compute" data-allow="compute" aria-describedby="allow-compute-tip"><span class="perm-knob"></span></span></div>
+            <div class="share-tile-name"><label for="allow-compute">Run compute for apps</label><span class="info"><button class="info-mark" type="button" aria-label="About Run compute for apps" aria-describedby="allow-compute-tip">!</button><span class="info-tip" role="tooltip" id="allow-compute-tip">An app on your admin PC may run a calculation here on this PC's CPU and memory, with no model. It is a WebAssembly program that can only calculate: no files, network or other programs. Never while a model here is answering or you are using this PC. Off until you switch it on, and not part of Allow all.</span></span></div>
+          </div>
+          <div class="share-tile share-tile-wide">
+            <div class="share-tile-top"><span class="share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 7V5M11 7V5M15 7V5M7 17v2M11 17v2M15 17v2"/><rect x="7" y="10" width="6" height="4"/></svg></span><span class="perm-switch"><input type="checkbox" id="allow-gpu" data-allow="gpu" aria-describedby="allow-gpu-tip"><span class="perm-knob"></span></span></div>
+            <div class="share-tile-name"><label for="allow-gpu">Run GPU compute for apps</label><span class="info"><button class="info-mark" type="button" aria-label="About Run GPU compute for apps" aria-describedby="allow-gpu-tip">!</button><span class="info-tip" role="tooltip" id="allow-gpu-tip">An app on your admin PC may run a calculation here on this PC's graphics card, with no model. It is a WebGPU compute shader that reads and writes only the memory it is given: no files, network or other programs. It runs in short steps of about 150 ms, in a program of its own, so a fault in the graphics driver stops only that program. Never while a model here is loaded on the card or answering, or you are using this PC. Off until you switch it on, and not part of Allow all.</span></span></div>
+            <p class="hint" id="allow-gpu-agree" hidden>GPU compute is on. Microsoft's shader compiler (d3dcompiler_47.dll) is copied from this PC's Windows folder into TOMLIN's folder only once you agree. It is Microsoft's file and Microsoft's terms apply to it. <button class="btn" type="button" id="allow-gpu-agree-go">Agree</button> <button class="btn quiet" type="button" id="allow-gpu-agree-later">Not now</button></p>
+            <p class="hint" id="allow-gpu-said" role="status" hidden></p>
+          </div>
             </div>
           </div>
         </div>
@@ -774,7 +786,7 @@
           <p>Models are big. If this drive is small, keep them on another drive (D:, or a USB drive): new downloads go to the folder you choose here.</p>
           <p class="mp-path" id="mp-where-now"></p>
           <form id="mp-where-form" class="team-hire">
-            <label class="field grow"><span class="sr-only">The folder to keep models in</span><input id="mp-where" type="text" autocomplete="off" placeholder="D:\TOMLIN models"></label>
+            <label class="field grow"><span class="sr-only">The folder to keep models in</span><input id="mp-where" type="text" autocomplete="off" placeholder="D:\TOMLIN\models"></label>
             <button class="btn" type="submit">Keep models here</button>
             <button class="btn quiet" type="button" id="mp-where-usual" hidden>Back to the usual folder</button>
           </form>
@@ -834,6 +846,32 @@
     <h2 id="settings-roles-title">Global roles</h2>
   </div>
   <div class="help-body page-body set-page" id="roles-body"></div>
+</section>
+
+<section class="models-page app-page" id="modelstore-page" data-crumb="Model storage" aria-labelledby="modelstore-title">
+  <div class="home-head">
+    <button class="btn quiet back" type="button" data-back>&#8249; Chats and staff</button>
+    <h2 id="modelstore-title">Model storage</h2>
+  </div>
+  <div class="help-body page-body set-page">
+    <p class="ms-tabs"><span class="storage-seg"><button class="btn" type="button" id="ms-tab-drives" aria-pressed="true">Drives</button><button class="btn" type="button" id="ms-tab-backups" aria-pressed="false">Backups</button></span></p>
+    <div id="ms-view-drives">
+    <p class="set-lead">Every PC with its drives and the models on each. Click a model to light up every drive that holds it. Drag a model onto another drive to copy or move it there. Ctrl and click picks several, to drag them all at once: they go one at a time, the rest shown as next and queued.</p>
+    <p class="set-said" id="ms-said" role="status"></p>
+    <section class="set-card ms-ask" id="ms-ask" hidden></section>
+    <p class="ms-layout" id="ms-layout"></p>
+    <div id="ms-pcs"></div>
+    <p><button class="btn quiet" type="button" id="ms-again">Look again</button></p>
+    </div>
+    <div id="ms-view-backups" hidden>
+    <p class="set-lead">A backup drive keeps a second copy of your models, each copy checked. Pick a drive under Back up to, then choose which models go on it. A backup is not loaded from.</p>
+    <p class="set-said" id="bk-said" role="status"></p>
+    <div id="bk-drives"></div>
+    <div id="bk-copy"></div>
+    <div id="bk-to"></div>
+    <p><button class="btn quiet" type="button" id="bk-again">Look again</button></p>
+    </div>
+  </div>
 </section>
 
 <section class="models-page app-page" id="storage-page" data-crumb="Network Storage" aria-labelledby="storage-title">
@@ -905,7 +943,7 @@
     <h2 id="settings-remote-title">Allow remote connections</h2>
   </div>
   <div class="help-body page-body set-page" id="remote-body">
-    <p class="set-lead">A remote connection lets you use this PC's models from a laptop or phone when you are away from home, through your own TOMLIN OS. This PC only calls out to it: no port is opened, and nothing outside your home network can call in.</p>
+    <p class="set-lead">A remote connection lets you use this PC's models from a laptop or phone when you are away from home: through your own TOMLIN OS, which this PC only calls out to, or through Tailscale, which reaches this PC only from your own devices. No port is opened on your router.</p>
     <div id="remote-page"></div>
   </div>
 </section>
@@ -1396,11 +1434,6 @@
               <p class="hint snippet-note" id="psnippet-note" role="status" hidden></p>
             </div>
           </details>
-          <!-- Apps: keys for other programs on this PC, what each may do, and their calls (apps.js). -->
-          <details class="side-fold" id="apps-fold" data-fold="apps" open>
-            <summary class="side-sum"><h2 id="apps-fold-title">Apps</h2><button class="btn side-browse" type="button" id="apps-open" title="Keys for other programs on this PC: what each may do, and the calls they made">Open</button></summary>
-            <div class="side-body"><p class="hint">Other programs on this PC can use TOMLIN with a key. You choose what each may do.</p></div>
-          </details>
           <!-- The open chat's project: its newest save points, each with What changed (recentside.js). -->
           <details class="side-fold" id="changes-fold" data-fold="changes" open>
             <summary class="side-sum"><h2 id="changes-title">Recent changes</h2><span class="hint side-state" id="changes-state" role="status"></span></summary>
@@ -1656,6 +1689,19 @@
       <button class="btn" type="button" id="impact-cancel">Cancel</button>
     </div>
     <p class="hint" id="impact-why" role="status"></p>
+  </form>
+</dialog>
+
+<!-- Before GPU compute is turned on here (Windows): Microsoft's shader compiler is copied from this PC's Windows folder
+     only after Agree (nodes.js gpuAgreeAsk; src/gpucompiler.ts). Cancel leaves GPU compute off. -->
+<dialog id="gpuc-dlg" class="small-dlg" aria-labelledby="gpuc-title">
+  <form class="help-body" id="gpuc-form">
+    <h2 id="gpuc-title">Turn on GPU compute</h2>
+    <p id="gpuc-text">GPU compute uses Microsoft's shader compiler (d3dcompiler_47.dll). TOMLIN copies it from this PC's Windows folder into TOMLIN's folder. It is Microsoft's file and Microsoft's terms apply to it.</p>
+    <div class="team-actions">
+      <button class="btn primary" type="submit" id="gpuc-agree">Agree and turn on</button>
+      <button class="btn" type="button" id="gpuc-cancel">Cancel</button>
+    </div>
   </form>
 </dialog>
 
@@ -2249,7 +2295,7 @@
         </div>
         <div class="hs-all" id="hs-all-block" hidden>
           <div class="hs-all-head">
-            <div><h3 id="hs-all-title">All models</h3><p class="hint" id="hs-all-line"></p></div>
+            <div><h3 id="hs-all-title">All models</h3><p class="hint" id="hs-all-line"></p><div class="hs-tools"><input id="hs-all-search" type="search" placeholder="Search models" aria-label="Search all models" autocomplete="off"></div></div>
             <div class="hs-all-to" id="hs-all-to"></div>
           </div>
           <div class="hs-models" id="hs-all"></div>
@@ -2346,13 +2392,13 @@
 <dialog id="apps-dlg" class="apps-dlg" aria-labelledby="apps-title">
   <div class="help-body">
     <div class="dlg-top">
-      <h2 id="apps-title">Apps</h2>
+      <h2 id="apps-title">API</h2>
       <form method="dialog"><button class="btn quiet dlg-x" type="submit" title="Close" aria-label="Close">✕</button></form>
     </div>
-    <p class="hint">Another program on this PC can use TOMLIN only with a key made here. Each key has its own ticks for what it may do and which PCs it may use. Making, changing or removing a key needs this PC's app lock PIN. Linking PCs, PINs, updates, settings and turning a PC off can never be done with a key.</p>
+    <p class="hint">Create an api key. This can allow an app you build to sit on top of tomlin to use the compute power.</p>
     <div class="fault" id="apps-fault" role="alert" hidden></div>
     <div class="apps-new" id="apps-new" role="status" hidden>
-      <p><strong id="apps-new-name"></strong> This key is shown once. Copy it into the app now: TOMLIN does not keep it and cannot show it again.</p>
+      <p><strong id="apps-new-name"></strong> Copy it now: it is shown once.</p>
       <div class="apps-new-row">
         <label class="sr-only" for="apps-new-key">The new key</label>
         <input id="apps-new-key" type="text" readonly spellcheck="false" autocomplete="off">
@@ -2368,11 +2414,16 @@
     <form class="apps-form" id="apps-form" hidden>
       <h3 id="apps-form-title">Make a key</h3>
       <label class="field"><span>The app's name</span><input id="apps-name" type="text" maxlength="40" autocomplete="off" required></label>
-      <fieldset class="apps-set"><legend>What it may do</legend><div class="apps-ticks" id="apps-ticks"></div></fieldset>
+      <fieldset class="apps-set"><legend>What it may do</legend>
+        <div class="apps-group-head"><strong>Recommended</strong><button class="btn" type="button" id="apps-tick-recommended">Tick all recommended</button></div>
+        <div class="apps-ticks" id="apps-ticks"></div>
+        <details class="apps-advanced" id="apps-advanced"><summary>Advanced</summary><div class="apps-group-head"><span class="hint">Changes or deletes things, or runs work on your PCs.</span><button class="btn" type="button" id="apps-tick-advanced">Tick all advanced</button></div><div class="apps-ticks" id="apps-ticks-advanced"></div></details>
+      </fieldset>
       <fieldset class="apps-set"><legend>The PCs it may use</legend><div class="apps-ticks" id="apps-pcs"></div><p class="hint">A PC linked with a guest pass is never listed: a guest link never carries app calls.</p></fieldset>
       <div class="apps-nums">
-        <label class="field"><span id="apps-days-label">Ends after (days)</span><input id="apps-days" type="number" min="1" max="365" step="1" required></label>
-        <label class="field"><span>Calls a minute, at most</span><input id="apps-per" type="number" min="1" max="600" step="1" required></label>
+        <div class="field"><label for="apps-days" id="apps-days-label">Ends after (days)</label><input id="apps-days" type="number" min="1" max="365" step="1" required><label class="apps-never"><input type="checkbox" id="apps-never"> Never expires</label><p class="warn-line" id="apps-never-warn" hidden>Not recommended: the key works until you remove it, even if the app is forgotten or its key is copied.</p></div>
+        <label class="field"><span>Calls a minute, at most</span><input id="apps-per" type="number" min="1" max="3000" step="1" required></label>
+        <label class="field"><span>Free a model only after it sat unused (minutes)</span><input id="apps-idle" type="number" min="0" max="240" step="1" required></label>
       </div>
       <div class="fault" id="apps-form-fault" role="alert" hidden></div>
       <div class="team-actions">
@@ -2390,6 +2441,7 @@
     </details>
     <h3 id="apps-log-title">Calls</h3>
     <p class="hint" id="apps-log-none">No app has called yet.</p>
+    <p class="hint" id="apps-log-more-row" hidden><span id="apps-log-count"></span> <button class="link" type="button" id="apps-log-more">Show all</button></p>
     <div class="table-wrap apps-log-wrap"><table class="help-table apps-log" id="apps-log" aria-labelledby="apps-log-title" hidden>
       <thead><tr><th scope="col">When</th><th scope="col">App</th><th scope="col">What</th><th scope="col">Answer</th></tr></thead>
       <tbody id="apps-log-rows"></tbody>
@@ -2500,6 +2552,7 @@
     </div>
     <p class="hint" id="upds-said" role="status"></p>
     <div class="pcg" id="upds-grid"></div>
+    <div class="upds-steps" id="upds-steps"></div>
     <p class="hint upds-safe">Safe to close this page, the update continues in the background</p>
   </div>
 </dialog>
@@ -2646,6 +2699,8 @@
 <script src="board.js"></script>
 <script src="todo.js"></script>
 <script src="storage.js"></script>
+<script src="modelstore.js"></script>
+<script src="modelbackups.js"></script>
 <script src="modelsdone.js"></script>
 <script src="dlgx.js"></script>
 <!-- Last: its ways in take the place of the Jobs window's and the "Advanced / job planner" window's (jobs.js, project.js). -->

@@ -7,6 +7,13 @@
 import { log } from '../log.ts';
 import { cleanMade, type Made } from '../sources.ts';
 
+/** Why a link was cut, as a sentence: Node's own words ("terminated", "fetch failed") in plain words, with a full stop. */
+export function cutWhy(said: string): string {
+  const raw = said.trim().replace(/\.+$/, '');
+  if (!raw || /^(terminated|fetch failed|other side closed|socket hang up)\b|ECONNRESET|UND_ERR_SOCKET/i.test(raw)) return `the connection dropped part-way (${raw || 'no reason given'}).`;
+  return `${raw}.`;
+}
+
 export interface Drawn {
   png: Buffer;
   modelName: string;
@@ -108,7 +115,7 @@ export async function collectPicture(o: CollectOpts): Promise<Drawn> {
     } catch (e) {
       if (o.signal.aborted) throw new Error('Stopped.');
       // Why the link was cut, in this PC's log (26 Nov: pictures on a node stopped and nothing said why).
-      if (!saidOf(e)) log.warn('picture', `The link to "${o.name}" was cut while it drew: ${(e as Error).message}${o.rid ? ' It keeps drawing there; asked for again.' : ' It had no request id, so the picture is lost.'}`);
+      if (!saidOf(e)) log.warn('picture', `The link to "${o.name}" was cut while it drew: ${cutWhy((e as Error).message)}${o.rid ? ' It keeps drawing there; asked for again.' : ' It had no request id, so the picture is lost.'}`);
       if (!o.rid || saidOf(e)) throw saidOf(e) ? e : new Error(o.cutWords ? o.cutWords((e as Error).message) : (e as Error).message);
       lostAt ||= Date.now();
     }

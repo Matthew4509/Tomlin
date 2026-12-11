@@ -166,11 +166,11 @@
     const drives = here ? w?.drives ?? [] : p.drives;
     const now = here ? w?.drive : p.modelsDrive;
     const why = here ? '' : !p.ok ? pcState(p) : p.modelsWhy;
-    const pick = el('select', { 'aria-label': `The drive ${p.name} runs its models from`, disabled: !!why || !drives.length, title: why || 'New downloads and copies go to <drive>\\TOMLIN models. The models already on the other drive stay there and are still used.' },
+    const pick = el('select', { 'aria-label': `The drive ${p.name} runs its models from`, disabled: !!why || !drives.length, title: why || 'New downloads and copies go to <drive>\\TOMLIN\\models. The models already on the other drive stay there and are still used.' },
       ...(now ? [] : [el('option', { value: '', text: 'Not known' })]),
       ...drives.map(d => el('option', { value: d.drive, text: `${driveName(d)}, ${size(d.free)} free`, disabled: here && isFat(d.fs) })));
     pick.value = now ?? '';
-    pick.addEventListener('change', () => (here ? ask('/api/models/where', { dir: `${pick.value}\\TOMLIN models` }) : ask('/api/network/models-where', { pc: p.id, drive: pick.value })));
+    pick.addEventListener('change', () => (here ? ask('/api/models/where', { dir: `${pick.value}\\TOMLIN\\models` }) : ask('/api/network/models-where', { pc: p.id, drive: pick.value })));
     const about = here && w ? [`Models folder ${w.dir}`, w.missing ? `${w.missing} is not there now` : '', w.advice || ''].filter(Boolean).join(' · ') : why || (now ? `New models go to its ${now}` : '');
     return el('div', { class: 'set-row' }, tileIcon(),
       el('span', { class: 'set-txt' }, el('b', { text: p.name }), el('span', { class: 'set-about', text: about })),

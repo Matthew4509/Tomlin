@@ -326,3 +326,14 @@ export function touchPeer(p: PeerIn, now = Date.now()): boolean {
   p.lastUsed = new Date(now).toISOString();
   return true;
 }
+
+/**
+ * The way this PC calls peer `pc`: the entry the asking host gave (`by`), else the newest. A PC introduced to the same
+ * peer before (by another host, or this one before it was set up again) can hold an older entry whose key that peer no
+ * longer knows: taking the first one found, a copy was refused with "that PC no longer knows this one" (9 Dec 2026).
+ */
+export function outFor(table: PeerTable, pc: unknown, by?: string): PeerOut | undefined {
+  const live = table.out.filter(x => x.pc === pc && !x.revoked);
+  const newest = (list: PeerOut[]) => [...list].sort((a, b) => Date.parse(b.created) - Date.parse(a.created) || b.rev - a.rev)[0];
+  return (by ? newest(live.filter(x => x.by === by)) : undefined) ?? newest(live);
+}

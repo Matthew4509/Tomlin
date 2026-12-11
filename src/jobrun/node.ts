@@ -4,6 +4,9 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, statSync, writeFile, writeFileSync } from 'node:fs';
 import { access, appendFile, rename, writeFile as writeFileNow } from 'node:fs/promises';
 import { TooLarge, readBody } from '../bodyread.ts';
+import { COMPUTE_BODY, COMPUTE_DOOR } from '../compute.ts';
+import { GPU_BODY, GPU_DOOR, gpuHooks } from '../gpu.ts';
+import { agreeGpu, compilerPlaces } from '../gpucompiler.ts';
 import { callWords, cleanWebAsk, WEB_ROUNDS, WEB_TOOLS, WebTurn } from '../webtools.ts';
 import { webGuard } from '../promptscan.ts';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -191,7 +194,7 @@ function clusterHello(local: string | undefined): { borrows: string[]; via: stri
 export const shareListening = () => !!shareServer;
 
 export function shareView() {
-  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: carry.cleanAllow(shareState.allow), kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), usbNode: !!usbStick || shareState.usbNode === true, plainLinks: share.NODE_PLAIN_LINKS, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
+  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: carry.cleanAllow(shareState.allow), gpuCompiler: { windows: process.platform === 'win32', agreed: shareState.gpuCompilerAgreed ?? null }, kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), usbNode: !!usbStick || shareState.usbNode === true, plainLinks: share.NODE_PLAIN_LINKS, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
 }
 
 /** Requests for more time from guests on passes made here (the node's own), for this PC's page. */
@@ -701,21 +704,36 @@ function workerJson(res: ServerResponse, status: number, value: unknown) {
   res.end(JSON.stringify(s ? { v: link.LINK_VERSION, box: link.sealAnswer(s.keys, s.id, 0, value) } : value));
 }
 
-/** Starts a stream of events to a linked PC: every event is sealed, its name too. Never sent unsealed. */
-function streamTo(res: ServerResponse): Send {
+/**
+ * How an error event sent to a linked PC goes in this PC's log: a fault as an error; work the asking PC stopped
+ * (`stopped`) as a plain line, so a Stop pressed there is not shown here as a fault.
+ */
+export function linkErrorLog(text: unknown, stopped: boolean): { level: 'info' | 'error'; text: string } {
+  const t = String(text ?? '');
+  return stopped ? { level: 'info', text: `Stopped by the asking PC${t && t !== 'Stopped.' ? ` (${t.replace(/\.$/, '')})` : ''}.` } : { level: 'error', text: t };
+}
+
+/**
+ * Starts a stream of events to a linked PC: every event is sealed, its name too. Never sent unsealed. `stopped`: true
+ * once the asking PC stopped the work (its error line is then logged as info).
+ */
+function streamTo(res: ServerResponse, stopped: () => boolean = () => false): Send {
   const s = sealers.get(res);
   if (!s) throw new Error('no sealed link for this answer.');
   // Opened already when it waited in the line: the same answer goes on.
   if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' });
   return (event, data) => {
-    if (event === 'error') log.error('serving a linked PC', (data as { text?: string }).text);
+    if (event === 'error') {
+      const l = linkErrorLog((data as { text?: unknown }).text, stopped());
+      log[l.level]('serving a linked PC', l.text);
+    }
     if (!res.destroyed) res.write(link.sealedEvent(s.keys, s.id, ++s.n, event, data));
   };
 }
 
 /** A linked PC following an answer here: its sealed stream, with a line every 20 s so it does not give up on a silence. */
-function followerOf(res: ServerResponse): Follower {
-  const send = streamTo(res);
+function followerOf(res: ServerResponse, stopped?: () => boolean): Follower {
+  const send = streamTo(res, stopped);
   const beat = setInterval(() => { if (!res.destroyed) res.write(': still working\n\n'); }, 20_000);
   res.on('close', () => clearInterval(beat));
   return { send, end: () => { clearInterval(beat); if (!res.writableEnded) res.end(); }, live: () => !res.destroyed && !res.writableEnded };
@@ -755,11 +773,15 @@ function runFor(res: ServerResponse, keep: KeepAt | null, label: string, forPc: 
   };
   // Work for a linked PC: what its answers use is added up for the done line (src/meter.ts), not to a project here.
   if (keep) {
-    box.start(keep.owner, keep.rid, keep.lock, followerOf(res), (send, signal) => inScope({ project: '', forPc: forPc.pc, forLink: forPc.link, forProject: forPc.project }, () => work(send, signal)).finally(served));
+    let sig: AbortSignal | null = null;
+    box.start(keep.owner, keep.rid, keep.lock, followerOf(res, () => !!sig?.aborted), (send, signal) => {
+      sig = signal;
+      return inScope({ project: '', forPc: forPc.pc, forLink: forPc.link, forProject: forPc.project }, () => work(send, signal)).finally(served);
+    });
     return Promise.resolve();
   }
-  const f = followerOf(res);
   const ac = new AbortController();
+  const f = followerOf(res, () => ac.signal.aborted);
   res.on('close', () => ac.abort());
   return inScope({ project: '', forPc: forPc.pc, forLink: forPc.link, forProject: forPc.project }, () => work(f.send, ac.signal)).finally(() => {
     served();
@@ -1385,8 +1407,11 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
     } catch (e) {
       words.flush();
       // The runner crashed here: the fault goes with the error, so the asking PC's notice names it (src/faults.ts).
-      const fault = signal.aborted ? null : await faultHook.find?.(id, asked).catch(() => null);
-      send('error', { text: (e as Error).message, ...(fault ? { fault } : {}) });
+      // Stopped by the asking PC: no error goes back to it (it asked for the stop), and none is logged as a fault here.
+      if (!signal.aborted) {
+        const fault = await faultHook.find?.(id, asked).catch(() => null);
+        send('error', { text: (e as Error).message, ...(fault ? { fault } : {}) });
+      }
     } finally {
       lending.delete(id);
       // Stopped (or failed) after it had loaded but before it was counted: still loaded for that PC, so it drops too.
@@ -1569,12 +1594,16 @@ function drawFor(res: ServerResponse, keep: KeepAt | null, label: string, work: 
     after?.();
   };
   if (keep) {
-    box.start(keep.owner, keep.rid, keep.lock, followerOf(res), (send, signal) => work(send, signal).finally(end));
+    let sig: AbortSignal | null = null;
+    box.start(keep.owner, keep.rid, keep.lock, followerOf(res, () => !!sig?.aborted), (send, signal) => {
+      sig = signal;
+      return work(send, signal).finally(end);
+    });
     return;
   }
   // The follower writes a line every 20 s while the model works, so the manager PC does not give up on a long silence.
-  const f = followerOf(res);
   const ac = new AbortController();
+  const f = followerOf(res, () => ac.signal.aborted);
   res.on('close', () => ac.abort());
   void work(f.send, ac.signal).finally(() => {
     end();
@@ -1688,9 +1717,9 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     if (!keys) return workerJson(res, 401, { error: 'this link was made before links were encrypted. Link this PC again from the main PC (Network, Find PCs on my network, then the setup code).' });
     if (req.method !== 'POST') return workerJson(res, 405, { error: 'this PC only takes sealed messages. Update TOMLIN on the main PC.' });
     // A piece of a file (a model or a restore point sent here): the request rides in a header, the piece is the body.
-    const putDoor = p === '/worker/carry-put' || p === '/worker/backup-put' || p === '/worker/update-put' || p === '/worker/git-put' || p === '/worker/runner-put' || p === '/worker/linux-put';
+    const putDoor = p === '/worker/carry-put' || p === '/worker/backup-put' || p === '/worker/backups-put' || p === '/worker/update-put' || p === '/worker/git-put' || p === '/worker/runner-put' || p === '/worker/linux-put';
     // A project backup's file list and the ids asked about are long (up to 100,000 files); a clip's job may carry its start picture.
-    const limit = p === '/worker/run' || p === '/worker/tool-result' ? chatBytesFor(await chatCharsHere()) : p === '/worker/update-offer' ? 4 << 20 : p === VIDEO_MAKE ? VIDEO_MAKE_BODY : p === '/worker/draw' ? DRAW_BODY : p === '/worker/git-commit' ? 32 << 20 : p === '/worker/git-have' || p === '/worker/passes-put' || p === '/worker/peer-put' ? 1 << 20 : 16_384;
+    const limit = p === COMPUTE_DOOR ? COMPUTE_BODY : p === GPU_DOOR ? GPU_BODY : p === '/worker/run' || p === '/worker/tool-result' ? chatBytesFor(await chatCharsHere()) : p === '/worker/update-offer' ? 4 << 20 : p === VIDEO_MAKE ? VIDEO_MAKE_BODY : p === '/worker/draw' ? DRAW_BODY : p === '/worker/git-commit' ? 32 << 20 : p === '/worker/git-have' || p === '/worker/passes-put' || p === '/worker/peer-put' ? 1 << 20 : 16_384;
     // Read whole before the seal can be checked: refused at once when it says it is larger than this door takes, or when
     // this link (or all of them) already has that much being read (S4). A piece is read only after its header opens.
     const declared = Number(req.headers['content-length']);
@@ -1750,7 +1779,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     if (away && guest && (p === '/worker/draw' || p === '/worker/run')) return workerJson(res, 503, { error: `"${shareState.name}" is busy for now. Try again later.` });
     if (away && (carryDoor || ['/worker/switch', '/worker/draw', '/worker/run'].includes(p))) return workerJson(res, 503, { error: `I need to log off for now: someone is using ${shareState.name} (since ${new Date(away.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}). Its work goes to other PCs until it is started again.`, away: away.since });
     // Each door answered by its exact path is in the table (src/jobrun/doors): the checks above come first for all of them.
-    if (Object.hasOwn(DOORS, p)) return await DOORS[p]({ req, res, p, ip, body, who, keys, sealId: opened.id, guest, may, away, askedRid }, nodeSide);
+    if (Object.hasOwn(DOORS, p)) return await DOORS[p]({ req, res, p, ip, body, who, keys, sealId: opened.id, guest, may, away, askedRid, piece: piece ?? undefined }, nodeSide);
     // The doors matched by how their path starts come after the table, in this order.
     // Linux updates sent by the admin PC (src/linuxupdate.ts): a stick only, the admin key's link only.
     if (p.startsWith('/worker/linux-')) {
@@ -2086,6 +2115,16 @@ export async function setShare(b: Record<string, unknown>) {
   if ('name' in b) shareState.name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'Worker PC';
   shareState.port = port;
   if ('pinOn' in b) shareState.pinOn = b.pinOn === true;
+  // "Agree and turn on" (GPU compute, on Windows): Microsoft's shader compiler is copied from this PC's Windows folder,
+  // the agreement kept, then GPU compute turned on (src/gpucompiler.ts). Only at this PC, never from a linked one.
+  let gpuSaid = '';
+  if (b.gpuAgree === true && process.platform === 'win32') {
+    const r = await agreeGpu({ allow: { ...carry.cleanAllow(shareState.allow), ...('allow' in b ? carry.cleanAllow(b.allow) : {}) }, gpuCompilerAgreed: shareState.gpuCompilerAgreed }, compilerPlaces());
+    shareState.gpuCompilerAgreed = r.state.gpuCompilerAgreed;
+    b = { ...b, allow: r.state.allow };
+    gpuSaid = r.said;
+    log.info('gpu', `${r.said} (This PC's owner agreed to Microsoft's terms for d3dcompiler_47.dll.)`);
+  }
   if ('allow' in b) {
     const was = carry.cleanAllow(shareState.allow).lend === true;
     shareState.allow = carry.cleanAllow(b.allow);
@@ -2142,7 +2181,7 @@ export async function setShare(b: Record<string, unknown>) {
   // answer, step and picture the host is waiting for, and a name, a code or "Start when this PC starts" is read live.
   if (shareState.on !== was.on || shareState.port !== was.port || (shareState.on && !shareServer)) await applyShare();
   if (ownChanged) passHooks.changed();
-  return { status: 200, body: made ? { ...shareView(), madePass: { id: made.pass.id, code: made.code, label: made.pass.label, expires: made.pass.expires } } : shareView() };
+  return { status: 200, body: made ? { ...shareView(), madePass: { id: made.pass.id, code: made.code, label: made.pass.label, expires: made.pass.expires } } : gpuSaid ? { ...shareView(), gpuSaid } : shareView() };
 }
 
 /** What creating the jobs started: the restore points read once a minute, the copy and update doors, the drop of unused models. */
@@ -2298,6 +2337,10 @@ export function startNode(): void {
       }), seconds * 1000).unref();
     },
   });
+  // GPU compute (src/gpu.ts): a GPU job puts Microsoft's shader compiler back into a new app folder only when this PC's
+  // owner agreed here (src/gpucompiler.ts), and says so in the log.
+  gpuHooks.compilerAgreed = () => !!shareState.gpuCompilerAgreed;
+  gpuHooks.said = line => log.info('gpu', line);
   permNode = permSetSide({
     allowed: () => carry.cleanAllow(shareState.allow).tune,
     pcName: () => shareState.name,

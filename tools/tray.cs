@@ -315,12 +315,13 @@ static class TomlinTray
      * Ended on purpose from outside, or by Windows: not a fault to start again from. Windows is signing out or shutting
      * down (asked in the last 5 minutes); or code 1 with TOMLIN's running mark still there (src/lastwords.ts): TOMLIN
      * removes it as it ends with a fault it saw, so code 1 with the mark left is Task Manager or a command (taskkill).
+     * Code -1 (4294967295) is the same from Stop-Process or Process.Kill, and is checked the same way.
      * A crash inside Node (out of memory) ends with another code, and is started again.
      */
     static bool EndedFromOutside(int pid, int code)
     {
         if (DateTime.Now - sessionEndingAt < TimeSpan.FromMinutes(5)) return true;
-        if (code != 1) return false;
+        if (code != 1 && code != -1) return false;
         try
         {
             string data = Environment.GetEnvironmentVariable("TOMLIN_DATA");

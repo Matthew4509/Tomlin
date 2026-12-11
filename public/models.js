@@ -21,6 +21,8 @@ const mp = {
   terms: new Set(),
   /** Mixture-of-experts ticked: mixtures of experts only (as well as any term). */
   moe: false,
+  /** Available as torrent ticked: only models Pirate Face has a torrent for (asked once per search, for the words typed). */
+  torOnly: false,
   /** Capability ticks (images, tools, general): a model that is any one of them shows; none ticked = all. */
   caps: new Set(),
   /** The Tools filter (app.js toolFilter): 'any', 'basic' (Basic or Full) or 'full'. */
@@ -69,7 +71,7 @@ const POPULAR = [
 
 // Model categories as tick boxes: any ticked kind shows; Abliterated / Uncensored (either word in the name) narrow it;
 // none ticked (All models) shows every one.
-const CATS = [['all', 'All models'], ['chat', 'Chat models'], ['image', 'Picture models'], ['video', 'Video models'], ['helper', 'Helpers'], ['runner', 'Model runners']];
+const CATS = [['all', 'All models'], ['chat', 'Chat models'], ['image', 'Picture models'], ['video', 'Video models'], ['helper', 'Helpers'], ['runner', 'Model runners'], ['torrents', 'Torrents (Pirate Face)']];
 const CAT_NAME = Object.fromEntries(CATS);
 const TERM_NAME = { abliterated: 'Abliterated', uncensored: 'Uncensored' };
 const TERM_TIP = { abliterated: 'Only models with abliterated in the name: their built-in refusals were taken out', uncensored: 'Only models with uncensored in the name' };
@@ -96,6 +98,7 @@ function capsPass(caps) {
   if (!caps) return false;
   return [...mp.caps].some(k => (k === 'images' ? caps.images : k === 'tools' ? caps.tools : !caps.images && !caps.tools));
 }
+const TOR_TIP = 'Only models Pirate Face has a torrent for, with seeds. Pirate Face is asked once per search, for the words typed; with nothing typed, the picked torrents list shows.';
 const MOE_TIP = 'Only mixture-of-experts models (MoE): known by the name (A3B, 8x7B, MoE, Mixtral, gpt-oss…) or, on this PC, by the file. Fast for their size, but they need the memory of the whole model';
 const isMoeItem = x => (x.kind === 'chat' || x.kind === 'popular') && (!!x.moe || MOE.test(`${x.name} ${x.repo ?? ''}`));
 
@@ -112,6 +115,7 @@ function mpNav() {
             mp.cats.clear();
             mp.terms.clear();
             mp.moe = false;
+            mp.torOnly = false;
             mp.caps.clear();
             mp.tools = 'any';
             mp.card = false;
@@ -131,6 +135,12 @@ function mpNav() {
         })),
         tick({ 'data-moe': '' }, "Mixture-of-experts", MOE_TIP, e => {
           mp.moe = e.target.checked;
+          mp.importing = false;
+          mpDraw();
+          mpHfSearch(true);
+        }),
+        tick({ 'data-toronly': '' }, 'Available as torrent', TOR_TIP, e => {
+          mp.torOnly = e.target.checked;
           mp.importing = false;
           mpDraw();
           mpHfSearch(true);
@@ -159,7 +169,7 @@ function mpNav() {
           } })))),
       el('ul', { class: 'mp-own' }, el('li', {}, el('button', { class: 'mp-cat mp-cat-own', type: 'button', id: 'mp-import', text: 'Import models', onclick: () => { mp.importing = !mp.importing; mpDraw(); } }))));
   }
-  for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-cat]'))) box.checked = box.dataset.cat === 'all' ? !mp.cats.size && !mp.terms.size && !mp.moe && !mp.caps.size && mp.tools === 'any' && !mp.card && !mp.fitOn : mp.cats.has(box.dataset.cat);
+  for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-cat]'))) box.checked = box.dataset.cat === 'all' ? !mp.cats.size && !mp.terms.size && !mp.moe && !mp.torOnly && !mp.caps.size && mp.tools === 'any' && !mp.card && !mp.fitOn : mp.cats.has(box.dataset.cat);
   drawFitOn();
   // Fits my card: only on a PC whose chat can use a graphics card with memory of its own.
   const cardBox = /** @type {HTMLInputElement} */ (nav.querySelector('[data-card]'));
@@ -171,6 +181,7 @@ function mpNav() {
   }
   for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-term]'))) box.checked = mp.terms.has(box.dataset.term);
   for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-moe]'))) box.checked = mp.moe;
+  for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-toronly]'))) box.checked = mp.torOnly;
   for (const box of /** @type {NodeListOf<HTMLInputElement>} */ (nav.querySelectorAll('[data-cap]'))) box.checked = mp.caps.has(box.dataset.cap);
   /** @type {HTMLSelectElement} */ ($('#mp-tools')).value = mp.tools;
 }
@@ -332,13 +343,26 @@ function toPick(key) {
   sel.value = toOf(key);
   return el('label', { class: 'mp-to' }, el('span', { text: 'To' }), sel);
 }
+/** Torrent | Download on one line: beside the Download button (above its To list, when it has one). */
+function withTorrent(get, torBtn) {
+  if (!torBtn) return get ?? null;
+  if (!get) return el('div', { class: 'mp-dl-line' }, torBtn);
+  if (get.classList?.contains('mp-get') && get.firstChild) {
+    const first = get.firstChild;
+    const line = el('div', { class: 'mp-dl-line' }, torBtn);
+    get.insertBefore(line, first);
+    line.append(first);
+    return get;
+  }
+  return el('div', { class: 'mp-dl-line' }, torBtn, get);
+}
 /** A Download with its To list: on This PC the button it had; on a linked PC, one that asks that PC to download it itself. */
 function withTo(key, here, ask, bytes, primary) {
   const pick = toPick(key);
   if (!pick) return here;
   const to = toOf(key);
-  if (!to) return el('div', { class: 'mp-get' }, here, pick);
-  if (to === 'store') return el('div', { class: 'mp-get' }, storeBtn(ask, bytes, primary), pick);
+  if (!to) return el('div', { class: 'mp-get mp-get-row' }, here, pick);
+  if (to === 'store') return el('div', { class: 'mp-get mp-get-row' }, storeBtn(ask, bytes, primary), pick);
   const name = toName(to);
   const btn = el('button', {
     class: `btn${primary ? ' primary' : ''}`, type: 'button', text: `Download ${MP_GB(bytes)} to ${name}`,
@@ -356,7 +380,7 @@ function withTo(key, here, ask, bytes, primary) {
       }
     },
   });
-  return el('div', { class: 'mp-get' }, btn, pick);
+  return el('div', { class: 'mp-get mp-get-row' }, btn, pick);
 }
 
 /** Keep in the Model store: each PC with a store drive downloads its copy itself; the downloads list shows how far. */
@@ -394,10 +418,14 @@ function runnerWord(why) {
   return ' (off)';
 }
 
-/** Send to a linked PC: the PCs listed (those that cannot take it now with why), and Send, or Remove where it is already. */
+/**
+ * Send to a linked PC: the PCs listed (those that cannot take it now with why, and those that have it), and Send. Only
+ * when this PC holds its files: one not here is downloaded here first, or on that PC itself. Nothing is taken off a
+ * linked PC from here: that is for the file tools elsewhere.
+ */
 function runnerPick(r) {
   const pcs = mp.net ?? [];
-  if (!pcs.length) return null;
+  if (!pcs.length || !r.zips) return null;
   // Each linked PC says how each CUDA build is there; an older TOMLIN says only how its CUDA 12.4 one is.
   const there = p => (p.runner?.pins ? p.runner.pins[r.id] : r.id === 'llama-cuda' ? { state: p.runner?.cuda } : null);
   const whyOf = p => p.runnerWhys?.[r.id] ?? p.runnerWhy;
@@ -416,26 +444,11 @@ function runnerPick(r) {
   }
   /** @type {HTMLButtonElement | null} */
   let btn = null;
-  if (chosen && has(chosen)) {
-    btn = el('button', {
-      class: 'btn quiet', type: 'button', text: `Remove from ${toName(chosen.id)}`,
-      title: 'Takes the NVIDIA runner away from that PC: its models run on the graphics chip (Vulkan) again from their next load. You can send it again.',
-      onclick: async e => {
-        e.currentTarget.disabled = true;
-        try {
-          said.textContent = (await api('/api/network/runner-remove', { pc: chosen.id, id: r.id })).said;
-          mpLoad();
-        } catch (error) {
-          said.textContent = error.message;
-          said.className = 'fault-line';
-        }
-      },
-    });
-  } else if (chosen) {
+  if (chosen && !has(chosen)) {
     const name = toName(chosen.id);
     btn = el('button', {
-      class: 'btn', type: 'button', text: r.zips ? `Send to ${name}` : `Download ${MP_GB(r.bytes)} here, then send to ${name}`,
-      title: `${r.zips ? 'Sends' : 'Downloads it to this PC (checked), then sends'} it to ${name} over your home network. ${name} checks every file against the build its own TOMLIN names before it unpacks it. Network shows how far it is, with Stop.`,
+      class: 'btn', type: 'button', text: `Send to ${name}`,
+      title: `Sends it to ${name} over your home network. ${name} checks every file against the build its own TOMLIN names before it unpacks it. Network shows how far it is, with Stop.`,
       onclick: async e => {
         const b = e.currentTarget;
         b.disabled = true;
@@ -450,7 +463,7 @@ function runnerPick(r) {
       },
     });
   }
-  return el('div', { class: 'mp-get' }, el('label', { class: 'mp-to' }, el('span', { text: 'Send to' }), sel), btn, said);
+  return el('div', { class: 'mp-get mp-get-row' }, el('label', { class: 'mp-to' }, el('span', { text: 'Send to' }), sel), btn, said);
 }
 
 /** A linked PC's reason it cannot take a model sent to it now, in a word or two for the list. */
@@ -550,14 +563,17 @@ function runnerButtons(r) {
       },
     }));
   }
-  // The first-run test (public/runnercheck.js), again whenever wanted: the chat card runners only.
-  if (r.engine === 'llama' && r.installed && app.openRunnerCheck) {
-    parts.push(el('button', { class: 'btn quiet', type: 'button', text: 'Test the runners on this PC', title: 'Loads the smallest chat model that fits the card on each graphics runner here, asks three short questions, and keeps the first that passes (about 2 to 6 minutes).', onclick: () => app.openRunnerCheck() }));
-  }
   // Sending between PCs: the CUDA chat runners, and the CUDA picture and video one (a Videographer on a linked PC needs it).
   const pick = r.device === 'cuda' && (r.engine === 'llama' || r.engine === 'sd') ? runnerPick(r) : null;
   if (pick) parts.push(pick);
   return parts.length ? el('div', { class: 'mp-get' }, ...parts) : null;
+}
+
+/** The first-run test (public/runnercheck.js), again whenever wanted: the chat card runners only, in the left column beside See more. */
+function runnerTest(r) {
+  return r.engine === 'llama' && r.installed && app.openRunnerCheck
+    ? el('button', { class: 'btn quiet mp-left-btn', type: 'button', text: 'Test the runners on this PC', title: 'Loads the smallest chat model that fits the card on each graphics runner here, asks three short questions, and keeps the first that passes (about 2 to 6 minutes).', onclick: () => app.openRunnerCheck() })
+    : null;
 }
 
 /** What a runner row says under its name. */
@@ -697,7 +713,7 @@ function mpItems() {
   }
   for (const x of d.helpers) items.push({ id: `helper:${x.id}`, kind: 'helper', name: x.name, tag: '', about: x.about ?? '', more: [`Licence: ${x.licence}`], state: regState(x), button: downloadBtn(x), bytes: x.bytes });
   for (const c of d.chat) items.push({ id: `chat:${c.id}`, kind: 'chat', name: c.name, tag: MP_GB(c.bytes), about: c.where === 'ollama' ? 'From Ollama\'s models (the file stays where Ollama keeps it).' : c.where === 'other' ? 'From your other models folder (models-folder.txt); the file stays there.' : 'In TOMLIN\'s models folder.', more: [`File: ${c.id}`, cardText(c)].filter(Boolean), state: '✓ On this PC', button: null, params: paramsFromName(c.name), bytes: c.bytes, card: c.card ?? null, moe: !!c.moe, caps: c.caps ?? null, toolGroup: c.toolGroup ?? null });
-  for (const r of mp.runners ?? d.runtimes) items.push({ id: `runner:${r.id}`, kind: 'runner', name: r.name, tag: '', about: `${r.installed ? 'Installed: it runs the models.' : `Not on this PC (${MP_GB(r.bytes)}).`}${r.video ? ' It makes pictures and video clips.' : ''}`, more: runnerMore(r), state: r.installed ? '✓ Installed' : 'Not installed', button: runnerButtons(r) });
+  for (const r of mp.runners ?? d.runtimes) items.push({ id: `runner:${r.id}`, kind: 'runner', name: r.name, tag: '', about: `${r.installed ? 'Installed: it runs the models.' : `Not on this PC (${MP_GB(r.bytes)}).`}${r.video ? ' It makes pictures and video clips.' : ''}`, more: runnerMore(r), state: r.installed ? '✓ Installed' : 'Not installed', button: runnerButtons(r), left: runnerTest(r) });
   for (const p of POPULAR) items.push({ id: `popular:${p.repo}`, kind: 'popular', name: p.name, tag: 'Suggested', about: p.about, more: [`From huggingface.co/${p.repo}.`], repo: p.repo });
   return items;
 }
@@ -731,7 +747,10 @@ function hfRow(x) {
   const open = mp.open.has(x.id);
   const others = ready && s.models.length > 1;
   const side = el('div', { class: 'model-side' });
-  if (u) side.append(sizeAction(x.repo, s.rev, u, true));
+  // Torrent sits beside Download (Torrent | Download), as the other way to get the same model.
+  const torBtn = u?.have ? null : el('button',{ class: 'btn quiet', type: 'button', 'aria-expanded': String(tor.open.has(x.repo)), text: tor.open.has(x.repo) ? 'Hide torrent' : 'Torrent', title: 'Asks Pirate Face whether this model can be fetched by torrent, with the qBittorrent app on this PC', onclick: () => torToggle(x.repo) });
+  const get = withTorrent(u ? sizeAction(x.repo, s.rev, u, true) : null, torBtn);
+  if (get) side.append(get);
   const row = el('article', { class: `model-row mp-row${u?.fits === 'no' ? ' wont-fit' : ''}` },
     el('div', { class: 'mp-text' },
       el('div', { class: 'mp-name' }, el('b', { text: x.name }), x.tag ? el('span', { class: 'mp-tag', text: x.tag }) : null, ...toolMarks({ ...x, caps: capsOfItem(x) })),
@@ -745,8 +764,95 @@ function hfRow(x) {
           el('a', { class: 'btn mp-hf-link', href: `https://huggingface.co/${x.repo}`, target: '_blank', rel: 'noopener noreferrer', text: 'Open on Hugging Face' })),
         el('p', { class: 'hint', text: 'Q4_K_M is recommended: about a quarter of the full size, little loss.' })) : null),
     side);
-  if (others && mp.more.has(x.repo)) return [row, mpSizes(x.repo, x.name)];
-  return [row];
+  const out = [row];
+  if (tor.open.has(x.repo)) out.push(torBox(x.repo));
+  if (others && mp.more.has(x.repo)) out.push(mpSizes(x.repo, x.name));
+  return out;
+}
+
+// ---- Get by torrent: Pirate Face's torrent of a model, fetched by the qBittorrent app on this PC (src/server/torrents.ts) ----
+
+/** open: repos whose torrent box shows; look[repo]: Pirate Face's answer ({busy} | {error} | {listed, seeders, models}); data: /api/torrents. */
+const tor = { open: new Set(), look: /** @type {Record<string, any>} */ ({}), data: /** @type {any} */ (null), timer: 0 };
+
+async function torToggle(repo) {
+  if (tor.open.has(repo)) {
+    tor.open.delete(repo);
+    return mpDraw();
+  }
+  tor.open.add(repo);
+  if (!tor.look[repo] || tor.look[repo].error) tor.look[repo] = { busy: true };
+  mpDraw();
+  const [look, data] = await Promise.all([
+    tor.look[repo].busy ? api('/api/torrents/look', { repo }).catch(e => ({ error: e.message })) : tor.look[repo],
+    api('/api/torrents').catch(() => tor.data),
+  ]);
+  tor.look[repo] = look;
+  torSet(data);
+}
+
+/** A new view of the torrents: the open boxes are drawn again, and asked again every 2 s while one is fetching. */
+function torSet(data) {
+  tor.data = data;
+  for (const box of document.querySelectorAll('[data-tor]')) { const id = box.getAttribute('data-tor') ?? ''; box.replaceWith(/^(image|helper|video):/.test(id) ? torModelBox(id) : torBox(id)); }
+  clearTimeout(tor.timer);
+  if (data?.list?.some(x => ['adding', 'downloading', 'checking'].includes(x.state)) && tor.open.size) {
+    tor.timer = setTimeout(async () => {
+      const before = (tor.data?.list ?? []).filter(x => x.state === 'done').length;
+      const now = await api('/api/torrents').catch(() => tor.data);
+      // One became whole and checked: the models list reads it again so it shows as on this PC.
+      if ((now?.list ?? []).filter(x => x.state === 'done').length > before) { loadModels().catch(() => undefined); mpLoad().catch(() => undefined); }
+      torSet(now);
+    }, 2000);
+  }
+}
+
+async function torGet(repo, name, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Adding to qBittorrent…';
+  try {
+    torSet(await api('/api/torrents/get', { repo, name }));
+  } catch (e) {
+    btn.replaceWith(el('span', { class: 'fault-line', text: e.message }));
+  }
+}
+
+/** One size's line in the torrent box: Get by torrent, or how far qBittorrent is. */
+function torLine(repo, name, bytes) {
+  const x = (tor.data?.list ?? []).filter(y => y.repo === repo && y.name === name).at(-1);
+  const label = `${shortQuant(name)}${bytes ? ` ${MP_GB(bytes)}` : ''}`;
+  let side;
+  if (x?.state === 'done') side = el('span', { class: 'hint ok', text: '✓ Downloaded by torrent and checked. It seeds while qBittorrent runs.' });
+  else if (x?.state === 'checking') side = el('span', { class: 'hint', text: 'Checking each file against Pirate Face…' });
+  else if (x?.state === 'adding') side = el('span', { class: 'hint', text: 'Getting the file list from the swarm…' });
+  else if (x?.state === 'downloading') {
+    const pc = Math.floor((x.progress ?? 0) * 100);
+    side = el('span', { class: 'hint', text: `Downloading ${pc}%${x.bytes ? ` of ${MP_GB(x.bytes)}` : ''} · ${x.seeds} seeds · ${MP_GB(x.speed)}/s${/^(paused|stopped)/i.test(x.qbState) ? ' · paused in qBittorrent' : ''}` });
+  } else {
+    side = el('button', { class: 'btn', type: 'button', text: x?.state === 'failed' ? 'Get by torrent again' : 'Get by torrent', title: 'qBittorrent downloads only this size into TOMLIN\'s models folder; pause, stop or slow it in qBittorrent at any time', disabled: tor.data?.qb?.state !== 'ok', onclick: e => torGet(repo, name, e.currentTarget) });
+    if (x?.state === 'failed') side = el('div', { class: 'dl-now' }, side, el('span', { class: 'fault-line', text: x.error }));
+  }
+  return el('div', { class: 'job-remote' }, el('span', { text: label }), side);
+}
+
+/** The torrent box under a Hugging Face row: qBittorrent's state, the seeding tracker, Pirate Face's seeds and each size. */
+function torBox(repo) {
+  const box = el('div', { class: 'mp-files', 'data-tor': repo });
+  const d = tor.data;
+  const l = tor.look[repo];
+  if (d?.qb && d.qb.state !== 'ok') box.append(el('p', { class: 'fault-line', text: `Torrents need the qBittorrent app with its Web UI on. ${d.qb.words}` }));
+  if (d && !d.tracker) {
+    const input = el('input', { type: 'text', placeholder: 'http://tracker.pirateface.co:6970/…/announce', 'aria-label': 'Your Pirate Face seeding tracker', size: '50' });
+    box.append(el('p', { class: 'hint' }, 'Your Pirate Face seeding tracker (optional: seeding counts for you). Copy it from your Pirate Face account. ', input, ' ',
+      el('button', { class: 'btn quiet', type: 'button', text: 'Save', onclick: async e => { try { await api('/api/torrents/tracker', { url: input.value }); torSet(await api('/api/torrents')); } catch (error) { e.currentTarget.replaceWith(el('span', { class: 'fault-line', text: error.message })); } } })));
+  }
+  if (!l || l.busy) return box.append(el('p', { class: 'hint', text: 'Asking Pirate Face…' })), box;
+  if (l.error) return box.append(el('p', { class: 'fault-line', text: l.error })), box;
+  if (!l.listed) return box.append(el('p', { class: 'hint', text: 'Pirate Face has no torrent for this model. Use Download (Hugging Face).' })), box;
+  box.append(el('p', { class: 'hint', text: `Pirate Face: ${l.seeders} seeds, ${l.leechers} downloading. Each file is checked against Pirate Face's SHA-256 when it is whole.` }));
+  const sizes = mp.sizes[repo]?.models ?? [];
+  for (const name of l.models) box.append(torLine(repo, name, sizes.find(m => m.name === name)?.bytes ?? 0));
+  return box;
 }
 
 /** All of a repo's sizes, smallest first ("Qwen3.5 0.8B Q4_K_M 0.5 GB - recommended"): each with whether it fits and its own Download. */
@@ -755,8 +861,8 @@ function mpSizes(repo, name) {
   const box = el('div', { class: 'mp-files' }, el('p', { class: 'hint', text: 'Smaller sizes lose more; bigger ones need more memory.' }));
   for (const m of s.models) {
     box.append(el('div', { class: `job-remote${m.name === s.usual ? ' mp-pick' : ''}` },
-      el('span', { text: `${name} ${shortQuant(m.name)} ${MP_GB(m.bytes)}${m.name === s.usual ? ' - recommended' : ''}` }),
-      el('span', { class: 'hint', text: [fitsText(m.fits), cardText(m), thereText(m)].filter(Boolean).join(' · ') }),
+      el('div', { class: 'mp-size-text' }, el('span', { text: `${name} ${shortQuant(m.name)} ${MP_GB(m.bytes)}${m.name === s.usual ? ' - recommended' : ''}` }),
+        el('span', { class: 'hint', text: [fitsText(m.fits), cardText(m), thereText(m)].filter(Boolean).join(' · ') })),
       sizeAction(repo, s.rev, m, false)));
   }
   return box;
@@ -813,10 +919,166 @@ function mpRow(x) {
       el('div', { class: 'mp-name' }, el('b', { text: x.name }), x.tag ? el('span', { class: 'mp-tag', text: x.tag }) : null, ...(x.kind === 'chat' || x.kind === 'popular' ? toolMarks({ ...x, caps: capsOfItem(x) }) : [])),
       el('p', { class: `mp-about${open ? ' open' : ''}`, text: x.about, title: open ? '' : full }),
       open ? el('div', { class: 'mp-more', id: moreId }, ...x.more.map(t => el('p', { class: t.startsWith('▲') || t.startsWith('✕') ? 'warn-line' : 'hint', text: t }))) : null,
-      toggle,
+      x.left ? el('div', { class: 'mp-left-line' }, toggle, x.left) : toggle,
+      // A picture, helper or video model not here yet: its files may be on Pirate Face (each matched by checksum).
       x.kind === 'chat' && x.id.startsWith('chat:') ? mpTestLine(x) : null),
-    el('div', { class: 'model-side' }, x.state ? el('span', { class: 'hint', text: x.state }) : null, x.button));
-  return [row];
+    el('div', { class: 'model-side' }, x.state ? el('span', { class: 'hint', text: x.state }) : null,
+      // A picture, helper or video model not here yet: Torrent beside its Download (its files are matched by checksum).
+      withTorrent(x.button, torKind(x) ? el('button',{ class: 'btn quiet', type: 'button', 'aria-expanded': String(tor.open.has(x.id)), text: tor.open.has(x.id) ? 'Hide torrent' : 'Torrent', title: 'Asks Pirate Face whether this model\'s files can be fetched by torrent, with the qBittorrent app on this PC', onclick: () => torModelToggle(x.id) }) : null)));
+  return torKind(x) && tor.open.has(x.id) ? [row, torModelBox(x.id)] : [row];
+}
+
+/**
+ * Torrents ticked with nothing typed: a picked list, as Suggested is for Hugging Face. Repo names are from TOMLIN's
+ * Hugging Face list (9 Dec 2026); whether Pirate Face has each, and its seeds, is asked only when its button is pressed.
+ * `image`: a picture model of TOMLIN's own list (its files are matched to torrents one by one).
+ */
+const TOR_PICKS = /** @type {[string, [string, string][]][]} */ ([
+  ['Coding', [
+    ['unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF', 'Qwen3 Coder 30B-A3B: the steady coder, fast for its size.'],
+    ['unsloth/GLM-4.7-Flash-GGUF', 'GLM-4.7 Flash: strong at code and tools.'],
+    ['unsloth/Qwen3.8-27B-GGUF', 'Qwen3.8 27B: the most downloaded new Qwen; code and writing.'],
+    ['unsloth/gpt-oss-20b-GGUF', 'gpt-oss 20B: OpenAI\'s open model; good tools, small.'],
+    ['ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF', 'Qwen3.8 Flash Next Coder: large, for a big-memory PC.'],
+  ]],
+  ['Writing', [
+    ['unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF', 'Mistral Small 3.2 24B: clear, natural writing.'],
+    ['unsloth/gemma-4-12b-it-GGUF', 'Gemma 4 12B: warm writer, fits most PCs.'],
+    ['unsloth/gemma-4-26B-A4B-it-GGUF', 'Gemma 4 26B-A4B: the larger Gemma 4, a mixture of experts.'],
+  ]],
+  ['Mixture of experts', [
+    ['unsloth/Qwen4-35B-A3B-GGUF', 'Qwen 4 35B-A3B: the newest Qwen (needs the llama.cpp b12977 runner).'],
+    ['unsloth/Qwen3.6-35B-A3B-GGUF', 'Qwen3.6 35B-A3B: big knowledge, fast for its size.'],
+    ['unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF', 'Qwen3 Next 80B-A3B: wants a lot of RAM.'],
+    ['unsloth/LFM2.5-24B-A2B-GGUF', 'LFM2.5 24B-A2B: Liquid\'s quick mixture of experts.'],
+    ['unsloth/DeepSeek-V4.1-Flash-1017-GGUF', 'DeepSeek V4.1 Flash: very large; for the cluster.'],
+  ]],
+  ['Pictures', [
+    ['image:realvisxl-v5-lightning', 'RealVisXL V5 Lightning: photoreal SDXL, 1024 px in 5 steps.'],
+    ['image:flux2-klein-4b', 'FLUX.2 Klein 4B: fast, takes reference pictures.'],
+    ['image:qwen-image-2.1-turbo', 'Qwen-Image 2.1 Turbo: readable text in pictures, 8 steps.'],
+  ]],
+  ['Abliterated (refusals taken out)', [
+    ['huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated-MTP-GGUF', 'Qwen3.6 35B-A3B, abliterated.'],
+    ['huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF', 'Qwen3.8 27B, abliterated.'],
+    ['mradermacher/Huihui-GLM-4.7-Flash-abliterated-GGUF', 'GLM-4.7 Flash, abliterated.'],
+  ]],
+]);
+
+/** The picked list's rows: each with Get by torrent (Pirate Face is asked when it is pressed). */
+function torPickRows() {
+  const out = /** @type {HTMLElement[]} */ ([el('p', { class: 'hint', text: 'A picked list. Pirate Face is asked about a model only when you press its button; to look for any other model, type its name in Search models and press Search.' })]);
+  for (const [group, picks] of TOR_PICKS) {
+    out.push(el('h3', { class: 'mp-hf-head', text: group }));
+    for (const [ref, about] of picks) {
+      const image = ref.startsWith('image:');
+      const m = image ? (mp.data?.image ?? []).find(x => `image:${x.id}` === ref) : null;
+      if (image && !m) continue;
+      const have = image && m.installed;
+      const open = tor.open.has(ref);
+      out.push(el('article', { class: 'model-row mp-row' },
+        el('div', { class: 'mp-text' },
+          el('div', { class: 'mp-name' }, el('b', { text: image ? m.name.replace(/\s*\(.*\)$/, '') : ref.split('/')[1].replace(/-GGUF$/i, '') }), el('span', { class: 'mp-tag', text: image ? 'Picture model' : ref.split('/')[0] })),
+          el('p', { class: 'mp-about', text: about })),
+        el('div', { class: 'model-side' },
+          have ? el('span', { class: 'hint ok', text: '✓ On this PC' })
+            : el('button', { class: `btn${open ? ' quiet' : ''}`, type: 'button', 'aria-expanded': String(open), text: open ? 'Hide' : 'Get by torrent…', onclick: () => (image ? torModelToggle(ref) : torToggle(ref)) }))));
+      if (open && !have) out.push(image ? torModelBox(ref) : torBox(ref));
+    }
+  }
+  return out;
+}
+
+/** Torrents ticked: Pirate Face's search for the words typed (one ask per search), with seeds and Get by torrent. */
+const torFind = { key: '', busy: false, found: /** @type {any[]} */ ([]), error: '' };
+/** Asks Pirate Face for the words typed, once per search (Torrents ticked, or Available as torrent); redraws when it answers. */
+function torAsk(q) {
+  const key = JSON.stringify([q.toLowerCase(), [...mp.terms].sort()]);
+  if (torFind.key === key) return;
+  Object.assign(torFind, { key, busy: true, found: [], error: '' });
+  api('/api/torrents/search', { q, terms: [...mp.terms] })
+    .then(r => { if (torFind.key === key) Object.assign(torFind, { busy: false, found: r.found ?? [] }); })
+    .catch(e => { if (torFind.key === key) Object.assign(torFind, { busy: false, error: e.message }); })
+    .finally(() => { if (torFind.key === key && (mp.cats.has('torrents') || mp.torOnly)) mpDraw(); });
+  if (!tor.data) api('/api/torrents').then(d => { tor.data = d; }).catch(() => undefined);
+}
+function torSearchRows() {
+  const q = mp.q.trim();
+  const out = /** @type {HTMLElement[]} */ ([el('h3', { class: 'mp-hf-head', text: 'Torrents on Pirate Face' })]);
+  if (!q) return [...out, ...torPickRows()];
+  torAsk(q);
+  if (torFind.busy) return [...out, el('p', { class: 'hint', text: 'Asking Pirate Face…' })];
+  if (torFind.error) return [...out, el('p', { class: 'fault-line', text: torFind.error })];
+  if (!torFind.found.length) return [...out, el('p', { class: 'hint', text: `Pirate Face has no torrent matching "${q}".` })];
+  for (const f of torFind.found) {
+    const gguf = f.format === 'gguf';
+    const open = tor.open.has(f.repo);
+    out.push(el('article', { class: 'model-row mp-row' },
+      el('div', { class: 'mp-text' },
+        el('div', { class: 'mp-name' }, el('b', { text: f.repo.split('/')[1] }), el('span', { class: 'mp-tag', text: f.repo.split('/')[0] })),
+        el('p', { class: 'mp-size', text: `${f.seeders} seeds · ${f.format.toUpperCase() || 'files'}${f.kind ? ` · ${f.kind}` : ''}` }),
+        gguf ? null : el('p', { class: 'hint', text: 'Not a GGUF chat model: TOMLIN runs picture and video models from its own list (Picture models, Video models), where each has its own Get by torrent.' })),
+      el('div', { class: 'model-side' },
+        gguf ? el('button', { class: `btn${open ? ' quiet' : ''}`, type: 'button', 'aria-expanded': String(open), text: open ? 'Hide' : 'Get by torrent…', onclick: () => torToggle(f.repo) }) : null,
+        el('a', { class: 'btn quiet', href: `https://pirateface.co/${f.repo}`, target: '_blank', rel: 'noopener noreferrer', text: 'Open on Pirate Face' }))));
+    if (open) out.push(torBox(f.repo));
+  }
+  return out;
+}
+
+/** A picture, helper or video model that is not on this PC yet. */
+const torKind = x => ['image', 'helper', 'video'].includes(x.kind) && !/^✓/.test(x.state ?? '');
+/** The model's id in TOMLIN's list, from its row's id ("image:flux2-klein-4b"). */
+const regIdOf = rowId => rowId.slice(rowId.indexOf(':') + 1);
+
+async function torModelToggle(rowId) {
+  if (tor.open.has(rowId)) {
+    tor.open.delete(rowId);
+    return mpDraw();
+  }
+  tor.open.add(rowId);
+  if (!tor.look[rowId] || tor.look[rowId].error) tor.look[rowId] = { busy: true };
+  mpDraw();
+  const [look, data] = await Promise.all([
+    tor.look[rowId].busy ? api('/api/torrents/model-look', { id: regIdOf(rowId) }).catch(e => ({ error: e.message })) : tor.look[rowId],
+    api('/api/torrents').catch(() => tor.data),
+  ]);
+  tor.look[rowId] = look;
+  torSet(data);
+}
+
+/** The torrent box under a picture or video model: what Pirate Face has of its files, and Get by torrent or its progress. */
+function torModelBox(rowId) {
+  const box = el('div', { class: 'mp-files', 'data-tor': rowId });
+  const d = tor.data;
+  const l = tor.look[rowId];
+  if (d?.qb && d.qb.state !== 'ok') box.append(el('p', { class: 'fault-line', text: `Torrents need the qBittorrent app with its Web UI on. ${d.qb.words}` }));
+  if (!l || l.busy) return box.append(el('p', { class: 'hint', text: 'Asking Pirate Face about each of its files…' })), box;
+  if (l.error) return box.append(el('p', { class: 'fault-line', text: l.error })), box;
+  const lines = (d?.list ?? []).filter(y => y.model === regIdOf(rowId));
+  const open = lines.filter(y => ['adding', 'downloading', 'checking'].includes(y.state));
+  if (lines.length) {
+    for (const y of lines) {
+      const pc = Math.floor((y.progress ?? 0) * 100);
+      const said = y.state === 'done' ? '✓ Downloaded by torrent and checked.' : y.state === 'failed' ? `It failed: ${y.error}` : y.state === 'checking' ? 'Checking against Pirate Face…' : y.state === 'adding' ? 'Getting the file list from the swarm…' : `Downloading ${pc}%${y.bytes ? ` of ${MP_GB(y.bytes)}` : ''} · ${y.seeds} seeds`;
+      box.append(el('div', { class: 'job-remote' }, el('span', { text: y.repo }), el('span', { class: y.state === 'failed' ? 'fault-line' : 'hint', text: said })));
+    }
+  }
+  if (open.length) return box;
+  if (!l.found) return box.append(el('p', { class: 'hint', text: 'Pirate Face has none of its files. Use Download (Hugging Face).' })), box;
+  box.append(el('p', { class: 'hint', text: `Pirate Face has ${l.found} of the ${l.missing} files it still needs (${MP_GB(l.bytes)}): ${l.seeds.map(s => `${s.repo} ${s.seeders} seeds`).join(', ')}. Each file is saved where TOMLIN looks for it and checked against its SHA-256.` }));
+  if (l.not.length) return box.append(el('p', { class: 'hint', text: `Not on Pirate Face: ${l.not.join(', ')}. Use Download for this model.` })), box;
+  box.append(el('button', { class: 'btn', type: 'button', text: 'Get by torrent', disabled: d?.qb?.state !== 'ok', title: 'qBittorrent downloads only this model\'s files; pause, stop or slow it in qBittorrent at any time', onclick: async e => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    b.textContent = 'Adding to qBittorrent…';
+    try {
+      torSet(await api('/api/torrents/model-get', { id: regIdOf(rowId) }));
+    } catch (error) {
+      b.replaceWith(el('span', { class: 'fault-line', text: error.message }));
+    }
+  } }));
+  return box;
 }
 
 /**
@@ -837,6 +1099,7 @@ function mpTitle(q, filtering) {
     filtering ? filterText() : '',
     [...mp.terms].map(t => TERM_NAME[t]).join(' or '),
     mp.moe ? "Mixture-of-experts" : '',
+    mp.torOnly ? 'Available as torrent' : '',
     [...mp.caps].map(c => CAP_NAME[c]).join(' or '),
     { only: 'installed only', hide: 'not installed yet' }[mp.show] ?? '',
   ].filter(Boolean).join(', ');
@@ -905,11 +1168,24 @@ function mpDraw() {
   $('#mp-folder-box').hidden = !importing;
   const list = $('#mp-list');
   list.hidden = importing;
+  // Torrents ticked: Pirate Face's models matching the search, each with its seeds and Get by torrent.
+  if (mp.cats.has('torrents') && !importing) return void list.replaceChildren(...torSearchRows());
+  // Available as torrent: what Pirate Face has for the words typed (the picked list with nothing typed).
+  if (mp.torOnly && !importing) {
+    const typed = mp.q.trim();
+    if (!typed || every) return void list.replaceChildren(el('h3', { class: 'mp-hf-head', text: 'Available as torrent' }), ...torPickRows());
+    torAsk(typed);
+    if (torFind.busy) return void list.replaceChildren(el('p', { class: 'hint', text: 'Asking Pirate Face which of these have a torrent…' }));
+    if (torFind.error) return void list.replaceChildren(el('p', { class: 'fault-line', text: torFind.error }));
+  }
+  const torRepos = mp.torOnly ? new Set(torFind.found.map(f => f.repo.toLowerCase())) : null;
+  const torHas = repo => !torRepos || (!!repo && torRepos.has(String(repo).toLowerCase()));
   const parts = [];
+  if (torRepos && !torRepos.size) parts.push(el('p', { class: 'hint', text: `Pirate Face has no torrent matching "${mp.q.trim()}". Untick Available as torrent to see every model.` }));
   if (!items.length && !importing) parts.push(el('p', { class: 'hint', text: q || filtering || mp.terms.size || mp.moe || mp.caps.size || mp.cats.size ? 'Nothing on this PC or in the suggestions matches.' : mp.show === 'only' ? 'None of these is on this PC.' : mp.show === 'hide' ? 'Every one of these is on this PC already.' : 'Nothing here yet.' }));
-  for (const x of items) parts.push(...mpRow(x));
+  for (const x of items) if (torHas(x.repo)) parts.push(...mpRow(x));
   // Hugging Face rows have no test or score behind them (Not tested at best), so a Basic or Full filter leaves them out.
-  if ((q || filtering || mp.terms.size || mp.moe || mp.caps.size) && mp.tools === 'any' && hfInCats()) parts.push(...mpHfRows(items));
+  if ((q || filtering || mp.terms.size || mp.moe || mp.caps.size) && mp.tools === 'any' && hfInCats()) parts.push(...mpHfRows(items, torHas));
   list.replaceChildren(...parts);
   for (const f of /** @type {NodeListOf<HTMLElement>} */ (list.querySelectorAll('.dl-fill[data-w]'))) f.style.width = `${f.dataset.w}%`;
   mpPaintJob();
@@ -956,7 +1232,8 @@ function mpListWatch() {
 }
 
 /** A search also asks Hugging Face: GGUF chat models matching the words and sizes, not only the suggestions. */
-function mpHfRows(shown) {
+/** @param {any[]} shown @param {(repo: string) => boolean} [torHas] */
+function mpHfRows(shown, torHas = _repo => true) {
   const hf = mp.hf;
   const every = /^all$/i.test(mp.q.trim());
   const total = hf.key === hfKey() && hf.total != null ? `: ${hf.total.toLocaleString()} chat model${hf.total === 1 ? '' : 's'} on the list match` : '';
@@ -965,7 +1242,7 @@ function mpHfRows(shown) {
   if (hf.key !== hfKey() || hf.busy) return [...out, el('p', { class: 'hint', text: 'Searching Hugging Face and reading each model\'s sizes…' })];
   if (hf.error) return [...out, el('p', { class: 'fault-line', text: hf.error }), mpPager()].filter(Boolean);
   const have = new Set(shown.map(x => x.repo).filter(Boolean));
-  const found = hf.found.filter(f => !have.has(f.repo) && (mp.show === 'all' || (mp.show === 'only') === onThisPc({ kind: 'popular', repo: f.repo })));
+  const found = hf.found.filter(f => !have.has(f.repo) && torHas(f.repo) && (mp.show === 'all' || (mp.show === 'only') === onThisPc({ kind: 'popular', repo: f.repo })));
   const tips = `${mp.q.trim() && !every ? ' Try fewer or other words (for example llama 3b, or mistral)' : ''}${!noFilter() ? `${mp.q.trim() && !every ? ', or' : ' Try'} a wider size` : ''}${(mp.q.trim() && !every) || !noFilter() ? '.' : ''}`;
   if (!found.length && !hf.note) out.push(el('p', { class: 'hint', text: hf.next ? 'Nothing to show on this page. Next has more.' : hf.page ? `No more on Hugging Face.${tips}` : `Nothing on Hugging Face matches.${tips}` }));
   for (const f of found) {

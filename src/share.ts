@@ -230,6 +230,11 @@ export interface ShareState {
   models?: string[];
   /** What linked PCs may do here besides using those models (src/carry.ts): copy them, keep restore points, send models. None until ticked. */
   allow?: Allow;
+  /**
+   * When this PC's owner agreed, here, to Microsoft's shader compiler (d3dcompiler_47.dll) being copied from this PC's
+   * Windows folder for GPU compute (src/gpucompiler.ts): an ISO date. None until then; never set from another PC.
+   */
+  gpuCompilerAgreed?: string;
   /** Max mode: minutes with nobody using this PC before it lends its card memory (src/maxlend.ts; 5 unless changed). */
   lendIdle?: number;
   /** Minutes a model loaded for a linked PC may sit unused while someone uses this PC before it is freed; 0 never (src/nodestaff.ts unusedRule; 10 unless changed). */

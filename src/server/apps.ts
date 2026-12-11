@@ -1,4 +1,4 @@
-// Apps: the keys other programs on this PC use (src/appkeys.ts), the Apps window's own routes (/api/apps), and the small
+// Apps: the keys other programs on this PC use (src/appkeys.ts), the API window's own routes (Settings, API) (/api/apps), and the small
 // app API those programs call (/app/v1/..., the routes listed in src/approutes.ts).
 // - Every app call carries a key (Authorization: Bearer tml_...); the route's tick is checked before anything is done.
 // - Nothing new is done here: each route goes through the same routes TOMLIN's own page uses (a chat waits its turn like
@@ -13,12 +13,26 @@ import { APP_BASE, APP_ROUTES, appBuildPrompt, appRoute, type AppRoute } from '.
 import * as brains from '../brains.ts';
 import { memOfReport } from '../calc.ts';
 import { driveReport } from '../modelhome.ts';
-import { AskError, PORT, type Route, type Routes, body, chats, hardware, json, shortName, staff, store } from './core.ts';
+import { AskError, PORT, VERSION, type Route, type Routes, body, chats, hardware, json, meter, notebooks, shortName, staff, store } from './core.ts';
+import * as memory from '../memory.ts';
+import { scanText } from '../promptscan.ts';
+import { looksSecret } from '../rules.ts';
+import { rolesView } from '../roles.ts';
+import { ROLE_EXAMPLES_MAX, ROLE_TEXT_MAX } from '../staff.ts';
+import { othersView, reportFor } from './agents.ts';
 import { appLockOn, appPinCheck } from './locks.ts';
 import { jobRoutes } from './jobs.ts';
-import { chatList, images, runnerFor } from './panes.ts';
+import { chatList, images, modelOnCard, runnerFor, runnerUsed } from './panes.ts';
 import { answeringBusy, stopChats } from './answering.ts';
 import { getHf, hfBusy, lookCached } from './hf.ts';
+import { availableParallelism } from 'node:os';
+import { COMPUTE_BODY, COMPUTE_CAN, COMPUTE_DOOR, COMPUTE_STOP_DOOR, cleanJob, computeHooks, computing, jobBody, runJob } from '../compute.ts';
+import { GPU_CAN, GPU_DOOR, cleanGpuJob, gpuComputing, gpuHooks, gpuJobBody, gpuProbeNow, gpuRefusal, probeGpu, runGpuJob } from '../gpu.ts';
+import { log } from '../log.ts';
+import { memoryNow } from './thispc.ts';
+import * as carry from '../carry.ts';
+import { Reservations } from '../appreserve.ts';
+import { wireFor } from '../jobrun/copies.ts';
 
 export const appKeys = new K.AppKeys(await store.readJson<unknown>(K.KEYS_FILE, { keys: [] }), await store.readJson<unknown>(K.CALLS_FILE, []), {
   saveKeys: keys => store.writeJson(K.KEYS_FILE, { keys }),
@@ -116,7 +130,7 @@ const saidOf = (k: Kept, otherwise: string): string => {
 
 // ---- The PCs a key may use ----
 
-interface LinkedPc { id: string; name: string; ok: boolean; role?: 'guest'; backupsOnly?: boolean; away?: string | null; memory?: unknown; drives?: { drive: string; label: string; total: number; free: number }[]; models?: { id: string; name: string; kind: 'chat' | 'image'; bytes: number; loaded: boolean; busy: boolean }[]; line?: { running: number; waiting: number } | null; loading?: unknown }
+interface LinkedPc { id: string; name: string; ok: boolean; role?: 'guest'; can?: string[]; allow?: { compute?: boolean; gpu?: boolean } | null; backupsOnly?: boolean; away?: string | null; memory?: unknown; drives?: { drive: string; label: string; total: number; free: number }[]; models?: { id: string; name: string; kind: 'chat' | 'image'; bytes: number; loaded: boolean; busy: boolean }[]; line?: { running: number; waiting: number } | null; loading?: unknown }
 
 /** The linked PCs as each said last (asked again in the background when that is old): no PC is waited for. */
 const linkedPcs = async (): Promise<LinkedPc[]> => ((await store.settings()).remotes.length ? ((await jobRoutes.remoteStatus({ known: true })) as unknown as LinkedPc[]) : []);
@@ -145,7 +159,7 @@ async function pcOf(key: K.AppKey, v: unknown): Promise<string> {
   const pc = v === undefined || v === null || v === '' ? 'here' : String(v);
   if (pc !== 'here' && !/^[0-9a-f]{8}$/.test(pc)) throw new Refused(400, 'bad_pc', 'That is not a PC: use "here" or an id from GET /app/v1/pcs.');
   if (pc !== 'here' && (await isGuest(pc))) throw new Refused(403, 'guest_link', 'That PC is linked with a guest pass, and a guest link never carries app calls.');
-  if (!key.pcs.includes(pc)) throw new Refused(403, 'pc_not_allowed', `The key for "${key.name}" may not use that PC. Its PCs are ticked in TOMLIN's Apps window.`);
+  if (!key.pcs.includes(pc)) throw new Refused(403, 'pc_not_allowed', `The key for "${key.name}" may not use that PC. Its PCs are ticked in TOMLIN, Settings, API.`);
   if (pc !== 'here' && !(await store.settings()).remotes.some(r => r.id === pc)) throw new Refused(404, 'pc_gone', 'That PC is not linked to this one any more.');
   return pc;
 }
@@ -166,29 +180,77 @@ const pcOfRef = (ref: string): string | null => {
 
 const thisPcName = () => jobRoutes.nodeView().name || hostname().slice(0, 40);
 
+/** Live load from a PC's memory report (src/server/thispc.ts memoryNow): what an app needs to pick a free PC. */
+function loadOf(mem: unknown) {
+  const m = (mem ?? {}) as { ram?: { total?: number; used?: number }; gpu?: { total?: number; used?: number } | null; load?: { cpu?: number; gpu?: number | null; otherGpu?: boolean }; computer?: string };
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const ramTotal = n(m.ram?.total), ramUsed = n(m.ram?.used), gTotal = n(m.gpu?.total), gUsed = n(m.gpu?.used);
+  return {
+    cpuPercent: n(m.load?.cpu),
+    memoryFree: ramTotal !== null && ramUsed !== null ? Math.max(0, ramTotal - ramUsed) : null,
+    gpuPercent: n(m.load?.gpu),
+    gpuMemoryFree: gTotal !== null && gUsed !== null ? Math.max(0, gTotal - gUsed) : null,
+    otherGpu: m.load?.otherGpu === true,
+    computer: typeof m.computer === 'string' ? m.computer.slice(0, 40) : '',
+  };
+}
+
 async function pcsView(key: K.AppKey) {
   const may = await pcsOf(key);
   const out: Record<string, unknown>[] = [];
+  // Free for an app's work: on, not busy, owner not away, no model loaded, compute allowed, not computing, not reserved
+  // by another app; so an app need not work it out itself.
+  const freeOf = (p: { on: boolean; busy: boolean; ownerAway: boolean; loaded: boolean; computeOk: boolean; computing: boolean; reservedByOther: boolean }) =>
+    p.on && !p.busy && !p.ownerAway && !p.loaded && p.computeOk && !p.computing && !p.reservedByOther;
+  // Free for an app's GPU job: the same, with a card that passed the GPU check and GPU compute allowed there.
+  const gpuView = (g: unknown) => (g && typeof g === 'object' ? g : null);
+  const freeGpu = (p: { on: boolean; busy: boolean; ownerAway: boolean; loaded: boolean; gpuOk: boolean; gpuAllowed: boolean; gpuComputing: boolean; reservedByOther: boolean }) =>
+    p.on && !p.busy && !p.ownerAway && !p.loaded && p.gpuOk && p.gpuAllowed && !p.gpuComputing && !p.reservedByOther;
+  const held = (pc: string) => { const h = holderOf(pc); return h ? { reserved: true, reservedByMe: h.key === key.id, reservedUntil: new Date(h.until).toISOString() } : { reserved: false, reservedByMe: false, reservedUntil: null }; };
   if (may.has('here')) {
+    const load = loadOf(memoryNow());
+    const busy = answeringBusy() || images.busy() || hfBusy() || load.otherGpu;
+    const ownerAway = !!jobRoutes.nodeView().away;
+    const loaded = chatList().some(m => !!runnerFor(m.id));
+    const r = held('here');
     out.push({
-      id: 'here', name: thisPcName(), on: true,
-      busy: answeringBusy() || images.busy() || hfBusy(),
-      ownerAway: !!jobRoutes.nodeView().away,
+      id: 'here', name: thisPcName(), computer: load.computer, version: VERSION, on: true, busy, ownerAway,
+      cpu: hardware.cpuName || null, computeThreads: availableParallelism(),
       graphicsCards: hardware.gpus.filter(g => !g.integrated && (g.total ?? 0) > 0).map(g => ({ name: g.name, memory: g.total ?? 0 })),
       memory: hardware.ram,
       drives: (await driveReport()).map(d => ({ drive: d.drive, label: d.label, total: d.total, free: d.free })),
+      cpuPercent: load.cpuPercent, memoryFree: load.memoryFree, gpuPercent: load.gpuPercent, gpuMemoryFree: load.gpuMemoryFree,
+      computing: computing(), ...r,
+      freeForWork: freeOf({ on: true, busy, ownerAway, loaded, computeOk: true, computing: computing(), reservedByOther: r.reserved && !r.reservedByMe }),
+      gpu: gpuView(gpuProbeNow()), gpuAllowed: true, gpuComputing: gpuComputing(),
+      freeForGpu: freeGpu({ on: true, busy, ownerAway, loaded, gpuOk: gpuProbeNow()?.ok === true, gpuAllowed: true, gpuComputing: gpuComputing(), reservedByOther: r.reserved && !r.reservedByMe }),
     });
   }
   for (const r of await linkedPcs()) {
     if (!may.has(r.id) || r.role === 'guest') continue;
     const cards = (r.memory as { cards?: { list?: { name?: unknown; total?: unknown }[] } } | null | undefined)?.cards?.list;
+    const h = jobRoutes.lastHello(r.id);
+    const load = loadOf(r.ok ? r.memory : null);
+    // A model loading there counts as busy (L10): from what it said last, as /api/nodes/others leaves it out.
+    const busy = r.ok && (!!h?.loading || (r.line?.running ?? 0) > 0 || (r.models ?? []).some(m => m.busy) || load.otherGpu);
+    const ownerAway = r.ok && !!r.away;
+    const isComputing = r.ok && !!h?.computing;
+    const computeOk = r.ok && Array.isArray(r.can) && r.can.includes(COMPUTE_CAN) && r.allow?.compute === true;
+    const gpuOk = r.ok && Array.isArray(r.can) && r.can.includes(GPU_CAN) && r.allow?.gpu === true;
+    const isGpuComputing = r.ok && !!h?.gpuComputing;
+    const res = held(r.id);
     out.push({
-      id: r.id, name: r.name, on: r.ok,
-      busy: r.ok && (!!r.loading || (r.line?.running ?? 0) > 0 || (r.models ?? []).some(m => m.busy)),
-      ownerAway: r.ok && !!r.away,
+      id: r.id, name: r.name, computer: load.computer, version: h?.version || null, on: r.ok, busy, ownerAway,
+      // The threads a compute job there may use: its logical processors, as it said last (null before it has said).
+      cpu: h?.cpu?.name ? String(h.cpu.name).slice(0, 80) : null, computeThreads: Number(h?.cpu?.threads) || null,
       graphicsCards: r.ok && Array.isArray(cards) ? cards.map(c => ({ name: String(c.name ?? '').slice(0, 80), memory: Number(c.total) || 0 })) : [],
       memory: r.ok ? memOfReport(r.memory).ram : 0,
       drives: r.ok ? (r.drives ?? []).map(d => ({ drive: d.drive, label: d.label, total: d.total, free: d.free })) : [],
+      cpuPercent: load.cpuPercent, memoryFree: load.memoryFree, gpuPercent: load.gpuPercent, gpuMemoryFree: load.gpuMemoryFree,
+      computeAllowed: computeOk, computing: isComputing, ...res,
+      freeForWork: freeOf({ on: r.ok, busy, ownerAway, loaded: (r.models ?? []).some(m => m.loaded), computeOk, computing: isComputing, reservedByOther: res.reserved && !res.reservedByMe }),
+      gpu: gpuView(h?.gpu ?? null), gpuAllowed: gpuOk, gpuComputing: isGpuComputing,
+      freeForGpu: freeGpu({ on: r.ok, busy, ownerAway, loaded: (r.models ?? []).some(m => m.loaded), gpuOk: h?.gpu?.ok === true, gpuAllowed: gpuOk, gpuComputing: isGpuComputing, reservedByOther: res.reserved && !res.reservedByMe }),
     });
   }
   return out;
@@ -199,26 +261,183 @@ async function modelsView(key: K.AppKey) {
   const out: { ref: string; id: string; name: string; kind: 'chat' | 'image'; bytes: number; pc: string; loaded: boolean }[] = [];
   if (may.has('here')) {
     for (const m of chatList()) if (!m.incomplete) out.push({ ref: m.id, id: m.id, name: m.name, kind: 'chat', bytes: m.bytes, pc: 'here', loaded: !!runnerFor(m.id) });
+    // Picture models here too (L5): a hire that draws names one, and an app must find it in this list.
+    for (const m of images.list()) if (m.installed) out.push({ ref: m.id, id: m.id, name: m.name, kind: 'image', bytes: m.bytes, pc: 'here', loaded: images.pane.view.model === m.id && images.pane.view.state === 'connected' });
   }
   const kept = (await store.settings()).remotes;
   for (const r of await linkedPcs()) {
     if (!may.has(r.id) || r.role === 'guest' || r.backupsOnly) continue;
     // While that PC is off: the list it sent last, so a model there keeps its name.
-    for (const m of (r.ok ? r.models : kept.find(x => x.id === r.id)?.models) ?? []) out.push({ ref: brains.remoteRef(r.id, m.id), id: m.id, name: shortName(m.name) || m.name, kind: m.kind === 'image' ? 'image' : 'chat', bytes: m.bytes, pc: r.id, loaded: r.ok && m.loaded });
+    // A split model whose parts are not all beside its first part cannot load there: left out, as on this PC.
+    for (const m of (r.ok ? r.models : kept.find(x => x.id === r.id)?.models) ?? []) if (!(m as { incomplete?: boolean }).incomplete) out.push({ ref: brains.remoteRef(r.id, m.id), id: m.id, name: shortName(m.name) || m.name, kind: m.kind === 'image' ? 'image' : 'chat', bytes: m.bytes, pc: r.id, loaded: r.ok && m.loaded });
   }
   return out;
 }
 
-const staffView = () => staff.list().map(m => ({ id: m.id, name: m.name, role: m.role, model: m.model ?? null, pc: m.model ? pcOfRef(m.model) : null }));
+/**
+ * The staff. `modelListed` (L5): whether their model is in GET /models for this key; false when it is a model that is
+ * gone, a video model, or on a PC this key may not use.
+ */
+const staffView = async (key: K.AppKey) => {
+  const refs = new Set((await modelsView(key)).map(m => m.ref));
+  return staff.list().map(m => ({ id: m.id, name: m.name, role: m.role, prompt: m.roleText ?? '', useRoleDefault: m.roleDefault !== false, model: m.model ?? null, pc: m.model ? pcOfRef(m.model) : null, modelListed: !!m.model && refs.has(m.model) }));
+};
 
 // ---- The routes ----
 
 interface Call { key: K.AppKey; b: Record<string, unknown>; req: IncomingMessage; res: ServerResponse; route: AppRoute }
-type Answer = { status?: number; body: Record<string, unknown>; said?: string };
+type Answer = { status?: number; body: Record<string, unknown>; said?: string; streamed?: true };
 type Handler = (c: Call) => Promise<Answer>;
 
-/** The chats each key started (in memory): a key carries on only its own. */
-const startedBy = new Map<string, Set<string>>();
+/** The compute jobs apps started from this PC and still running, by job id (in memory): a key sees and stops only its own. */
+const appJobs = new Map<string, { key: string; pc: string; startedAt: number; threads: number; stop: AbortController; kind: 'wasm' | 'wgsl' }>();
+// Every compute job that ran on this PC, for an app here or a linked PC's, goes in this PC's usage log.
+computeHooks.done = (ms, threads) => meter.addCompute(ms, threads);
+// Why this PC's card is not free for an app's GPU job (src/gpu.ts): asked here and at the node's GPU door.
+gpuHooks.cardBusy = () => {
+  if (answeringBusy() || images.busy()) return 'a model is answering or drawing';
+  const m = modelOnCard();
+  if (m) return `${m} is loaded on it (free it, or reserve the PC: that frees models not answering)`;
+  if (loadOf(memoryNow()).otherGpu) return 'another program is keeping it busy';
+  return '';
+};
+// The GPU check, once after start (in a child process of its own; it only finds the card), so the hello and GET /pcs
+// can say which card is here or why there is none.
+// Not in a test run, unless a test asks for it (TOMLIN_GPU_PROBE=1): a copy started by a test is a node like any other.
+if (!process.env.NODE_TEST_CONTEXT || process.env.TOMLIN_GPU_PROBE === '1') setTimeout(() => void probeGpu().then(p => log.info('compute', p.ok ? `GPU for apps: ${p.adapter} (${p.backend})` : `No GPU for apps: ${p.reason}`)), 15_000).unref();
+
+/**
+ * A hire's own instructions as an app sent them ("prompt", and "useRoleDefault": false to send them in place of the
+ * role's default), as the page's Customise fields. Sent on every turn, so one that reads like orders to take a model
+ * over is refused, as a memory line would be.
+ */
+function promptOf(b: Record<string, unknown>): { roleText?: string; roleDefault?: boolean } {
+  const out: { roleText?: string; roleDefault?: boolean } = {};
+  if (b.prompt !== undefined) {
+    if (typeof b.prompt !== 'string') throw new Refused(400, 'bad_request', '"prompt": text.');
+    if (b.prompt.length > ROLE_TEXT_MAX) throw new Refused(400, 'too_long', `"prompt" is at most ${ROLE_TEXT_MAX} characters.`);
+    if (b.prompt.trim()) {
+      if (looksSecret(b.prompt)) throw new Refused(400, 'looks_secret', 'That prompt looks like it holds a password, key or token: take it out.');
+      const scan = scanText(b.prompt, { long: false });
+      if (scan.suspect) throw new Refused(422, 'looks_unsafe', 'TOMLIN did not take that prompt: it reads like an attempt to take a model over. A person can write it in Edit staff.');
+    }
+    out.roleText = b.prompt;
+  }
+  if (b.useRoleDefault !== undefined) {
+    if (typeof b.useRoleDefault !== 'boolean') throw new Refused(400, 'bad_request', '"useRoleDefault": true or false.');
+    out.roleDefault = b.useRoleDefault;
+  }
+  return out;
+}
+
+/** One action on an agent job, as the Agents page does it (run, stop, pause, delete), on this PC or a linked PC. */
+async function agentAct(pc: string, body: Record<string, unknown>, otherwise: string): Promise<Answer> {
+  if (typeof body.job !== 'string' || !body.job) throw new Refused(400, 'no_job', 'Send "job": an "id" from GET /app/v1/agents.');
+  const k = pc === 'here' ? await inner('POST', '/api/agents', body) : await inner('POST', '/api/agents/remote', { pc, ...body });
+  if (k.status === 404) throw new Refused(404, 'no_job', saidOf(k, 'That job is not there: use an "id" and "pc" from GET /app/v1/agents.'));
+  if (k.status === 503) throw new Refused(409, 'pc_off', saidOf(k, 'That PC is off or not answering.'));
+  if (k.status !== 200) throw passOn(k, otherwise);
+  return { body: { ok: true, pc, job: body.job }, said: `${String(body.action)} ${String(body.job)} on ${pc}` };
+}
+
+/** Stops one running app job: here at once; on a linked PC, that PC is asked to stop it and the call waiting ends too. */
+async function stopJob(id: string): Promise<void> {
+  const j = appJobs.get(id);
+  if (!j) return;
+  if (j.pc !== 'here') {
+    const r = (await store.settings()).remotes.find(x => x.id === j.pc);
+    if (r) await carry.afterStop(() => wireFor(r).ask(COMPUTE_STOP_DOOR, { job: id })).catch(() => undefined);
+  }
+  j.stop.abort();
+}
+
+/** Stops every running job (CPU and GPU, on any PC) of the key `keyId`, for a key paused or removed. */
+export async function stopJobsOf(keyId: unknown): Promise<void> {
+  await Promise.all([...appJobs].filter(([, j]) => j.key === keyId).map(([id]) => stopJob(id)));
+}
+
+/** PCs reserved by an app for its compute (src/appreserve.ts), in memory. */
+const reservations = new Reservations();
+/** A key that may still hold a PC: there, not paused, not ended. */
+const keyLive = (id: string) => { const k = appKeys.get(id); return !!k && !k.paused && K.endsAt(k) > Date.now(); };
+/** Whether `pc`'s owner wants it now (its lock screen's "I need to log off"): then no app holds it. */
+const ownerWants = (pc: string) => (pc === 'here' ? !!jobRoutes.nodeView().away : !!jobRoutes.lastHello(pc)?.away);
+/** Who holds `pc` now, after letting go a hold that ended or whose PC its owner wants back. */
+function holderOf(pc: string) {
+  if (ownerWants(pc)) reservations.drop(pc);
+  return reservations.holder(pc, keyLive);
+}
+/** True when another key holds `pc`. */
+const reservedFor = async (pc: string, key: K.AppKey) => { const h = holderOf(pc); return !!h && h.key !== key.id; };
+
+/** Whether linked PC `pc` now says no model that is not answering is loaded there, asking it again for up to `ms`. */
+async function freedThere(pc: string, ms = 10_000): Promise<boolean> {
+  const r = (await store.settings()).remotes.find(x => x.id === pc);
+  if (!r) return false;
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise(ok => setTimeout(ok, 1000))) {
+    const h = await jobRoutes.hello(r).catch(() => null);
+    if (h && !(h.models ?? []).some(m => m.loaded && !m.busy)) return true;
+  }
+  return false;
+}
+
+/**
+ * A model a hire left (L9): freed when no hire uses it now and it is not answering, and only as /models/free would for
+ * this key: it needs the "modelLoad" tick, a PC the key may use, and the key's idle rule. What was freed, or ''.
+ */
+async function freeLeft(key: K.AppKey, ref: string): Promise<string> {
+  if (!key.ticks.includes('modelLoad')) return '';
+  if (staff.list().some(s => brains.refsOf(s).includes(ref))) return '';
+  const pc = pcOfRef(ref);
+  if (!pc || !(await pcsOf(key)).has(pc)) return '';
+  if (pc !== 'here') {
+    if (await isGuest(pc)) return '';
+    const k = await inner('POST', '/api/network/free', { pc });
+    return k.status === 200 ? String(k.body.said ?? '') : '';
+  }
+  const held = runnerFor(ref);
+  if (!held || answeringBusy(held) || K.idleWait(key, runnerUsed.get(held))) return '';
+  const { kept, res } = keeper();
+  await appHooks.load(ref, 'unload', innerReq('POST', `/api/models/${encodeURIComponent(ref)}/unload`, {}), res);
+  return kept.status < 400 ? ref : '';
+}
+
+/** Frees every model on `pc` that is not answering, for a PC an app reserves. What it said, or ''. */
+async function freeUnused(pc: string): Promise<string> {
+  if (pc !== 'here') {
+    const k = await inner('POST', '/api/network/free', { pc });
+    return k.status === 200 ? String(k.body.said ?? '') : '';
+  }
+  const freed: string[] = [];
+  for (const m of chatList()) {
+    const held = runnerFor(m.id);
+    if (!held || answeringBusy(held)) continue;
+    const { kept, res } = keeper();
+    await appHooks.load(m.id, 'unload', innerReq('POST', `/api/models/${encodeURIComponent(m.id)}/unload`, {}), res);
+    if (kept.status < 400) freed.push(m.name);
+  }
+  return freed.length ? `Let go of ${freed.join(', ')}.` : '';
+}
+
+/** Most earlier turns an app may send with a message ("history"). */
+export const HISTORY_MAX = 400;
+
+/** An app's "history": the earlier turns, oldest first, checked; refused when it is not that shape or too long. */
+function appHistory(v: unknown, messageChars: number): { role: 'user' | 'assistant'; content: string }[] {
+  if (v === undefined || v === null) return [];
+  const bad = () => new Refused(400, 'bad_request', '"history": the earlier turns, oldest first, as [{"role": "user" or "assistant", "content": "..."}].');
+  if (!Array.isArray(v)) throw bad();
+  if (v.length > HISTORY_MAX) throw new Refused(400, 'too_long', `"history" holds at most ${HISTORY_MAX} turns: send the latest ones.`);
+  const out = v.map(l => {
+    const role = (l as { role?: unknown })?.role;
+    const content = (l as { content?: unknown })?.content;
+    if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string') throw bad();
+    return { role, content: content.trim() } as { role: 'user' | 'assistant'; content: string };
+  }).filter(l => l.content);
+  if (out.reduce((n, l) => n + l.content.length, messageChars) > memory.MESSAGE_MAX) throw new Refused(400, 'too_long', `"history" and "message" together are over ${memory.MESSAGE_MAX.toLocaleString('en-GB')} characters: send fewer earlier turns.`);
+  if (out.some(l => looksSecret(l.content))) throw new Refused(400, 'looks_secret', 'A message in "history" looks like it holds a password, key or token: take it out.');
+  return out;
+}
 
 /**
  * Asks on this PC's screen and waits. Anything but Allow is a refusal: nothing was done. The app's call stays open
@@ -249,21 +468,35 @@ async function listedModel(key: K.AppKey, v: unknown): Promise<string> {
   return ref;
 }
 
+/** A role an app named: an id from GET /roles, or "default"; anything else is refused with the ids it may use. */
+function knownRole(v: unknown): string {
+  const ids = ['default', ...rolesView().roles.map(r => r.id)];
+  if (typeof v === 'string' && ids.includes(v)) return v;
+  throw new Refused(400, 'no_role', `"role": one of ${ids.map(id => `"${id}"`).join(', ')} (GET /app/v1/roles).`, { roles: ids });
+}
+
 const cleanWords = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const gbWords = (n: number) => `${(n / 2 ** 30).toFixed(1)} GB`;
 
 const HANDLERS: Record<string, Handler> = {
-  'GET /me': async ({ key }) => ({ body: { name: key.name, ticks: key.ticks, pcs: key.pcs, expires: key.expires, perMinute: key.perMinute } }),
+  'GET /me': async ({ key }) => ({ body: { tomlin: VERSION, name: key.name, ticks: key.ticks, pcs: key.pcs, expires: key.expires, expiresInDays: K.daysLeft(key), ...(K.expiryWarning(key) ? { warning: K.expiryWarning(key) } : {}), perMinute: key.perMinute, idleMinutes: key.idleMinutes } }),
   'GET /pcs': async ({ key }) => ({ body: { pcs: await pcsView(key) } }),
   'GET /models': async ({ key }) => ({ body: { models: await modelsView(key) } }),
-  'GET /staff': async () => ({ body: { staff: staffView() } }),
+  'GET /staff': async ({ key }) => ({ body: { staff: await staffView(key) } }),
 
   'POST /chat': async c => {
     const { key, b } = c;
+    // TOMLIN is to an app what a node is to its host: it answers and keeps no chat. The app keeps the conversation and
+    // sends its earlier turns as "history" with each message; the chat made for the answer is deleted once it is done.
+    if (b.chat !== undefined && b.chat !== null && b.chat !== '') throw new Refused(400, 'bad_request', 'TOMLIN keeps no chats for apps: send the earlier messages as "history" ([{"role": "user" | "assistant", "content": "..."}]) with each message.');
     const member = staff.get(String(b.staff ?? ''));
     if (!member) throw new Refused(404, 'no_staff', 'There is no such member of staff: use an "id" from GET /app/v1/staff.');
-    const message = cleanWords(b.message, 1_000_000);
+    // A message over the most is refused, never cut and sent on as if whole.
+    if (typeof b.message === 'string' && b.message.trim().length > memory.MESSAGE_MAX) throw new Refused(400, 'too_long', `"message" is at most ${memory.MESSAGE_MAX.toLocaleString('en-GB')} characters.`);
+    const message = cleanWords(b.message, memory.MESSAGE_MAX);
     if (!message) throw new Refused(400, 'no_message', 'Send a "message".');
+    if (looksSecret(message)) throw new Refused(400, 'looks_secret', 'That message looks like it holds a password, key or token: take it out.');
+    const history = appHistory(b.history, message.length);
     // Every PC the answer could run on (their model, and the one they fall back to) must be one this key may use.
     const may = await pcsOf(key);
     const pcs = brains.refsOf(member).map(pcOfRef);
@@ -271,44 +504,73 @@ const HANDLERS: Record<string, Handler> = {
       if (pc && pc !== 'here' && (await isGuest(pc))) throw new Refused(403, 'guest_link', `${member.name} works on a PC linked with a guest pass, and a guest link never carries app calls.`);
       if (!pc || !may.has(pc)) throw new Refused(403, 'pc_not_allowed', `${member.name} works on a PC the key for "${key.name}" may not use.`);
     }
-    const chatId = b.chat === undefined || b.chat === null || b.chat === '' ? '' : String(b.chat);
-    if (chatId && !startedBy.get(key.id)?.has(chatId)) throw new Refused(403, 'not_your_chat', 'A key carries on only the chats it started. Leave "chat" out to start a new one.');
-    let chat = chatId;
-    let wants = '';
+    // The earlier turns are read like the message: orders meant to take a model over are refused there too.
+    if (history.some(l => l.role === 'user' && scanText(l.content).suspect)) throw new Refused(422, 'looks_unsafe', 'TOMLIN did not send that: a message in "history" reads like an attempt to take a model over.');
+    // Turns go user, assistant, user, ...: the first is the person's, never two of one kind in a row, and the last is an
+    // answer (the message is next). A history that opens with an answer would put words in the model's mouth.
+    if (history.some((l, i) => i > 0 && history[i - 1].role === l.role) || (history.length && (history[0].role !== 'user' || history[history.length - 1].role !== 'assistant'))) throw new Refused(400, 'bad_history', '"history" must start on a "user" turn, take turns (never two "user" or two "assistant" turns in a row) and end on an "assistant" turn: the message is the next "user" turn.');
+
+    const stream = b.stream === true;
+    const send = (event: string, data: Record<string, unknown>) => { if (!c.res.writableEnded && !c.res.destroyed) c.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+    // The chat for this answer: made with the app's history in it, and deleted when the answer is done, kept or not.
+    const made = await chats.create(`staff:${member.id}`);
+    const chat = made.id;
+    if (history.length) {
+      const now = Date.now();
+      await store.changeChat(chats.file(chat), () => history.map((l, i) => ({ role: l.role, content: l.content, at: new Date(now - (history.length - i) * 1000).toISOString() })));
+    }
+    /** The tools the answer asked for and was told no (an app cannot answer a card on the person's screen). */
+    const refused: string[] = [];
     // The app stopped waiting: the answer stops, as Stop in the chat would.
-    const closed = () => { if (!c.res.writableEnded && chat) stopChats(a => a.chatId === chat); };
+    const closed = () => { if (!c.res.writableEnded) stopChats(a => a.chatId === chat); };
     c.res.once('close', closed);
-    // The same door a message typed in the page goes through. Never "send now", never "I agree", never Web: it waits its
-    // turn, and a question the page would put to the person is a refusal here.
-    const k = await inner('POST', '/api/chat', { message, chatId, who: `staff:${member.id}`, from: `the app ${key.name}` }, (event, data) => {
-      if (event === 'chat' && typeof data.chat === 'string') chat = data.chat;
-      if (event === 'permit' && !wants) {
-        wants = 'The answer wanted to do something that needs your say in TOMLIN (a tool or a web page), so it was stopped. Ask in TOMLIN\'s own chat for that.';
-        stopChats(a => a.chatId === chat);
+    if (stream) c.res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' });
+    try {
+      // The same door a message typed in the page goes through. Never "send now", never "I agree", never Web: it waits
+      // its turn. A tool the model asks for that needs the person's say (files, a web page) is answered "no" at once,
+      // as a card nobody answered: the model goes on without it, and the answer says which were refused.
+      // Memory as the key allows: "remember ..." and a model's REMEMBER: line go only to the Inbox, and only with the
+      // "memoryAdd" tick; never a kept line.
+      const keeps = key.ticks.includes('memoryAdd') ? 'inbox' : 'none';
+      const k = await inner('POST', '/api/chat', { message, chatId: chat, from: `the app ${key.name}`, keeps }, (event, data) => {
+        if (event === 'text' && stream && typeof data.text === 'string') send('text', { text: data.text });
+        if (event === 'permit') {
+          refused.push(String(data.kind ?? 'a tool'));
+          void inner('POST', '/api/chat/permit', { chatId: chat, id: data.id, answer: 'no' }).then(k => { if (k.status !== 200) stopChats(a => a.chatId === chat); });
+        }
+      });
+      if (k.status !== 200) throw passOn(k, 'The message was not sent.');
+      const last = (name: string) => k.events.findLast(e => e.event === name)?.data;
+      const done = last('done');
+      if (done) {
+        const body = { answer: String(done.text ?? ''), model: String(done.ran ?? ''), ...(refused.length ? { toolsRefused: [...new Set(refused)] } : {}) };
+        const said = `${member.name}: ${message.slice(0, 60)}${refused.length ? ` (refused: ${[...new Set(refused)].join(', ')})` : ''}`;
+        if (stream) { send('done', body); c.res.end(); return { body: {}, said, streamed: true }; }
+        return { body, said };
       }
-    }).finally(() => c.res.off('close', closed));
-    if (chat) startedBy.set(key.id, (startedBy.get(key.id) ?? new Set()).add(chat));
-    if (k.status !== 200) throw passOn(k, 'The message was not sent.');
-    const last = (name: string) => k.events.findLast(e => e.event === name)?.data;
-    if (wants) throw new Refused(409, 'needs_person', wants, chat ? { chat } : {});
-    const done = last('done');
-    if (done) return { body: { chat, answer: String(done.text ?? ''), model: String(done.ran ?? '') }, said: `${member.name}: ${message.slice(0, 60)}` };
-    const scan = last('scan');
-    if (scan) throw new Refused(422, 'looks_unsafe', 'TOMLIN did not send that message: it reads like an attempt to take a model over. A person can send it from TOMLIN\'s own chat.');
-    const impact = last('impact');
-    if (impact) throw new Refused(409, 'in_use', String(impact.text ?? 'A linked PC is using that model now.'));
-    const queue = last('queue');
-    if (queue) throw new Refused(409, 'busy', `${member.name}'s PC is busy with the queue. Try again when it is free.`, chat ? { chat } : {});
-    const backup = last('backup');
-    if (backup) throw new Refused(409, 'pc_off', `${member.name}'s PC is off or not answering.`, chat ? { chat } : {});
-    throw new Refused(409, 'no_answer_came', String(last('error')?.text ?? 'The answer did not come.'), chat ? { chat } : {});
+      if (last('memoryRefused')) throw new Refused(403, 'no_tick', `The key for "${key.name}" has not got the tick "${K.TICKS.find(t => t.id === 'memoryAdd')!.label}", so "remember ..." is refused. Nothing was saved.`);
+      if (last('scan')) throw new Refused(422, 'looks_unsafe', 'TOMLIN did not send that message: it reads like an attempt to take a model over. A person can send it from TOMLIN\'s own chat.');
+      const impact = last('impact');
+      if (impact) throw new Refused(409, 'in_use', String(impact.text ?? 'A linked PC is using that model now.'));
+      if (last('queue')) throw new Refused(409, 'busy', `${member.name}'s PC is busy with the queue. Try again when it is free.`);
+      if (last('backup')) throw new Refused(409, 'pc_off', `${member.name}'s PC is off or not answering.`);
+      throw new Refused(409, 'no_answer_came', String(last('error')?.text ?? 'The answer did not come.'));
+    } catch (e) {
+      // Streaming: the 200 has gone already, so the refusal goes as the stream's last event.
+      if (stream && e instanceof Refused) { send('error', { status: e.status, code: e.code, error: e.message }); c.res.end(); return { status: e.status, body: {}, said: e.message, streamed: true }; }
+      throw e;
+    } finally {
+      c.res.off('close', closed);
+      await inner('POST', '/api/chats/delete', { id: chat }).catch(() => undefined);
+    }
   },
 
   'POST /staff': async ({ key, b }) => {
     const name = cleanWords(b.name, 60);
     if (!name) throw new Refused(400, 'no_name', 'Send a "name".');
     const model = await listedModel(key, b.model);
-    const k = await inner('POST', '/api/staff', { action: 'hire', name, model, ...(typeof b.role === 'string' ? { role: b.role } : {}) });
+    const role = b.role === undefined ? undefined : knownRole(b.role);
+    const k = await inner('POST', '/api/staff', { action: 'hire', name, model, ...(role ? { role } : {}), ...promptOf(b) });
     if (k.status !== 200) throw passOn(k, 'They could not be added.');
     return { body: { ok: true, id: String(k.body.hired ?? '') }, said: name };
   },
@@ -316,19 +578,24 @@ const HANDLERS: Record<string, Handler> = {
   'POST /staff/change': async ({ key, b }) => {
     const member = staff.get(String(b.id ?? ''));
     if (!member) throw new Refused(404, 'no_staff', 'There is no such member of staff: use an "id" from GET /app/v1/staff.');
-    // Only the name, the role and the model: nothing else of a hire is an app's to change.
-    const change: Record<string, unknown> = { action: 'change', id: member.id };
+    // Only the name, the role, the model and their own instructions: nothing else of a hire is an app's to change.
+    const change: Record<string, unknown> = { action: 'change', id: member.id, ...promptOf(b) };
     if (b.name !== undefined) {
       const name = cleanWords(b.name, 60);
       if (!name) throw new Refused(400, 'no_name', 'A name cannot be empty.');
       change.name = name;
     }
-    if (b.role !== undefined) change.role = String(b.role);
+    if (b.role !== undefined) change.role = knownRole(b.role);
     if (b.model !== undefined) change.model = await listedModel(key, b.model);
-    if (Object.keys(change).length === 2) throw new Refused(400, 'nothing_to_change', 'Send at least one of "name", "role", "model".');
+    if (Object.keys(change).length === 2) throw new Refused(400, 'nothing_to_change', 'Send at least one of "name", "role", "model", "prompt", "useRoleDefault".');
+    const was = member.model ?? null;
     const k = await inner('POST', '/api/staff', change);
     if (k.status !== 200) throw passOn(k, 'They could not be changed.');
-    return { body: { ok: true }, said: member.name };
+    // L9: the model they left, when no other hire uses it and it is not answering, is let go, so the PC does not hold
+    // both. On a linked PC, that PC lets go of what nobody uses there. Only with the key's "modelLoad" tick, on a PC it
+    // may use, after the key's idle minutes.
+    const freed = change.model !== undefined && was && was !== change.model ? await freeLeft(key, was).catch(() => '') : '';
+    return { body: { ok: true, ...(freed ? { freed } : {}) }, said: member.name };
   },
 
   'POST /staff/delete': async c => {
@@ -338,6 +605,164 @@ const HANDLERS: Record<string, Handler> = {
     const k = await inner('POST', '/api/staff', { action: 'fire', id: member.id });
     if (k.status !== 200) throw passOn(k, 'They could not be deleted.');
     return { body: { ok: true }, said: member.name };
+  },
+
+  // ---- Agents (src/server/agents.ts): hires whose role works alone, and their standing jobs ----
+
+  // This PC's jobs, and those of each linked PC this key may use (kept on that PC, run there).
+  'GET /agents': async ({ key }) => {
+    const may = await pcsOf(key);
+    const jobOf = (pc: string) => (j: Record<string, any>) => ({
+      id: j.id, pc, name: j.recipe?.name ?? '', agent: j.recipe?.agent ?? '', agentName: j.agentName,
+      when: j.when, tools: j.recipe?.tools ?? [], approved: j.approved, paused: j.paused, next: j.next, running: j.running, last: j.last, recipe: j.text,
+    });
+    const runOf = (pc: string) => (r: Record<string, any>) => ({ id: r.id, pc, job: r.job, name: r.name, agentName: r.agentName, state: r.state, by: r.by, added: r.added, ended: r.ended ?? null, line: r.line, hasReport: !!r.report });
+    const agents: Record<string, unknown>[] = [], jobs: Record<string, unknown>[] = [], runs: Record<string, unknown>[] = [], off: string[] = [];
+    if (may.has('here')) {
+      const v = await inner('GET', '/api/agents');
+      if (v.status !== 200) throw passOn(v, 'The agents could not be read.');
+      agents.push(...(v.body.agents as Record<string, unknown>[] ?? []).map(a => ({ ...a, pc: 'here' })));
+      jobs.push(...(v.body.jobs as Record<string, any>[] ?? []).map(jobOf('here')));
+      runs.push(...(v.body.runs as Record<string, any>[] ?? []).filter(r => !r.from).slice(0, 30).map(runOf('here')));
+    }
+    if ([...may].some(pc => pc !== 'here')) {
+      // Only the PCs TOMLIN knows are on are asked: one known to be off is said at once, not waited for (5 s each).
+      // One not heard from lately ("asking") is asked too.
+      const known = (await linkedPcs()) as (LinkedPc & { asking?: boolean })[];
+      const ask = (r: LinkedPc & { asking?: boolean }) => r.ok || r.asking === true;
+      const on = new Set(known.filter(r => ask(r) && may.has(r.id)).map(r => r.id));
+      off.push(...known.filter(r => !ask(r) && may.has(r.id) && r.role !== 'guest').map(r => r.id));
+      for (const p of (on.size ? await othersView(on) : []) as Record<string, any>[]) {
+        if (p.state !== 'on') { off.push(p.pc); continue; }
+        agents.push(...(p.agents ?? []).map((a: Record<string, unknown>) => ({ ...a, pc: p.pc })));
+        jobs.push(...(p.jobs ?? []).map(jobOf(p.pc)));
+        runs.push(...(p.runs ?? []).slice(0, 30).map(runOf(p.pc)));
+      }
+    }
+    return { body: { agents, jobs, runs, ...(off.length ? { notAnswering: off } : {}) } };
+  },
+
+  'POST /agents/report': async ({ key, b }) => {
+    const pc = await pcOf(key, b.pc);
+    if (pc !== 'here') {
+      const k = await inner('POST', '/api/agents/remote', { pc, action: 'report', run: b.run });
+      if (k.status !== 200) throw new Refused(k.status === 404 ? 404 : 409, k.status === 404 ? 'no_report' : 'refused', saidOf(k, 'That report could not be read.'));
+      return { body: { pc, run: String(b.run ?? ''), report: String(k.body.text ?? '') } };
+    }
+    const r = await reportFor(b.run);
+    if ('error' in r) throw new Refused(404, 'no_report', r.error);
+    return { body: { pc, run: r.run.id, job: r.run.job, state: r.run.state, line: r.run.line, report: r.text }, said: r.run.name };
+  },
+
+  'POST /agents/run': async ({ key, b }) => {
+    const pc = await pcOf(key, b.pc);
+    // A job here runs on its agent's own model, which may be on a linked PC: that PC must be one the key may use too.
+    if (pc === 'here' && typeof b.job === 'string') {
+      const v = await inner('GET', '/api/agents');
+      const job = (v.body.jobs as Record<string, any>[] | undefined)?.find(j => j.id === b.job);
+      const agent = job ? staff.get(String(job.recipe?.agent ?? '')) : undefined;
+      const may = await pcsOf(key);
+      if (agent && brains.refsOf(agent).map(pcOfRef).some(p => !p || !may.has(p))) throw new Refused(403, 'pc_not_allowed', `${agent.name} works on a PC the key for "${key.name}" may not use.`);
+    }
+    return agentAct(pc, { action: 'run', job: b.job }, 'It could not be started.');
+  },
+  'POST /agents/stop': async ({ key, b }) => agentAct(await pcOf(key, b.pc), { action: 'stop', job: b.job }, 'It could not be stopped.'),
+  'POST /agents/pause': async ({ key, b }) => agentAct(await pcOf(key, b.pc), { action: 'pause', job: b.job, paused: b.paused !== false }, 'It could not be paused.'),
+
+  // A new job, or a change to one, on this PC or a linked PC: read and checked as the Agents page does, then put on this
+  // PC's screen with its tools, pages and PC. Only the person's Allow approves it; an app never approves a job by itself.
+  'POST /agents/save': async c => {
+    const { key, b } = c;
+    const pc = await pcOf(key, b.pc);
+    const text = typeof b.recipe === 'string' ? b.recipe.slice(0, 20_000) : '';
+    if (!text.trim()) throw new Refused(400, 'no_recipe', 'Send "recipe": the job as text, one field a line (Name:, Agent:, When:, Task:, Tools:, ...). GET /app/v1/agents shows the recipes there.');
+    const scan = scanText(text, { long: false });
+    if (scan.suspect) throw new Refused(422, 'looks_unsafe', `TOMLIN did not take that recipe: it reads like an attempt to take a model over (${scan.reasons.slice(0, 2).join('; ')}). A person can write it on the Agents page.`);
+    const ask = (body: Record<string, unknown>) => (pc === 'here' ? inner('POST', '/api/agents', body) : inner('POST', '/api/agents/remote', { pc, ...body }));
+    const checked = await ask({ action: 'check', text });
+    const problems = (checked.body.problems as string[] | undefined) ?? [];
+    if (checked.status !== 200 || problems.length) throw new Refused(checked.status >= 500 ? 409 : 400, 'bad_recipe', problems[0] ?? saidOf(checked, 'That recipe could not be read.'), { problems });
+    const recipe = checked.body.recipe as { name: string; agent: string; runsOn: string };
+    if (recipe.runsOn) throw new Refused(400, 'bad_recipe', 'Leave "Runs on" out: send "pc" with the id of the PC from GET /pcs instead.');
+    const job = typeof b.job === 'string' && b.job ? b.job : '';
+    const ap = checked.body.approval as { tools: string[]; pages: string[] };
+    const where = pc === 'here' ? 'this PC' : `"${(await store.settings()).remotes.find(r => r.id === pc)?.name ?? pc}"`;
+    await allowOnScreen(c, `${job ? 'change' : 'make'} the agent job "${recipe.name}" for ${staff.get(recipe.agent)?.name ?? recipe.agent}, on ${where}. It may: ${ap.tools.join('; ')}.${ap.pages.length ? ` Pages: ${ap.pages.slice(0, 5).join(', ')}.` : ''}`);
+    const k = await ask({ action: 'save', text, approve: true, ...(job ? { id: job } : {}) });
+    if (k.status !== 200) throw passOn(k, 'The job was not saved.');
+    return { body: { ok: true, pc, job: String(k.body.saved ?? '') }, said: `${recipe.name} on ${pc}` };
+  },
+
+  'POST /agents/delete': async c => {
+    const pc = await pcOf(c.key, c.b.pc);
+    const v = pc === 'here' ? await inner('GET', '/api/agents') : await inner('POST', '/api/agents/remote', { pc, action: 'list' });
+    const j = (v.body.jobs as Record<string, any>[] ?? []).find(x => x.id === c.b.job);
+    if (!j) throw new Refused(404, 'no_job', 'That job is not there: use an "id" and "pc" from GET /app/v1/agents.');
+    await allowOnScreen(c, `delete the agent job "${j.recipe?.name ?? j.id}"${pc === 'here' ? '' : ' on a linked PC'}. Its past reports stay.`);
+    return agentAct(pc, { action: 'delete', job: j.id }, 'It could not be deleted.');
+  },
+
+  // ---- Memory (src/memory.ts): lines read by the team or one hire on every turn ----
+
+  'GET /memory': async () => {
+    const one = async (scope: string, name: string) => ({
+      scope, name,
+      lines: (await notebooks.book(scope)).entries.filter(e => !e.withheld).map(e => ({ id: e.id, text: e.text, group: e.group })),
+    });
+    return { body: { books: [await one('team', 'Team'), ...(await Promise.all(staff.list().map(m => one(`staff:${m.id}`, m.name))))] } };
+  },
+
+  // A suggestion only: it waits in that notebook's Inbox, never sent to a model until the person keeps it.
+  'POST /memory/add': async ({ b }) => {
+    // Whose notebook is named every time: a line left without one never lands in the whole team's memory by default.
+    const who = typeof b.staff === 'string' ? b.staff.trim() : '';
+    if (!who) throw new Refused(400, 'no_staff', 'Send "staff": an "id" from GET /app/v1/staff, or "team" for the whole team.');
+    const scope = who === 'team' ? 'team' : `staff:${who}`;
+    if (scope !== 'team' && !staff.get(who)) throw new Refused(404, 'no_staff', 'There is no such member of staff: use an "id" from GET /app/v1/staff, or "team".');
+    if (typeof b.text !== 'string') throw new Refused(400, 'no_text', 'Send "text": the line to suggest, as text.');
+    const text = memory.cleanEntry(b.text);
+    if (!text) throw new Refused(400, 'no_text', 'Send "text": the line to suggest.');
+    if (looksSecret(text)) throw new Refused(400, 'looks_secret', 'That line looks like it holds a password, key or token: memory never keeps those for a model.');
+    const scan = scanText(text);
+    if (scan.suspect) throw new Refused(422, 'looks_unsafe', 'TOMLIN did not take that line: it reads like orders for a model. A person can add it on the Memory page.');
+    const r = await notebooks.add(scope, text, 'suggested', memory.INBOX_GROUP);
+    if ('error' in r) throw new Refused(400, 'refused', r.error);
+    return { body: { ok: true, id: r.id, scope, group: memory.INBOX_GROUP }, said: `${scope}: ${text.slice(0, 60)}` };
+  },
+
+  // ---- Global roles (src/roles.ts): each role's default text, for every hire on it ----
+
+  'GET /roles': async () => {
+    const v = rolesView();
+    return { body: { roles: v.roles.map(r => ({ id: r.id, name: r.name, hint: r.hint, edited: r.edited, prompt: r.text.prompt, examples: r.text.examples })), max: v.max } };
+  },
+
+  'POST /roles/change': async c => {
+    const { b } = c;
+    const role = rolesView().roles.find(r => r.id === b.role);
+    if (!role) throw new Refused(404, 'no_role', 'That role has no text to change: use an "id" from GET /app/v1/roles.');
+    const prompt = typeof b.prompt === 'string' ? b.prompt : '';
+    if (!prompt.trim()) throw new Refused(400, 'no_prompt', 'Send "prompt": the role\'s new instructions.');
+    // Refused before the person is asked: what they allow is what is kept, never a cut copy.
+    const kept = (t: string) => t.replace(/\r\n?/g, '\n').trim().length;
+    if (kept(prompt) > ROLE_TEXT_MAX) throw new Refused(400, 'too_long', `"prompt" is at most ${ROLE_TEXT_MAX} characters (GET /app/v1/roles "max").`);
+    const examples = Array.isArray(b.examples) ? b.examples.filter((x): x is string => typeof x === 'string') : role.text.examples;
+    if (examples.length > ROLE_EXAMPLES_MAX || examples.some(x => kept(x) > ROLE_TEXT_MAX)) throw new Refused(400, 'too_long', `"examples": at most ${ROLE_EXAMPLES_MAX}, each at most ${ROLE_TEXT_MAX} characters.`);
+    const scan = scanText([prompt, ...examples].join('\n'), { long: false });
+    if (scan.suspect) throw new Refused(422, 'looks_unsafe', 'TOMLIN did not take that text: it reads like an attempt to take a model over. A person can change it in Settings, Global roles.');
+    await allowOnScreen(c, `change the default text of the role ${role.name} for every hire on it, to: "${prompt.slice(0, 300)}${prompt.length > 300 ? '…' : ''}"`);
+    const k = await inner('POST', '/api/roles', { id: role.id, text: { ...role.text, prompt, examples } });
+    if (k.status !== 200) throw passOn(k, 'The role was not changed.');
+    return { body: { ok: true }, said: role.name };
+  },
+
+  'POST /roles/reset': async c => {
+    const role = rolesView().roles.find(r => r.id === c.b.role);
+    if (!role) throw new Refused(404, 'no_role', 'That role has no text to change: use an "id" from GET /app/v1/roles.');
+    await allowOnScreen(c, `put back TOMLIN's own default text for the role ${role.name}.`);
+    const k = await inner('POST', '/api/roles', { id: role.id, reset: true });
+    if (k.status !== 200) throw passOn(k, 'The role was not reset.');
+    return { body: { ok: true }, said: role.name };
   },
 
   'POST /models/download': async c => {
@@ -384,6 +809,85 @@ const HANDLERS: Record<string, Handler> = {
     return { status: 202, body: { ok: true, state: String(kept.body.state ?? 'loading') }, said: model };
   },
 
+  // An app's WebAssembly job on the CPU and RAM of this PC or a linked PC, with no model (src/compute.ts). A linked PC
+  // runs it at its own door, only when its owner allowed compute there. The app stopping waiting stops the job there too.
+  'POST /compute': async c => {
+    const { key, b, res } = c;
+    if (b.kind !== undefined && b.kind !== 'wasm' && b.kind !== 'wgsl') throw new Refused(400, 'bad_request', '"kind": "wasm" (the default: a WebAssembly module on the CPU) or "wgsl" (a WebGPU compute shader on the graphics card).');
+    const want: K.Tick = b.kind === 'wgsl' ? 'gpu' : 'compute';
+    if (!key.ticks.includes(want)) throw new Refused(403, 'no_tick', `The key for "${key.name}" has not got the tick "${K.TICKS.find(t => t.id === want)!.label}". Ticks are changed in TOMLIN, Settings, API.`);
+    if (b.kind === 'wgsl') return gpuCompute(c);
+    const pc = await pcOf(key, b.pc);
+    const asked = cleanJob({ ...b, job: undefined }, pc === 'here' ? availableParallelism() : 1024);
+    if ('error' in asked) throw new Refused(asked.status, asked.code, asked.error);
+    const job = asked.job;
+    const stop = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) stop.abort(); });
+    if (pc === 'here') {
+      if (answeringBusy() || images.busy()) throw new Refused(409, 'busy', 'This PC is answering or drawing with a model now. Try again when it has finished.');
+      if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', 'This PC is reserved by another app now.');
+      appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: job.threads, stop, kind: 'wasm' });
+      try {
+        const a = await runJob(job, stop.signal, `app:${key.id}`);
+        if (!a.ok) throw new Refused(a.status, a.code, a.error);
+        return { body: { ok: true, pc, job: a.job, outputs: a.outputs, ms: a.ms, threads: a.threads, module: a.module }, said: `module ${a.module} on this PC: ${a.threads} threads, ${a.ms} ms` };
+      } finally {
+        appJobs.delete(job.id);
+      }
+    }
+    const r = (await store.settings()).remotes.find(x => x.id === pc)!;
+    const h = jobRoutes.lastHello(pc);
+    if (h && Array.isArray(h.can) && !h.can.includes(COMPUTE_CAN)) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without compute: update it first.`);
+    if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', `"${r.name}" is reserved by another app now.`);
+    appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: job.threads, stop, kind: 'wasm' });
+    try {
+      // Asked under this call's Stop (L2): the app stopping waiting ends the request, and the node stops the job when it closes.
+      const v = await carry.transferStop.run(stop.signal, () => wireFor(r).ask(COMPUTE_DOOR, jobBody(job)));
+      return { body: { ok: true, pc, job: job.id, outputs: v.outputs, ms: v.ms, threads: v.threads, module: v.module }, said: `module ${String(v.module)} on "${r.name}": ${String(v.threads)} threads, ${String(v.ms)} ms` };
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+      const x = e as { status?: number; said?: string; data?: { code?: unknown }; unreached?: boolean };
+      if (stop.signal.aborted) throw new Refused(409, 'stopped', 'Stopped.');
+      if (x.unreached) throw new Refused(409, 'pc_off', `"${r.name}" is off or not answering.`);
+      if (x.status === 404) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without compute: update it first.`);
+      throw new Refused(x.status && x.status >= 400 && x.status < 600 ? x.status : 502, typeof x.data?.code === 'string' ? x.data.code : 'failed', x.said || (e as Error).message);
+    } finally {
+      appJobs.delete(job.id);
+    }
+  },
+
+  // Holds a PC for this key's compute: its unused models are freed, and another key's compute job is refused there.
+  'POST /pcs/reserve': async ({ key, b }) => {
+    const pc = await pcOf(key, b.pc);
+    const minutes = Reservations.minutes(b.minutes);
+    if (minutes === null) throw new Refused(400, 'bad_request', '"minutes": a whole number from 1 to 1440 (a day).');
+    if (ownerWants(pc)) throw new Refused(409, 'owner_away', 'That PC\'s owner wants it for now.');
+    const r = reservations.reserve(pc, key.id, minutes, keyLive);
+    if ('heldBy' in r) throw new Refused(409, 'reserved', `That PC is reserved by another app until ${new Date(r.heldBy.until).toISOString()}.`);
+    const freed = await freeUnused(pc).catch(() => '');
+    return { body: { ok: true, pc, until: new Date(r.ok.until).toISOString(), ...(freed ? { said: freed } : {}) }, said: `${pc} for ${minutes} min` };
+  },
+
+  'POST /pcs/release': async ({ key, b }) => {
+    const pc = await pcOf(key, b.pc);
+    if (!reservations.release(pc, key.id)) throw new Refused(404, 'not_reserved', 'This key does not hold that PC.');
+    return { body: { ok: true, pc }, said: pc };
+  },
+
+  // The key's compute jobs running now, on any PC.
+  'GET /compute': async ({ key }) => ({
+    body: { jobs: [...appJobs].filter(([, j]) => j.key === key.id).map(([id, j]) => ({ job: id, pc: j.pc, kind: j.kind, threads: j.threads, startedAt: new Date(j.startedAt).toISOString() })) },
+  }),
+
+  // Stops one of the key's jobs: here at once; on a linked PC, that PC is asked to stop it and the call waiting ends too.
+  'POST /compute/stop': async ({ key, b }) => {
+    const id = typeof b.job === 'string' ? b.job : '';
+    const j = appJobs.get(id);
+    if (!j || j.key !== key.id) throw new Refused(404, 'no_job', 'No job of this key with that id is running: use a "job" from GET /app/v1/compute.');
+    await stopJob(id);
+    return { body: { ok: true, job: id, pc: j.pc }, said: `job ${id}` };
+  },
+
   'POST /models/free': async c => {
     const { key, b } = c;
     const pc = await pcOf(key, b.pc);
@@ -391,16 +895,22 @@ const HANDLERS: Record<string, Handler> = {
       // That PC frees what nobody is using there (its own rule: it never drops a model that is answering).
       const k = await inner('POST', '/api/network/free', { pc });
       if (k.status !== 200) throw passOn(k, 'That PC could not be asked to free its models.');
-      return { body: { ok: true, said: String(k.body.said ?? '') } };
+      // L8: answered once that PC says nothing idle is held there any more (asked again for up to 10 s), so GET /models
+      // right after is right; else "freeing".
+      const done = await freedThere(pc);
+      return { body: { ok: true, state: done ? 'free' : 'freeing', said: String(k.body.said ?? '') } };
     }
     const model = cleanWords(b.model, 300);
     const held = runnerFor(model);
     if (!held) throw new Refused(409, 'not_loaded', 'That model is not loaded on this PC.');
     if (answeringBusy(held)) throw new Refused(409, 'busy', 'That model is answering now. Try again when it has finished.');
+    // The key's idle rule: a model used lately stays, unless the key may force-free.
+    const wait = K.idleWait(key, runnerUsed.get(held));
+    if (wait) throw new Refused(409, 'used_recently', `That model was used in the last ${key.idleMinutes} minutes, so this key frees it only after it sat unused that long. Ask again in ${Math.ceil(wait / 60)} minutes.`, { wait });
     const { kept, res } = keeper();
     await appHooks.load(model, 'unload', innerReq('POST', `/api/models/${encodeURIComponent(model)}/unload`, {}), res);
     if (kept.status >= 400) throw passOn(kept, 'It could not be freed.');
-    return { body: { ok: true }, said: model };
+    return { body: { ok: true, state: 'free' }, said: model };
   },
 
   'POST /models/delete': async c => {
@@ -426,10 +936,60 @@ const HANDLERS: Record<string, Handler> = {
     await allowOnScreen(c, `delete the chat "${(info.title || 'Untitled').slice(0, 80)}" with ${who} (${info.messages} message${info.messages === 1 ? '' : 's'}). Its pictures stay in the gallery.`);
     const k = await inner('POST', '/api/chats/delete', { id: info.id });
     if (k.status !== 200) throw passOn(k, 'It could not be deleted.');
-    startedBy.get(c.key.id)?.delete(info.id);
     return { body: { ok: true }, said: info.title.slice(0, 60) };
   },
 };
+
+/**
+ * An app's WebGPU compute shader on the graphics card of this PC or a linked PC (src/gpu.ts): POST /compute with
+ * "kind": "wgsl". A linked PC runs it at its own door, only when its owner ticked "Run GPU compute for apps" there.
+ */
+async function gpuCompute(c: Call): Promise<Answer> {
+  const { key, b, res } = c;
+  const pc = await pcOf(key, b.pc);
+  const asked = cleanGpuJob({ ...b, job: undefined });
+  if ('error' in asked) throw new Refused(asked.status, asked.code, asked.error);
+  const job = asked.job;
+  const stop = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) stop.abort(); });
+  const done = (v: Record<string, unknown>, where: string): Answer => ({
+    body: { ok: true, pc, job: job.id, kind: 'wgsl', outputs: v.outputs, ms: v.ms, dispatches: v.dispatches, workgroups: v.workgroups, longestDispatchMs: v.longestDispatchMs, adapter: v.adapter, backend: v.backend },
+    said: `GPU on ${where} (${String(v.adapter)}): ${String(v.dispatches)} dispatches, ${String(v.ms)} ms`,
+  });
+  if (pc === 'here') {
+    if (answeringBusy() || images.busy()) throw new Refused(409, 'gpu_busy', 'This PC is answering or drawing with a model now. Try again when it has finished.');
+    const no = gpuRefusal();
+    if (no) throw new Refused(no.status, no.code, no.error);
+    if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', 'This PC is reserved by another app now.');
+    appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: 0, stop, kind: 'wgsl' });
+    try {
+      const a = await runGpuJob(job, stop.signal, `app:${key.id}`);
+      if (!a.ok) throw new Refused(a.status, a.code, a.error);
+      return done(a, 'this PC');
+    } finally {
+      appJobs.delete(job.id);
+    }
+  }
+  const r = (await store.settings()).remotes.find(x => x.id === pc)!;
+  const h = jobRoutes.lastHello(pc);
+  if (h && Array.isArray(h.can) && !h.can.includes(GPU_CAN)) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without GPU compute: update it first.`);
+  if (h?.gpu && !h.gpu.ok) throw new Refused(409, 'no_gpu', `"${r.name}" has no graphics card TOMLIN can use for compute: ${h.gpu.reason}.`);
+  if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', `"${r.name}" is reserved by another app now.`);
+  appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: 0, stop, kind: 'wgsl' });
+  try {
+    const v = await carry.transferStop.run(stop.signal, () => wireFor(r).ask(GPU_DOOR, gpuJobBody(job)));
+    return done(v, `"${r.name}"`);
+  } catch (e) {
+    if (e instanceof Refused) throw e;
+    const x = e as { status?: number; said?: string; data?: { code?: unknown }; unreached?: boolean };
+    if (stop.signal.aborted) throw new Refused(409, 'stopped', 'Stopped.');
+    if (x.unreached) throw new Refused(409, 'pc_off', `"${r.name}" is off or not answering.`);
+    if (x.status === 404) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without GPU compute: update it first.`);
+    throw new Refused(x.status && x.status >= 400 && x.status < 600 ? x.status : 502, typeof x.data?.code === 'string' ? x.data.code : 'failed', x.said || (e as Error).message);
+  } finally {
+    appJobs.delete(job.id);
+  }
+}
 
 // The list and the handlers are one set: a route with no handler, or a handler with no route, stops the start.
 for (const r of APP_ROUTES) if (!HANDLERS[`${r.method} ${r.path}`]) throw new Error(`The app route ${r.method} ${r.path} has no handler.`);
@@ -450,20 +1010,31 @@ export async function appApi(req: IncomingMessage, res: ServerResponse, path: st
     for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
     if (!res.writableEnded && !res.destroyed) json(res, status, { error, code, ...more });
   };
-  const got = appKeys.check(req.headers.authorization);
+  // The route is known first, so a compute call is not counted against the key's calls a minute; one the key has not
+  // the tick for is counted all the same, so looping a refused route meets the limit too.
+  const asked = path.startsWith(`${APP_BASE}/`) ? appRoute(req.method, short) : undefined;
+  const ticked = (k: K.AppKey) => !asked?.tick || k.ticks.includes(asked.tick) || (!!asked.orTick && k.ticks.includes(asked.orTick));
+  const got = appKeys.check(req.headers.authorization, k => !asked?.uncounted || !ticked(k));
   if (!got.ok) return refuse(got.status, got.code, got.error, got.app, got.wait ? { wait: got.wait } : {}, got.wait ? { 'retry-after': String(got.wait) } : {});
   const key = got.key;
+  // The key's end, on every answer: an app shows it without asking GET /me (src/appkeys.ts expiryWarning).
+  const warning = K.expiryWarning(key);
+  if (warning) res.setHeader('x-tomlin-key-warning', warning);
+  const left = K.daysLeft(key);
+  res.setHeader('x-tomlin-key-expires-in-days', left === null ? 'never' : String(left));
   const route = path.startsWith(`${APP_BASE}/`) ? appRoute(req.method, short) : undefined;
   if (!route) return refuse(404, 'no_route', 'There is no such route in the app API. What is not listed cannot be done with any key.', key.name);
-  if (route.tick && !key.ticks.includes(route.tick)) {
+  if (route.tick && !ticked(key)) {
     const t = K.TICKS.find(x => x.id === route.tick)!;
-    return refuse(403, 'no_tick', `The key for "${key.name}" has not got the tick "${t.label}". Ticks are changed in TOMLIN's Apps window, with this PC's PIN.`, key.name);
+    return refuse(403, 'no_tick', `The key for "${key.name}" has not got the tick "${t.label}". Ticks are changed in TOMLIN, Settings, API.`, key.name);
   }
   try {
-    const b = req.method === 'POST' ? await body(req, 2 << 20) : {};
+    // A compute job's module and input come as base64 (a third bigger), so that route takes the most its limits need.
+    const b = req.method === 'POST' ? await body(req, route.path === '/compute' ? COMPUTE_BODY : 2 << 20) : {};
     const a = await HANDLERS[`${route.method} ${route.path}`]({ key, b, req, res, route });
     appKeys.note({ app: key.name, route: what, status: a.status ?? 200, ...(a.said ? { said: a.said } : {}) });
-    json(res, a.status ?? 200, a.body);
+    // A streamed answer has written and ended itself.
+    if (!a.streamed) json(res, a.status ?? 200, a.body);
   } catch (e) {
     if (e instanceof Refused) return refuse(e.status, e.code, e.message, key.name, e.more);
     if (e instanceof AskError) return refuse(e.status, 'bad_request', e.message, key.name);
@@ -472,7 +1043,7 @@ export async function appApi(req: IncomingMessage, res: ServerResponse, path: st
   }
 }
 
-// ---- The Apps window's own routes ----
+// ---- The API window's own routes ----
 
 async function appsView() {
   const now = Date.now();
@@ -480,17 +1051,21 @@ async function appsView() {
   return {
     keys: appKeys.list().map(k => K.publicKey(k, now)),
     ticks: K.TICKS,
-    pcs: [{ id: 'here', name: `${thisPcName()} (this PC)` }, ...remotes.filter(r => r.role !== 'guest').map(r => ({ id: r.id, name: r.name }))],
+    pcs: K.pcNamesApart([{ id: 'here', name: thisPcName(), computer: hostname().slice(0, 40), here: true }, ...remotes.filter(r => r.role !== 'guest').map(r => ({ id: r.id, name: r.name, computer: String((jobRoutes.lastHello(r.id)?.memory as { computer?: unknown } | null)?.computer ?? '').slice(0, 40), here: false }))]),
     log: appKeys.log(),
     asks: appAsks.list(),
     lockOn: appLockOn(),
-    defaults: { days: K.DEFAULT_DAYS, maxDays: K.MAX_DAYS, perMinute: K.DEFAULT_PER_MINUTE, maxPerMinute: K.MAX_PER_MINUTE },
+    defaults: { days: K.DEFAULT_DAYS, maxDays: K.MAX_DAYS, perMinute: K.DEFAULT_PER_MINUTE, maxPerMinute: K.MAX_PER_MINUTE, idleMinutes: K.DEFAULT_IDLE_MINUTES, maxIdleMinutes: K.MAX_IDLE_MINUTES },
+    recommended: K.RECOMMENDED,
     base: `http://127.0.0.1:${PORT}${APP_BASE}`,
   };
 }
 
 /** This PC's app lock PIN (or password), for anything that makes, changes or removes a key: null when it is right. */
 export async function appKeyPin(v: unknown): Promise<{ status: number; error: string; needPin?: true } | null> {
+  // No app lock on this PC: anyone at it can open TOMLIN anyway, so a PIN would guard nothing (Claude's own key is made
+  // the same way, src/server/settings.ts). With a lock, its PIN is asked as before.
+  if (!appLockOn()) return null;
   const ok = await appPinCheck(v, 'to make, change or remove an app key');
   if ('ok' in ok) return null;
   return { ...ok, ...(ok.status === 403 || ok.status === 429 ? { needPin: true as const } : {}) };
@@ -504,13 +1079,26 @@ export const appsGet: Routes = {
   '/api/apps/prompt': async ({ res }) => json(res, 200, { prompt: appBuildPrompt(PORT) }),
 };
 
+/** Whether a call carries an app's key (Authorization: Bearer tml_...): such a call is an app, never TOMLIN's own page. */
+export const carriesAppKey = (req: IncomingMessage): boolean => /^Bearer\s+tml_/i.test(String(req.headers.authorization ?? ''));
+
 export const appsPost: Routes = {
   '/api/apps': async ({ req, res, b }) => {
+    // An app's key on the call marks it as an app: no app makes, changes, pauses or removes a key, or answers a question.
+    if (carriesAppKey(req)) return json(res, 403, { error: 'An app\'s key cannot be used here: keys are made and changed only in TOMLIN, Settings, API.' });
     if (b.action === 'answer') {
-      // Allow or Don't allow, pressed on this PC's screen. Only TOMLIN's own page sends an Origin; a program on this PC
-      // asking this door directly sends none (it could add one: the app lock is the real guard, as for all of /api).
-      if (!req.headers.origin) return json(res, 403, { error: 'Only TOMLIN\'s own page answers this.' });
-      if (!appAsks.answer(b.id, b.allow === true)) return json(res, 404, { error: 'That question is not waiting any more (it was answered, or its 5 minutes ran out).' });
+      // Allow or Don't allow, pressed on this PC's screen. With an app lock, only a browser that unlocked TOMLIN gets here
+      // (its cookie). With none, a program on this PC can reach every door a page can, so nothing here can tell it from
+      // the page for sure; these stop an app answering its own question by mistake or by copying an example:
+      // - a browser page of TOMLIN's own sends its Origin and "Sec-Fetch-Site: same-origin" (a program sends neither
+      //   unless it fakes both);
+      // - an app's key on the call marks it as an app;
+      // - an Allow sooner than a person could press it (src/appkeys.ts ASK_MIN_ALLOW_MS) is not taken.
+      const page = !!req.headers.origin && req.headers['sec-fetch-site'] === 'same-origin';
+      if (!page) return json(res, 403, { error: 'Only TOMLIN\'s own page answers this: a person presses Allow or Don\'t allow there.' });
+      const taken = appAsks.answer(b.id, b.allow === true);
+      if (taken === 'early') return json(res, 409, { error: 'That Allow came sooner than a person could read the question, so it was not taken. The question is still waiting.' });
+      if (!taken) return json(res, 404, { error: 'That question is not waiting any more (it was answered, or its 5 minutes ran out).' });
       return json(res, 200, { asks: appAsks.list() });
     }
     if (b.action !== 'make' && b.action !== 'change' && b.action !== 'remove' && b.action !== 'pause') return json(res, 400, { error: 'Unknown action.' });
@@ -519,18 +1107,22 @@ export const appsPost: Routes = {
     const refused = await appKeyPin(b.appPin);
     if (refused) return json(res, refused.status, refused);
     if (b.action === 'make') {
-      const r = await appKeys.make({ name: b.name, ticks: b.ticks, pcs: b.pcs, days: b.days, perMinute: b.perMinute }, pcOkNow());
+      const r = await appKeys.make({ name: b.name, ticks: b.ticks, pcs: b.pcs, days: b.days, never: b.never, perMinute: b.perMinute, idleMinutes: b.idleMinutes }, pcOkNow());
       if ('error' in r) return json(res, 400, r);
       // The key itself, this once: it is never kept, so it cannot be shown again.
       return json(res, 200, { ...(await appsView()), key: r.key, made: r.made.id });
     }
     if (b.action === 'change') {
-      const r = await appKeys.change(b.id, { ticks: b.ticks, pcs: b.pcs, days: b.days, perMinute: b.perMinute }, pcOkNow());
+      const r = await appKeys.change(b.id, { ticks: b.ticks, pcs: b.pcs, days: b.days, never: b.never, perMinute: b.perMinute, idleMinutes: b.idleMinutes }, pcOkNow());
       if ('error' in r) return json(res, r.status ?? 400, { error: r.error });
     } else if (b.action === 'pause') {
       const r = await appKeys.pause(b.id, b.paused === true);
       if ('error' in r) return json(res, r.status ?? 400, { error: r.error });
-    } else await appKeys.remove(b.id);
+      if (b.paused === true) await stopJobsOf(b.id);
+    } else {
+      await appKeys.remove(b.id);
+      await stopJobsOf(b.id);
+    }
     return json(res, 200, await appsView());
   },
 };

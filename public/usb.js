@@ -213,7 +213,9 @@ function usbDraw() {
     el('ol', { class: 'usb-howto' },
       el('li', {}, 'Take the stick out, put it in the PC that is to be a node, with a network cable, and start that PC from it (F9, F12 or Esc for its boot menu; "TOMLIN node" starts by itself after 5 seconds). The first start takes a few minutes. Its screen shows its address.'),
       el('li', {}, 'An NVIDIA card is found by itself at each start: the first start with a network cable builds its driver in the background (10 to 20 minutes, Secure Boot off) and keeps a copy on the stick, so later starts load it in seconds with no network. Until then the card is not used and the PC lends its processor and memory.'),
-      el('li', {}, 'Here: Add another PC finds it on your network. A PC started from a stick minted here says "Made with your admin key": press Add.')),
+      el('li', {}, 'Here: Add another PC finds it on your network. A PC started from a stick minted here says "Made with your admin key": press Add.'),
+      // An install stick is used differently (src/usbmint.ts INSTALL_WORDS): said here too, not only in Mint's lines.
+      el('li', {}, 'An install stick (Also an install stick ticked) also puts TOMLIN on a PC that already has Debian: start that PC from its own drive, not the stick, and start the installer by hand. The steps are in Help, Bootable USB, "Installing on a PC that has Debian", and on the stick in tomlin\\INSTALL-ON-DEBIAN.txt.')),
     el('div', { class: 'usb-row' }, el('button', { class: 'btn primary', type: 'button', text: 'Add another PC', title: 'Opens Add another PC and scans your network', onclick: () => { app.openAddPc?.(); $('#node-scan')?.click(); } })),
     // What a minted stick takes later, and what it never does by itself: said before it is minted.
     el('h4', { text: 'Updates later' }),

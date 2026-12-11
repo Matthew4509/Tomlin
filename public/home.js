@@ -89,7 +89,7 @@ function setView(view) {
 app.showPanes = () => setView('chat');
 
 /** The page each view shows (the chat: its message box); Staff, Jobs and Files are windows shown as pages (asPage). */
-const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', guests: '#guests-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', planner: '#planner-page', queue: '#queue-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', roles: '#settings-roles', storage: '#storage-page', help: '#help' };
+const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', guests: '#guests-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', planner: '#planner-page', queue: '#queue-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', roles: '#settings-roles', storage: '#storage-page', modelstore: '#modelstore-page', help: '#help' };
 /** Off for the first view at start: the page opens where it was, focus left alone. */
 let pageFocus = false;
 /**
@@ -130,7 +130,7 @@ const crumbName = view => (view === 'chat' ? 'Chat' : view === 'staff' ? 'Staff'
 // ---- Settings' pages: Staff, Jobs and Files open as pages beside the Settings menu, not as windows over it ----
 
 /** The pages the Settings menu stays beside, and the ones a window is shown in. */
-const SETUP_VIEWS = ['settings', 'models', 'storage', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'guests', 'agents', 'memory', 'roles'];
+const SETUP_VIEWS = ['settings', 'models', 'storage', 'modelstore', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'guests', 'agents', 'memory', 'roles'];
 const PAGE_VIEWS = ['staff', 'jobs', 'files'];
 /** The window shown as a page now, its view, and the page Close goes back to. */
 /** @type {{ dlg: HTMLDialogElement | null, view: string, back: string, fromMenu: boolean }} */
@@ -741,7 +741,7 @@ ${p.name} at ${p.url}` : `${flag ? `${flag}
   }
   const card = x => {
     const on = d.staff.filter(s => (s.pcId ?? '') === x.id);
-    const li = el('li', { class: `pc-card${x.held ? ' pc-held' : ''}`, 'data-pc': x.id, ...(x.backupsOnly ? { 'data-backups': '1' } : {}), ...(x.held ? { 'data-held': '1' } : {}) },
+    const li = el('li', { class: `pc-card${x.held ? ' pc-held' : ''}`, 'data-pc': x.id, 'data-activity': x.activity ?? 'available', ...(x.backupsOnly ? { 'data-backups': '1' } : {}), ...(x.held ? { 'data-held': '1' } : {}) },
       on.length ? el('div', { class: 'pc-desk', 'aria-label': `Working on ${x.name ?? 'this PC'}` }, ...on.map(s => {
         const a = staffActivity(s);
         const b = el('button', { class: 'desk-face', type: 'button', title: `${s.name} (${s.role}): ${staffWord(s) ?? ACTIVITY_WORD[a] ?? ''}. Drag onto another PC to move them`, 'aria-label': `${s.name}, ${staffWord(s) ?? ACTIVITY_WORD[a] ?? ''}` },
@@ -1345,12 +1345,22 @@ function deskDrag(node, s) {
     for (const c of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.pc-card'))) {
       const pc = c.dataset.pc;
       const here = (s.pcId ?? '') === pc;
-      const shut = /** @type {HTMLElement | null} */ (c.querySelector('.sdot'))?.dataset.activity === 'offline' || /** @type {HTMLElement | null} */ (c.querySelector('.sdot'))?.dataset.activity === 'owner' || c.dataset.backups === '1' || c.dataset.held === '1';
+      // The PC's own state, kept on the card: its first dot was read before, and on a PC with hires' faces that is a
+      // hire's dot (11 Dec 2026: hires of the offline HP800 shown on the Z820 made the Z820 refuse every drop).
+      const shut = c.dataset.activity === 'offline' || c.dataset.activity === 'owner' || c.dataset.backups === '1' || c.dataset.held === '1';
       const f = here || shut ? null : deskFit(s, pc);
       const ok = !here && !shut && f?.drop !== false;
       c.classList.toggle('drop-ok', ok);
       c.classList.toggle('drop-no', !ok);
-      if (!f) continue;
+      // A PC that will not take them says why on its card (before, it was only greyed, with no word).
+      if (!f) {
+        const why = here ? `${s.name} works here now` : c.dataset.activity === 'offline' ? 'Off now: it cannot take anyone' : c.dataset.activity === 'owner' ? 'In use by its owner: it takes nobody for now' : c.dataset.backups === '1' ? 'Backups only: it takes no staff' : c.dataset.held === '1' ? 'Held by the cluster: it takes no staff' : '';
+        if (why) {
+          c.append(el('span', { class: 'drop-hint', text: why }));
+          c.setAttribute('aria-description', why);
+        }
+        continue;
+      }
       c.classList.add({ ok: 'drop-fit', tight: 'drop-tight', maybe: 'drop-maybe', big: 'drop-big', no: 'drop-nofit' }[f.fit]);
       c.append(el('span', { class: 'drop-hint', text: f.hint }));
       c.setAttribute('aria-description', f.hint);
@@ -1548,6 +1558,7 @@ async function deskMove(s, pc, pcName) {
       $('#desk-move-head').hidden = true;
       $('#desk-move-go').hidden = true;
       $('#desk-move-go').disabled = false;
+      $('#desk-move-only').disabled = false;
       $('#desk-move-only').hidden = true;
       $('#desk-move-cancel').textContent = 'Cancel';
       $('#desk-move-sum').hidden = true;
@@ -1618,15 +1629,21 @@ async function deskMove(s, pc, pcName) {
   const kind = workOf(s);
   // A video model is not copied between PCs from here: each PC downloads its own (its Models page, Video).
   const ownC = pc && own && !s.modelGone && !same && kind !== 'video' ? (team.data?.hireChoices?.[kind] ?? []).find(c => c.id === own) ?? null : null;
-  // Their model as it would be on that PC: there already, copied from this PC, or downloaded there.
-  const mine = same ?? ownC ?? (pc && cat && !same ? { bytes: cat.bytes, need: moveNeed(cat.bytes) } : null);
+  // Their model on another linked PC, not on this one (a picture hire moved to a USB node): copied
+  // straight from that PC to this one (/api/network/peer-copy), as Model storage copies between two linked PCs.
+  const srcPc = /^remote:([0-9a-f]{8}):/.exec(String(s.model ?? ''))?.[1] ?? '';
+  const src = srcPc ? team.data?.pcs?.find(p => p.id === srcPc) : null;
+  const srcName = src ? src.label ?? src.name : '';
+  const peerC = pc && !ownC && !same && srcPc && srcPc !== pc && !s.modelGone && !s.pcGone && kind !== 'video' ? deskModels(s, srcPc).find(c => c.id === s.model) ?? null : null;
+  // Their model as it would be on that PC: there already, copied from this PC or from the PC that has it, or downloaded there.
+  const mine = same ?? ownC ?? peerC ?? (pc && cat && !same ? { bytes: cat.bytes, need: moveNeed(cat.bytes) } : null);
   const mineFit = !mine ? null : same ? (same.ramFit ?? moveFit(same.need, mem)) : moveFit(mine.need, mem);
   // How a model of this PC gets there. "Copy file": onto its drive, kept across power-off, no transfer next time.
   // "Stream on demand": into its memory (a Bootable USB or Linux node), nothing written to its drive, gone at power-off
   // and copied again when next needed. `way(bytes)` gives why each cannot be done for a file of that size ('' when it can).
   // What that PC keeps free is its own (a Bootable USB stick keeps 100 MB, not the 2 GB this PC keeps).
   const way = bytes => moveWays(net, bytes, net?.spare ?? spare, pcName, undefined, kind);
-  const ways = way(ownC?.bytes ?? 0);
+  const ways = way(ownC?.bytes ?? peerC?.bytes ?? 0);
   // The context that PC leaves room for with this model, from the model file's own layout (this PC's copy).
   const ctxOf = c => { const m = c ? mineNet.find(x => x.kind === 'chat' && x.id === c.id) : null; return m ? ctxRoomWords(m.bytes, m.kv, m.trained, mem?.ram) : ''; };
   const canChoose = !!pc && (kind === 'chat' || kind === 'image') && !net?.send;
@@ -1644,6 +1661,9 @@ async function deskMove(s, pc, pcName) {
   else if (ownC && mineFit !== 'no') main = { how: 'send', send: own, uses };
   else if (pc && cat && !same && net?.fetch) notes.push(`Downloading ${uses} on ${pcName} is not offered: ${moveCap(net.fetch)}`);
   else if (pc && cat && !same && mineFit !== 'no') main = { how: 'fetch', uses };
+  // From the PC that has it: onto that PC's drive only (streaming goes from this PC's own copy, and it has none).
+  const peerWhy = !peerC ? '' : mineFit === 'no' ? `${uses} needs about ${gb(peerC.need)}: more than ${pcName}'s memory.` : net?.send ? moveCap(net.send) : ways.drive ? ways.drive : src?.ok === false ? `${srcName} is not answering now.` : '';
+  if (peerC && !main && !peerWhy) main = { how: 'peer', from: srcPc, model: s.model, uses };
   // A PC that does not answer has no known free space: nothing is offered until it does.
   const offline = !!pc && !!ownC && mem?.ok === false;
   if (offline) main = null;
@@ -1651,7 +1671,7 @@ async function deskMove(s, pc, pcName) {
   // The model on the left, the machine on the right, and under them the sum: what the model needs against what it has.
   $('#desk-move-head').hidden = !uses;
   $('#desk-move-m-name').textContent = uses;
-  $('#desk-move-m-size').textContent = mine?.bytes ? `${gb(mine.bytes)} file${same ? `, ${same.memory ? 'in the memory of' : 'on'} ${pcName}` : ownC ? ', on this PC' : ', to download'}` : `${s.name}'s model`;
+  $('#desk-move-m-size').textContent = mine?.bytes ? `${gb(mine.bytes)} file${same ? `, ${same.memory ? 'in the memory of' : 'on'} ${pcName}` : ownC ? ', on this PC' : peerC ? `, on ${srcName}` : ', to download'}` : `${s.name}'s model`;
   $('#desk-move-pc-name').textContent = pcName;
   $('#desk-move-pc-specs').textContent = specs(mem);
   const sum = $('#desk-move-sum');
@@ -1672,6 +1692,8 @@ async function deskMove(s, pc, pcName) {
   if (main?.how === 'pick') line.textContent = `${pcName} has ${uses}: ${s.name} keeps the same software there.`;
   else if (main?.how === 'send' && where === 'memory') line.replaceChildren(what, el('br'), `Moving streams ${kind === 'image' ? `${uses} (every file of it)` : 'it'} from this PC into the memory of ${pcName} (${gb(ownC.bytes)}${net?.memFree != null ? `, ${gb(net.memFree)} free there` : ''}${ctxOf(ownC) ? `: that leaves room for ${ctxOf(ownC)}` : ''}). Nothing is written to its drive: it is gone when ${pcName} is turned off, and is copied again when next needed. ${s.name} moves when it has arrived.`);
   else if (main?.how === 'send') line.replaceChildren(what, el('br'), `Moving copies it from this PC over your network (${gb(ownC.bytes)}). It stays on this PC too, and ${s.name} moves when it has arrived.`);
+  else if (main?.how === 'peer') line.replaceChildren(what, el('br'), `Moving copies it straight from ${srcName} to ${pcName} over your network (${gb(peerC.bytes)}), onto its drive; nothing passes through this PC. It stays on ${srcName} too, and ${s.name} moves when it has arrived.`);
+  else if (peerC) line.replaceChildren(what, el('br'), `It is on ${srcName}. Copying it from there is not possible now: ${peerWhy}`);
   else if (main?.how === 'fetch') line.replaceChildren(what, el('br'), `Moving has ${pcName} download it (${gb(cat.bytes)}) from Hugging Face itself; nothing passes through this PC. ${s.name} moves when it has arrived.`);
   else if (kind === 'video' && pc && net?.videoWhy) line.textContent = `${what} ${net.videoWhy}`;
   else if (blocked) {
@@ -1746,10 +1768,27 @@ async function deskMove(s, pc, pcName) {
     b.classList.toggle('off', !!ways[k]);
     $(`#desk-move-${k}-say`).textContent = ways[k] || say;
   }
+  // Their model on another linked PC: Copy (greyed with why when it cannot be done), Stream (greyed: only this PC's own
+  // copy streams), and Choose another model (the list below when it has any, else their profile, where a model is picked).
+  if (peerC) {
+    moveDlg.where = 'drive';
+    $('#desk-move-where').hidden = true;
+    const choices = el('div', { class: 'team-actions', 'data-move': 'peer' },
+      el('button', { class: 'btn', type: 'button', text: `Copy model to ${pcName}`, disabled: !main, title: peerWhy || `Copies ${uses} (${gb(peerC.bytes)}) from ${srcName} to ${pcName}'s drive, then moves ${s.name}`, onclick: () => moveGo(main) }),
+      el('button', { class: 'btn', type: 'button', text: 'Stream model', disabled: true, title: `Streaming sends this PC's own copy into ${pcName}'s memory, and this PC has no copy of ${uses}. Copy it instead, or copy it to this PC first (Model storage).` }),
+      el('button', { class: 'btn', type: 'button', text: 'Choose another model', onclick: () => {
+        const o = /** @type {HTMLDetailsElement} */ ($('#desk-move-other'));
+        if (!o.hidden) { o.open = true; o.scrollIntoView({ block: 'nearest' }); return; }
+        moveDlg.close();
+        app.editStaff?.(s.id);
+      } }));
+    box.append(choices);
+    $('#desk-move-sum').hidden = !parts || !mem?.ram;
+  }
   const dead = !main && !modelTiles.length;
   if (pc && dead && !models.length) box.append(el('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => deskMove(s, pc, pcName) }));
   // It answers and has none: Models is where one is sent there.
-  if (pc && dead && !models.length && mem?.ok) box.append(el('button', { class: 'btn primary', type: 'button', text: 'Open Models', onclick: () => { moveDlg.close(); app.openModels(); } }));
+  if (pc && dead && !models.length && mem?.ok && !peerC) box.append(el('button', { class: 'btn primary', type: 'button', text: 'Open Models', onclick: () => { moveDlg.close(); app.openModels(); } }));
   if (!pc && !models.length) box.append(el('button', { class: 'btn', type: 'button', text: 'Get models', onclick: () => { moveDlg.close(); app.openModels(); } }));
   $('#desk-move-more-body').replaceChildren(...notes.map(t => el('p', { class: 'hint', text: t })));
   $('#desk-move-more').hidden = !notes.length;
@@ -1764,6 +1803,7 @@ async function deskMove(s, pc, pcName) {
   const loadable = !!main && kind === 'chat';
   $('#desk-move-go').textContent = loadable ? 'Move and load model' : 'Continue';
   $('#desk-move-only').hidden = !loadable;
+  if (main?.how === 'peer') $('#desk-move-go').hidden = true;
   if (main?.how === 'send' && !loadable && ownC) $('#desk-move-go').textContent = `${where === 'memory' ? 'Stream' : 'Copy'} ${uses} to ${pcName} (${gb(ownC.bytes)}) and move ${s.name}`;
   moveDlg.dataset.id = s.id;
   if (!moveDlg.open) moveDlg.showModal();
@@ -1784,7 +1824,7 @@ for (const k of ['drive', 'memory']) {
 /** Starts the copy or download, shows how far it is, and moves them when the model is listed on that PC (its id there is given back). Closing the window ends it with them where they were. */
 async function moveAfter(run, start, who, pcName, uses, matches) {
   // In progress: the window shows only the copy (how far, and the time left) and that it may be closed meanwhile.
-  const first = who.split(/s+/)[0];
+  const first = who.split(/\s+/)[0];
   const busy = start.body.hire
     ? `Safe to close this window: it carries on in the background, and ${first} moves to ${pcName} when it has arrived.`
     : 'Safe to close this window: it carries on in the background (Network shows how far it is).';
@@ -1811,7 +1851,10 @@ async function moveAfter(run, start, who, pcName, uses, matches) {
     return `${t.kind === 'fetch' ? `${pcName} is downloading` : start.body.where === 'memory' ? `Streaming into the memory of ${pcName}:` : `Copying to ${pcName}:`} ${uses}${pct}${left(t)}…`;
   };
   say('Starting…');
-  const started = (await api(start.path, start.body)).transfer;
+  const answer = await api(start.path, start.body);
+  // A copy between two linked PCs runs on the one it goes to: its transfer comes back under peerCopy, and `state` asks it.
+  const started = answer.transfer ?? answer.peerCopy?.transfer;
+  if (!started) throw new Error(`${uses} did not start. ${who} stays where they are.`);
   if (run !== moveRun.n) return null;
   say(stage(started));
   let t = started;
@@ -1819,7 +1862,7 @@ async function moveAfter(run, start, who, pcName, uses, matches) {
     await new Promise(r => setTimeout(r, 2000));
     if (run !== moveRun.n) return null;
     try {
-      t = (await api('/api/network/transfers')).transfers.find(x => x.id === started.id) ?? { ...started, state: 'failed', said: 'TOMLIN was restarted while it worked.' };
+      t = (start.state ? await start.state() : (await api('/api/network/transfers')).transfers.find(x => x.id === started.id)) ?? { ...started, state: 'failed', said: 'TOMLIN was restarted while it worked.' };
     } catch {
       // TOMLIN did not answer just now: asked again.
     }
@@ -1890,6 +1933,12 @@ async function moveGo(act, load = true) {
     } else if (act.how === 'send') {
       const file = moveNorm(act.send);
       there = await moveAfter(run, { path: '/api/network/send', body: { pc, kind, model: act.send, ...(kind === 'chat' ? { hire: moved } : {}), ...(moveDlg.where === 'memory' && (kind === 'chat' || kind === 'image') ? { where: 'memory' } : {}) } }, who, pcName, act.uses, c => c.id === `remote:${pc}:${act.send}` || moveNorm(c.id).endsWith(file));
+    } else if (act.how === 'peer') {
+      // Straight from the PC that has it: the copy runs on the PC it goes to, and is asked how far it is there.
+      const model = String(act.model).replace(/^remote:[0-9a-f]{8}:/, '');
+      const ask = { from: act.from, to: pc, kind, model };
+      const file = moveNorm(model);
+      there = await moveAfter(run, { path: '/api/network/peer-copy', body: ask, state: async () => (await api('/api/network/peer-copy', { ...ask, action: 'state' })).peerCopy?.transfer }, who, pcName, act.uses, c => c.id === `remote:${pc}:${model}` || moveNorm(c.id).endsWith(file));
     } else {
       const c = JSON.parse(/** @type {string} */ (moveDlg.dataset.cat));
       there = await moveAfter(run, { path: '/api/network/fetch', body: { pc, kind: 'chat', repo: c.repo, rev: c.rev, name: c.name, what: c.what } }, who, pcName, act.uses, m => moveNorm(m.id).endsWith(moveNorm(c.name)) || moveNorm(m.name).includes(moveNorm(c.name)));
@@ -1913,9 +1962,9 @@ async function moveGo(act, load = true) {
     }
     moveDlg.close();
     // The lists are read again (Edit staff too, when it is open behind), and a model never speed tested on the PC they
-    // are on now gets the test offered (team.js afterMove, offerTest).
-    if (app.afterMove) await app.afterMove(moved);
-    else await refresh();
+    // are on now gets the test offered (team.js afterMove, offerTest). Not waited for: the offer waits on an answer, and
+    // the next move window's buttons stayed greyed until it had one (11 Dec 2026, Molly could not be moved again).
+    void (app.afterMove ? app.afterMove(moved) : refresh()).catch(() => undefined);
   } catch (err) {
     if (run !== moveRun.n) return;
     $('#desk-move-progress').hidden = true;

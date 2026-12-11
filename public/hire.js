@@ -3,7 +3,7 @@
 // window). Left: the profile (their look, name, role, and what they will run on). Right: the PC first, then the
 // models on that PC as cards with the memory each needs, then Hire staff. There is no Level to pick (2.0.75): it
 // follows the size of the model they use (src/staff.ts levelOfHire).
-// The same window moves a hire (Edit staff, "Move to another PC, see more models"; app.openMove): their name, look and
+// The same window moves a hire (Edit staff, Move to another PC, "Choose a PC and model"; app.openMove): their name, look and
 // role are fixed, the PC and model are picked as when hiring, a model elsewhere is installed first, and the button
 // moves them.
 // Everything here sits in one block: page scripts share one global scope, so no name of this file can clash.
@@ -13,7 +13,7 @@
   // fromMenu: opened from the Staff menu's Create, so Cancel and Close go back to that menu.
   // turn: each opening counts one, so a slow answer for an earlier one is not drawn over a later one.
   // look: the look picked; net: what the PCs have and can take; move: the hire being moved (open shapes).
-  const hs = { roleDefault: true, roleText: '', role: '', pc: '', model: '', look: /** @type {any} */ (null), lookPicked: false, q: '', net: /** @type {any} */ (null), moving: new Map(), fromMenu: false, tools: 'any', turn: 0, fresh: false, move: /** @type {any} */ (null) };
+  const hs = { roleDefault: true, roleText: '', role: '', pc: '', model: '', look: /** @type {any} */ (null), lookPicked: false, q: '', waitFor: /** @type {any} */ (null), net: /** @type {any} */ (null), moving: new Map(), fromMenu: false, tools: 'any', turn: 0, fresh: false, move: /** @type {any} */ (null) };
 
   /** Names of four or five letters for Random and the name filled in on opening: a woman's, then a man's. */
   const WOMEN = ['Susan', 'June', 'Jane', 'Linda', 'Alice', 'Grace', 'Helen', 'Laura', 'Megan', 'Nancy', 'Ruth', 'Sarah', 'Emma', 'Clara', 'Ella', 'Julia', 'Maria', 'Nora', 'Olive', 'Paula', 'Rose', 'Tessa', 'Vera', 'Wendy', 'Anna', 'Beth', 'Carol', 'Diana', 'Edith', 'Fiona', 'Gwen', 'Holly', 'Irene', 'Joan', 'Kate', 'Lucy', 'Mabel', 'Molly', 'Nell', 'Polly', 'Rita', 'Sally', 'Tina'];
@@ -149,10 +149,51 @@
 
   function drawSummary() {
     const m = onPc(hs.pc).find(c => c.id === hs.model);
+    // A model still installing on the PC picked (Install under All models): hiring is allowed now, said plainly.
+    const w = !m && !hs.move ? waiting() : null;
     $('#hs-sum-pc').textContent = pcName(hs.pc);
-    $('#hs-sum-model').textContent = m ? m.label : kind() !== 'chat' ? 'None yet: pick one after hiring' : hs.pc ? 'None picked' : 'None yet: the model loaded here';
+    $('#hs-sum-model').textContent = m ? m.label : w ? `${w.name}: still installing on ${pcName(hs.pc)} (${hs.moving.get(w.key)?.said ?? 'starting…'}). Hire now: it is theirs when it arrives.` : kind() !== 'chat' ? 'None yet: pick one after hiring' : hs.pc ? 'None picked' : 'None yet: the model loaded here';
     // Moving: a model on the PC picked, and not the one they have now.
-    $('#hs-go').disabled = hs.move ? !m || m.id === hs.move.model : !!hs.pc && !m;
+    $('#hs-go').disabled = hs.move ? !m || m.id === hs.move.model : !!hs.pc && !m && !w;
+  }
+  /** The model this hire waits for, when it is still on its way to the PC picked, for the role's kind; else null. */
+  const waiting = () => (hs.waitFor && hs.waitFor.to === hs.pc && hs.waitFor.kind === kind() && hs.moving.has(hs.waitFor.key) ? hs.waitFor : null);
+
+  // ---- Hired while their model was still installing: a line on the page says so until it arrives (or fails) ----
+  /** By model key: its name, the PC it goes to, who was hired for it, and how it ended ('' while on its way). */
+  const arriving = new Map();
+  function drawArriving() {
+    $('#hs-arriving')?.remove();
+    const rows = [...arriving.entries()].filter(([, a]) => a.staff.length);
+    if (!rows.length) return;
+    const line = ([key, a]) => {
+      const who = a.staff.map(x => x.name).join(' and ');
+      const text = a.state === 'done' ? `${who} now ${a.staff.length === 1 ? 'uses' : 'use'} ${a.name} on ${pcName(a.to)}.`
+        : a.state === 'failed' ? `${a.name} did not reach ${pcName(a.to)}: ${a.why}. ${who} ${a.staff.length === 1 ? 'has' : 'have'} no model yet.`
+        : `${who} ${a.staff.length === 1 ? 'is' : 'are'} hired. ${a.name} is still installing on ${pcName(a.to)} (${hs.moving.get(key)?.said ?? 'starting…'}): it is theirs when it arrives, and they cannot answer before then. Keep this page open until it has: the copy carries on if it is closed, but they would not be given it.`;
+      return el('span', { text }, a.state === 'failed' ? el('button', { class: 'btn', type: 'button', text: 'Pick a model', onclick: () => app.editStaff?.(a.staff[0].id) }) : '',
+        a.state ? el('button', { class: 'btn quiet', type: 'button', text: 'OK', onclick: () => { arriving.delete(key); drawArriving(); } }) : '');
+    };
+    const bar = el('div', { class: 'hs-back-bar', id: 'hs-arriving', role: 'status' }, ...rows.map(line));
+    const at = document.querySelector('.shell:not([hidden]) .home-head') ?? $('#home-head') ?? document.querySelector('.home-head');
+    if (at) at.after(bar);
+    else document.body.prepend(bar);
+  }
+  /** The model is on that PC now: each hire made while it installed gets it. */
+  async function arrived(key, to, c) {
+    const a = arriving.get(key);
+    if (!a?.staff.length) return;
+    if (!c) return failedArriving(key, to, 'it arrived but that PC does not list it yet: pick it in Edit staff in a moment');
+    for (const x of a.staff) team.data = await api('/api/staff', { action: 'change', id: x.id, model: c.id, move: true }).catch(() => team.data);
+    a.state = 'done';
+    drawArriving();
+    await app.hireRedraw?.();
+  }
+  function failedArriving(key, to, why) {
+    const a = arriving.get(key);
+    if (!a?.staff.length) return;
+    Object.assign(a, { state: 'failed', why });
+    drawArriving();
   }
 
   // ---- Assign a PC (right, top) ----
@@ -553,6 +594,7 @@
       if (t.state !== 'working') throw new Error(t.said || 'it stopped');
       hs.moving.set(e.key, { ...hs.moving.get(e.key), said: `${words}${t.bytes ? `: ${Math.round((t.done / t.bytes) * 100)}%` : '…'}` });
       if (dlg.open) drawAllModels();
+      drawArriving();
       await new Promise(r => setTimeout(r, 1000));
     }
   }
@@ -566,6 +608,7 @@
       if (t.state !== 'working') throw new Error(t.said || 'it stopped');
       hs.moving.set(e.key, { ...hs.moving.get(e.key), said: `${words}${t.bytes ? `: ${Math.round((t.done / t.bytes) * 100)}%` : '…'}` });
       if (dlg.open) drawAllModels();
+      drawArriving();
       await new Promise(r => setTimeout(r, 2000));
     }
   }
@@ -578,7 +621,10 @@
     const route = stream ? streamRoute(e, target) : routeTo(e, target);
     if (!route || route.why) return;
     hs.moving.set(e.key, { said: 'Starting…', to: target });
+    // The model this hire waits for: Hire staff can be pressed while it installs (drawSummary), and the hire gets it on arrival.
+    hs.waitFor = { key: e.key, name: e.name, to: target, kind: k };
     drawAllModels();
+    drawSummary();
     try {
       let local = route.from.pc ? null : route.from.model;
       if (route.direct) {
@@ -605,11 +651,17 @@
         pickModel(c.id);
         drawModels();
       }
+      if (hs.waitFor?.key === e.key) hs.waitFor = null;
+      // Hired while it was on its way: now it is theirs.
+      await arrived(e.key, target, c ?? null);
       fault('');
     } catch (err) {
       hs.moving.delete(e.key);
+      if (hs.waitFor?.key === e.key) hs.waitFor = null;
       drawAllModels();
+      drawSummary();
       fault(`${e.name} was not ${stream ? 'streamed' : 'copied'} to ${pcName(target)}: ${err.message}`);
+      failedArriving(e.key, target, err.message);
     }
   }
 
@@ -700,6 +752,7 @@
     delete $('#hs-role-own').dataset.role;
     $('#hs-name').value = move ? move.name : name.trim() || freeName();
     $('#hs-search').value = '';
+    /** @type {HTMLInputElement} */ ($('#hs-all-search')).value = '';
     if (resume) {
       // Kept when it is still offered once the list is read (a model just downloaded is); else the list picks again.
       hs.model = resume.model ?? '';
@@ -746,7 +799,7 @@
       drawAll();
     }
   };
-  /** Edit staff's "Move to another PC, see more models": this window for that hire, on the PC they work on now. */
+  /** Edit staff's "Choose a PC and model" (under Move to another PC): this window for that hire, on the PC they work on now. */
   // A hire with no saved look is drawn everywhere from their id (look.js fromId, as in Edit staff and the office): the same
   // look here, kept as it is while a PC or model is picked, never a new made-up one.
   app.openMove = (m, pc = '') => app.openHire({ role: m.role, pc: pc || 'here', move: { id: m.id, name: m.name, first: m.name.split(/\s+/)[0], look: m.look ?? (app.look?.ready() ? app.look.fromId(m.id, m.role) : null), model: m.model ?? null } });
@@ -766,16 +819,21 @@
 
   $('#hs-look-btn').replaceChildren(app.pencilIcon?.() ?? '✎');
   $('#hs-look-btn').addEventListener('click', openLook);
-  // The search is inside the form: Enter there only filters, it never presses Hire.
-  $('#hs-search').addEventListener('keydown', e => {
-    if (e.key === 'Enter') e.preventDefault();
-  });
-  $('#hs-search').addEventListener('input', e => {
-    hs.q = /** @type {HTMLInputElement} */ (e.target).value;
-    drawModels();
-    drawAllModels();
-    drawSummary();
-  });
+  // Two search boxes, one search: above the hire's models and in All models' heading (a long list puts the first out of
+  // sight), each kept the same as the other. Typing "qw" filters both lists. Inside the form: Enter only filters, it
+  // never presses Hire.
+  for (const id of ['#hs-search', '#hs-all-search']) {
+    $(id).addEventListener('keydown', e => {
+      if (e.key === 'Enter') e.preventDefault();
+    });
+    $(id).addEventListener('input', e => {
+      hs.q = /** @type {HTMLInputElement} */ (e.target).value;
+      for (const other of ['#hs-search', '#hs-all-search']) if (other !== id) /** @type {HTMLInputElement} */ ($(other)).value = hs.q;
+      drawModels();
+      drawAllModels();
+      drawSummary();
+    });
+  }
   /** A random name for `box`: never one already on the team or the one in the box now (Random here, the Staff menu's dice). */
   app.randomName = box => {
     box.value = freeName(box.value);
@@ -841,8 +899,20 @@
         await app.afterMove?.(hs.move.id);
         return;
       }
-      team.data = await api('/api/staff', { action: 'hire', name: $('#hs-name').value, role: hs.role, model: hs.model || undefined, look: hs.look ?? undefined, ...(hs.roleDefault ? {} : { roleDefault: false }), ...(hs.roleText.trim() ? { roleText: hs.roleText } : {}) });
+      // Their model still installing on the PC picked: hired with none, given it on arrival (arrived), the page says so.
+      const w = !onPc(hs.pc).some(c => c.id === hs.model) ? waiting() : null;
+      team.data = await api('/api/staff', { action: 'hire', name: $('#hs-name').value, role: hs.role, model: w ? undefined : hs.model || undefined, look: hs.look ?? undefined, ...(hs.roleDefault ? {} : { roleDefault: false }), ...(hs.roleText.trim() ? { roleText: hs.roleText } : {}) });
       dlg.close();
+      if (w) {
+        const hired = team.data.staff.at(-1);
+        const a = arriving.get(w.key) ?? { name: w.name, to: w.to, staff: [], state: '', why: '' };
+        a.staff.push({ id: hired.id, name: hired.name });
+        arriving.set(w.key, a);
+        drawArriving();
+        // The page catches up, but their profile is not opened: their model is on its way, not missing.
+        await app.hireRedraw?.();
+        return;
+      }
       // The rest of the page catches up (left panel, Home, chats, faces); a hire with no model opens their profile.
       await app.afterHire?.(team.data.staff.at(-1));
     } catch (err) {

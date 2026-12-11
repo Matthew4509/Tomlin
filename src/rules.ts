@@ -102,8 +102,14 @@ const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bsk-[A-
 // so "password": "Password" (a label) is not taken for one.
 const KEYED = /\b(?:pw|pwd|pass|passwd|password|passphrase|passcode|secret|client[_-]?secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|token|access[_-]?token|auth[_-]?token|bearer)['"]?\s*[:=]\s*(['"])(?:[^'"\s]{12,}|(?=[^'"\s]*[\d!#$%&()*+,./:;<=>?@[\]^_{|}~\-])[^'"\s]{6,11})\1/i;
 
+// TOMLIN's own app keys (src/appkeys.ts: "tml_" and 43 characters), and a password written as words or a label with no
+// quotes ("my password is hunter2-Xy81", "wifi password: Tr0ub4dor&3"): an app could suggest either as a memory line.
+// The value needs 6 characters with a digit or a sign in it, and is not a placeholder (${...}, <...>, {...}, %...%).
+const OWN_KEY = /\btml_[A-Za-z0-9_-]{40,}/;
+const SAID = /\b(?:password|passwd|passphrase|passcode)\s*(?:is|was|[:=])\s*['"]?(?![$<{(%])(?=[^\s'"]*[\d!#$%&*+?@^~])[^\s'"]{6,}/i;
+
 /** Whether a text looks like it holds a key, a token or a password: what a tool read is withheld then, as a save is refused. */
-export const looksSecret = (text: string): boolean => SECRET.test(text) || KEYED.test(text);
+export const looksSecret = (text: string): boolean => SECRET.test(text) || KEYED.test(text) || OWN_KEY.test(text) || SAID.test(text);
 
 /**
  * A reason a model's save must be refused, or null. `old`: the file's text now (null: new file). Refuses an empty save over

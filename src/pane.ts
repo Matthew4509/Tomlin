@@ -51,6 +51,27 @@ export interface PaneFault {
   error: string;
 }
 
+/**
+ * A runner's last lines for the log: lines that carry a prompt left out, then whole lines from the end up to about `max`
+ * characters, starting with "…" when some were left out. One line longer than that keeps its end, from a word start.
+ */
+export function runnerSaid(detail: string, max = 600): string {
+  const lines = String(detail ?? '').split(/\r?\n/).filter(l => l.trim() && !/prompt/i.test(l));
+  const kept: string[] = [];
+  let size = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const add = lines[i].length + (kept.length ? 1 : 0);
+    if (size + add > max) break;
+    kept.unshift(lines[i]);
+    size += add;
+  }
+  if (kept.length === lines.length) return kept.join('\n');
+  if (kept.length) return `…${kept.join('\n')}`;
+  const end = lines.at(-1)!.slice(-max);
+  const from = end.search(/\s\S/);
+  return `…${from >= 0 ? end.slice(from + 1) : end}`;
+}
+
 const DEVICE_NAME: Record<Device, string> ={ cpu: 'the CPU', vulkan: 'the graphics chip (Vulkan)', cuda: 'the NVIDIA card (CUDA)' };
 const upFirst = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`;
 const ramUsed = () => totalmem() - freemem();
@@ -106,7 +127,7 @@ export class Pane {
   private set(change: Partial<WorkerView>): void {
     // The runner's last lines, without any that carry a prompt (the picture runner prints what it was asked to draw):
     // the log never holds a chat's words or a prompt.
-    const said = change.detail ? String(change.detail).split(/\r?\n/).filter(l => !/prompt/i.test(l)).join('\n').slice(-600) : '';
+    const said = change.detail ? runnerSaid(String(change.detail)) : '';
     if (change.state === 'failed') log.error(`${this.name} model`, `${this.worker.view.modelName ?? change.modelName ?? ''}: ${change.error ?? ''}${said ? ` (runner said: ${said})` : ''}`);
     this.worker.view = { ...this.worker.view, ...change };
     this.onChange?.(this.worker.view);

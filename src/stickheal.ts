@@ -33,7 +33,7 @@ export function healTarget<T extends { id: string; url: string; mac?: string }>(
 
 /** Whether a linked PC is a Bootable USB node: it said so in its hellos (kept with the link), or it was linked from one of this admin's sticks. */
 export function wasStick(r: { id: string; usb?: boolean }, usb: Pick<usbadmin.UsbRecords, 'sticks'>): boolean {
-  return r.usb === true || usb.sticks.some(x => x.pc === r.id);
+  return r.usb === true || usb.sticks.some(x => x.pc === r.id || x.was === r.id);
 }
 
 /** A PC's own id as its whoami says it, or '' from an older TOMLIN, which does not say. */

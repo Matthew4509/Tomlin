@@ -187,6 +187,8 @@ export interface StickLook {
   /** Minted before (tomlin/tomlin-node.json), and with which key's tag. */
   minted: boolean;
   tag: string;
+  /** The id this stick was minted with last time ('' when not minted or unreadable): minted again, that key is replaced. */
+  stickId: string;
   /** What is wrong, in words ('' when it can be minted). */
   why: string;
 }
@@ -203,18 +205,21 @@ export function inspect(root: string): StickLook {
     // Not read.
   }
   let tag = '';
+  let stickId = '';
   const cfgFile = join(root, 'tomlin', 'tomlin-node.json');
   const minted = existsSync(cfgFile);
   if (minted) {
     try {
-      tag = adminkey.keyTag(cleanStick(JSON.parse(readFileSync(cfgFile, 'utf8')))?.adminPub ?? '');
+      const was = cleanStick(JSON.parse(readFileSync(cfgFile, 'utf8')));
+      tag = adminkey.keyTag(was?.adminPub ?? '');
+      stickId = adminkey.cleanStickId(was?.stick?.id) || '';
     } catch {
       // Unreadable: minted again over it.
     }
   }
   const why = !live ? `${root} is not a Debian live stick (no live\\filesystem.squashfs). Do step 3 in Rufus first, with the Debian ISO.`
     : !menus ? `${root} has no boot menu with a live entry (boot\\grub\\grub.cfg or isolinux).` : '';
-  return { root, live, menus, free, minted, tag, why };
+  return { root, live, menus, free, minted, tag, stickId, why };
 }
 
 /** The drives Windows shows as removable (letters D: to Z:), each looked at. On another system: none. */
@@ -230,12 +235,49 @@ export function removableDrives(listRemovable: () => string[]): StickLook[] {
 export const APP_PARTS = ['src', 'public', 'tools', 'registry', 'node_modules', 'package.json', 'package-lock.json', 'runtimes.json', 'LICENSE', 'THIRD-PARTY.md'];
 /**
  * Left off the stick in node_modules: the type check's tools, the Windows builds of the picture tools and ONNX runtime,
- * PDF.js's extras (the Linux ones stay, and sharp's Linux build is added from the parts). Elsewhere: what an update
+ * PDF.js's extras (the Linux ones stay, and sharp's Linux build is added from the parts), and Dawn's Windows build (its
+ * Linux x64 build stays: GPU compute through the stick's Vulkan). Elsewhere: what an update
  * leaves off (src/update.ts SKIP).
  */
-export const APP_SKIP_MODULES = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin([\\/]|$)|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|win32)|@img[\\/]sharp-(?!linux-x64|libvips-linux-x64)|\.(part|zip)$/i;
+export const APP_SKIP_MODULES = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin([\\/]|$)|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|win32)|@img[\\/]sharp-(?!linux-x64|libvips-linux-x64)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32)|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
 /** Whether a path inside the app folder ("\src\x.ts") is left off the stick. */
 export const leftOff = (path: string) => (/(^|[\\/])node_modules([\\/]|$)/.test(path) ? APP_SKIP_MODULES.test(path) : UPDATE_SKIP.test(path));
+
+/**
+ * The steps to install from an install stick, written on it as tomlin/INSTALL-ON-DEBIAN.txt, shown after Mint and in
+ * Help. Linux runs nothing from a stick by itself, and a Debian with no desktop does not even open it (12 Dec 2026: the
+ * owner's fresh Debian showed nothing under /media). So the steps make the person root first (sudo -i, or su - on a
+ * Debian set up with a root password, which gives its user no sudo), then find the stick by what is on it, read-only,
+ * whatever its name (Rufus's names hold spaces) and whether or not a desktop opened it.
+ */
+export const INSTALL_ROOT_LINE = 'sudo -i';
+export const INSTALL_ROOT_LINE_SU = 'su -';
+export const INSTALL_LINES = [
+  'mkdir -p /mnt/stick',
+  // Shortest that still checks for the installer itself (a PC's own drive may hold a folder named tomlin): typed by hand.
+  'for p in /dev/sd?[0-9]*; do mount -o ro $p /mnt/stick && [ -f /mnt/stick/tomlin/stick/install.sh ] && break; umount /mnt/stick; done 2>/dev/null',
+  'sh /mnt/stick/tomlin/stick/install.sh',
+];
+export const INSTALL_WORDS = [
+  'TOMLIN: install it on a PC that has Debian installed (as a node of your admin PC)',
+  '',
+  'TOMLIN never formats or partitions a drive. Installing Debian is yours to do, and it can wipe the drive it goes on: back up first.',
+  '',
+  '1. Start the PC from its own drive (its Debian), not from this stick. Then plug this stick in.',
+  '2. Log in. On a desktop, open a terminal (Activities, type Terminal).',
+  `3. Type ${INSTALL_ROOT_LINE} and press Enter, and give your password. If it says command not found, or that you are`,
+  `   not in the sudoers file (Debian was set up with a root password), type ${INSTALL_ROOT_LINE_SU} instead and give the`,
+  '   root password.',
+  '4. Type these three lines, each followed by Enter. The second finds this stick (read-only), opened or not:',
+  ...INSTALL_LINES.map(l => `     ${l}`),
+  '5. Wait for "TOMLIN is installed on this PC as a node" (a few minutes). If it says TOMLIN did not start, it shows',
+  '   why: send that text to whoever looks after your TOMLIN.',
+  '6. On the admin PC: Network, Find PCs on my network. The PC is listed as waiting: press Approve, then Add.',
+  '',
+  'The stick can be taken out once the installer ends. To take TOMLIN off that PC again, as root:',
+  '     sh /opt/tomlin-medium/stick/uninstall.sh',
+  '',
+].join('\n');
 
 export interface MintOptions {
   /** The admin's PUBLIC key (its private half never goes onto a stick). */
@@ -340,6 +382,9 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh']) await writeWholeSoon(join(t, 'stick', f), (await readFile(join(usb, f), 'utf8')).replace(/\r\n/g, '\n'));
     await writeWholeSoon(join(t, 'hook.sh'), (await readFile(join(usb, 'hook.sh'), 'utf8')).replace(/\r\n/g, '\n'));
     await writeWholeSoon(join(t, 'tomlin-node.json'), JSON.stringify(o.install ? { ...config, install: o.install } : config, null, 2));
+    // An install stick says how to install from it; a live stick minted again over one loses the steps with the key.
+    if (o.install) await writeWholeSoon(join(t, 'INSTALL-ON-DEBIAN.txt'), INSTALL_WORDS);
+    else await rm(join(t, 'INSTALL-ON-DEBIAN.txt'), { force: true });
     say(`This stick is ${adminkey.showId(config.stick.id)}, for the admin with tag ${adminkey.keyTag(config.adminPub)} only. No admin secret is on it.`);
 
     // Downloads: copied when missing or a different size; old versions of the same part removed.

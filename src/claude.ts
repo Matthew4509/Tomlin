@@ -9,7 +9,7 @@ import type { Tick } from './appkeys.ts';
 /** The name of the app key the Connect Claude window makes: one at a time, a new one takes the old one's place. */
 export const CLAUDE_KEY_NAME = 'Claude';
 /**
- * What that key is ticked for: what a project manager needs. No delete is ticked (each can be ticked in the Apps window,
+ * What that key is ticked for: what a project manager needs. No delete, force-free or compute is ticked (each can be ticked in Settings, API,
  * and still asks on screen every time).
  */
 export const CLAUDE_TICKS: readonly Tick[] = ['pcs', 'models', 'staff', 'chat', 'staffCreate', 'staffChange', 'download', 'modelLoad'];
@@ -111,7 +111,7 @@ export function claudePrompt(i: ClaudeInfo): string {
     'An answer 423 means TOMLIN is locked on this PC: ask me to unlock it.',
     ...(i.appKey ? [
       '',
-      `For the PCs, the models, the staff and chats with them, use TOMLIN's app API (${APP_BASE}) with the key below, in place of the /api routes above wherever it has a route. The key is yours alone and works only from this PC. It has only the ticks you need; I see every call you make in TOMLIN's Apps window, and I can pause or remove the key there. Never print it, log it or save it in a file that is committed.`,
+      `For the PCs, the models, the staff and chats with them, use TOMLIN's app API (${APP_BASE}) with the key below, in place of the /api routes above wherever it has a route. The key is yours alone and works only from this PC. It has only the ticks you need; I see every call you make in TOMLIN, Settings, API, and I can pause or remove the key there. Never print it, log it or save it in a file that is committed.`,
       ...rulesLines(`${api}${APP_BASE}`, i.appKey),
     ] : []),
     '',

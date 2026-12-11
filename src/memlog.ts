@@ -58,7 +58,7 @@ export function tmpfsMounts(mounts: string): string[] {
 /**
  * The line: in use as TOMLIN counts it, then what it is made of: folders held in RAM (tmpfs, the biggest named),
  * programs' own memory, the kernel's, and what is left; the largest programs; the file cache (given back when needed)
- * and swap. `folders`: each tmpfs and what it holds; `top`: the largest programs by resident memory.
+ * and swap. `folders`: each tmpfs and what it holds; `top`: the largest programs by their own memory (RssAnon).
  */
 export function memLine(m: MemFacts, folders: { dir: string; used: number }[], top: { name: string; rss: number }[]): string {
   const used = Math.max(0, m.total - m.available);
@@ -75,23 +75,38 @@ export function memLine(m: MemFacts, folders: { dir: string; used: number }[], t
   ].join(' ');
 }
 
-/** The largest programs by resident memory, from /proc/<pid>/status (one unreadable is left out). */
-async function largestPrograms(): Promise<{ name: string; rss: number }[]> {
-  const pids = (await readdir('/proc')).filter(n => /^\d+$/.test(n));
-  const all = await Promise.all(pids.map(async pid => {
-    try {
-      const s = await readFile(`/proc/${pid}/status`, 'utf8');
-      const name = /^Name:\s+(.+)$/m.exec(s)?.[1]?.trim() ?? '';
-      const rss = Number(/^VmRSS:\s+(\d+)\s*kB/m.exec(s)?.[1] ?? 0) * 1024;
-      return name && rss ? { name, rss } : null;
-    } catch {
-      return null;
-    }
-  }));
-  // One name, many processes (several node or bash): added together.
+/**
+ * One program's line from its /proc/<pid>/status: its name and its own memory (RssAnon, what the "programs" total,
+ * AnonPages, is made of; a mapped model file is file cache and not in it). VmRSS when the kernel gives no RssAnon.
+ * TOMLIN's own process (`self`) is named TOMLIN: Node names its main thread MainThread. Null when it holds nothing.
+ */
+export function programOf(status: string, pid: number, self: number = process.pid): { name: string; rss: number } | null {
+  const name = pid === self ? 'TOMLIN' : /^Name:\s+(.+)$/m.exec(status)?.[1]?.trim() ?? '';
+  const kb = (key: string) => {
+    const m = new RegExp(`^${key}:\\s+(\\d+)\\s*kB`, 'm').exec(status);
+    return m ? Number(m[1]) * 1024 : null;
+  };
+  const rss = kb('RssAnon') ?? kb('VmRSS') ?? 0;
+  return name && rss ? { name, rss } : null;
+}
+
+/** Programs added up by name (several node or bash processes are one line), largest first. */
+export function byProgram(all: ({ name: string; rss: number } | null)[]): { name: string; rss: number }[] {
   const byName = new Map<string, number>();
   for (const p of all) if (p) byName.set(p.name, (byName.get(p.name) ?? 0) + p.rss);
   return [...byName].map(([name, rss]) => ({ name, rss })).sort((a, b) => b.rss - a.rss);
+}
+
+/** The largest programs by their own memory, from /proc/<pid>/status (one unreadable is left out). */
+async function largestPrograms(): Promise<{ name: string; rss: number }[]> {
+  const pids = (await readdir('/proc')).filter(n => /^\d+$/.test(n));
+  return byProgram(await Promise.all(pids.map(async pid => {
+    try {
+      return programOf(await readFile(`/proc/${pid}/status`, 'utf8'), Number(pid));
+    } catch {
+      return null;
+    }
+  })));
 }
 
 /** Where the stick's start script says what it keeps over a power-off (tools/usbnode/start.sh keep_own). */

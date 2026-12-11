@@ -25,6 +25,8 @@ export interface DoorCall {
   may: (id: string | null | undefined) => boolean;
   /** Set while this PC's owner uses it. */
   away: share.ShareState['away'];
+  /** A piece of a file sent with the request (a put door: the backups' /worker/backups-put), opened. */
+  piece?: Buffer;
   /** The request id of work asked at the run or draw door, when one was sent. */
   askedRid: string | null;
 }

@@ -1,9 +1,10 @@
 // @ts-check
-// Apps (src/server/apps.ts): a key for each other program on this PC that may use TOMLIN, with its ticks (what it may
-// do), the PCs it may use, when it ends and its call limit; the calls they made; and the question shown on screen each
-// time an app wants something that needs a yes here (delete staff, delete a model, delete a chat, a big download).
-// Making, changing, pausing or removing a key needs this PC's app lock PIN (askAppPin, nodes.js): an app can never
-// give itself more. Uses app.js's helpers (el, api, $, askHere, app.copyText).
+// Settings, API (src/server/apps.ts): a key for each other program on this PC that may use TOMLIN, with its ticks (what
+// it may do: Recommended, and Advanced in a fold), the PCs it may use, when it ends, its call limit and its idle rule;
+// the calls they made (the last 5, or all); and the question shown on screen each time an app wants something that
+// needs a yes here (delete staff, delete a model, delete a chat, a big download). Making, changing, pausing or removing
+// a key needs this PC's app lock PIN when it has one (askAppPin, nodes.js): an app can never give itself more. With no
+// lock, no PIN is asked: anyone at the PC can open TOMLIN anyway. Uses app.js's helpers (el, api, $, askHere, app.copyText).
 'use strict';
 
 (() => {
@@ -12,6 +13,10 @@
   let view = null;
   /** @type {string | null} The key being changed in the form; null while a new one is made. */
   let editing = null;
+  /** Calls shown: the last 5, until Show all. */
+  let allCalls = false;
+  const CALLS_SHOWN = 5;
+  const isAdvanced = (/** @type {string} */ id) => view.ticks.find((/** @type {any} */ t) => t.id === id)?.group === 'advanced';
 
   const when = (/** @type {string | undefined} */ at) => (at ? new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
   const fault = (/** @type {string} */ text, box = $('#apps-fault')) => {
@@ -55,18 +60,35 @@
             el('button', { class: 'btn', type: 'button', text: 'Change', onclick: () => openForm(k) }),
             el('button', { class: 'btn', type: 'button', text: k.paused ? 'Switch on' : 'Pause', title: k.paused ? 'This key works again' : 'This key is refused until you switch it on again; nothing is deleted', onclick: () => pause(k) }),
             el('button', { class: 'btn danger', type: 'button', text: 'Remove', onclick: () => remove(k) }))),
-        el('p', { class: 'hint', text: `May: ${k.ticks.length ? k.ticks.map(tickName).join(', ') : 'nothing yet (no ticks)'}.` }),
-        el('p', { class: 'hint', text: `PCs: ${k.pcs.map(pcName).join(', ')}. ${k.expired ? 'Ended' : 'Ends'} ${when(k.expires)}. At most ${k.perMinute} calls a minute.` }),
+        ticksPart(k, tickName),
+        el('p', { class: 'hint', text: `PCs: ${k.pcs.map(pcName).join(', ')}. ${k.never ? 'Never expires (not recommended).' : `${k.expired ? 'Ended' : 'Ends'} ${when(k.expires)}.`} At most ${k.perMinute} calls a minute.` }),
         el('p', { class: 'hint apps-key-last', text: k.last ? `Last used ${when(k.last)}.` : 'Never used.' }));
     }) : [el('p', { class: 'hint', text: 'No keys yet. Press "Make a key" for the first app.' })]));
-    const log = view?.log ?? [];
-    $('#apps-log-none').hidden = log.length > 0;
-    $('#apps-log').hidden = !log.length;
+    const all = view?.log ?? [];
+    const log = allCalls ? all : all.slice(0, CALLS_SHOWN);
+    $('#apps-log-none').hidden = all.length > 0;
+    $('#apps-log').hidden = !all.length;
+    $('#apps-log-more-row').hidden = all.length <= CALLS_SHOWN;
+    $('#apps-log-count').textContent = allCalls ? `All ${all.length} calls.` : `The last ${CALLS_SHOWN} of ${all.length} calls.`;
+    $('#apps-log-more').textContent = allCalls ? 'Show the last 5' : 'Show all';
     $('#apps-log-rows').replaceChildren(...log.map((/** @type {any} */ c) => el('tr', { class: c.status >= 400 ? 'is-refused' : '' },
       el('td', { class: 'apps-log-at', text: when(c.at) }),
       el('td', { text: c.app || 'No key, or a wrong one' }),
       el('td', { text: c.route }),
       el('td', { text: `${c.status >= 400 ? 'Refused' : 'Done'} (${c.status})${c.said ? `: ${c.said}` : ''}` }))));
+  }
+
+  /**
+   * A key's ticks in a line: how many, and the Advanced ones by name (those are the ones to look at); every tick in a fold.
+   * @param {any} k
+   * @param {(id: string) => string} tickName
+   */
+  function ticksPart(k, tickName) {
+    if (!k.ticks.length) return el('p', { class: 'hint', text: 'May: nothing yet (no ticks).' });
+    const adv = k.ticks.filter(isAdvanced);
+    const head = `${k.ticks.length} permission${k.ticks.length === 1 ? '' : 's'}${adv.length ? `, ${adv.length} advanced: ${adv.map(tickName).join(', ')}` : ', none advanced'}.`;
+    return el('details', { class: 'apps-key-ticks' }, el('summary', { class: 'hint', text: head }),
+      el('p', { class: 'hint', text: `May: ${k.ticks.map(tickName).join(', ')}. Frees a model only after it sat unused ${k.idleMinutes ?? 10} minute${k.idleMinutes === 1 ? '' : 's'}${k.ticks.includes('forceFree') ? ' (or at once: Force-free)' : ''}.` }));
   }
 
   async function load() {
@@ -85,17 +107,26 @@
     $('#apps-form-title').textContent = k ? `Change the key for ${k.name}` : 'Make a key';
     $('#apps-name').value = k?.name ?? '';
     $('#apps-name').disabled = !!k;
-    const box = (/** @type {string} */ group, /** @type {any} */ x, /** @type {boolean} */ on, /** @type {string} */ about) => el('label', { class: 'apps-tick' },
-      el('input', { type: 'checkbox', name: group, value: x.id, ...(on ? { checked: '' } : {}) }),
-      el('span', {}, el('strong', { text: x.kind === 'ask' ? `${x.label} (asks you each time)` : x.label ?? x.name }), about ? el('span', { class: 'hint', text: ` ${about}` }) : ''));
-    $('#apps-ticks').replaceChildren(...view.ticks.map((/** @type {any} */ t) => box('tick', t, !!k?.ticks.includes(t.id), t.about)));
+    // One cell a tick, in columns: its name beside the box, what it does folded under it.
+    const box = (/** @type {string} */ group, /** @type {any} */ x, /** @type {boolean} */ on, /** @type {string} */ about) => el('div', { class: 'apps-tick' },
+      el('label', {}, el('input', { type: 'checkbox', name: group, value: x.id, ...(on ? { checked: '' } : {}) }), ` ${x.label ?? x.name}`),
+      about || x.kind === 'ask' ? el('details', { class: 'apps-tick-about' }, el('summary', { text: 'What it does' }), el('p', { class: 'hint', text: `${about ?? ''}${x.kind === 'ask' ? `${about ? ' ' : ''}TOMLIN asks you each time.` : ''}` })) : '');
+    // A new key starts with the Recommended ticks; Advanced sits in a fold, open only when the key has one of them.
+    const on = (/** @type {any} */ t) => (k ? k.ticks.includes(t.id) : view.recommended.includes(t.id));
+    $('#apps-ticks').replaceChildren(...view.ticks.filter((/** @type {any} */ t) => t.group !== 'advanced').map((/** @type {any} */ t) => box('tick', t, on(t), t.about)));
+    $('#apps-ticks-advanced').replaceChildren(...view.ticks.filter((/** @type {any} */ t) => t.group === 'advanced').map((/** @type {any} */ t) => box('tick', t, on(t), t.about)));
+    $('#apps-advanced').open = view.ticks.some((/** @type {any} */ t) => t.group === 'advanced' && on(t));
     $('#apps-pcs').replaceChildren(...view.pcs.map((/** @type {any} */ p) => box('pc', p, k ? k.pcs.includes(p.id) : p.id === 'here', '')));
     $('#apps-days-label').textContent = k ? 'Ends after (days from today; empty: no change)' : 'Ends after (days)';
     $('#apps-days').required = !k;
     $('#apps-days').value = k ? '' : String(view.defaults.days);
     $('#apps-days').max = String(view.defaults.maxDays);
+    $('#apps-never').checked = !!k?.never;
+    neverShown(k);
     $('#apps-per').value = String(k?.perMinute ?? view.defaults.perMinute);
     $('#apps-per').max = String(view.defaults.maxPerMinute);
+    $('#apps-idle').value = String(k?.idleMinutes ?? view.defaults.idleMinutes);
+    $('#apps-idle').max = String(view.defaults.maxIdleMinutes);
     $('#apps-save').textContent = k ? 'Save the change' : 'Make the key';
     fault('', $('#apps-form-fault'));
     $('#apps-form').hidden = false;
@@ -112,7 +143,8 @@
     e.preventDefault();
     const picked = (/** @type {string} */ group) => [...$('#apps-form').querySelectorAll(`input[name="${group}"]:checked`)].map(i => /** @type {HTMLInputElement} */ (i).value);
     const days = $('#apps-days').value.trim();
-    const body = { action: editing ? 'change' : 'make', ...(editing ? { id: editing } : { name: $('#apps-name').value }), ticks: picked('tick'), pcs: picked('pc'), ...(days ? { days: Number(days) } : {}), perMinute: Number($('#apps-per').value) };
+    const never = $('#apps-never').checked;
+    const body = { action: editing ? 'change' : 'make', ...(editing ? { id: editing } : { name: $('#apps-name').value }), ticks: picked('tick'), pcs: picked('pc'), ...(never ? { never: true } : days ? { days: Number(days) } : {}), perMinute: Number($('#apps-per').value), idleMinutes: Number($('#apps-idle').value) };
     $('#apps-save').disabled = true;
     try {
       const r = await withPin(body, editing ? 'Save the change' : 'Make the key');
@@ -128,6 +160,28 @@
     }
   });
   $('#apps-cancel').addEventListener('click', closeForm);
+  /**
+   * "Never expires" (not recommended): the days are not asked while it is ticked. A key that never ends, changed back,
+   * needs its days.
+   * @param {any} [k] The key being changed, if any.
+   */
+  function neverShown(k = view?.keys?.find((/** @type {any} */ x) => x.id === editing)) {
+    const never = $('#apps-never').checked;
+    $('#apps-never-warn').hidden = !never;
+    $('#apps-days').disabled = never;
+    $('#apps-days').required = !never && (!k || !!k.never);
+  }
+  $('#apps-never').addEventListener('change', () => neverShown());
+  $('#apps-tick-recommended').addEventListener('click', () => {
+    for (const i of /** @type {NodeListOf<HTMLInputElement>} */ ($('#apps-ticks').querySelectorAll('input[name="tick"]'))) i.checked = view.recommended.includes(i.value);
+  });
+  $('#apps-tick-advanced').addEventListener('click', () => {
+    for (const i of /** @type {NodeListOf<HTMLInputElement>} */ ($('#apps-ticks-advanced').querySelectorAll('input[name="tick"]'))) i.checked = true;
+  });
+  $('#apps-log-more').addEventListener('click', () => {
+    allCalls = !allCalls;
+    draw();
+  });
   $('#apps-make-open').addEventListener('click', () => openForm());
 
   /** The new key, shown this once with Copy. */
@@ -182,16 +236,20 @@
     }
   });
 
-  $('#apps-open').addEventListener('click', e => {
-    // The button sits in the fold's heading: pressing it opens the window, and leaves the fold as it is.
-    e.preventDefault();
+  // Opened from Settings, API (homeview.js): a page beside the Settings menu, as Hire staff is (home.js showAsPage), with
+  // the breadcrumb "Settings › API" as its way back. Leaving it for another page closes it.
+  app.openApps = () => {
     closeForm();
+    allCalls = false;
     $('#apps-new').hidden = true;
-    dlg.showModal();
+    app.showAsPage(dlg, 'api');
+    // The page's heading takes the focus, as on every other Settings page (it has no entry in home.js's page list).
+    const title = $('#apps-title');
+    title.tabIndex = -1;
+    setTimeout(() => { if (dlg.open && !document.activeElement?.closest('dialog[open]:not(.as-page)')) title.focus({ preventScroll: true }); }, 0);
     void load();
-  });
-  app.openApps = () => $('#apps-open').click();
-  // A key shown and not yet copied is not kept in the page after the window closes.
+  };
+  // A key shown and not yet copied is not kept in the page after the page closes.
   dlg.addEventListener('close', () => {
     $('#apps-new-key').value = '';
     $('#apps-new').hidden = true;

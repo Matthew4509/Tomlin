@@ -301,6 +301,13 @@ async function updsRead() {
   try {
     const [pcs, tr] = await Promise.all([api('/api/nodes/others'), api('/api/network/transfers')]);
     window.pcGrid?.draw($('#upds-grid'), (pcs.pcs ?? []).filter(p => p.role !== 'guest'), tr.transfers ?? [], { name: p => netPcName(p.id, p.name), computer: p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.computer ?? '', onChanged: updsRead, brief: true });
+    // Under the tiles, each PC's update step by step (the same four steps as one PC's update screen), the latest per PC.
+    const ups = new Map();
+    for (const t of (tr.transfers ?? []).filter(x => x.kind === 'update')) if (!ups.has(t.pc) || (ups.get(t.pc).started ?? 0) < (t.started ?? 0)) ups.set(t.pc, t);
+    $('#upds-steps').replaceChildren(...[...ups.values()].map(t => el('section', { class: 'upds-pc' },
+      el('h3', { text: `${netPcName(t.pc, t.pcName)}: ${t.state === 'done' ? `updated to ${t.what.replace(/^TOMLIN /, '')}` : t.state === 'failed' || t.state === 'stopped' ? 'did not finish' : `updating to ${t.what.replace(/^TOMLIN /, '')}`}` }),
+      el('ol', { class: 'upd-steps' }, ...updStepItems(t, updAt(t))),
+      t.state === 'failed' || t.state === 'stopped' ? el('p', { class: 'fault-line', text: t.said }) : t.queued ? el('p', { class: 'hint', text: 'Waiting its turn: it starts when one of the other copies or updates finishes.' }) : null)));
     $('#upds-said').textContent = '';
   } catch (e) {
     $('#upds-said').textContent = e.message;
@@ -333,6 +340,32 @@ let updTimer = null;
 
 /** Where each step stands: 0..3 the step under way, 4 all done. A step is never ticked before the PC says it is done. */
 const updAt = t => (t.state === 'done' ? UPD_STEPS.length : Math.max(0, UPD_STEPS.indexOf(t.stage ?? 'compare')));
+
+/** An update's four steps as list items: ticked up to `shown`, the one under way marked (with how far it has sent). */
+function updStepItems(t, shown) {
+  const pc = `"${t.pcName}"`;
+  const pull = t.kind === 'pull';
+  const version = t.what.replace(/^TOMLIN /, '');
+  const sending = t.bytes ? (t.done < t.bytes ? `: ${netSize(t.done)} of ${netSize(t.bytes)}` : `: ${netSize(t.bytes)}`) : '';
+  const labels = pull ? [
+    `Comparing the files with ${pc}`,
+    shown > 1 && !t.bytes ? 'Getting what changed: nothing had changed' : `Getting what changed from ${pc}${shown >= 1 ? sending : ''}`,
+    'Checking every file on this PC',
+    `Starting TOMLIN ${version} on this PC`,
+  ] : [
+    'Comparing the files',
+    shown > 1 && !t.bytes ? 'Sending what changed: nothing had changed' : `Sending what changed${shown >= 1 ? sending : ''}`,
+    `Starting the new version on ${pc}`,
+    `Checking ${pc} answers with ${version}`,
+  ];
+  const failed = t.state === 'failed' || t.state === 'stopped';
+  return labels.map((text, i) => {
+    const state = i < shown ? 'done' : i === shown ? (failed ? 'failed' : 'now') : 'later';
+    return el('li', { class: `upd-${state}`, 'aria-current': state === 'now' ? 'step' : null },
+      el('span', { class: 'upd-mark', 'aria-hidden': 'true', text: { done: '✓', now: '●', failed: '✕', later: '○' }[state] }),
+      el('span', { text }), state === 'now' && i === 1 && t.bytes ? updBar(t.done / t.bytes) : null);
+  });
+}
 
 function drawUpd(t, shown) {
   const pc = `"${t.pcName}"`;

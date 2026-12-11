@@ -99,6 +99,18 @@ export function partHave(dest: string): number {
   }
 }
 
+/** partHave, read without holding TOMLIN's thread. */
+export async function partHaveAsync(dest: string): Promise<number> {
+  try {
+    const o = JSON.parse(await readFile(rangesOf(dest), 'utf8')) as RangePlan;
+    const n = o.pieces.reduce((sum, p) => sum + p[2], 0);
+    if (Number.isSafeInteger(n) && n >= 0) return Math.min(n, o.bytes);
+  } catch {
+    // No notes: a .part written from its start, whose size is what it holds.
+  }
+  return stat(`${dest}.part`).then(st => st.size, () => 0);
+}
+
 /**
  * Before anything but a download in ranges writes `dest`'s .part (a copy from a linked PC carries on from the .part's
  * size, and takes every byte before that as there): a .part with gaps is cut back to its unbroken start, and its notes

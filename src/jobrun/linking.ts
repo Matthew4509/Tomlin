@@ -11,7 +11,7 @@ import * as netfacts from '../netfacts.ts';
 import { refsMoved, restored, whenReleased } from '../staff.ts';
 import { d } from './shared.ts';
 import type { Remote } from '../store.ts';
-import { answersAt, hello, pullOf, refusedHooks, seen, sendPassAsk, workerPost } from './links.ts';
+import { answersAt, hello, helloHooks, pullOf, refusedHooks, seen, sendPassAsk, workerPost } from './links.ts';
 import * as findagain from '../findagain.ts';
 import * as guestpass from '../guestpass.ts';
 import { setup } from './sizing.ts';
@@ -74,6 +74,110 @@ export function startStickRelink(): void {
     stickTried.set(r.id, Date.now());
     void relinkOwnStick(r).catch(() => undefined);
   });
+  // Each answer is noted, so a PC silent for a week is marked on the Network page (quietNow).
+  helloHooks.push(r => void noteSeen(r.id).catch(() => undefined));
+}
+
+/** A linked PC not heard from for this long is marked "not seen since" on the Network page, beside Remove. */
+export const QUIET_MS = 7 * 24 * 3600_000;
+/** When each linked PC last answered (or, not yet, when this PC began watching it), kept over restarts. */
+export const SEEN_FILE = 'link-seen.json';
+/** An answer is written to the file at most this often for each PC (a hello comes every minute). */
+const SEEN_NOTE_MS = 3600_000;
+
+/** The record as read from its file: PC ids to times; anything else is dropped. */
+export function cleanSeen(v: unknown): Record<string, string> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k, x]) => /^[0-9a-f]{8}$/.test(k) && typeof x === 'string' && !Number.isNaN(Date.parse(x))) as [string, string][]);
+}
+
+/** The record for the PCs linked now: one not noted yet starts at `nowIso`; one no longer linked is dropped. */
+export function seenFor(ids: readonly string[], rec: Record<string, string>, nowIso: string): Record<string, string> {
+  return Object.fromEntries(ids.map(id => [id, rec[id] ?? nowIso]));
+}
+
+/** The linked PCs silent for QUIET_MS or more, each with when it was last seen. */
+export function quietCards(rec: Record<string, string>, ids: readonly string[], now: number): { id: string; since: string }[] {
+  return ids.filter(id => rec[id] && now - Date.parse(rec[id]) >= QUIET_MS).map(id => ({ id, since: rec[id] }));
+}
+
+let seenRec: Promise<Record<string, string>> | null = null;
+let seenWrite: Promise<unknown> = Promise.resolve();
+const seenRead = () => (seenRec ??= d.store.readJson<unknown>(SEEN_FILE, {}).then(cleanSeen, (): Record<string, string> => ({})));
+/** Saved one after another, so two writes never cross. */
+const seenSave = (rec: Record<string, string>) => (seenWrite = seenWrite.then(() => d.store.writeJson(SEEN_FILE, rec)).catch(() => undefined));
+
+/** A linked PC answered: noted (at most once an hour). */
+async function noteSeen(id: string): Promise<void> {
+  const rec = await seenRead();
+  const was = Date.parse(rec[id] ?? '');
+  if (was && Date.now() - was < SEEN_NOTE_MS) return;
+  rec[id] = new Date().toISOString();
+  await seenSave(rec);
+}
+
+/** The linked PCs silent for a week or more (the Network page marks them, beside Remove). */
+export async function quietNow(ids: readonly string[]): Promise<{ id: string; since: string }[]> {
+  const rec = await seenRead();
+  const next = seenFor(ids, rec, new Date().toISOString());
+  if (Object.keys(next).length !== Object.keys(rec).length || ids.some(id => !rec[id])) {
+    for (const k of Object.keys(rec)) delete rec[k];
+    Object.assign(rec, next);
+    await seenSave(rec);
+  }
+  return quietCards(rec, ids, Date.now());
+}
+
+/**
+ * Old cards that may be the PC just linked (`made`) from before its id changed (its data reset, or TOMLIN set up
+ * again): the same network card or the same computer name, and the same kind (a stick or not, a guest link or not:
+ * Windows and a stick on one box share a network card but are two links).
+ */
+export function sameMachineCards(cards: readonly Remote[], made: Pick<Remote, 'id' | 'role'>, mac: string | null, computer: string, isStick: (r: Remote) => boolean, newIsStick: boolean): Remote[] {
+  // Only the same network card counts: two PCs (two sticks named "debian", say) can share a computer name, and taking
+  // over an off PC's card would move its hires. A name alone gets the same-name notice and the Not seen since note.
+  void computer;
+  const card = wake.cleanMac(mac);
+  return cards.filter(r => r.id !== made.id && (r.role === 'guest') === (made.role === 'guest') && isStick(r) === newIsStick
+    && !!card && wake.cleanMac(r.mac) === card);
+}
+
+/** A PC's hires, the jobs that named it, and its name and photo here, moved to another id. */
+async function moveRefs(from: string, to: string): Promise<void> {
+  await new PcProfileStore(join(d.store.dir, 'pc-profiles')).moveTo(from, to).catch(() => undefined);
+  for (const m of d.staff.list()) {
+    const moved = refsMoved(m, from, to);
+    if (moved) await d.staff.change(m.id, moved);
+  }
+  const jobs = (await d.store.settings()).jobModels;
+  if (Object.values(jobs).some(v => v === `remote:${from}`)) await d.store.saveSettings({ jobModels: Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, v === `remote:${from}` ? `remote:${to}` : v])) });
+}
+
+/** Whether a linked PC answers its hello now (a refusal is an answer: something is there). */
+export const answersNow = (r: Remote) => hello(r, 4000).then(() => true, e => (e as { answered?: boolean }).answered === true);
+
+/**
+ * The PC linked as `newId` may be one whose old card is still here (`found`, sameMachineCards). Each old card that does
+ * not answer now is taken over: dropped, with its hires, jobs, name and its Backups only and borrow choices moved to the
+ * new card. One that answers is another PC, and both stay. Gives the cards taken over.
+ */
+export async function takeOverSilent(newId: string, found: readonly Remote[], answers: (r: Remote) => Promise<boolean> = answersNow): Promise<Remote[]> {
+  const gone: Remote[] = [];
+  for (const r of found) if (!(await answers(r))) gone.push(r);
+  if (!gone.length) return gone;
+  const ids = new Set(gone.map(r => r.id));
+  const all = (await d.store.settings()).remotes;
+  await d.store.saveSettings({ remotes: all.filter(r => !ids.has(r.id)).map(r => r.id !== newId ? r : {
+    ...r,
+    ...(gone.some(x => x.backupsOnly) ? { backupsOnly: true } : {}),
+    ...(gone.some(x => x.noBorrow) ? { noBorrow: true } : {}),
+    ...(!r.mac && gone.find(x => x.mac) ? { mac: gone.find(x => x.mac)!.mac } : {}),
+  }) });
+  for (const r of gone) {
+    await moveRefs(r.id, newId);
+    seen.delete(r.id);
+  }
+  return gone;
 }
 
 /** The link request with as many extra proofs as fit: a node reads only 4 KB of it (and an older one cuts the rest). */
@@ -187,19 +291,13 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // A stick of this admin's minted again: a new PC id for the old one's box. Its hires (and the jobs that named it), its
     // name and photo go with it, so Rosa stays on the PC she was on.
     const before = healed;
-    if (own && before && before.id !== id) {
-      await new PcProfileStore(join(d.store.dir, 'pc-profiles')).moveTo(before.id, id).catch(() => undefined);
-      for (const m of d.staff.list()) {
-        const moved = refsMoved(m, before.id, id);
-        if (moved) await d.staff.change(m.id, moved);
-      }
-      const jobs = (await d.store.settings()).jobModels;
-      if (Object.values(jobs).some(v => v === `remote:${before.id}`)) await d.store.saveSettings({ jobModels: Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, v === `remote:${before.id}` ? `remote:${id}` : v])) });
-    }
+    if (own && before && before.id !== id) await moveRefs(before.id, id);
     // A stick of this admin's: its row on the list says which PC it is now, and when it was last seen.
     if (own && stickId) {
       const r = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}));
-      await d.store.writeJson(usbadmin.FILE, usbadmin.withStick(r, stickId, { pc: id, lastSeen: new Date().toISOString() }));
+      // Minted again on a box this PC knew: the stick's older key (the record naming that PC) comes off the list.
+      const kept = before && before.id !== id ? usbadmin.tookOver(r, stickId, before.id) : r;
+      await d.store.writeJson(usbadmin.FILE, usbadmin.withStick(kept, stickId, { pc: id, lastSeen: new Date().toISOString() }));
     }
     // A PC released for now, back: its hires go back on it.
     for (const m of d.staff.list()) {
@@ -208,12 +306,19 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     }
     // Asked at once, so the people who work there show straight away.
     await hello((await d.store.settings()).remotes.find(r => r.id === made.id)!, 4000).catch(() => undefined);
-    // Another PC (another id) already linked under this name: linked all the same, and said, so two cards called
-    // "Worker PC" are not read as one PC that is both off and on.
-    const twin = others.find(r => r.name.toLowerCase() === name.toLowerCase());
     // The page asks what to call it now (its own name, and the computer's, are offered): a name given here shows in
     // every list in place of the one it gives itself, so two PCs never share one again (public/linking.js linkPc).
     const computer = brains.cleanComputer((seen.get(id)?.memory as { computer?: unknown } | null | undefined)?.computer) || same?.computer || '';
+    // The same PC under a new id (its data reset, or TOMLIN set up again), maybe at a new address: an old card with its
+    // network card (read from the ARP table now it has answered) or its computer name, that does not answer now, is
+    // taken over with its staff. One that answers is another PC and stays.
+    const rest = others.filter(r => r.id !== healed?.id);
+    const ipNow = wake.ipOf(url);
+    const macNow = rest.some(r => r.mac) && ipNow ? await wake.lookupMac(ipNow).catch(() => null) : null;
+    const tookOver = await takeOverSilent(id, sameMachineCards(rest, made, macNow, computer, isStick, !!own || about.usb === true));
+    // Another PC (another id) already linked under this name: linked all the same, and said, so two cards called
+    // "Worker PC" are not read as one PC that is both off and on.
+    const twin = others.find(r => r.name.toLowerCase() === name.toLowerCase() && !tookOver.some(x => x.id === r.id));
     // The node told which it was: a setup code links as its admin, a pass code as a guest (its hello says so).
     const h = seen.get(id);
     const role = h?.guest || asGuest ? 'guest' : 'admin';
@@ -223,9 +328,14 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // `claimed`: picked as a guest pass here, but that PC said it was its setup code.
     // A name offered from what it is (src/pcmake.ts): its maker and model with its RAM, else its processor, RAM and card.
     const suggest = suggestName(h);
-    const linked = { id, name, computer, twin: twin ? twin.name : null, role, expires: h?.guest?.expires ?? null, pull, ...(suggest ? { suggest } : {}), ...(own && healed && healed.id !== id ? { healed: { from: healed.id } } : {}), ...(asGuest && h && !h.guest ? { claimed: true } : {}) };
+    // Old cards of this PC that were replaced (sameMachineCards): said under the link line.
+    const tookOverWords = tookOver.length ? `${tookOver.map(r => `"${r.name}" at ${r.url.replace(/^https?:\/\//, '')}`).join(' and ')} ${tookOver.length === 1 ? 'was an old card' : 'were old cards'} of this PC (the same network card or computer name, not answering): replaced by this one, and any staff on ${tookOver.length === 1 ? 'it' : 'them'} moved here.` : '';
+    const linked = { id, name, computer, twin: twin ? twin.name : null, role, expires: h?.guest?.expires ?? null, pull, ...(suggest ? { suggest } : {}), ...(own && healed && healed.id !== id ? { healed: { from: healed.id } } : {}), ...(asGuest && h && !h.guest ? { claimed: true } : {}), ...(tookOverWords ? { tookOver: tookOverWords } : {}) };
     if (twin) return { status: 200, body: { ...(await setup()), linked, sameName: `Linked. "${twin.name}" at ${twin.url} has the same name. Give this one a name of its own below, so the two are told apart everywhere.` } };
     return { status: 200, body: { ...(await setup()), linked } };
+  } else if (b.action === 'quiet') {
+    // The linked PCs not heard from for a week: the Network page marks each "not seen since", beside Remove.
+    return { status: 200, body: { quiet: await quietNow(s.remotes.map(r => r.id)) } };
   } else if (b.action === 'diagnose') {
     return { status: 200, body: await diagnose(b) };
   } else if (b.action === 'pass-ask') {

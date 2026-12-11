@@ -13,7 +13,7 @@ import * as update from '../update.ts';
 import * as runnerpush from '../runnerpush.ts';
 import * as speedKeys from '../speed.ts';
 import { cleanRid, ridOf } from '../outbox.ts';
-import { cleanTally, cleanUsed, scope } from '../meter.ts';
+import { cleanComputeTally, cleanTally, cleanUsed, scope } from '../meter.ts';
 import type { Remote } from '../store.ts';
 import { cleanLogFind, logAnswer } from '../log.ts';
 import { cleanCpu } from '../nodecpu.ts';
@@ -29,9 +29,11 @@ import { cleanSent, noteSent } from '../sentlast.ts';
 import { d, sleep } from './shared.ts';
 import { plainNow } from './plainlinks.ts';
 import { DRAW_REFS_CAN } from '../drawrefs.ts';
+import { cleanBackupDrives } from '../backups.ts';
 import type { Brain, Hello } from '../jobrun.ts';
 import { cleanLoading, loadingWords } from '../loadline.ts';
 import type { AskNow } from '../updatebusy.ts';
+import { cleanProbe } from '../gpu.ts';
 
 /** A node's "running since" and how long that PC has been on, as it said (2.0.39 on). */
 function upOf(raw: unknown): Hello['up'] {
@@ -40,7 +42,9 @@ function upOf(raw: unknown): Hello['up'] {
 }
 function meterOf(raw: unknown): Hello['meter'] {
   const m = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-  return m && typeof m.since === 'string' && !Number.isNaN(Date.parse(m.since)) ? { since: m.since, total: cleanTally(m.total) } : null;
+  if (!m || typeof m.since !== 'string' || Number.isNaN(Date.parse(m.since))) return null;
+  const compute = cleanComputeTally(m.compute);
+  return { since: m.since, total: cleanTally(m.total), ...(compute ? { compute } : {}) };
 }
 /** What each linked PC last said about its uptime and its work, kept while it is off (the PC window shows it). */
 export const lastSaid = new Map<string, { up: Hello['up']; meter: Hello['meter']; at: number }>();
@@ -291,10 +295,21 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     disk: carry.cleanDisk(data.disk),
     drives: carry.cleanDrives(data.drives),
     modelsDrive: carry.cleanDriveLetter(data.modelsDrive),
+    modelDrives: cleanModelDrives(data.modelDrives),
+    driveMove: cleanDriveMove(data.driveMove),
+    torrentDrives: Array.isArray(data.torrentDrives) ? (data.torrentDrives as unknown[]).filter((x): x is string => typeof x === 'string' && /^[A-Za-z]:$/.test(x)).map(x => x.toUpperCase()).slice(0, 26) : [],
+    seeding: Array.isArray(data.seeding) ? (data.seeding as unknown[]).filter((x): x is string => typeof x === 'string' && /^(chat|image):.{1,300}$/.test(x)).slice(0, 2000) : [],
+    // Its backup drives (src/backups.ts): absent from an older TOMLIN, which is then shown greyed ("update it to back up here").
+    ...(Array.isArray(data.backupDrives) ? { backupDrives: cleanBackupDrives(data.backupDrives) } : {}),
     modelsRoom: carry.cleanDisk(data.modelsRoom),
     memModels: carry.cleanDisk(data.memModels),
     // A chat model it is loading now (src/loadline.ts): null from an older TOMLIN, which does not say.
     loading: cleanLoading(data.loading),
+    // An app's compute job running there (src/compute.ts), as it said last; null from an older TOMLIN or when none runs.
+    computing: data.computing && typeof data.computing === 'object' ? { job: String((data.computing as Record<string, unknown>).job ?? '').slice(0, 12), threads: Number((data.computing as Record<string, unknown>).threads) || 0 } : null,
+    // Its graphics card as Dawn saw it (src/gpu.ts): null from an older TOMLIN or before its check ended; and its app GPU job now.
+    gpu: cleanProbe(data.gpu),
+    gpuComputing: data.gpuComputing && typeof data.gpuComputing === 'object' ? { job: String((data.gpuComputing as Record<string, unknown>).job ?? '').slice(0, 12) } : null,
     // Its processor: null from an older TOMLIN, which the Cluster page shows as "not known".
     cpu: cleanCpu(data.cpu),
     runner: runnerpush.cleanRunner(data.runner),
@@ -908,7 +923,7 @@ export async function remoteStatus(o: { known?: boolean } = {}) {
       const behind = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
       // build: the 7 characters shown beside its version ('' from an older TOMLIN); update.other: the same version with
       // different files, and update.build this PC's, for "Runs 2.0.48 but different files from this PC (build x there, y here)".
-      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, modelsRoom: h.modelsRoom ?? null, cpu: h.cpu ?? null, memModels: h.memModels ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading) };
+      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models, allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, modelDrives: h.modelDrives ?? {}, modelsRoom: h.modelsRoom ?? null, cpu: h.cpu ?? null, memModels: h.memModels ?? null, gpu: h.gpu ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading) };
     } catch (e) {
       return { id: r.id, name: r.name, url: r.url, ok: false, role: r.role, expires: r.expires ?? null, passEnd: r.passEnd ?? null, canAsk: r.passEnd?.canAsk === true && !r.askOut, ask: r.askOut ? { state: 'waiting', at: r.askOut.at, reason: '', held: true } : r.passEnd?.ask ?? null, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), seenAt: seen.get(r.id)?.at ?? null, error: (e as Error).message, relink: relink(e), answered: (e as { answered?: boolean }).answered === true, asking: (e as { asking?: boolean }).asking === true };
     }
@@ -1007,4 +1022,25 @@ export function startLinks(): void {
     d.uptimeMark(r.id, false);
     if (r.askOut && r.passEnd?.state === 'expired') void sendPassAsk(r, r.askOut.text).catch(() => undefined);
   })))).catch(() => undefined), 60_000).unref();
+}
+
+/** A hello's model drives ("chat:<id>" -> "D:"), kept only when each is a plain drive letter; {} from an older TOMLIN. */
+function cleanModelDrives(x: unknown): Record<string, string> {
+  if (!x || typeof x !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(x as Record<string, unknown>).slice(0, 2000)) {
+    if (/^(chat|image):.{1,300}$/.test(k) && typeof v === 'string' && /^[A-Za-z]:$/.test(v)) out[k] = v.toUpperCase();
+  }
+  return out;
+}
+
+/** A hello's move between that PC's drives: numbers and short words only; null when absent or not that shape. */
+function cleanDriveMove(x: unknown): import('../jobrun.ts').DriveMove | null {
+  if (!x || typeof x !== 'object') return null;
+  const o = x as Record<string, unknown>;
+  const n = (v: unknown) => (Number.isFinite(v) && (v as number) >= 0 ? (v as number) : 0);
+  const t = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const skipped = Array.isArray(o.skipped) ? o.skipped.slice(0, 10).map(y => ({ name: t((y as Record<string, unknown>)?.name, 200), why: t((y as Record<string, unknown>)?.why, 300) })) : [];
+  const id = t(o.id, 80);
+  return { state: t(o.state, 20), to: t(o.to, 300), got: n(o.got), bytes: n(o.bytes), moved: n(o.moved), now: t(o.now, 200), said: t(o.said, 600), skipped, ...(id ? { id } : {}) };
 }

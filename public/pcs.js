@@ -444,7 +444,7 @@
     if (d.hdd && d.ssd && d.canMove) {
       const mv = go = el('button', { class: 'link', type: 'button', text: `Move to SSD (${d.ssd.drive})` });
       mv.addEventListener('click', async () => {
-        const yes = await askPick(askBox(), `Move ${x.name} (${GBs(x.bytes)}) from ${d.drive} (a hard disk) to ${d.ssd.drive} (an SSD)? It is copied there, checked, and only then removed from ${d.drive}.${d.ssd.newHome ? ` Models are then kept in ${d.ssd.drive}\\TOMLIN models: new downloads go there too, and the models left on ${d.drive} are still used where they are.` : ''}`, [{ label: `Move to ${d.ssd.drive}`, value: 'go', danger: false }], 'Keep it here');
+        const yes = await askPick(askBox(), `Move ${x.name} (${GBs(x.bytes)}) from ${d.drive} (a hard disk) to ${d.ssd.drive} (an SSD)? It is copied there, checked, and only then removed from ${d.drive}.${d.ssd.newHome ? ` Models are then kept in ${d.ssd.dir}: new downloads go there too, and the models left on ${d.drive} are still used where they are.` : ''}`, [{ label: `Move to ${d.ssd.drive}`, value: 'go', danger: false }], 'Keep it here');
         if (yes !== 'go') return;
         mv.disabled = true;
         try {
@@ -675,8 +675,9 @@
     // Search, filters and sort are for a long list: with a few models they are clutter. A hidden model still needs its filter.
     const many = v.models.length > 6;
     const add = v.here ? el('button', { class: 'btn', type: 'button', text: 'Get a model', onclick: () => { dlg.close(); app.openModels?.(); } }) : null;
-    // Free up space: the models used least, to tick and remove (src/cleanup.ts). A linked PC's are only listed here: they go on that PC.
-    const free = el('button', { class: 'btn', type: 'button', text: 'Free up space', title: v.here ? 'Lists the models used least, to remove the ones you do not need' : `Lists the models used least on ${v.name}`, onclick: () => app.openCleanup?.({ pc: v.id, onChanged: modelsChanged }) });
+    // Manage storage: Model storage opened on this PC (each drive with its models, copies on two of its drives, Move between
+    // them), with Free up space (the models used least, src/cleanup.ts) one press away there.
+    const free = el('button', { class: 'btn', type: 'button', text: 'Manage storage', title: `Each drive of ${v.here ? 'this PC' : v.name} with its models: spot copies, move models between drives, or free up space`, onclick: () => app.openModelStore?.({ pc: v.here ? 'here' : v.id }) });
     // This PC's list starts folded away (the roles and where things are kept come first); a linked PC's window shows it as before.
     const fold = v.here;
     const open = !fold || foldsOpen.models === true;
@@ -704,19 +705,27 @@
   // ---- Who works on it, and its most-used models (last 7 days) ----
 
   function peoplePart(v) {
-    const rows = v.staff.map(s => el('li', { class: 'pc-person' },
-      app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name)) : el('span', { class: 'rail-avatar', 'aria-hidden': 'true', text: initials(s.name) }),
-      el('strong', { text: s.name }),
-      el('span', { class: 'hint', text: s.role }),
-      el('span', { class: 'pc-test-mark hint', 'data-staff': s.id, hidden: true, text: 'Speed test running' }),
-      el('span', { class: 'pc-num', text: s.ms ? span(s.ms / 1000) : '—' })));
+    // A hire's row opens their own window (New chat, Edit staff, their recent chats with Resume chat), over this one.
+    const talk = s => app.openPerson?.(`staff:${s.id}`, s.name);
+    const rows = v.staff.map(s => {
+      const li = el('li', { class: 'pc-person', role: 'button', tabindex: '0', title: `Chat with ${s.name}: New chat, or resume one of theirs`, 'aria-label': `${s.name}, ${s.role}: start or resume a chat`, onclick: () => talk(s), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); talk(s); } } },
+        app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name)) : el('span', { class: 'rail-avatar', 'aria-hidden': 'true', text: initials(s.name) }),
+        el('strong', { text: s.name }),
+        el('span', { class: 'hint', text: s.role }),
+        el('span', { class: 'pc-test-mark hint', 'data-staff': s.id, hidden: true, text: 'Speed test running' }),
+        el('span', { class: 'pc-num', text: s.ms ? span(s.ms / 1000) : '—' }));
+      // Set through the style property: the page's security policy ignores a style attribute.
+      if (app.openPerson) li.style.cursor = 'pointer';
+      return li;
+    });
     const hire = el('button', { class: 'btn', type: 'button', text: 'Hire staff here', onclick: () => {
       dlg.close();
       app.openHire?.({ pc: v.id });
     } });
     return el('section', { class: 'pc-part pc-card-part' },
       el('div', { class: 'pc-part-head' }, el('h3', { title: 'Time worked, last 7 days', text: `Staff on this PC (${v.staff.length})` }), hire),
-      rows.length ? el('ul', { class: 'pc-people' }, ...rows) : el('p', { class: 'hint', text: 'Nobody works on this PC yet.' }));
+      rows.length ? el('ul', { class: 'pc-people' }, ...rows) : el('p', { class: 'hint', text: 'Nobody works on this PC yet.' }),
+      rows.length && app.openPerson ? el('p', { class: 'hint', text: 'Press a name to start a chat with them, or resume one.' }) : null);
   }
 
   function topPart(v) {
@@ -989,6 +998,30 @@
     }
     // The short version beside the name; said in full only when there is something to do about it.
     const fine = !v.fault && !older && !ahead && (v.here || v.version === v.ours);
+    // What is loaded there now, on the right of the head ("Active model"); the list below is 10 to a page by name, so a loaded model can be on a later page.
+    // One it does not lend this PC (or an older TOMLIN's, whose list is empty) is still said: by name when the PC names it.
+    const there = !v.here && on ? loadedThere(v) : { listed: [], names: [], other: false };
+    // While a speed test runs on a model there, it is "speed test", not "answering" (the test is what is using it).
+    const testing = { model: '' };
+    // Said on the right of the head as "Active model", with Drop: that PC unloads what it loaded for this one, in one click.
+    const loadedWords = () => there.listed.map(x => `${x.name}${x.busy ? (x.kind === 'image' ? ' (drawing)' : x.id === testing.model ? ' (speed test)' : ' (answering)') : ''}`).join(', ');
+    const loadedLine = there.listed.length ? el('span', { class: 'pc-active-name', text: loadedWords() })
+      : there.names.length ? el('span', { class: 'pc-active-name', title: 'Not one it lends to this PC.', text: `${there.names.join(', ')} (not lent here)` })
+      : there.other ? el('span', { class: 'pc-active-name', text: 'One it does not lend here' })
+      : !v.here && on && !v.checking ? el('span', { class: 'pc-active-name hint', text: 'None' }) : null;
+    const dropBtn = there.listed.length || there.names.length || there.other ? el('button', { class: 'chip-drop', type: 'button', 'data-key': `drop:${v.id}`,
+      text: 'Drop', title: `Unload what "${title}" loaded for this PC and free its memory. A model still answering is left to finish; one its owner loaded there stays.`,
+      'aria-label': `Drop the active model on "${title}"`, onclick: async e => {
+        const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
+        b.disabled = true;
+        try {
+          say((await api('/api/network/free', { pc: v.id })).said || `Dropped on "${title}".`);
+        } catch (err) {
+          say(`Nothing was dropped on "${title}": ${err.message}`, true);
+        }
+        if (current()) await load(v.id);
+      } }) : null;
+    const active = loadedLine ? el('span', { class: 'pc-head-active' }, el('span', { class: 'pc-active-k', text: 'Active model' }), el('span', { class: 'pc-active-line' }, loadedLine, dropBtn ?? '')) : null;
     const head = el('div', { class: 'pc-head' },
       pcPicture(v),
       el('span', { class: 'pc-head-name' },
@@ -997,6 +1030,7 @@
       el('span', { class: `pc-head-ver${v.fault ? ' fault-line' : ''}${!fine && !v.fault ? ' long-line' : ''}` },
         fine ? el('strong', { text: `TOMLIN ${v.version ?? ''}` }) : version,
         fine && !v.here ? el('span', { class: 'pc-head-ok', text: '✓ Up to date' }) : null),
+      active,
       manage,
       pcWarnSign(v, () => logFold));
 
@@ -1074,11 +1108,25 @@
       // More: what is used less often, so the row keeps Update and Shut down (and Find it again when it is off) at hand.
       // Remove is last, under a line, and asks first (linking.js removePc); it works with that PC off.
       const removeAsk = el('div', { class: 'pc-off-ask', hidden: true });
-      const more = el('button', { class: 'btn pc-more', type: 'button', 'data-key': `pc-more:${v.id}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', text: 'More ▾', title: 'Scan its hardware, free its memory, or remove it from this PC\'s list' });
+      // Permissions…: that PC's permissions fold (nodes.js permsPart, as on its Network card), opened here in its window.
+      const permsBox = el('div', { class: 'pc-perms' });
+      const showPerms = async () => {
+        permsBox.replaceChildren(el('p', { class: 'hint', text: 'Reading its permissions…' }));
+        try {
+          const p = ((await api('/api/nodes/others')).pcs ?? []).find((/** @type {any} */ x) => x.id === v.id);
+          const part = p ? permsPart(p) : null;
+          if (part) part.open = true;
+          permsBox.replaceChildren(part ?? el('p', { class: 'hint', text: `"${title}" does not say its permissions now: it is off, or runs a TOMLIN too old to change them from here.` }));
+        } catch (e) {
+          permsBox.replaceChildren(el('p', { class: 'fault-line', role: 'alert', text: e.message }));
+        }
+      };
+      const more = el('button', { class: 'btn pc-more', type: 'button', 'data-key': `pc-more:${v.id}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', text: 'More ▾', title: 'Its permissions, scan its hardware, free its memory, or remove it from this PC\'s list' });
       more.addEventListener('click', () => {
         const rows = [];
         // Scan and Free need that PC to answer; Remove does not.
         // Each keeps the keyboard on More (the item it was on goes with the menu), so it stays in the window.
+        if (on) rows.push(['Permissions…', () => { more.focus(); void showPerms(); }]);
         if (on) rows.push(['Scan its hardware', () => { more.focus(); void scan(); }]);
         if (canFree) rows.push(['Free its memory', () => { more.focus(); void free(); }]);
         if (rows.length) rows.push(null);
@@ -1088,7 +1136,7 @@
         // Put inside the window: the page's body sits under a window open on top.
         railMenu(more, rows, dlg);
       });
-      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, offBtn ?? '', more, offAsk, removeAsk);
+      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, offBtn ?? '', more, offAsk, removeAsk, permsBox);
     }
 
     // ---- The strip: TOMLIN, tokens, time worked, power cost ----
@@ -1104,6 +1152,10 @@
     const tokenLine = v.meter
       ? el('p', { class: 'hint', text: `Since ${when(v.meter.since)}: ${tokens(t.in + t.cached + t.out)} tokens (${tokens(t.in + t.cached)} read, ${tokens(t.cached)} of them from the cache; ${tokens(t.out)} written) in ${t.answers.toLocaleString('en-GB')} answer${t.answers === 1 ? '' : 's'}, ${t.ms ? span(t.ms / 1000) : 'no time'} of work. ${v.here ? 'Everything the chat models on this PC did: chats, job steps, work for linked PCs, programs through /v1. Pictures are not counted.' : 'Everything that PC\'s chat models did, for anyone: its owner, this PC and other PCs. Pictures are not counted.'}` })
       : el('p', { class: 'hint', text: `That PC runs an older TOMLIN that does not count its work. ${updateWords}: it counts from then on.` });
+
+    // Apps' compute jobs that ran on it (no model): how many, how long, and the thread time (time x threads).
+    const cm = v.meter?.compute;
+    const computeLine = cm?.jobs ? el('p', { class: 'hint', text: `Compute for apps: ${cm.jobs.toLocaleString('en-GB')} job${cm.jobs === 1 ? '' : 's'}, ${span(cm.ms / 1000)} of work (${span(cm.threadMs / 1000)} across its threads).` }) : '';
 
     // ---- Uptime: hidden for now; the figures are still kept and sent ----
     const up = [];
@@ -1194,7 +1246,7 @@
       details.addEventListener('toggle', () => { foldsOpen[key] = details.open; });
       return details;
     };
-    const detailsFold = opened('details', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Details' }), el('span', { class: 'hint', text: 'processor, disk, tokens, power cost' })), specsPart(v), strip, tokenLine, ...up, topPart(v)));
+    const detailsFold = opened('details', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Details' }), el('span', { class: 'hint', text: 'processor, disk, tokens, power cost' })), specsPart(v), strip, tokenLine, computeLine, ...up, topPart(v)));
     const nameFold = opened('name', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Name and photo' }), el('span', { class: 'hint', text: 'what this PC is called in the left panel' })), profileBlock(v)));
     // A linked PC's log, read from here when the fold is opened (this PC's own is under Help, Open the log).
     /** @type {HTMLDetailsElement | null} */
@@ -1208,16 +1260,6 @@
     const lowDisk = v.disk && v.disk.free < LOW_DISK ? el('p', { class: 'fault-line pc-warn', role: 'alert', text: `The disk is nearly full: ${GBs(v.disk.free)} free. A model or a backup may not fit.` }) : null;
     const away = !v.here && v.fault ? el('p', { class: 'fault-line pc-warn', role: 'status', text: v.fault })
       : v.checking ? el('p', { class: 'hint pc-warn', role: 'status', text: `Shown as ${title} said last. Asking it now…` }) : null;
-    // What is loaded there now, named under the actions: the list below is 10 to a page by name, so a loaded model can be on a later page.
-    // One it does not lend this PC (or an older TOMLIN's, whose list is empty) is still said: by name when the PC names it.
-    const there = !v.here && on ? loadedThere(v) : { listed: [], names: [], other: false };
-    // While a speed test runs on a model there, it is "speed test", not "answering" (the test is what is using it).
-    const testing = { model: '' };
-    const loadedWords = () => `Loaded there now: ${there.listed.map(x => `${x.name}${x.busy ? (x.kind === 'image' ? ' (drawing)' : x.id === testing.model ? ' (speed test)' : ' (answering)') : ''}`).join(', ')}.`;
-    const loadedLine = there.listed.length ? el('p', { class: 'hint pc-warn', text: loadedWords() })
-      : there.names.length ? el('p', { class: 'hint pc-warn', text: `Loaded there now: ${there.names.join(', ')} (not one it lends to this PC).` })
-      : there.other ? el('p', { class: 'hint pc-warn', text: 'A model is loaded there now: not one it lends to this PC.' })
-      : !v.here && on && !v.checking ? el('p', { class: 'hint pc-warn', text: 'Nothing is loaded there now.' }) : null;
     // A speed test running on that PC: which model and hire, which try, the time, with Open and Cancel test; its hire is marked in the staff list.
     const testBox = on && app.speedTestBox ? app.speedTestBox(v.id || 'here', { pcName: v.name, onState: s => {
       testing.model = s?.model ?? '';
@@ -1250,7 +1292,7 @@
       el('summary', {}, el('span', { text: 'See more options for this PC' })),
       thisPcPart(), detailsFold, nameFold, fold) : null;
     more?.addEventListener('toggle', () => { here.moreOpen = more.open; });
-    body.replaceChildren(head, actions ?? '', waiting ?? '', away ?? '', near, testBox ?? '', loadedLine ?? '', !v.here && on ? livePart(v) : '', lowDisk ?? '', v.here ? installBox : '', modelsPart(v), peoplePart(v), ...(more ? [more] : [detailsFold, nameFold, fold]), logFold ?? ''
+    body.replaceChildren(head, actions ?? '', waiting ?? '', away ?? '', near, testBox ?? '', !v.here && on ? livePart(v) : '', lowDisk ?? '', v.here ? installBox : '', modelsPart(v), peoplePart(v), ...(more ? [more] : [detailsFold, nameFold, fold]), logFold ?? ''
     );
     if (held !== null && !body.contains(document.activeElement)) {
       const same = held ? /** @type {HTMLButtonElement[]} */ ([...body.querySelectorAll('[data-key]')]).find(b => b.getAttribute('data-key') === held && !b.disabled) : null;

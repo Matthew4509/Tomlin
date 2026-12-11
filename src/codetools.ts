@@ -12,6 +12,7 @@ import { realpathSync } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { ToolDef } from './webtools.ts';
+import { stamped } from './webtools.ts';
 import type { CardExtra, Tier } from './permits.ts';
 import { deniedWords } from './permits.ts';
 import { looksSecret } from './rules.ts';
@@ -317,7 +318,7 @@ export class CodeTurn {
     let waited = 0;
     const exec = this.o.exec ?? realExec;
     const done = (tool: CodeUse['name'], ok: boolean, input: string, said: string, result: string) => {
-      this.uses.push({ name: tool, input: input.slice(0, 300), ok, said: said.slice(0, 200), ms: Math.max(0, now() - start - waited) });
+      this.uses.push(stamped({ name: tool, input: input.slice(0, 300), ok, said: said.slice(0, 200), ms: Math.max(0, now() - start - waited) }));
       if (tool === 'run_command' || !ok) {
         try {
           this.o.log?.({ kind: tool === 'run_command' ? 'run' : 'git', window: basename(this.o.root), action: input.slice(0, 120), outcome: ok ? said.slice(0, 160) : `refused: ${said.slice(0, 150)}` });

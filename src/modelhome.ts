@@ -6,6 +6,7 @@
 // the list of models by drive and for the "that drive is full, another has room" words.
 // The server's side is src/server/modelhome.ts; tested in test/modelhome.test.ts.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, stat, statfs, unlink } from 'node:fs/promises';
 import { dirname, join, parse, resolve } from 'node:path';
@@ -19,6 +20,14 @@ const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).t
 
 /** Kept free on a drive after a download or a move: 2 GB, as copies, restore points and backups keep (it was 0.5 GB). */
 export const SPARE = 2 * GB;
+
+/**
+ * TOMLIN's own folders on a drive sit under one parent folder, <drive>\TOMLIN, never loose at the top of the drive:
+ * <drive>\TOMLIN\models for models kept on that drive, and <drive>\TOMLIN\Model store for the Model store (src/dlqueue.ts).
+ */
+export const DRIVE_PARENT = 'TOMLIN';
+/** The models folder TOMLIN makes on a drive: "D:" -> "D:\TOMLIN\models". */
+export const driveModelsDir = (drive: string): string => `${drive}\\${DRIVE_PARENT}\\models`;
 
 /** The drive a path is on: "C:" for a drive letter, "\\pc\share" for a network folder. */
 export function driveOf(path: string): string {
@@ -279,7 +288,7 @@ export const kindsKnown = (): Record<string, DriveKind> => kindsKept?.kinds ?? {
 /**
  * Where a model on a hard disk could go on an SSD: null when it is not on a hard disk, or no SSD of this PC has room
  * (its size and SPARE). The chosen models folder when that is on an SSD with room (`newHome` false: the move is the
- * usual move into it); else the SSD with the most room, in a new "TOMLIN models" folder there, which becomes where
+ * usual move into it); else the SSD with the most room, in a new TOMLIN\models folder there, which becomes where
  * models are kept (`newHome` true: downloads go there too, and the folder used until now is still read).
  */
 export function ssdTarget(modelPath: string, bytes: number, home: string, all: Drive[], kinds: Record<string, DriveKind>): { drive: string; dir: string; free: number; newHome: boolean } | null {
@@ -290,7 +299,7 @@ export function ssdTarget(modelPath: string, bytes: number, home: string, all: D
   const homeDrive = all.find(d => d.drive === driveOf(home));
   if (homeDrive && room(homeDrive)) return { drive: homeDrive.drive, dir: home, free: homeDrive.free, newHome: false };
   const best = all.filter(room).sort((a, b) => b.free - a.free)[0];
-  return best ? { drive: best.drive, dir: `${best.drive}\\TOMLIN models`, free: best.free, newHome: true } : null;
+  return best ? { drive: best.drive, dir: driveModelsDir(best.drive), free: best.free, newHome: true } : null;
 }
 
 /**
@@ -408,6 +417,8 @@ export interface MoveFile {
   rel: string;
   path: string;
   bytes: number;
+  /** Hugging Face's (or Pirate Face's) SHA-256 of this file, when known: the copy is checked against it too. */
+  sha256?: string;
 }
 
 /** Every model file under the folders `from` (their chat/, image/ and helpers/), half-downloaded ones left out. */
@@ -514,7 +525,8 @@ export interface MoveOptions {
 
 /**
  * Moves every model file under the folders `from` into `to`, keeping its place inside (chat/, image/, helpers/). On the
- * same drive that is a rename; to another drive each file is copied, checked by size, put in place and only then
+ * same drive that is a rename; to another drive each file is copied, checked (its size, then its SHA-256 read back
+ * from the copy against the bytes read, and against Hugging Face's when known), put in place and only then
  * removed from where it was, so a move cut off never loses a model. A file in use is skipped and named, and so is one
  * there is no room for or whose name is taken by a different file; the rest carry on.
  */
@@ -591,25 +603,9 @@ export async function moveFiles(files: MoveFile[], to: string, o: MoveOptions = 
 
 /** One file to another drive: copied beside its place, checked, put in place, then removed from where it was. Returns why not, or ''. */
 async function copyAcross(f: MoveFile, dest: string, s: MoveState, free: (dir: string) => Promise<number>, signal?: AbortSignal): Promise<string> {
-  const room = await free(dirname(dest));
-  if (f.bytes + SPARE > room) return `there is not enough free space on ${driveOf(dest)} (it needs ${gbText(f.bytes)}, and ${gbText(room)} is free)`;
-  const part = `${dest}.part`;
   const before = s.got;
-  try {
-    const counter = new Transform({
-      transform(chunk: Buffer, _enc, done) {
-        s.got += chunk.length;
-        done(null, chunk);
-      },
-    });
-    await pipeline(createReadStream(f.path), counter, createWriteStream(part), { signal });
-    if ((await sizeOf(part)) !== f.bytes) throw new Error('the copy did not come out whole');
-    await rename(part, dest);
-  } catch (e) {
-    s.got = before;
-    await rm(part, { force: true }).catch(() => undefined);
-    throw e;
-  }
+  const c = await copyChecked(f, dest, s, free, SPARE, signal);
+  if (c.why) return c.why;
   try {
     await unlink(f.path);
   } catch (e) {
@@ -619,7 +615,75 @@ async function copyAcross(f: MoveFile, dest: string, s: MoveState, free: (dir: s
     if (busyCode(e)) return IN_USE;
     throw e;
   }
+  return '';
+}
+
+/**
+ * One file copied to `dest` and checked, the file it came from left as it is (a move removes it after; a backup keeps
+ * it): written beside its place as .part, hashed as it is read, read back and hashed again, and checked against
+ * `f.sha256` (Hugging Face's) when known, then put in place. A copy that fails the check is deleted. `spare`: what is
+ * kept free on the drive it goes to. Returns why not ('' when it is in place) and the SHA-256 of the bytes read.
+ * `s.got` counts its bytes as they are written, back to where it was when the copy is not kept.
+ */
+export async function copyChecked(f: MoveFile, dest: string, s: MoveState, free: (dir: string) => Promise<number>, spare: number, signal?: AbortSignal): Promise<{ why: string; sha256: string }> {
+  const room = await free(dirname(dest));
+  if (f.bytes + spare > room) return { why: `there is not enough free space on ${driveOf(dest)} (it needs ${gbText(f.bytes)}, and ${gbText(room)} is free)`, sha256: '' };
+  const part = `${dest}.part`;
+  const before = s.got;
+  let sha256 = '';
+  try {
+    const counter = new Transform({
+      transform(chunk: Buffer, _enc, done) {
+        s.got += chunk.length;
+        done(null, chunk);
+      },
+    });
+    // Hashed as it is read (no extra read of the file it leaves), then the copy is read back once and hashed again.
+    const read = createHash('sha256');
+    const hasher = new Transform({
+      transform(chunk: Buffer, _enc, done) {
+        read.update(chunk);
+        done(null, chunk);
+      },
+    });
+    await pipeline(createReadStream(f.path), hasher, counter, createWriteStream(part), { signal });
+    if ((await sizeOf(part)) !== f.bytes) throw new Error('the copy did not come out whole');
+    const name = f.rel.split('/').pop()!;
+    s.now = `${name} (checking the copy)`;
+    sha256 = read.digest('hex');
+    const why = copyCheckWhy(sha256, await hashFile(part, signal), f.sha256);
+    s.now = name;
+    if (why) {
+      s.got = before;
+      await rm(part, { force: true }).catch(() => undefined);
+      return { why, sha256 };
+    }
+    await rename(part, dest);
+  } catch (e) {
+    s.got = before;
+    await rm(part, { force: true }).catch(() => undefined);
+    throw e;
+  }
   s.got = before + f.bytes;
+  return { why: '', sha256 };
+}
+
+/** A file's SHA-256, read through once. */
+export async function hashFile(path: string, signal?: AbortSignal): Promise<string> {
+  const h = createHash('sha256');
+  for await (const chunk of createReadStream(path, { signal })) h.update(chunk as Buffer);
+  return h.digest('hex');
+}
+
+/**
+ * Why a copy made by a move is not kept ('' when it is good): `read` is the SHA-256 of the bytes read from the file as it
+ * was copied, `copy` that of the copy read back, `expected` Hugging Face's (or Pirate Face's) when known. The file it was
+ * copied from stays where it was either way.
+ */
+export function copyCheckWhy(read: string, copy: string, expected?: string): string {
+  if (copy !== read) return 'its copy came out damaged (the bytes written differ from the bytes read), so it was left where it was. Try the move again';
+  const want = (expected ?? '').toLowerCase();
+  if (/^[0-9a-f]{64}$/.test(want) && read !== want) return 'it does not match its SHA-256 from Hugging Face: it was damaged before this move, so it was left where it was. Delete it and download it again';
   return '';
 }
 

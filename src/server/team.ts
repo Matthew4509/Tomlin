@@ -1,5 +1,6 @@
 // The staff: the roster, Home, waking someone, speed tests and auditions.
 import { readdir } from 'node:fs/promises';
+import { log } from '../log.ts';
 import { exists } from './disk.ts';
 import { askText } from '../share.ts';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ import * as nodestaff from '../nodestaff.ts';
 import * as memory from '../memory.ts';
 import { hereKey, pcKey, quantOf, TEST_PROMPT, TEST_TOKENS, type ModelInfo, type Sample, type Snap, type Summary as SpeedSummary } from '../speed.ts';
 import { onShow, sameFiles } from '../models.ts';
-import { HOME, HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, staff, staffId, store } from './core.ts';
+import { HOME, HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, withQuant, staff, staffId, store } from './core.ts';
 import { gbShort as gb } from '../bytes.ts';
 import { shownName } from '../pcprofile.ts';
 import { toolGroupOf, chat, chatList, chatPlace, connectChat, images, lastUsed, main, runOf, runnerFor, runners } from './panes.ts';
@@ -70,7 +71,9 @@ async function staffView(o: { known?: boolean } = {}) {
     // hires, picture models for artists (an older node shares chat models only).
     const shared = ((r.ok ? r.models : s.remotes.find(x => x.id === r.id)?.models) ?? []).filter(x => (x.kind === 'image') === image);
     const busyWord = image ? ' (drawing now)' : ' (answering now)';
-    const named = shared.map(x => ({ id: brains.remoteRef(r.id, x.id), name: `${shortName(x.name) || x.name} on "${labels[r.id] ?? r.name}"${!r.ok ? ' (off now)' : x.busy ? busyWord : x.loaded ? ' (loaded there)' : ' (loads there when asked)'}`, ok: r.ok, nick: nickname(x.name), audition: null as ReturnType<typeof summary>, hidden: x.hidden === true, label: shortName(x.name) || x.name, bytes: x.bytes || 0, loaded: r.ok && !!x.loaded, busy: r.ok && !!x.busy, memory: r.ok && x.memory === true, force: x.force === true }));
+    // Each with its quant and variant (four Qwen 4 files on one PC are told apart: src/shortnames.ts withQuant).
+    const shown = shared.map(x => withQuant(x.name) || x.name);
+    const named = shared.map((x, i) => ({ id: brains.remoteRef(r.id, x.id), name: `${shown[i]} on "${labels[r.id] ?? r.name}"${!r.ok ? ' (off now)' : x.busy ? busyWord : x.loaded ? ' (loaded there)' : ' (loads there when asked)'}`, ok: r.ok, nick: nickname(x.name), audition: null as ReturnType<typeof summary>, hidden: x.hidden === true, label: shown[i], bytes: x.bytes || 0, loaded: r.ok && !!x.loaded, busy: r.ok && !!x.busy, memory: r.ok && x.memory === true, force: x.force === true }));
     return [...named, ...(!named.length || inUse(old.id) ? [old] : [])];
   });
   const usage = Object.fromEntries(await Promise.all(staff.list().map(async m => [m.id, await staffUsage(m.id)] as const)));
@@ -127,6 +130,8 @@ async function staffView(o: { known?: boolean } = {}) {
     const extra = image ? { cardFit: model ? pictureFitOn(pc, model, b.bytes) : null, licence: reg?.licence ?? '', nonCommercial: !!reg?.nonCommercial } : {};
     return { id: b.id, name: b.name, nick: b.nick, ok: b.ok, hidden: b.hidden, pc, label: b.label, bytes: b.bytes, need, fit: fitThere(pc, need), ramFit: fitThere(pc, need), loaded: b.loaded, busy: b.busy, level: image ? imageLevel(b.bytes) : chatLevel(b.label, b.bytes), ...(!image && 'force' in b && b.force ? { force: true as const } : {}), ...extra };
   };
+  // This PC's chat models, each with its quant and variant (src/shortnames.ts withQuant).
+  const hereShown = new Map(models.map(x => [x.id, withQuant(x.name) || x.name]));
   return {
     sharing: jobRoutes.shareView().on,
     pcs: pcs.map(r => ({ id: r.id, name: r.name, label: labels[r.id] ?? r.name, ok: r.ok, away: r.ok && !!r.away, asking: !r.ok && 'asking' in r && r.asking === true, ...pcMem.get(r.id)! })),
@@ -138,7 +143,7 @@ async function staffView(o: { known?: boolean } = {}) {
     connected: chat.view.state === 'connected' ? chat.view.model : null,
     // For Hire staff (public/hire.js): every model a new hire can start on, with the short name the name box offers (src/nicknames.ts).
     hireChoices: {
-      chat: [...models.filter(x => onShow(x.id, twins)).map(x => ({ id: x.id, name: marked(shortName(x.name) || x.name, x), nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: shortName(x.name) || x.name, bytes: x.bytes, need: Math.round(chatNeed(x.bytes)), fit: x.fit.level, ramFit: ramFit(Math.round(chatNeed(x.bytes)), here), loaded: runnerFor(x.id)?.view.state === 'connected', busy: false, level: chatLevel(x.name, x.bytes), toolGroup: toolGroupOf(x.id), ...(runOf(s, x.id).force ? { force: true as const } : {}) })), ...pcBrains(false).map(remoteChoice(false))],
+      chat: [...models.filter(x => onShow(x.id, twins)).map(x => ({ id: x.id, name: marked(hereShown.get(x.id) ?? x.name, x), nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: hereShown.get(x.id) ?? x.name, bytes: x.bytes, need: Math.round(chatNeed(x.bytes)), fit: x.fit.level, ramFit: ramFit(Math.round(chatNeed(x.bytes)), here), loaded: runnerFor(x.id)?.view.state === 'connected', busy: false, level: chatLevel(x.name, x.bytes), toolGroup: toolGroupOf(x.id), ...(runOf(s, x.id).force ? { force: true as const } : {}) })), ...pcBrains(false).map(remoteChoice(false))],
       video: [...videoChoices(''), ...pcs.filter(r => !r.backupsOnly && !r.heldByCluster).flatMap(r => videoChoices(r.id))],
       // Every picture model in the list, as the video list is: one not downloaded says so and cannot be picked (Get it).
       image: [...pictures.map(x => ({ id: x.id, name: x.name, nick: nickname(x.name), hidden: hidden.has(x.id), pc: '', label: x.name, bytes: x.bytes, need: x.bytes, fit: x.fit.level, ramFit: ramFit(x.bytes, here), loaded: images.pane.view.model === x.id && images.pane.view.state === 'connected', busy: false, level: imageLevel(x.bytes), here: x.installed, licence: x.licence ?? '', nonCommercial: x.nonCommercial, cardFit: pictureFitOn('', x.id, x.bytes) })), ...pcBrains(true).map(remoteChoice(true))],
@@ -189,13 +194,15 @@ const summary = (a: Audition | undefined) => (a ? { score: a.score, of: a.of, se
 function remoteState(ref: string | null | undefined, image: boolean, video = false): { state: 'on' | 'asleep' | 'off' | 'none'; text: string; modelName: string; pc: string; owner?: boolean; busy?: boolean } | null {
   const b = brains.parseRef(ref);
   if (b.kind !== 'remote') return null;
+  // A chat model's name keeps its quant (four Qwen 4 files on one PC are told apart); a picture model's is cut short.
+  const nm = (n: string) => (image ? shortName(n) : withQuant(n));
   const r = store.peek()?.remotes.find(x => x.id === b.pc);
   if (!r) return { state: 'none', text: 'Its PC is no longer paired', modelName: '', pc: '' };
   // On a PC this one is a guest on: said where and as what; once the pass ended, kept to read, with the way on.
-  if (r.role === 'guest' && r.passEnd) return { state: 'off', text: r.passEnd.state === 'expired' ? `On "${r.name}", guest: the guest pass there ended. Kept to read; ask its host for more time (Network, Find PCs on my network)` : `On "${r.name}", guest: that PC no longer lets this one in. Kept to read`, modelName: b.model ? shortName(jobRoutes.sharedName(r.id, b.model)) : '', pc: `${r.name}, guest` };
+  if (r.role === 'guest' && r.passEnd) return { state: 'off', text: r.passEnd.state === 'expired' ? `On "${r.name}", guest: the guest pass there ended. Kept to read; ask its host for more time (Network, Find PCs on my network)` : `On "${r.name}", guest: that PC no longer lets this one in. Kept to read`, modelName: b.model ? nm(jobRoutes.sharedName(r.id, b.model)) : '', pc: `${r.name}, guest` };
   const h = jobRoutes.lastHello(r.id);
   const loaded = image ? h?.image?.name : h?.model;
-  if (!h || Date.now() - h.at > 5 * 60_000) return { state: 'off', text: `On "${r.name}": not heard from lately`, modelName: b.model ? shortName(jobRoutes.sharedName(r.id, b.model)) : '', pc: r.name };
+  if (!h || Date.now() - h.at > 5 * 60_000) return { state: 'off', text: `On "${r.name}": not heard from lately`, modelName: b.model ? nm(jobRoutes.sharedName(r.id, b.model)) : '', pc: r.name };
   // A Videographer's model is no chat or picture model there: its own list says it (a TOMLIN before 2.1.34 does not,
   // and the clip itself finds out), and it loads when a clip is made.
   if (video && b.model) {
@@ -206,7 +213,7 @@ function remoteState(ref: string | null | undefined, image: boolean, video = fal
     return { state: 'asleep', text: `Asleep: ${name} loads on "${r.name}" when a clip is made`, modelName: name, pc: r.name };
   }
   if (b.model) {
-    const name = shortName(jobRoutes.sharedName(r.id, b.model));
+    const name = nm(jobRoutes.sharedName(r.id, b.model));
     const sh = h.models.find(x => x.id === b.model && (x.kind === 'image') === image);
     if (h.away) return { state: 'off', text: `"${r.name}": its owner is using it for now`, modelName: name, pc: r.name, owner: true };
     if (!sh) return { state: 'none', text: `${name} is no longer on "${r.name}"`, modelName: name, pc: r.name };
@@ -214,7 +221,7 @@ function remoteState(ref: string | null | undefined, image: boolean, video = fal
     const as = r.role === 'guest' ? ', guest' : '';
     return sh.loaded ? { state: 'on', text: `On, on "${r.name}"${as}`, modelName: name, pc: `${r.name}${as}` } : { state: 'asleep', text: `Asleep: ${name} loads on "${r.name}"${as} when asked`, modelName: name, pc: `${r.name}${as}` };
   }
-  return loaded ? { state: 'on', text: `On, on "${r.name}"`, modelName: shortName(loaded), pc: r.name } : { state: 'asleep', text: `Asleep: "${r.name}" has no model loaded`, modelName: '', pc: r.name };
+  return loaded ? { state: 'on', text: `On, on "${r.name}"`, modelName: nm(loaded), pc: r.name } : { state: 'asleep', text: `Asleep: "${r.name}" has no model loaded`, modelName: '', pc: r.name };
 }
 
 /** The speed figures for a chat brain ref: a model here, a linked PC's loaded model, or (none) the model connected here. */
@@ -432,14 +439,14 @@ async function homeView() {
       kind: video ? 'video' : image ? 'image' : 'chat',
       model: m.model ?? null,
       // Not away: the answer every screen gives (src/hiremodel.ts), so a model no longer here is not "no model given".
-      modelName: away ? away.modelName : entry ? shortName(entry.name) : hireModelShort(hireModelOf(m)),
+      modelName: away ? away.modelName : entry ? (image ? shortName(entry.name) : withQuant(entry.name)) : hireModelShort(hireModelOf(m)),
       // Their model's file is gone from this PC: modelName then reads as a fault, so the move window needs the plain name.
       modelGone: !away && !entry && hireModelOf(m).state === 'missing',
       modelWas: !away && !entry && hireModelOf(m).state === 'missing' ? hireModelOf(m).name : '',
       // A model of a linked PC: its plain name (said even when that PC is gone or no longer has it), this PC's copy of
       // the same file ('' when there is none), and whether that PC is no longer linked. The move window offers to copy
       // it to the PC they are put on (src/hiremodel.ts sameFileHere).
-      modelFile: where.kind === 'remote' && where.model && !video ? (image ? pictures.find(x => x.id === where.model)?.name.replace(/\s*\(.*\)$/, '') ?? where.model : shortName(fileStem(where.model))) : '',
+      modelFile: where.kind === 'remote' && where.model && !video ? (image ? pictures.find(x => x.id === where.model)?.name.replace(/\s*\(.*\)$/, '') ?? where.model : withQuant(fileStem(where.model))) : '',
       sendId: video ? '' : sameFileHere(m.model, image ? pictures.filter(x => x.installed) : chats),
       pcGone: where.kind === 'remote' && !s.remotes.some(x => x.id === where.pc),
       // Two linked PCs with one name ("Worker PC") are told apart (src/brains.ts pcLabels).
@@ -929,6 +936,8 @@ export const teamPost: Routes = {
       } else if (b.action === 'fire') {
         const was = staff.get(String(b.id));
         if (!(await staff.fire(String(b.id)))) return json(res, 404, { error: 'There is no such person on the team.' });
+        // Said in the log: on 11 Dec 2026 a hire left mid-use and nothing said when (their chats became read only).
+        log.info('staff', `${was?.name ?? String(b.id)} left the team (Let go); their chats are kept to read.`);
         if (was?.model) void jobRoutes.freeStreamLeft(was.model, usedByHire).catch(() => undefined);
         // Their photo stays with their chats (an id is never given out again, so nobody hired later inherits it); it
         // goes with their last chat (Clear chats from people who left, src/server/people.ts).

@@ -70,7 +70,10 @@ async function pcsNow(): Promise<PcStorage[]> {
   const others = status.filter(r => r.role !== 'guest').map((r): PcStorage => {
     const h = lastHello(r.id);
     const ok = r.ok === true;
-    const hd = ((ok && 'drives' in r ? r.drives : h?.drives) ?? []) as PcDrive[];
+    // A live answer with no drive list (a short answer while it is busy, say a move) keeps the last one heard: the
+    // Model storage page lost that PC's drives for a moment each time.
+    const live = ok && 'drives' in r && Array.isArray(r.drives) && r.drives.length ? r.drives : null;
+    const hd = (live ?? h?.drives ?? []) as PcDrive[];
     const allow = ok && 'allow' in r ? r.allow : null;
     const can = ok && 'can' in r && Array.isArray(r.can) ? r.can : [];
     // Off is said apart from answered-but-refused (its link no longer there, or another fault): the second is not fixed

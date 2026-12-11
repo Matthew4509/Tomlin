@@ -367,6 +367,11 @@ async function hfTree(repo: string, rev: string, dir: string): Promise<TreeEntry
   return all;
 }
 
+/** Every file Hugging Face keeps in large-file storage at one revision of a repo, with its SHA-256 (one ask, paged). */
+export async function hfHashes(repo: string, rev: string): Promise<{ path: string; sha256: string }[]> {
+  return (await hfTree(repo, rev, '')).filter(e => e.type === 'file' && e.lfs).map(e => ({ path: e.path, sha256: e.lfs!.oid }));
+}
+
 /**
  * The sizes that are a whole model: a file under half a bit a parameter, or one named as a draft (mtp, FastMTP,
  * draft, dflash, eagle) or an importance matrix (imatrix) with far fewer bits than the model has parameters (under 1.2 a parameter: antirez/deepseek-v4's 3.5 GB MTP

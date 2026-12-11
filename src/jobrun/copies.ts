@@ -1,6 +1,6 @@
 // Copies between linked PCs (src/carry.ts), this PC's side: models both ways, restore points, and updates pushed.
 import { createHash } from 'node:crypto';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import * as git from '../gitstore.ts';
 import * as share from '../share.ts';
@@ -33,6 +33,7 @@ import { pictureStreamWhy, streamRoomWhy, streamWhy, whereOf } from '../memmodel
 import { cacheBytes, modelShape } from '../gguf.ts';
 import * as linux from '../linuxupdate.ts';
 import { log } from '../log.ts';
+import { labelOf } from './maxhost.ts';
 import { carried, cleanKept, followFetch, keptDue, plainAsk, type CarriedKind, type CarriedMeta, type KeptAsk } from './comeback.ts';
 
 // ---- Copies between linked PCs (src/carry.ts): this PC's side ----
@@ -40,7 +41,9 @@ import { carried, cleanKept, followFetch, keptDue, plainAsk, type CarriedKind, t
 /** How this PC talks to a linked PC for copies: sealed requests, a piece of a file each way as sealed bytes. */
 export function wireFor(r: Remote): carry.Wire {
   const keys = link.keysOf(r.key);
-  if (!keys) throw new Error(`"${r.name}" was linked before links were encrypted. Link it again: Network, Find PCs on my network, then its setup code.`);
+  // Two linked PCs with one name are told apart in what is said and logged (src/brains.ts pcLabels).
+  const label = labelOf(r);
+  if (!keys) throw new Error(`"${label}" was linked before links were encrypted. Link it again: Network, Find PCs on my network, then its setup code.`);
   const said = async (res: Response, id: string): Promise<Record<string, unknown>> => {
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     const v = (typeof data.box === 'string' ? link.openAnswer(keys, id, 0, data.box) : data) as Record<string, unknown>;
@@ -64,7 +67,7 @@ export function wireFor(r: Remote): carry.Wire {
       if (ids.length > 8) ids.shift();
       // A piece sent: the request rides in a header and the piece, sealed, is the body, with its length and CRC
       // sealed beside it (link.PIECE_SUM) so the node can say why a piece that does not open failed.
-      const sealed = piece ? link.sealBytes(link.toNode(keys), piece, `piece|${id}`) : null;
+      const sealed = piece ? sealChecked(keys, piece, `piece|${id}`) : null;
       const sum = sealed ? link.pieceSum(sealed) : null;
       const init: RequestInit = sealed && sum
         ? { method: 'POST', headers: { ...headers, 'x-link': req.box, [link.PIECE_SUM]: link.sealPieceSum(keys, id, sum), 'content-type': 'application/octet-stream' }, body: new Uint8Array(sealed) }
@@ -77,13 +80,13 @@ export function wireFor(r: Remote): carry.Wire {
         if (stop?.aborted) throw new Error('Stopped.');
         // The network dropped for a moment: twice more, a few seconds apart, before it counts.
         // `unreached`: the link was lost, not refused, so what was asked may wait for that PC to come back (src/jobrun/comeback.ts).
-        if (++tries > 2) throw Object.assign(new Error(`"${r.name}" could not be reached at ${r.url} (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true });
+        if (++tries > 2) throw Object.assign(new Error(`"${label}" could not be reached at ${r.url} (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true });
         await sleep(3000);
       }
     }
   };
   // The node's status and its own words ride along, for a door that passes them on (runSetOn).
-  const fault = (v: Record<string, unknown>, status: number) => Object.assign(new Error(`"${r.name}": ${String(v.error ?? `it answered ${status}`)}`), { status, said: String(v.error ?? ''), data: v });
+  const fault = (v: Record<string, unknown>, status: number) => Object.assign(new Error(`"${label}": ${String(v.error ?? `it answered ${status}`)}`), { status, said: String(v.error ?? ''), data: v });
   return {
     async ask(path, body) {
       const { res, id } = await call(path, body);
@@ -97,16 +100,18 @@ export function wireFor(r: Remote): carry.Wire {
       // That PC went off while its piece was still coming: the link was lost, as when it does not answer at all.
       const sealed = await res.arrayBuffer().catch(e => {
         if (carry.transferStop.getStore()?.aborted) throw new Error('Stopped.');
-        throw Object.assign(new Error(`"${r.name}" stopped answering part way through a piece (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true });
+        throw Object.assign(new Error(`"${label}" stopped answering part way through a piece (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true });
       });
       const piece = link.openBytes(link.toHost(keys), Buffer.from(sealed), `piece|${id}`);
-      if (!piece) throw new Error(`a piece from "${r.name}" could not be opened (changed on the way), so it was refused. Press it again to carry on.`);
+      if (!piece) throw new Error(`a piece from "${label}" could not be opened (changed on the way), so it was refused. Press it again to carry on.`);
       return piece;
     },
     async putPiece(path, body, piece) {
-      // A piece the node says came cut short or changed between the PCs is sealed afresh and sent again, twice at most
-      // (2 Dec 2026). A node from before it says no why: refused at once, as before.
+      // A piece the node says came cut short, changed between the PCs, or sealed wrongly is sealed afresh and sent again,
+      // twice at most, a short wait apart. A node from before it says no why: refused at once, as before.
       for (let again = 0; ; again++) {
+        if (again) await sleep(pieceWaits.ms[Math.min(again, pieceWaits.ms.length) - 1] ?? 0);
+        if (carry.transferStop.getStore()?.aborted) throw new Error('Stopped.');
         const { res, id, sealed, sum } = await call(path, body, piece);
         const v = await said(res, id);
         // Out of place (a piece that crossed twice after a dropped answer): it says where it is, and the copy carries on from there.
@@ -120,11 +125,32 @@ export function wireFor(r: Remote): carry.Wire {
         }
         const why = res.status === 400 && (v.why === 'short' || v.why === 'wire' || v.why === 'seal') ? v.why : null;
         if (why) pieceRefused(r, keys, { why, said: v, sum, sealed, id, ids, again });
-        if ((why === 'short' || why === 'wire') && again < 2) continue;
+        if (why && again < 2) continue;
         throw fault(v, res.status);
       }
     },
   };
+}
+
+/** The waits before a refused piece is sent again (first, second); tests shorten them. */
+export const pieceWaits = { ms: [1000, 3000] };
+
+/** Seals pieces sent to a linked PC; tests swap it to spoil a seal. */
+export const pieceSealer = { seal: (key: Buffer, plain: Buffer, aad: string): Buffer => link.sealBytes(key, plain, aad) };
+
+/**
+ * A piece sealed for a linked PC, checked to open here with the same key before it goes: a seal that does not open
+ * here is made again (twice at most). Never opening means this PC's memory or processor spoils what it seals.
+ */
+export function sealChecked(keys: Buffer, piece: Buffer, aad: string): Buffer {
+  const key = link.toNode(keys);
+  for (let k = 0; k < 3; k++) {
+    const sealed = pieceSealer.seal(key, piece, aad);
+    const back = link.openBytes(key, sealed, aad);
+    if (back && back.equals(piece)) return sealed;
+    log.warn('link', `A piece sealed here did not open here with the same key (try ${k + 1}): sealed again.`);
+  }
+  throw new Error("A piece of the file could not be sealed so that it opens again on this PC. This PC's memory or processor may be faulty: run a memory test on it.");
 }
 
 /** Pieces refused as sealed wrongly in a row, by linked PC (across presses: the 1 Dec fault lasted press after press). */
@@ -138,11 +164,14 @@ const sealRefusedInRow = new Map<string, number>();
  */
 function pieceRefused(r: Remote, keys: Buffer, o: { why: link.PieceWhy; said: Record<string, unknown>; sum: link.PieceSum | null; sealed: Buffer | null; id: string; ids: string[]; again: number }): void {
   const got = (o.said.got && typeof o.said.got === 'object' ? o.said.got : {}) as { len?: unknown; crc?: unknown };
-  log.warn('link', `A piece sent to "${r.name}" was refused as ${o.why} (try ${o.again + 1}): sent ${o.sum?.len ?? '?'} bytes, crc ${o.sum?.crc ?? '?'}; it read ${String(got.len ?? '?')} bytes, crc ${String(got.crc ?? '?')}; request ${o.id}.`);
+  const label = labelOf(r);
+  log.warn('link', `A piece sent to "${label}" was refused as ${o.why} (try ${o.again + 1}): sent ${o.sum?.len ?? '?'} bytes, crc ${o.sum?.crc ?? '?'}; it read ${String(got.len ?? '?')} bytes, crc ${String(got.crc ?? '?')}; request ${o.id}.`);
   if (o.why !== 'seal') {
     sealRefusedInRow.delete(r.id);
     return;
   }
+  // Counted by piece, not by try: the tries of one piece are one refusal in the row.
+  if (o.again) return;
   const n = (sealRefusedInRow.get(r.id) ?? 0) + 1;
   sealRefusedInRow.set(r.id, n);
   if (n < 2) return;
@@ -150,13 +179,17 @@ function pieceRefused(r: Remote, keys: Buffer, o: { why: link.PieceWhy; said: Re
   const opensHere = o.sealed ? (link.openBytes(link.toNode(keys), o.sealed, `piece|${o.id}`) ? 'yes' : 'no') : 'not kept';
   const crcNow = o.sealed ? link.pieceSum(o.sealed).crc : '?';
   const fingerprint = createHash('sha256').update(keys).digest('hex').slice(0, 12);
-  log.warn('link', `Pieces to "${r.name}" were refused as sealed wrongly ${n} times in a row. This PC's state: fetch dispatcher ${dispatcher?.constructor?.name ?? 'none'}, fetch ${globalThis.fetch.name || 'unnamed'}, clock offset to it ${link.nodeNow(r.url) - Date.now()} ms, keys fingerprint ${fingerprint} (${keys.length} bytes, sending key ${link.toNode(keys).length} bytes), the piece opens here with the same key: ${opensHere}, its crc now ${crcNow} (sent ${o.sum?.crc ?? '?'}), last request ids ${o.ids.join(' ')}.`);
+  log.warn('link', `Pieces to "${label}" were refused as sealed wrongly ${n} times in a row. This PC's state: fetch dispatcher ${dispatcher?.constructor?.name ?? 'none'}, fetch ${globalThis.fetch.name || 'unnamed'}, clock offset to it ${link.nodeNow(r.url) - Date.now()} ms, keys fingerprint ${fingerprint} (${keys.length} bytes, sending key ${link.toNode(keys).length} bytes), the piece opens here with the same key: ${opensHere}, its crc now ${crcNow} (sent ${o.sum?.crc ?? '?'}), last request ids ${o.ids.join(' ')}.`);
 }
 
 /** Forgets the pieces refused in a row (tests). */
 export const forgetSealRefused = () => sealRefusedInRow.clear();
 
-export const transfers = new carry.Transfers();
+/** The transfers with linked PCs; a failure is logged with the PC told apart from another of the same name. */
+export const transfers = new carry.Transfers((pc, name) => {
+  const r = d?.store?.peek()?.remotes.find(x => x.id === pc);
+  return r ? labelOf(r) : name;
+});
 
 // ---- Asks carried on when their PC went off and came back, or this PC started again (src/jobrun/comeback.ts) ----
 
@@ -335,9 +368,22 @@ async function copyPlan(b: Record<string, unknown>): Promise<Plan> {
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`.replace(/\.\.$/, '.') } };
   const w = wireFor(r);
   const dest = destFor(kind, model, r.name);
-  return { meta: { kind: 'copy', what: shared!.name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
-    await carry.pull(w, { kind, model, dest, progress, signal });
+  // Model storage's Move from a linked PC: copied here, checked range by range against its file, then deleted there.
+  const thenRemove = b.thenRemove === true;
+  return { meta: { kind: thenRemove ? 'move' : 'copy', what: shared!.name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
+    const got = await carry.pull(w, { kind, model, dest, progress, signal });
     d.carry.onInstalled();
+    if (thenRemove) {
+      const bad = await carry.verifyPulled(w, { kind, model, paths: got.files, progress, signal });
+      if (bad) {
+        const dropped = await carry.dropPulled(got);
+        d.carry.onInstalled();
+        throw new Error(`The copy here did not check out against the file on "${r.name}" (${bad}), so nothing was deleted there. ${dropped ? 'The copy here was deleted: try again.' : 'Delete the copy here, then try again.'}`);
+      }
+      const gone = await removeModelOn({ pc: r.id, kind, id: model, ...(typeof b.nodePin === 'string' ? { nodePin: b.nodePin } : {}) });
+      if (gone.status !== 200) return `${shared!.name} is on this PC now, copied and checked, but it stays on "${r.name}": ${String((gone.body as { error?: unknown }).error ?? 'it could not be deleted there')} Select it there on Model storage and press Delete when you are ready.`;
+      return `${shared!.name} is on this PC now, checked against its file, and deleted from "${r.name}" (${GBs(shared!.bytes)} freed there).`;
+    }
     return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${r.name}". ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
   } };
 }
@@ -1612,6 +1658,94 @@ async function hashed(set: BackupSet, signal: AbortSignal) {
   return got;
 }
 
+/** A file of a project backup with its git id. */
+type IdFile = git.WorkFile & { id: string };
+
+/** The line a backup ends with when files changed while it was sent ('' when none did). */
+export function changedWords(changed: string[]): string {
+  if (!changed.length) return '';
+  const named = changed.slice(0, 3).join(', ');
+  const rest = changed.length > 3 ? ` and ${changed.length - 3} more` : '';
+  return ` ${changed.length} file${changed.length === 1 ? '' : 's'} kept changing while ${changed.length === 1 ? 'it was' : 'they were'} backed up, so the newest version is not in this backup: ${named}${rest}. They are tried again at the next backup.`;
+}
+
+/**
+ * Sends a project backup's files the linked PC lacks (`missing` ids), one copy of each id. Each file's size and time are
+ * checked first: one that changed since it was hashed is hashed again and sent as it is now; each piece is cut at the
+ * size that was hashed, so a file growing meanwhile never sends more than it said. A file that keeps changing (twice)
+ * is left out (`changed`), so the backup still finishes. `files`: those to commit, with their ids as sent.
+ */
+export async function sendBackupFiles(w: carry.Wire, o: { files: IdFile[]; missing: Set<string>; pcName: string; signal: AbortSignal; progress: (p: { done: number; bytes: number }) => void; idOf?: (file: string) => Promise<{ id: string; bytes: number }> }): Promise<{ files: IdFile[]; changed: string[]; bytes: number; sent: number }> {
+  const idOf = o.idOf ?? git.blobIdOfFile;
+  const files = o.files.map(f => ({ ...f }));
+  const firsts = new Map<string, IdFile>();
+  for (const f of files) if (o.missing.has(f.id) && !firsts.has(f.id)) firsts.set(f.id, f);
+  let bytes = [...firsts.values()].reduce((n, f) => n + f.bytes, 0);
+  let done = 0;
+  o.progress({ done, bytes });
+  const have = new Set<string>();
+  const changed: string[] = [];
+  const stopped = () => {
+    if (o.signal.aborted) throw new Error('Stopped.');
+  };
+  const sameNow = async (f: IdFile) => {
+    const s = await stat(f.full).catch(() => null);
+    return !!s && s.isFile() && s.size === f.bytes && s.mtimeMs === f.mtime;
+  };
+  const putFile = async (f: IdFile) => {
+    let at = 0;
+    do {
+      stopped();
+      const piece = f.bytes ? await carry.readPiece(f.full, at, Math.min(carry.PIECE, f.bytes - at)) : Buffer.alloc(0);
+      if (f.bytes && !piece.length) throw new Error(`${f.path} got shorter while it was sent: back up again`);
+      const v = await w.putPiece('/worker/git-put', { id: f.id, bytes: f.bytes, from: at }, piece);
+      if (v.done === true) break;
+      const next = Number(v.at);
+      if (!Number.isSafeInteger(next) || next <= at) throw new Error(`"${o.pcName}" did not take ${f.path}: back up again`);
+      at = next;
+      o.progress({ done: done + at, bytes });
+    } while (at < f.bytes);
+  };
+  for (const f of files) {
+    if (!o.missing.has(f.id) || have.has(f.id)) continue;
+    let ok = false;
+    for (let tries = 0; tries < 2 && !ok; tries++) {
+      stopped();
+      if (!(await sameNow(f))) {
+        const h = await idOf(f.full).catch(() => null);
+        const now = await stat(f.full).catch(() => null);
+        // Still changing while it was hashed: tried once more, then left for the next backup.
+        if (!h || !now || !now.isFile() || now.size !== h.bytes) continue;
+        log.info('projects', `${f.path} changed since it was looked at (${f.bytes} bytes then, ${h.bytes} now): hashed again and sent as it is now.`);
+        bytes += h.bytes - f.bytes;
+        Object.assign(f, { id: h.id, bytes: h.bytes, mtime: now.mtimeMs });
+        if (have.has(f.id)) {
+          ok = true;
+          break;
+        }
+      }
+      try {
+        await putFile(f);
+        ok = true;
+      } catch (e) {
+        stopped();
+        // Refused for another reason than the file changing: the backup fails as before.
+        if (await sameNow(f)) throw e;
+      }
+    }
+    if (!ok) {
+      changed.push(f.path);
+      log.warn('projects', `${f.path} kept changing while it was backed up to "${o.pcName}": left out of this backup, tried again at the next.`);
+      continue;
+    }
+    have.add(f.id);
+    done += f.bytes;
+    o.progress({ done, bytes });
+  }
+  const out = files.filter(f => !changed.includes(f.path));
+  return { files: out, changed, bytes, sent: have.size };
+}
+
 /** Backs up the workspace and the ticked Bridge projects to one linked PC: only the files it does not have cross, then one commit there. */
 async function sendProjects(r: Remote, progress: (p: Partial<Pick<carry.Transfer, 'done' | 'bytes'>>) => void, signal: AbortSignal): Promise<string> {
   const w = wireFor(r);
@@ -1627,37 +1761,19 @@ async function sendProjects(r: Remote, progress: (p: Partial<Pick<carry.Transfer
     for (const id of Array.isArray(v.missing) ? v.missing : []) if (git.isId(id)) missing.add(id);
   }
   // A file that cannot be read now and whose last good copy this PC does not have: it cannot go in this backup.
-  const files = out.filter(f => !(unread.includes(f.path) && missing.has(f.id)));
-  // One file for each id the node lacks (two files with the same contents cross once).
-  const send =[...new Map(files.filter(f => missing.has(f.id)).map(f => [f.id, f])).values()];
-  const bytes = send.reduce((n, f) => n + f.bytes, 0);
-  let done = 0;
-  progress({ done, bytes });
-  for (const f of send) {
-    let at = 0;
-    do {
-      if (signal.aborted) throw new Error('Stopped.');
-      const piece = f.bytes ? await carry.readPiece(f.full, at) : Buffer.alloc(0);
-      if (f.bytes && !piece.length) throw new Error(`${f.path} got shorter while it was sent: back up again`);
-      const v = await w.putPiece('/worker/git-put', { id: f.id, bytes: f.bytes, from: at }, piece);
-      if (v.done === true) break;
-      const next = Number(v.at);
-      if (!Number.isSafeInteger(next) || next <= at) throw new Error(`"${r.name}" did not take ${f.path}: back up again`);
-      at = next;
-      progress({ done: done + at, bytes });
-    } while (at < f.bytes);
-    done += f.bytes;
-    progress({ done, bytes });
-  }
+  // A file that changes while it is backed up is hashed again and sent as it is then, or left for the next backup.
+  const sent = await sendBackupFiles(w, { files: out.filter(f => !(unread.includes(f.path) && missing.has(f.id))), missing, pcName: labelOf(r), signal, progress });
+  const { files, changed, bytes } = sent;
+  const skipped = [...unread, ...changed];
   const when = new Date().toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   const c = await w.ask('/worker/git-commit', { files: files.map(f => ({ path: f.path, id: f.id })), message: `Projects backed up ${when}: ${files.length} file${files.length === 1 ? '' : 's'}` });
   if (!git.isId(c.id)) throw new Error(`"${r.name}" did not say it kept the backup`);
-  const finished = pb.doneSignatures({ sig: set.sig, parts: Object.fromEntries(Object.entries(set.parts).map(([k, v]) => [k, { name: v.name, sig: v.sig, files: v.files, bytes: v.bytes }])) }, unread);
+  const finished = pb.doneSignatures({ sig: set.sig, parts: Object.fromEntries(Object.entries(set.parts).map(([k, v]) => [k, { name: v.name, sig: v.sig, files: v.files, bytes: v.bytes }])) }, skipped);
   await d.store.updateJson<Record<string, ProjectsDone>>(DONE_FILE, {}, all => ({ ...all, [r.id]: { at: Date.now(), commit: c.id as string, files: files.length, bytes: files.reduce((n, f) => n + f.bytes, 0), sig: finished.sig, parts: finished.parts } }));
   bridgeCache = null;
-  const left = `${more ? ` Only the first ${files.length.toLocaleString('en')} files were taken (a backup holds at most that many).` : ''}${pb.unreadWords(unread)}`;
+  const left = `${more ? ` Only the first ${files.length.toLocaleString('en')} files were taken (a backup holds at most that many).` : ''}${pb.unreadWords(unread)}${changedWords(changed)}`;
   if (c.same === true) return `Nothing changed since the last backup on "${r.name}".${left}`;
-  return `Backed up ${files.length} file${files.length === 1 ? '' : 's'} to "${r.name}" (${send.length ? `${bytes >= 2 ** 20 ? GBs(bytes) : `${Math.max(1, Math.round(bytes / 1024))} KB`} sent` : 'nothing new to send'}).${left}`;
+  return `Backed up ${files.length} file${files.length === 1 ? '' : 's'} to "${r.name}" (${sent.sent ? `${bytes >= 2 ** 20 ? GBs(bytes) : `${Math.max(1, Math.round(bytes / 1024))} KB`} sent` : 'nothing new to send'}).${left}`;
 }
 
 /** "Back up projects now" in Models on my other PCs. */

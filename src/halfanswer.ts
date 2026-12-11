@@ -74,14 +74,17 @@ export class HalfAnswers {
    * At the start: each answer left part way by the run before is put in its chat under his message (`put`: the store's
    * change of that chat), unless something was written there since. Gives how many were put back.
    */
-  async recover(put: (chat: string, change: (lines: ChatLine[]) => ChatLine[] | undefined) => Promise<unknown>): Promise<number> {
+  async recover(put: (chat: string, change: (lines: ChatLine[]) => ChatLine[] | undefined) => Promise<unknown>, owed: (chat: string) => boolean | Promise<boolean> = () => false): Promise<number> {
     let n = 0;
     for (const name of await readdir(this.dir).catch(() => [] as string[])) {
       const chat = name.endsWith('.json') ? name.slice(0, -5) : '';
       if (!ID.test(chat)) continue;
       try {
         const h = JSON.parse(await readFile(this.file(chat), 'utf8')) as Half;
-        if (typeof h?.text === 'string' && h.text.trim() && Number.isInteger(h.count)) {
+        // Written on a linked PC that finishes it alone (src/outbox.ts): its answer is collected into the chat, so it is
+        // not cut off, and no "cut off" line goes in beside it.
+        const collected = await owed(chat);
+        if (!collected && typeof h?.text === 'string' && h.text.trim() && Number.isInteger(h.count)) {
           let added = false;
           await put(chat, lines => {
             // Answered since (or emptied): nothing to put back.

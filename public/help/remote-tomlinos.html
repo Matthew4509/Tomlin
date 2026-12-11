@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote connections through TOMLIN OS (coming) - TOMLIN Help</title>
+<script src="../theme.js"></script>
+<link rel="stylesheet" href="help.css">
+<script src="topics.js" defer></script>
+<script src="help.js" defer></script>
+</head>
+<body data-topic="remote-tomlinos">
+<header class="top">
+  <a class="brand" href="index.html">TOMLIN Help</a>
+  <form class="search" role="search" action="index.html"><input type="search" id="q" name="q" placeholder="Search Help" aria-label="Search Help" autocomplete="off"><div class="results" id="results" hidden></div></form>
+</header>
+<main>
+<!--nav-top--><nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Help</a></li><li><a href="index.html#group-network">Your network</a></li><li aria-current="page">Remote connections through TOMLIN OS (coming)</li></ol></nav><!--/nav-top-->
+<article>
+<h1>Remote connections through TOMLIN OS (coming)</h1>
+<p class="lead">Chat with the models on your home PC from a laptop or phone anywhere, through your own TOMLIN OS.</p>
+<p><b>Coming in a later version.</b> In this version Settings shows <b>Allow remote connections</b> greyed out, marked Coming soon, and it cannot be switched on. This page says how it will work.</p>
+<h2>What it is</h2>
+<p>TOMLIN OS is a private desktop in your browser, on your own web hosting. Once your home PC is linked to it, you sign in to TOMLIN OS wherever you are, open <b>Tomlin - connect to local LLM network</b>, and chat with a model loaded on your home PC.</p>
+<ul>
+<li><b>Your home PC only calls out.</b> It asks your TOMLIN OS for work, the way a browser opens a page. No port is opened, nothing changes on your modem or router, and the guards on your home network stay as they are.</li>
+<li><b>TOMLIN OS cannot read what is said.</b> Each request and answer is sealed between your browser and your home PC. TOMLIN OS only holds the sealed boxes until the other end collects them.</li>
+<li><b>Off unless you switch it on</b>, at both ends. Either end can remove the link, and it is then broken for both.</li>
+<li><b>Chat only.</b> From outside you can see the models loaded at home and chat with them. You cannot load models, start jobs, change settings or reach files. Nothing loads by itself: load a chat model at home first.</li>
+</ul>
+<h2>What you need</h2>
+<ul>
+<li>This PC, left on, with TOMLIN running and a chat model loaded.</li>
+<li>Your own TOMLIN OS on web hosting with https, with <b>'allow_remote' =&gt; true</b> in its config.php.</li>
+<li>Both apps open side by side, once, to link them.</li>
+</ul>
+<h2>Linking</h2>
+<ol class="steps">
+<li>Settings, <b>Allow remote connections</b>: switch it on. This PC shows its own code (XXXX-XXXX-XXXX-XXXX).</li>
+<li>In TOMLIN OS, open <b>Tomlin - connect to local LLM network</b> and press Connect. It shows its code.</li>
+<li>Type this PC's code into TOMLIN OS, and TOMLIN OS's address and code into the boxes on this PC. Each code works once and lasts 10 minutes.</li>
+<li>Choose what remote connection requires each time the app is opened in TOMLIN OS: a <b>PIN</b> (6 to 12 digits), a <b>password</b> (8 to 64 characters), or neither. This PC checks it; TOMLIN OS never keeps it.</li>
+<li>Press <b>Link to TOMLIN OS</b>. TOMLIN OS confirms the link, and the page here says Connected.</li>
+</ol>
+<p><b>Test connection</b>, beside Link, asks the address you typed whether TOMLIN OS answers there, with no code needed. It counts as one of the 10 tries TOMLIN OS allows in 10 minutes.</p>
+<h2>Once linked</h2>
+<ul>
+<li><b>Test connection</b> asks TOMLIN OS at once and says how it went. When TOMLIN OS cannot be reached, the page says why and what to look at: the address, the internet connection, a firewall, the site's certificate, a sign-in in front of TOMLIN OS, or its server. This PC keeps trying by itself, after 5, 10, 20 and 40 seconds, then every minute.</li>
+<li><b>Five wrong tries</b> at the PIN or password in a row pause remote use. Only someone at this PC can press <b>Allow again</b>.</li>
+<li>An opened app is shut after 15 minutes with nothing asked, when it is closed, when what it requires is changed, and when TOMLIN restarts.</li>
+<li><b>Asked from TOMLIN OS lately</b> lists what was asked and when, never what was said.</li>
+<li><b>Remove link</b> asks first, then deletes this PC's keys and tells TOMLIN OS. Switching Allow remote connections off stops all asking at once and keeps the link for later.</li>
+<li>Putting a backup back never changes the link, what it requires, or a pause after wrong tries.</li>
+</ul>
+</article>
+<!--nav-bottom--><nav class="pager" aria-label="Previous and next topic"><a class="prev" href="guest-passes.html" rel="prev"><span>&larr; Previous</span><b>Guest passes</b></a><a class="next" href="direct-links.html" rel="next"><span>Next &rarr;</span><b>Direct links between PCs</b></a></nav><!--/nav-bottom-->
+</main>
+</body>
+</html>

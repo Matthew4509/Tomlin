@@ -340,8 +340,10 @@ for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAl
     else if (b.dataset.setup === 'files') $('#files-open').click();
     else if (b.dataset.setup === 'data') app.openDataLock?.();
     else if (b.dataset.setup === 'perms') app.openPermissions?.();
+    else if (b.dataset.setup === 'api') app.openApps?.();
     else if (b.dataset.setup === 'colours') app.openColours?.();
     else if (b.dataset.setup === 'storage') app.openStorage?.();
+    else if (b.dataset.setup === 'modelstore') app.openModelStore?.();
     else if (b.dataset.setup === 'usb') app.openUsb?.();
     else if (b.dataset.setup === 'remote') app.openRemote?.();
     else if (b.dataset.setup === 'addpc') app.openAddPc?.();

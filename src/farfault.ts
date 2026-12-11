@@ -1,6 +1,9 @@
 // A linked PC's fault with a chat, in plain words: which PC, what went wrong, and what to do (src/server/chat.ts uses it
 // for a hire who lives on another PC). Tested in test/farfault.test.ts.
 
+/** A refusal that far PC words itself (its line let it go, or the model is too new for its runners): passed on as it is. */
+const ITS_OWN = [/^waited \d+ minutes in the line there\b/, /\bis a newer kind of model\b/];
+
 /** The words of src/engine.ts ContextFull: llama.cpp counted more word-pieces than the model's context holds. */
 const CONTEXT_FULL = /the chat came to [\d,]+ word-pieces, more than the [\d,]+ this model's context holds/;
 
@@ -14,6 +17,8 @@ export function awayFault(pc: string, error: unknown): string {
   const why = said.replace(/^The worker said: /, '').replace(/^The worker /, 'it ').replace(/\.$/, '');
   // A refusal before any words (it does not fit there): said as it is, not as a PC that stopped part-way (1 Dec).
   if (/^The worker said: /.test(said) && /\b(too big for|does not fit)\b/.test(why)) return `"${pc}" cannot run it: ${why}.`;
+  // Its line let it go, or no runner there is new enough: that PC is on and answering, and said what to do.
+  if (/^The worker said: /.test(said) && ITS_OWN.some(re => re.test(why))) return `"${pc}" ${/^waited/.test(why) ? '' : 'cannot run it: '}${why}.`;
   // The chat was longer than the model's context there (5 Dec 2026: a 353,148-piece message at 262,144 was said as a PC
   // that stopped answering, "check that PC is on"). Nothing is wrong with that PC: the message is too long for it.
   const full = CONTEXT_FULL.exec(why);

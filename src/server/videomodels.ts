@@ -4,13 +4,33 @@
 import { Registry } from '../registry.ts';
 import type { VideoModelFiles } from '../video.ts';
 import { VIDEO_MODELS, cardGBOf, fitLine, modelFit, shortVideoName, videoMakeOf, videoRegistryModels, type VideoFit } from '../videomodels.ts';
-import { type Routes, hardware, json, modelsHome } from './core.ts';
-import { images } from './panes.ts';
+import { type Routes, chatModels, hardware, json, modelsHome } from './core.ts';
+import { images, REGISTRY_MEMO_MS } from './panes.ts';
 
-const registry = new Registry(videoRegistryModels(), modelsHome.dir());
+/** The video models' files (models/video); exported for Get by torrent (src/server/torrents.ts). */
+export const registry = new Registry(videoRegistryModels(), modelsHome.dir());
+
+let sizesKept = false;
+
+/**
+ * The video models' file sizes are kept as the picture models' are (src/server/panes.ts REGISTRY_MEMO_MS), from the
+ * first use on (not while the modules load: the panes are not there yet). Whatever tells the chat models' list that
+ * files came, went or moved tells this list too.
+ */
+function keepSizes(): void {
+  if (sizesKept) return;
+  sizesKept = true;
+  registry.memoMs = REGISTRY_MEMO_MS;
+  const forgetBefore = chatModels.forget.bind(chatModels);
+  chatModels.forget = () => {
+    forgetBefore();
+    registry.forget();
+  };
+}
 
 /** The Registry, kept to the same models folder, other copies and drive checks as the picture models' one. */
 export function videoRegistry(): Registry {
+  keepSizes();
   registry.dir = images.registry.dir;
   registry.copies = images.registry.copies;
   registry.elsewhere = images.registry.elsewhere;

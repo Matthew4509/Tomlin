@@ -9,6 +9,7 @@
 // - Look only asks once an answer; Ask each time asks for every call; Allowed does not ask. The guards inside each
 //   tool apply after the yes, whatever the tier.
 import type { ToolDef } from './webtools.ts';
+import { inCallOrder, sameCall } from './webtools.ts';
 import { deniedWords, tierOf, type CardExtra, type Gate, type Permissions } from './permits.ts';
 import { INPUT_LINE, SCREEN_LINE, SCREEN_ROUNDS, ScreenTurn, isScreenTool, parsePattern, screenCallWords, screenDefs, screenKind, timingLine, type ScreenBackend } from './screentools.ts';
 import { MACHINE_LINE, isHelperTool, machineCallWords, type HelperLink } from './camhelper.ts';
@@ -156,7 +157,8 @@ export function makeKit(o: KitOpts): Kit | null {
       }
       return `There is no tool called "${name}".`;
     },
-    uses: () => [...[...(screen?.uses ?? []), ...(machine?.uses ?? []), ...(code?.uses ?? []), ...(notes?.uses ?? [])].map(u => ({ name: u.name, input: u.input, ok: u.ok, said: u.said, ...('ms' in u ? { ms: u.ms } : {}), ...('captureMs' in u && u.captureMs !== undefined ? { captureMs: u.captureMs, ocrMs: u.ocrMs } : {}) })), ...(research?.uses ?? [])],
+    // In the order they were made (each copy keeps its use's place), not tool set by tool set.
+    uses: () => inCallOrder([...[...(screen?.uses ?? []), ...(machine?.uses ?? []), ...(code?.uses ?? []), ...(notes?.uses ?? [])].map(u => sameCall(u, { name: u.name, input: u.input, ok: u.ok, said: u.said, ...('ms' in u ? { ms: u.ms } : {}), ...('captureMs' in u && u.captureMs !== undefined ? { captureMs: u.captureMs, ocrMs: u.ocrMs } : {}) })), ...(research?.uses ?? [])]),
     note: () => timingLine(screen?.uses ?? []),
     findings: () => notes?.findings ?? [],
     saved: () => [...(notes?.saved ?? []), ...(research?.saved ?? [])],

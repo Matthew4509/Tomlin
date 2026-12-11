@@ -39,10 +39,15 @@ export const SHIPPED_PARTS = PARTS.filter(p => !NOT_SHIPPED.includes(p));
 // PDF.js (documents in a chat) ships only its Node text reader and its font tables: its drawing add-on
 // (@napi-rs/canvas), the browser builds and the source maps stay out.
 // The private chat's files (partner.ts, scene.ts; taken out of the app) never ship, should an old folder still have them.
+// Dawn (npm "webgpu", GPU compute for apps, src/gpu.ts) ships its Windows x64 and Linux x64 builds only (the Linux one
+// for Bootable USB sticks, which are updated from this list): not macOS or ARM, its build scripts or its type file.
+// Nor Microsoft's shader compiler in its Windows build (d3dcompiler_47.dll): TOMLIN does not ship Microsoft's file. A PC
+// whose owner agreed has it copied from its own Windows folder (src/gpucompiler.ts); being left out here, an update
+// neither names nor needs it, and the next GPU job copies it into a new app folder again.
 // Test runners' caches in node_modules (.vitest-cache, .vite, .cache) never ship: they hold the building PC's folder paths.
 // The type check's tools (devDependencies: typescript and its program, @types/node and undici-types, the tsc
 // shortcuts) stay on the PC that builds; a test holds this to every "dev" package in package-lock.json.
-export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|src[\\/]partner\.ts$|src[\\/]scene\.ts$|test[\\/]partner\.test\.ts$|test[\\/]scene\.test\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|\.(part|zip)$/i;
+export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|src[\\/]partner\.ts$|src[\\/]scene\.ts$|test[\\/]partner\.test\.ts$|test[\\/]scene\.test\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32-arm64)|webgpu[\\/]dist[\\/]win32-x64[\\/]d3dcompiler_47\.dll$|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
 /** Folders a node keeps from its old copy when the update has none of them (a host without its own Node.js). */
 export const KEEP_OWN_DIRS = ['runtime/node'];
 

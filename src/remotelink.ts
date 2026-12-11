@@ -104,7 +104,20 @@ export interface RemoteKeys {
 }
 
 /** A name as either end may show it: 1 to 60 characters, no bar (it would break the signed words), no control characters. */
-export const cleanRemoteName = (v: unknown): string => String(v ?? '').replace(/[|\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+// Trimmed again after the cut: a space that lands at the 60th character would make a name its own check refuses.
+// Half a letter (a lone surrogate, left by the cut or there already) is taken out: JSON writes it as \udXXX, which
+// TOMLIN OS's PHP refuses, so the linking and every poll would be turned away.
+const LONE_HALF = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+export const cleanRemoteName = (v: unknown): string =>
+  String(v ?? '').replace(LONE_HALF, ' ').replace(/[|\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).replace(LONE_HALF, '').trim();
+
+/**
+ * Words that came from TOMLIN OS (or anything on the way), made fit to show: one line, with no characters that hide or
+ * reorder text (zero-width, right-to-left marks and overrides), and no longer than `most`.
+ */
+export const plainRemoteWords = (v: unknown, most = 200): string =>
+  String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most);
+
 const isName = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 60 && cleanRemoteName(v) === v;
 const isPub = (v: unknown): v is string => typeof v === 'string' && /^[\w-]{87}$/.test(v);
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[\w-]{8,40}$/.test(v);
@@ -265,6 +278,30 @@ export async function openAnswerPart(keys: Pick<RemoteKeys, 'toWeb'>, id: string
 // ---- The address typed ----
 
 /**
+ * A host name that can only be inside a home network (or this computer): private and link-local IPv4 and IPv6, other
+ * loopback addresses, and names that only a home network knows (one word, .local, .lan, .home.arpa, .internal).
+ * TOMLIN OS is on web hosting; an address like these is a mistake, or something on the home network posing as it.
+ */
+export function inHomeNetwork(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  if (h.includes(':')) {
+    // An IPv4 address written as IPv6 (::ffff:192.168.1.2, which URL writes as ::ffff:c0a8:102) is judged as IPv4.
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+    if (mapped) {
+      const n = (parseInt(mapped[1], 16) << 16) | parseInt(mapped[2], 16);
+      return inHomeNetwork([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.'));
+    }
+    return h === '::' || h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h);
+  }
+  return !h.includes('.') || /\.(local|lan|home|home\.arpa|internal|localdomain)$/.test(h);
+}
+
+/**
  * The TOMLIN OS address as typed, as the address its door is under (ending in /), or the words why it cannot be used.
  * https only; plain http is taken for this computer alone (localhost, 127.0.0.1), for trying both ends on one PC.
  */
@@ -278,8 +315,10 @@ export function cleanRemoteAddress(v: unknown): { address: string } | { error: s
   const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) return { error: 'The address must start with https:// so nothing on the way can read or change what is sent.' };
   if (u.username || u.password) return { error: 'Leave the name and password out of the address.' };
-  // The page's own file name (index.html) and anything after ? or # are not part of where the door is.
-  const path = u.pathname.replace(/\/[^/]*\.[a-z0-9]+$/i, '/').replace(/\/+$/, '');
+  if (!local && inHomeNetwork(u.hostname)) return { error: 'That address is inside a home network. Type the address TOMLIN OS is on out on the web, such as https://example.com (only this computer\'s own localhost is taken, for trying both apps on one PC).' };
+  // The page's own file name (index.html) and anything after ? or # are not part of where the door is. A folder with a
+  // dot in its name (/tomlin.os) is a folder, kept.
+  const path = u.pathname.replace(/\/[^/]*\.(?:html?|php|aspx?|jsp|cgi)$/i, '/').replace(/\/+$/, '');
   return { address: `${u.origin}${path}/` };
 }
 
@@ -312,7 +351,16 @@ export interface RemoteState {
   /** Wrong PINs in a row. At REMOTE_PIN_TRIES remote use is paused (`pinLocked`) until it is allowed again at this PC. */
   pinFails: number;
   pinLocked: boolean;
+  /**
+   * Requests that changed this file (a wrong try counted), by id, with when they were taken: TOMLIN OS can hand out a
+   * copy after TOMLIN restarts, and a copy must not be counted again. Only the last REMOTE_WINDOW_MS's are worth keeping
+   * (an older copy is refused for its time anyway).
+   */
+  seen: { id: string; at: number }[];
 }
+
+/** The most request ids kept in the file (each wrong try writes one; five pause remote use). */
+export const SEEN_KEPT_MOST = 50;
 
 /** Wrong PINs in a row before remote use is paused. */
 export const REMOTE_PIN_TRIES = 5;
@@ -358,8 +406,12 @@ export function cleanRemoteState(raw: unknown): RemoteState {
   // A link that asks for a PIN or password but has none kept could be used with nothing asked: it is no link.
   const kept = guard === 'none' || hash ? link : null;
   return {
-    version: 1, on: r.on === true, id: isId(r.id) ? r.id : newRemoteId(), link: kept, guard, pin: kept && guard !== 'none' ? hash : null,
+    version: 1, on: r.on === true, id: isId(r.id) ? r.id : newRemoteId(), link: kept, guard, pin: guard !== 'none' ? hash : null,
     pinFails: guard === 'none' ? 0 : pinFails, pinLocked: guard !== 'none' && (r.pinLocked === true || pinFails >= REMOTE_PIN_TRIES),
+    seen: (Array.isArray(r.seen) ? r.seen : []).flatMap(x => {
+      const e = x && typeof x === 'object' ? (x as Record<string, unknown>) : {};
+      return typeof e.id === 'string' && /^[\w-]{16}$/.test(e.id) && typeof e.at === 'number' && Number.isFinite(e.at) ? [{ id: e.id, at: e.at }] : [];
+    }).slice(-SEEN_KEPT_MOST),
   };
 }
 

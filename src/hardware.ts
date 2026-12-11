@@ -5,6 +5,7 @@
 // work for every make of chip; an NVIDIA card is read with nvidia-smi as well, which knows its true total.
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { cpus, freemem, totalmem } from 'node:os';
 import { promisify } from 'node:util';
 import { Worker } from 'node:worker_threads';
@@ -200,13 +201,12 @@ export function engineBusy(values: Map<string, number>, pids: number[] = []): Ma
   return chips;
 }
 
-/** typeperf, one line a second: calls back with each line's values by column name. */
-function perf(counters: string[], onValues: (values: Map<string, number>) => void): ChildProcess {
-  const tp = spawn('typeperf.exe', [...counters, '-si', '1'], { windowsHide: true });
+/** typeperf's output, fed as it comes: calls back with each line's values by column name. */
+export function perfLines(onValues: (values: Map<string, number>) => void): (text: string) => void {
   let columns: string[] = [];
   let buffer = '';
-  tp.stdout.on('data', (b: Buffer) => {
-    buffer += b.toString();
+  return (text: string) => {
+    buffer += text;
     let nl: number;
     while ((nl = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, nl).trim();
@@ -219,9 +219,191 @@ function perf(counters: string[], onValues: (values: Map<string, number>) => voi
         onValues(values);
       }
     }
-  });
+  };
+}
+
+/** A typeperf kept running: kill() stops it. */
+export interface Perf {
+  kill(): void;
+}
+
+/**
+ * typeperf, one line a second, started from the hardware thread (offThread). Every start of a program holds the thread
+ * that starts it while Windows makes the process (40 to 200 ms each second of readings on an idle PC, measured; far
+ * longer while an antivirus scans each new process or the PC is busy), so the readings' programs are never started on
+ * TOMLIN's own thread, which answers the pages. Started here, as before, only where that thread cannot start.
+ */
+function perf(counters: string[], onValues: (values: Map<string, number>) => void): Perf {
+  const feed = perfLines(onValues);
+  const args = [...counters, '-si', '1'];
+  const off = offThread();
+  if (off) return off.perf(args, feed);
+  const tp: ChildProcess = spawn('typeperf.exe', args, { windowsHide: true });
+  tp.stdout?.on('data', (b: Buffer) => feed(b.toString()));
   tp.on('error', () => undefined);
   return tp;
+}
+
+/** What execFile gives: its output, or an error (a timeout, no such program, a non-zero end). */
+export type Run = (exe: string, args: string[], opts: { timeout: number; maxBuffer?: number }) => Promise<{ stdout: string }>;
+
+/** A program run to its end, from the hardware thread (offThread); on this thread only where that cannot start. */
+const runProgram: Run = (exe, args, opts) => {
+  const off = offThread();
+  if (off) return off.run(exe, args, opts);
+  return run(exe, args, { windowsHide: true, timeout: opts.timeout, ...(opts.maxBuffer ? { maxBuffer: opts.maxBuffer } : {}) });
+};
+
+/**
+ * The hardware thread's code: the processor's times (os.cpus() waited 300 to 500 ms on a busy Windows PC: it reads the
+ * registry for each core), at once and then every `every` ms (a number from the server: 1000 or 10000), posted as an
+ * array; and the readings' programs (nvidia-smi, tasklist, typeperf, PowerShell), started here so a slow process start
+ * holds this thread, never the server's. { id, run } runs one to its end and posts { id, stdout, error }; { id, perf }
+ * keeps typeperf running, posts { id, pid } and then { id, data } for its output; { id, kill } stops it.
+ */
+export const CPU_READER = `
+const { parentPort } = require('node:worker_threads');
+const { cpus } = require('node:os');
+const { execFile, spawn } = require('node:child_process');
+let every = 1000;
+let timer = null;
+const read = () => { parentPort.postMessage(cpus().map(c => c.times)); timer = setTimeout(read, every); };
+const perfs = new Map();
+parentPort.on('message', m => {
+  if (m && typeof m === 'object') {
+    if (m.run) {
+      try {
+        execFile(m.exe, m.args, { windowsHide: true, timeout: m.timeout, ...(m.maxBuffer ? { maxBuffer: m.maxBuffer } : {}) }, (error, stdout) => {
+          parentPort.postMessage({ id: m.id, stdout: String(stdout ?? ''), error: error ? String(error.message || error) : null });
+        });
+      } catch (error) {
+        parentPort.postMessage({ id: m.id, stdout: '', error: String((error && error.message) || error) });
+      }
+    } else if (m.perf) {
+      try {
+        const tp = spawn('typeperf.exe', m.args, { windowsHide: true });
+        perfs.set(m.id, tp);
+        if (tp.pid) parentPort.postMessage({ id: m.id, pid: tp.pid });
+        tp.stdout.on('data', b => parentPort.postMessage({ id: m.id, data: b.toString() }));
+        tp.on('error', () => undefined);
+        tp.on('exit', () => { if (perfs.get(m.id) === tp) perfs.delete(m.id); });
+      } catch {
+        // no readings from it: the chip's figures stay unread, as when typeperf is missing
+      }
+    } else if (m.kill) {
+      perfs.get(m.id)?.kill();
+      perfs.delete(m.id);
+    }
+    return;
+  }
+  every = Number(m) || 1000;
+  clearTimeout(timer);
+  read();
+});
+read();
+`;
+
+/** The hardware thread as the server holds it: its processor times, and the programs it starts. */
+export interface HardwareThread {
+  /** Calls back with each reading of the processor's times. */
+  onCpu(fn: (times: CpuTimes[]) => void): void;
+  /** How often the processor's times are read (ms). */
+  every(ms: number): void;
+  run: Run;
+  perf(args: string[], feed: (text: string) => void): Perf;
+}
+
+let thread: HardwareThread | null | undefined;
+
+/**
+ * The one hardware thread (started at first use, never keeping TOMLIN running), or null where no thread can start, or
+ * once it has failed: the programs are then started on this thread, as before. A program asked of it when it fails
+ * counts as one that did not answer. A typeperf it started is ended as TOMLIN ends, by its process id.
+ */
+export function offThread(): HardwareThread | null {
+  if (thread !== undefined) return thread;
+  try {
+    thread = hardwareThread(new Worker(CPU_READER, { eval: true }));
+  } catch {
+    thread = null;
+  }
+  return thread;
+}
+
+/** The server's side of a hardware thread (exported for tests, which give it a thread of their own). */
+export function hardwareThread(w: Worker, onFail: () => void = () => { thread = null; }): HardwareThread {
+  w.unref();
+  let next = 0;
+  const runs = new Map<number, { ok: (v: { stdout: string }) => void; fail: (e: Error) => void }>();
+  const feeds = new Map<number, (text: string) => void>();
+  const pids = new Map<number, number>();
+  const cpuFns: ((times: CpuTimes[]) => void)[] = [];
+  let failed = false;
+  const fail = () => {
+    if (failed) return;
+    failed = true;
+    onFail();
+    for (const r of runs.values()) r.fail(new Error('the hardware thread ended'));
+    runs.clear();
+    feeds.clear();
+    for (const pid of pids.values()) stopPid(pid);
+    pids.clear();
+  };
+  w.on('message', (m: unknown) => {
+    if (Array.isArray(m)) {
+      for (const fn of cpuFns) fn(m as CpuTimes[]);
+      return;
+    }
+    const msg = m as { id: number; stdout?: string; error?: string | null; pid?: number; data?: string };
+    if (msg.pid !== undefined) {
+      if (feeds.has(msg.id)) pids.set(msg.id, msg.pid);
+      else stopPid(msg.pid);
+    } else if (msg.data !== undefined) feeds.get(msg.id)?.(msg.data);
+    else {
+      const r = runs.get(msg.id);
+      runs.delete(msg.id);
+      if (msg.error) r?.fail(new Error(msg.error));
+      else r?.ok({ stdout: msg.stdout ?? '' });
+    }
+  });
+  w.on('error', fail);
+  w.on('exit', fail);
+  onExit(() => {
+    for (const pid of pids.values()) stopPid(pid);
+  });
+  return {
+    onCpu: fn => { cpuFns.push(fn); },
+    every: ms => { if (!failed) w.postMessage(ms); },
+    run: (exe, args, opts) => new Promise((ok, no) => {
+      if (failed) return no(new Error('the hardware thread ended'));
+      const id = ++next;
+      runs.set(id, { ok, fail: no });
+      w.postMessage({ id, run: true, exe, args, timeout: opts.timeout, maxBuffer: opts.maxBuffer });
+    }),
+    perf: (args, feed) => {
+      const id = ++next;
+      if (!failed) {
+        feeds.set(id, feed);
+        w.postMessage({ id, perf: true, args });
+      }
+      return {
+        kill: () => {
+          if (!feeds.delete(id)) return;
+          pids.delete(id);
+          if (!failed) w.postMessage({ id, kill: true });
+        },
+      };
+    },
+  };
+}
+
+/** Ends a process by its id; one already gone is passed over. */
+function stopPid(pid: number): void {
+  try {
+    process.kill(pid);
+  } catch {
+    // already ended
+  }
 }
 
 function vendorOf(name: string): Gpu['vendor'] {
@@ -352,7 +534,7 @@ export async function readHardware(): Promise<HardwareInfo> {
   if (process.platform !== 'win32') return info;
   let cim = '';
   try {
-    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', VIDEO_PS], { windowsHide: true, timeout: 20_000 });
+    const { stdout } = await runProgram('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', VIDEO_PS], { timeout: 20_000 });
     cim = stdout;
   } catch {
     // read below from the last good answer, or the guesses from os.cpus()
@@ -454,7 +636,7 @@ export class SmiReader {
   private now: () => number;
   private places: string[];
   constructor(
-    ask: (exe: string, args: string[]) => Promise<string> = async (exe, args) => (await run(exe, args, { windowsHide: true, timeout: 10_000 })).stdout,
+    ask: (exe: string, args: string[]) => Promise<string> = async (exe, args) => (await runProgram(exe, args, { timeout: 10_000 })).stdout,
     now: () => number = Date.now,
     places: string[] = NVIDIA_SMI,
   ) {
@@ -540,18 +722,46 @@ export function ramFromTasklist(stdout: string, want: Set<number>): Map<number, 
   return out;
 }
 
-/** Working-set memory of each process in `pids`, from tasklist (bytes). A process missing from a slow or failed
- * sample keeps its last good reading. Each process is asked for by its id: a list of every process took about a second
- * of CPU and up to a minute on a PC with 400 processes, once a second while a model was loaded; one asked for alone
- * takes about 50 ms. */
-async function processRam(pids: number[]): Promise<Map<number, number>> {
+/**
+ * A process's own memory from its /proc/<pid>/status (bytes): RssAnon, what it allocated itself (a model read in, its
+ * context cache). Pages of a mapped model file are left out: Linux counts them as file cache, which freemem already
+ * counts as free, so adding them would count them twice where a model that makes way is weighed. VmRSS when the kernel
+ * gives no RssAnon (before Linux 4.5); 0 when neither is there.
+ */
+export function ramFromProcStatus(text: string): number {
+  const kb = (key: string) => {
+    const m = new RegExp(`^${key}:\\s+(\\d+)\\s*kB`, 'm').exec(text);
+    return m ? Number(m[1]) * 1024 : null;
+  };
+  return kb('RssAnon') ?? kb('VmRSS') ?? 0;
+}
+
+/** How one process's memory is read: tasklist's lines on Windows, /proc/<pid>/status on Linux. */
+export type RamReader = (pid: number) => Promise<number | undefined>;
+
+const readRam = (os: string): RamReader | null => {
+  if (os === 'win32') {
+    return async pid => {
+      const { stdout } = await runProgram('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { timeout: 10_000, maxBuffer: 1 << 20 });
+      return ramFromTasklist(stdout, new Set([pid])).get(pid);
+    };
+  }
+  if (os === 'linux') return async pid => ramFromProcStatus(await readFile(`/proc/${pid}/status`, 'utf8'));
+  return null;
+};
+
+/** Memory of each process in `pids` (bytes): working set from tasklist on Windows, RssAnon on Linux. A process missing
+ * from a slow or failed sample keeps its last good reading. Each process is asked for by its id: a list of every process
+ * took about a second of CPU and up to a minute on a PC with 400 processes, once a second while a model was loaded; one
+ * asked for alone takes about 50 ms. `os` and `read` are for tests. */
+export async function processRam(pids: number[], os: string = process.platform, read: RamReader | null = readRam(os)): Promise<Map<number, number>> {
   const out = new Map<number, number>();
-  if (!pids.length || process.platform !== 'win32') return out;
+  if (!pids.length || !read) return out;
   for (const pid of [...lastRam.keys()]) if (!pids.includes(pid)) lastRam.delete(pid);
   await Promise.all(pids.map(async pid => {
     try {
-      const { stdout } = await run('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10_000, maxBuffer: 1 << 20 });
-      for (const [p, bytes] of ramFromTasklist(stdout, new Set([pid]))) out.set(p, bytes);
+      const bytes = await read(pid);
+      if (bytes) out.set(pid, bytes);
     } catch {
       // the last good reading below stands in
     }
@@ -589,17 +799,6 @@ export function unreadOf(adapters: number, sinceStart: number, smi: boolean): 'a
 
 type CpuTimes = ReturnType<typeof cpus>[number]['times'];
 
-/** The thread that reads the processor's times: at once, then every `every` ms (the server sets it: 1000 or 10000). */
-export const CPU_READER = `
-const { parentPort } = require('node:worker_threads');
-const { cpus } = require('node:os');
-let every = 1000;
-let timer = null;
-const read = () => { parentPort.postMessage(cpus().map(c => c.times)); timer = setTimeout(read, every); };
-parentPort.on('message', ms => { every = Number(ms) || 1000; clearTimeout(timer); read(); });
-read();
-`;
-
 /** With nothing asking for a reading this long (no page open, no linked PC asking), the costly readings slow down. */
 export const QUIET_AFTER = 30_000;
 /** How often nvidia-smi and the models' memory are read while nothing asks: each is a program started (about 50 ms of CPU). */
@@ -623,15 +822,15 @@ export class Sampler {
   private smiLast: SmiRow[] = [];
   private ramAt = 0;
   private lastCpu: CpuTimes[] = cpus().map(c => c.times);
-  private cpuThread: Worker | null | undefined;
+  private cpuThread: HardwareThread | null = null;
   private cpuNew: CpuTimes[] | null = null;
   private cpuQuiet = false;
   private cpuPercent = 0;
   private pids: number[] = [];
-  private typeperf: ChildProcess | null = null;
+  private typeperf: Perf | null = null;
   private countersStarted = 0;
   private gpuValues = new Map<string, number>();
-  private enginePerf: ChildProcess | null = null;
+  private enginePerf: Perf | null = null;
   private engineValues = new Map<string, number>();
   private engineStarted = 0;
   private pidsChanged = 0;
@@ -714,27 +913,20 @@ export class Sampler {
   /**
    * The processor's times, read on a thread of their own: os.cpus() waited 300 to 500 ms on a busy Windows PC (it reads
    * the registry for each core), and once a second on the server's own thread that held every request for a third of
-   * the time. Each second while something asks for readings, every 10 s while nothing does. Null where no thread can
-   * start (the times are then read here, as before).
+   * the time. Each second while something asks for readings, every 10 s while nothing does. The same thread starts the
+   * readings' programs (offThread). Null where no thread can start (the times are then read here, as before).
    */
-  private cpuReader(): Worker | null {
-    if (this.cpuThread !== undefined) return this.cpuThread;
-    try {
-      const w = new Worker(CPU_READER, { eval: true });
-      w.unref();
-      w.on('message', (times: CpuTimes[]) => { this.cpuNew = times; });
-      w.on('error', () => { this.cpuThread = null; });
-      this.cpuThread = w;
-    } catch {
-      this.cpuThread = null;
-    }
-    return this.cpuThread;
+  private cpuReader(): HardwareThread | null {
+    const off = offThread();
+    if (off && off !== this.cpuThread) off.onCpu(times => { if (offThread() === off) this.cpuNew = times; });
+    this.cpuThread = off;
+    return off;
   }
 
   private async tick(): Promise<void> {
     const reader = this.cpuReader();
     const quietNow = this.quiet();
-    if (reader && quietNow !== this.cpuQuiet) reader.postMessage(quietNow ? 10_000 : 1000);
+    if (reader && quietNow !== this.cpuQuiet) reader.every(quietNow ? 10_000 : 1000);
     this.cpuQuiet = quietNow;
     const now = reader ? this.cpuNew : cpus().map(c => c.times);
     this.cpuNew = null;

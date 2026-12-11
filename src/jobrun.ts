@@ -22,7 +22,7 @@ import * as home from './home.ts';
 import * as memory from './memory.ts';
 import * as speedKeys from './speed.ts';
 import type { Speeds } from './speed.ts';
-import { inScope, type Tally, type Used } from './meter.ts';
+import { inScope, type ComputeTally, type Tally, type Used } from './meter.ts';
 import type { Pane } from './pane.ts';
 import type { Place } from './runners.ts';
 import type { Made } from './sources.ts';
@@ -40,13 +40,15 @@ import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, ru
 import { startPassSync } from './jobrun/passsync.ts';
 import { startPeerSync } from './jobrun/peersync.ts';
 import { hostPinOn, notFromPage } from './jobrun/hostpins.ts';
+import { goingAdd, queueAsk, modelMap, modelsDriveHere, moveOnPc, torrentFolderOn } from './jobrun/modelmap.ts';
 import { driveJobsOn, modelsWhereOn, poolModeOn, storageView } from './jobrun/storage.ts';
 import { downloadLineOn, downloadsView, storeGetOn } from './jobrun/downloads.ts';
-import { applyShare, askHost, claimsWaiting, impactOf, lanList, linkedUse, nodeView, projectsCopy, serving, setShare, shareListening, shareState, shareView, startNode, startShare } from './jobrun/node.ts';
+import { applyShare, askHost, claimsWaiting, impactOf, lanList, linkedUse, nodeView, peerHooks, projectsCopy, serving, setShare, shareListening, shareState, shareView, startNode, startShare } from './jobrun/node.ts';
 import { remotes, startStickRelink } from './jobrun/linking.ts';
 import { goAway } from './jobrun/giveway.ts';
 import { clusterGaps, labelOf, membersFacts } from './jobrun/maxhost.ts';
 import { linksNeeded, loaderModelWhy, type ClusterHello } from './cluster/loader.ts';
+import type { GpuProbe } from './gpu.ts';
 
 /**
  * The saved cluster for the pages, with a line for each member of a switched-on cluster that cannot lend now (public/home.js
@@ -68,6 +70,9 @@ function clusterNow() {
 
 /** The main chat runner as the jobs see it (the one a step with no model of its own runs on). */
 export type ChatSeat = Pick<Pane, 'view' | 'worker' | 'disconnect' | 'busy'>;
+
+/** A move between one PC's drives, as its hello tells it (`id`: that move's own, as its start answer gave it; an older TOMLIN sends none). */
+export interface DriveMove { state: string; to: string; got: number; bytes: number; moved: number; now: string; said: string; skipped: { name: string; why: string }[]; id?: string }
 
 export interface JobDeps {
   store: Store;
@@ -107,7 +112,7 @@ export interface JobDeps {
   /** Marks a runner (the main one when none is given) as just used, for the idle unload. */
   touch: (p?: Pane) => void;
   /** This PC's own totals (src/meter.ts), told in the worker's hello with when this copy started. */
-  meter: () => { since: string; total: Tally };
+  meter: () => { since: string; total: Tally; compute?: ComputeTally };
   startedAt: string;
   /** A linked PC's answer brought its usage back: counted for that PC (under the project it was for). */
   usage: (pc: string, u: Used, model?: string) => void;
@@ -137,6 +142,14 @@ export interface JobDeps {
   removeBlock?: (kind: string, id: string) => Promise<string>;
   /** Sets which of this PC's drives new models go to, for a linked admin PC (src/server/modelhome.ts chooseModelsDrive). */
   modelsDrive?: (drive: string) => Promise<{ status: number; body: Record<string, unknown> }>;
+  /** Moves one chat model of this PC to another of its drives ({ id, drive }): Model storage, here or from a linked admin PC. */
+  toDrive?: (b: Record<string, unknown>) => Promise<{ status: number; body: Record<string, unknown> }>;
+  /** The move between this PC's drives now or last, for the hello (null: none). */
+  driveMove?: () => DriveMove | null;
+  /** This PC's backup drives for the hello, as last read (never waited for long): src/server/backups.ts. */
+  backupDrives?: () => Promise<import('./backups.ts').HelloBackupDrive[]>;
+  /** The backup doors a linked admin PC calls (src/jobrun/doors/backups.ts): src/server/backups.ts backupsDoor. `peer`: a wire to the PC a backup is copied from. */
+  backupsDoor?: (p: string, b: Record<string, unknown>, who: { key: string; name: string }, o: { piece?: Buffer; peer?: () => import('./carry.ts').Wire | string }) => Promise<{ status: number; body: Record<string, unknown> }>;
   /** When a model last answered or drew here (ms), told to linked PCs for Free up space; null when not recorded. */
   usedAt?: (id: string) => number | null;
   /** Whether picture model `id` fits in the memory free now (counting what the picture model loaded frees). */
@@ -312,7 +325,7 @@ export interface Hello {
   /** When its TOMLIN started, and how long the PC has been on (seconds); null from one before 2.0.39. */
   up: { since: string; pc: number } | null;
   /** Everything its chat models did, since it started counting (2.0.39 on). */
-  meter: { since: string; total: Tally } | null;
+  meter: { since: string; total: Tally; compute?: ComputeTally } | null;
   /** When the TOMLIN it runs was put there (updated from a linked PC, or unzipped/installed); null before 2.0.44. */
   installed: string | null;
   /** The disk that keeps other PCs' backups there: its size and what is free (bytes); null before 2.0.47. */
@@ -321,12 +334,26 @@ export interface Hello {
   drives: { drive: string; label: string; total: number; free: number }[];
   /** The drive its models folder is on ("D:"), where a model sent there is written; '' from an older TOMLIN. */
   modelsDrive: string;
+  /** The drive each of its models is on ("chat:<id>" -> "D:"); absent from a TOMLIN before 2.2.66. */
+  modelDrives?: Record<string, string>;
+  /** Its move between its own drives now or last (Model storage shows how far and why a file stayed); absent before 2.2.71. */
+  driveMove?: DriveMove | null;
+  /** Its drives with a torrents folder, and its models kept for seeding there ("chat:<id>"); absent before 2.2.67. */
+  torrentDrives?: string[];
+  seeding?: string[];
+  /** Its backup drives (Model storage, Backups), each with what it holds; absent from an older TOMLIN, which cannot back up to its drives from here. */
+  backupDrives?: import('./backups.ts').HelloBackupDrive[];
   /** The room on the disk that holds its models folder, on any system (null: not known, or an older TOMLIN). */
   modelsRoom?: { total: number; free: number } | null;
   /** The room in the memory folder it keeps streamed models in (src/memmodels.ts); null: it has none, or an older TOMLIN. */
   memModels?: { total: number; free: number } | null;
   /** A chat model it is loading now, with how long so far and how long expected (src/loadline.ts); null: none, or an older TOMLIN. */
   loading?: import('./loadline.ts').Loading | null;
+  /** An app's compute job running there now (src/compute.ts); null: none, or an older TOMLIN. */
+  computing?: { job: string; threads: number } | null;
+  /** Its graphics card as Dawn saw it (src/gpu.ts); absent or null from an older TOMLIN. */
+  gpu?: GpuProbe | null;
+  gpuComputing?: { job: string } | null;
   /** Its processor: name, physical cores and threads; null from an older TOMLIN (or to a guest). */
   cpu?: { name: string; cores: number; threads: number } | null;
   /** A Backups only PC lends no model (`models` is empty); what it said it holds is kept here, for "where else is this model" only. */
@@ -453,6 +480,7 @@ const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network': async ({ res, url }) => void (d.json(res, 200, await network(url.searchParams.get('known') === '1'))),
   // Every PC's drives with their jobs, and the Model store and Backups pools (src/jobrun/storage.ts).
   '/api/network/storage': async ({ res }) => void (d.json(res, 200, await storageView())),
+  '/api/storage/map': async ({ res }) => void (d.json(res, 200, await modelMap())),
   // Every PC's downloads list (src/jobrun/downloads.ts).
   '/api/network/downloads': async ({ res }) => void (d.json(res, 200, await downloadsView())),
   '/api/network/transfers': async ({ res }) => void (d.json(res, 200, { transfers: transfers.view() })),
@@ -492,6 +520,14 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/projects': async ({ res, b }) => { reply(res, await projectsTo(b)); },
   '/api/network/projects-back': async ({ res, b }) => { reply(res, await projectsBack(b)); },
   '/api/network/copy': async ({ res, b }) => { reply(res, await copyFrom(b)); },
+  // { from, to, kind, model, action?: 'start' | 'state' | 'stop' }: a model copied straight from one linked PC to another
+  // (Move staff, when their model is on a linked PC and not on this one; src/jobrun/peersync.ts copyOrder).
+  '/api/network/peer-copy': async ({ res, b }) => { reply(res, await peerHooks.copy(b)); },
+  '/api/storage/models-drive': async ({ res, b }) => { reply(res, await modelsDriveHere(b)); },
+  '/api/storage/torrent-folder': async ({ res, b }) => { reply(res, await torrentFolderOn(b)); },
+  '/api/storage/move-on': async ({ res, b }) => { reply(res, await moveOnPc(b)); },
+  '/api/storage/going': async ({ res, b }) => { reply(res, goingAdd(b)); },
+  '/api/storage/queue': async ({ res, b }) => { reply(res, await queueAsk(b)); },
   '/api/network/send': async ({ res, b }) => { reply(res, await sendTo(b)); },
   // { pc, kind, model }: sent to a linked PC, checked there byte for byte, and only then removed from this PC.
   '/api/network/move': async ({ res, b }) => { reply(res, await moveTo(b)); },

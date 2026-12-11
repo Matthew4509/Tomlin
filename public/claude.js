@@ -1,7 +1,7 @@
 // @ts-check
 // Connect Claude (src/claude.ts): the prompt that makes Claude the project manager of this PC's network, to copy into
 // Claude. It holds no PIN or setup code; the server writes it, so it always names this copy's own folder, version,
-// handover and port. "Generate key" makes an app key for Claude (the Apps window lists it) and puts it in the prompt,
+// handover and port. "Generate key" makes an app key for Claude (Settings, API lists it) and puts it in the prompt,
 // this once: TOMLIN keeps no key, so the prompt shown the next time the window opens has none.
 'use strict';
 

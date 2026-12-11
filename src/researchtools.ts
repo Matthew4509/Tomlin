@@ -13,6 +13,7 @@
 // Plain parts, tested in test/researchtools.test.ts.
 import { readFile, stat } from 'node:fs/promises';
 import type { ToolDef } from './webtools.ts';
+import { stamped } from './webtools.ts';
 import * as ws from './workspace.ts';
 import { checkSave } from './rules.ts';
 import { withheldWhy } from './filetools.ts';
@@ -318,7 +319,7 @@ export class ResearchTurn {
   async run(name: string, rawArgs: string, signal?: AbortSignal): Promise<string> {
     const a = argsOf(rawArgs);
     const done = (ok: boolean, input: string, said: string, result: string) => {
-      this.uses.push({ name, input: input.replace(/\s+/g, ' ').slice(0, 200), ok, said: said.slice(0, 200) });
+      this.uses.push(stamped({ name, input: input.replace(/\s+/g, ' ').slice(0, 200), ok, said: said.slice(0, 200) }));
       return result.length > this.o.perCall ? `${result.slice(0, Math.max(0, result.lastIndexOf('\n', this.o.perCall)) || this.o.perCall)}\n[cut here: no more room]` : result;
     };
 

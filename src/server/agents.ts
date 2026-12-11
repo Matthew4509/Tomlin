@@ -539,8 +539,9 @@ async function view() {
 }
 
 /** Each linked PC's agents, as its door says (off: said so). */
-async function othersView() {
-  return Promise.all((await others()).map(async r => {
+/** Each linked PC's agents, jobs and runs, asked now (5 s at most each); `only`: just those PCs. */
+export async function othersView(only?: ReadonlySet<string>) {
+  return Promise.all((await others()).filter(r => !only || only.has(r.id)).map(async r => {
     try {
       const res = await workerPost(r, '/worker/agents', { action: 'list' }, AbortSignal.timeout(5000));
       if (res.status === 404) return { pc: r.id, name: r.name, state: 'old' as const };
@@ -743,6 +744,15 @@ async function saveSettings(b: Record<string, unknown>): Promise<{ status: numbe
     return { status: t.ok ? 200 : 409, body: { ...(await settingsView()), said: t.said, ...(t.ok ? {} : { error: t.said }) } };
   }
   return { status: 200, body: await settingsView() };
+}
+
+/** A run's report.md, for the app API (GET /app/v1/agents/report): its words and the run, or why there is none. */
+export async function reportFor(runId: unknown): Promise<{ text: string; run: Run } | { error: string }> {
+  const r = now.runs.find(x => x.id === runId);
+  if (!r?.report) return { error: 'That run has no report.' };
+  const full = await ws.inside(await workspaceDir(), r.report);
+  const text = full ? await readFile(full, 'utf8').catch(() => null) : null;
+  return text === null ? { error: 'That report is not here any more: only the last runs are kept.' } : { text, run: r };
 }
 
 // ---- Routes ----

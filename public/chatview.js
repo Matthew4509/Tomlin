@@ -544,7 +544,13 @@ async function talk(url, body, out, message, from = '') {
   // The words written so far (the last 'text'), kept on screen under a status.
   /** @type {HTMLElement | null} */
   let said = null;
-  const withThought = (...rest) => out.replaceChildren(...(thought ? [thought] : []), ...(loopLine ? [loopLine] : []), ...(hurry ? [hurry] : []), ...rest);
+  // A "may it?" card not answered yet: whatever comes while it waits (words, a status, the working) is drawn above it and
+  // never in its place. Sent again after a save call, the answer's words took the card away unseen, and it ran out after
+  // five minutes with nobody knowing it was there (8 Dec 2026).
+  /** @type {HTMLElement | null} */
+  let openCard = null;
+  const put = (...nodes) => out.replaceChildren(...nodes, ...(openCard && !openCard.dataset.answered ? [openCard] : []));
+  const withThought = (...rest) => put(...(thought ? [thought] : []), ...(loopLine ? [loopLine] : []), ...(hurry ? [hurry] : []), ...rest);
   const loopAsk = text => {
     const words = el('span', { class: 'hint' });
     const line = el('div', { class: 'loop-ask', role: 'alert' });
@@ -685,7 +691,7 @@ async function talk(url, body, out, message, from = '') {
           // The working may be going round in circles: the person decides (end now, or continue for longer).
           loopLine = loopAsk(data.text);
           if (thought) withThought();
-          else out.replaceChildren(loopLine);
+          else put(loopLine);
           scroll();
         } else if (ev === 'loopend') {
           // Answered (here or in another window), or the working ended: the line goes.
@@ -697,11 +703,12 @@ async function talk(url, body, out, message, from = '') {
           // question stays too (only its answer, the words or the end take it away), so it can still be answered.
           if (said) withThought(said, el('span', { class: 'hint status-now', text: data.text }));
           else if (loopLine) withThought(el('span', { class: 'hint status-now', text: data.text }));
-          else out.replaceChildren(data.text);
+          else put(data.text);
         } else if (ev === 'permit' && PERMIT_WORDS[data.kind]) {
           // A newer kind (the screen, the laptop helper, git, notes, a click, a key, a command): its own card.
           hurry = null;
-          out.replaceChildren(tierCard(data, a => api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a, id: data.id })));
+          openCard = tierCard(data, a => api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a, id: data.id }));
+          out.replaceChildren(openCard);
           scroll();
         } else if (ev === 'permit') {
           // "May this chat use your files / the web?" (src/permits.ts): the answer waits for it. Allow once lasts this
@@ -720,6 +727,7 @@ async function talk(url, body, out, message, from = '') {
             } catch (err) {
               said.textContent = err.message;
               // Not answered: the answer still waits, so the buttons can be pressed again.
+              delete card.dataset.answered;
               for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (card.querySelectorAll('.permit-answers button'))) b.disabled = false;
             }
           };
@@ -748,14 +756,15 @@ async function talk(url, body, out, message, from = '') {
             el('details', { class: 'permit-now', open: true },
               el('summary', { text: `Your permissions now${threadOn.length ? ` (Auto in this chat: ${threadOn.join(', ')})` : ''}` }),
               rows ?? ''));
-          out.replaceChildren(readFirst(card));
+          openCard = readFirst(card);
+          out.replaceChildren(openCard);
           scroll();
         } else if (ev === 'progress') {
-          out.replaceChildren(el('span', { class: 'hint', text: progressText(data) }));
+          put(el('span', { class: 'hint', text: progressText(data) }));
         } else if (ev === 'reading') {
           // Before the first word: how far the model has read the chat (gone once the answer or its working begins).
           const said = readingText(data);
-          if (said && !first && !thought) out.replaceChildren(el('span', { class: 'hint', text: said }));
+          if (said && !first && !thought) put(el('span', { class: 'hint', text: said }));
         } else if (ev === 'picture') {
           out.replaceChildren(pictureBubble({ output: data.output, prompt: data.prompt }, data.caption));
           scroll();
@@ -776,6 +785,7 @@ async function talk(url, body, out, message, from = '') {
           const r = here() ? await api(chatUrl(data.handoff)).catch(() => null) : null;
           if (r?.chat) showChat(r);
         } else if (ev === 'done') {
+          openCard = null;
           thought = data.thought?.text ? thoughtFold(data.thought.text, data.thought.seconds, true, /** @type {any} */ (thought)) : null;
           hurry = null;
           loopLine = null;
@@ -826,6 +836,7 @@ async function talk(url, body, out, message, from = '') {
         } else if (ev === 'permit-end') {
           // Nobody answered the card in time: its buttons go, and why is said on it (crash.js).
           app.permitEnded?.(out, data.text);
+          openCard = null;
           scroll();
         } else if (ev === 'tools' && app.toolsNotice) {
           // The model has no Tools mark: which PC and model, and models that have it. It only offers (crash.js).
@@ -1148,6 +1159,7 @@ function tierCard(data, answerWith) {
       said.textContent = a === 'no' ? 'Not allowed: nothing was done.' : 'Allowed. Working…';
     } catch (err) {
       said.textContent = err.message;
+      delete card.dataset.answered;
     }
   };
   const answer = (a, words, primary) => el('button', { class: primary ? 'btn primary' : 'btn quiet', type: 'button', text: words, onclick: () => answered(a) });

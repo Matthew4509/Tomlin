@@ -42,6 +42,11 @@ export interface FaultRecord {
    * runner is not blamed. No other runner is offered, nothing falls back, and it does not count against the runner.
    */
   gone?: boolean;
+  /**
+   * The model's file is incomplete or damaged (src/llama.ts fileDamaged): the runner is not blamed. No other runner is
+   * offered, nothing falls back, and it does not count against the runner, as for `gone`.
+   */
+  fileFault?: boolean;
 }
 
 /** A runner to try after a fault: what it is, whether it is there, and its record with this model. */
@@ -143,6 +148,15 @@ export function goneWords(o: { device: Device | ''; runnerName: string; kind: Fa
   return `The file of ${name} is not there any more, so ${runner} stopped ${o.kind === 'crash' ? 'while it was loaded' : 'while loading it'}: the drive it is on may have been unplugged, or the file moved or deleted. This is not a fault in the runner. Plug the drive in again (or put the file back), then load the model again.`;
 }
 
+/** The fault when the model's file is incomplete or damaged: the file, not the runner. */
+export function damagedWords(o: { device: Device | ''; runnerName: string; kind: FaultKind; modelName: string }): string {
+  const name = o.modelName || 'the model';
+  return `The file of ${name} is incomplete or damaged (often a download that stopped part-way), so no runner can load it. This is not a fault in the runner, and another runner or the CPU would not help. Download it again (or check the file and its drive), or pick another model.`;
+}
+
+/** Whether a kept fault is the runner's own (not a gone or damaged model file): only these count against a runner. */
+export const runnersFault = (f: Pick<FaultRecord, 'gone' | 'fileFault'>): boolean => !f.gone && !f.fileFault;
+
 /** The notice's first line: names the PC and the fault. */
 export const noticeTitle = (f: Pick<FaultRecord, 'pc'>): string => `An error has occurred with "${f.pc}"`;
 
@@ -179,6 +193,7 @@ export function cleanFault(raw: unknown): FaultRecord | null {
     ...(typeof o.fallbackSaid === 'string' && o.fallbackSaid ? { fallbackSaid: o.fallbackSaid.slice(0, 400) } : {}),
     ...(typeof o.fellBack === 'string' && PIN.test(o.fellBack) ? { fellBack: o.fellBack } : {}),
     ...(o.gone === true ? { gone: true } : {}),
+    ...(o.fileFault === true ? { fileFault: true } : {}),
   };
 }
 
@@ -289,13 +304,13 @@ export class RunHistory {
 
   /**
    * The record of `model` on `pc`, one row per runner it ran on, the most used first. A fault with the model's file gone
-   * (an unplugged drive) is not the runner's: it is not counted here.
+   * (an unplugged drive) or damaged is not the runner's: it is not counted here.
    */
   rows(pc: string, model: string): HistoryRow[] {
     return Object.values(this.data)
       .filter(e => e.pc === pc && e.model === model)
       .map(e => {
-        const faults = e.faults.filter(f => !f.gone);
+        const faults = e.faults.filter(runnersFault);
         const last = faults.at(-1);
         return { runner: e.runner, ok: e.ok.length, failed: faults.length, lastOk: e.ok.at(-1) ?? null, lastFailed: last?.at ?? null, lastFault: last?.fault ?? '', write: e.write };
       })
@@ -335,7 +350,7 @@ export class RunHistory {
     const out = new Set<string>();
     for (const e of Object.values(this.data)) {
       if (e.pc !== pc || !e.ok.length) continue;
-      const lastFault = e.faults.filter(f => !f.gone).at(-1)?.at;
+      const lastFault = e.faults.filter(runnersFault).at(-1)?.at;
       if (!lastFault || Date.parse(e.ok.at(-1)!) >= Date.parse(lastFault)) out.add(e.runner);
     }
     return out;
@@ -404,9 +419,10 @@ export function makeFault(o: Omit<FaultRecord, 'id' | 'at' | 'fault' | 'detail'>
     runnerName: o.runnerName,
     device: o.device,
     kind: o.kind,
-    fault: o.gone ? goneWords(words) : faultWords(o.tail, words),
+    fault: o.gone ? goneWords(words) : o.fileFault ? damagedWords(words) : faultWords(o.tail, words),
     detail: cleanDetail(o.tail),
     ...(o.gone ? { gone: true } : {}),
+    ...(o.fileFault && !o.gone ? { fileFault: true } : {}),
   };
 }
 

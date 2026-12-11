@@ -3,6 +3,7 @@
 import * as carry from '../../carry.ts';
 import * as runset from '../../runset.ts';
 import { driveReportNow } from '../../modelhome.ts';
+import { makeTorrentDir } from '../../torrentdirs.ts';
 import { cleanJobList, jobRefused, jobsHere, setJobsHere } from '../../drivejobs.ts';
 import { d } from '../shared.ts';
 import type { Door } from './door.ts';
@@ -34,9 +35,40 @@ export const driveJobs: Door = async (c, n) => {
   return workerJson(res, 200, { drive, jobs: all[drive] ?? [] });
 };
 
+// A linked admin PC makes a torrents folder on one of this PC's drives (Model storage, Setup Torrent folder): the
+// owner's "Accept models from linked PCs" tick, as for the models it will hold. Only a drive letter crosses.
+export const torrentFolder: Door = async (c, n) => {
+  const { res, body, who } = c;
+  const { workerJson, noted } = n;
+  if (!carry.cleanAllow(n.shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(n.shareState.name)}.` });
+  const drive = String(body.drive ?? '').toUpperCase();
+  const on = driveReportNow().find(x => x.drive === drive);
+  if (!/^[A-Z]:$/.test(drive) || !on) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
+  const made = makeTorrentDir(drive, (on as { fs?: string }).fs ?? '');
+  if ('error' in made) return workerJson(res, 409, { error: made.error });
+  d.carry.onInstalled();
+  noted(`"${who.name}" made a torrents folder here: ${made.dir}.`);
+  return workerJson(res, 200, { dir: made.dir });
+};
+
+// A linked admin PC moves one of this PC's chat models to another of its drives (Model storage): the owner's
+// "Accept models from linked PCs" tick, as for choosing where models go. Copied, checked, then removed (src/server/modelhome.ts).
+export const modelToDrive: Door = async (c, n) => {
+  const { res, body, who, away } = c;
+  const { workerJson, noted } = n;
+  if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
+  if (!carry.cleanAllow(n.shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(n.shareState.name)}.` });
+  if (!d.toDrive) return workerJson(res, 400, { error: `${n.shareState.name} cannot move a model between its drives for another PC.` });
+  const a = await d.toDrive({ id: String(body.id ?? '').slice(0, 300), drive: String(body.drive ?? ''), kind: body.kind === 'image' ? 'image' : 'chat' });
+  if (a.status !== 200) return workerJson(res, a.status, { error: String(a.body.error ?? 'It was refused.') });
+  noted(`"${who.name}" moved a model here to ${String(body.drive ?? '')}.`);
+  // The move's own id: the admin takes only a hello report naming it as this move's.
+  return workerJson(res, 200, { said: String(a.body.said ?? ''), ...(typeof a.body.moveId === 'string' ? { moveId: a.body.moveId } : {}) });
+};
+
 // A linked admin PC picks which of this PC's drives new models go to (Storage, Keep new models here), so a node with
 // no screen is managed from the admin: the owner's "Accept models from linked PCs" tick, as for the copies themselves.
-// Only a drive letter crosses; the folder is that drive's "TOMLIN models" (or the usual one on its own drive).
+// Only a drive letter crosses; the folder is that drive's TOMLIN\models (or the usual one on its own drive).
 export const modelsWhere: Door = async (c, n) => {
   const { res, body, who, away } = c;
   const { workerJson, noted } = n;

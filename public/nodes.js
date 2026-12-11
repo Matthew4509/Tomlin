@@ -615,6 +615,7 @@ function drawNodeAllow(sh) {
     if (sh.lend) lendIdleShown(sh.lend.idle);
     $('#node-plain-links').checked = sh.plainLinks === true;
   }
+  gpuAgreeLine(sh, a);
   // Lending (Cluster or Max mode): whom this PC lends its card memory to now, or how the last loan ended.
   const lend = sh.lend;
   const at = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -663,7 +664,78 @@ function saveAllow(changed) {
   const now = Object.fromEntries([.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#node-allow [data-allow]'))].map(t => [t.dataset.allow, t.checked]));
   return nodeShare({ allow: { ...now, ...changed } });
 }
-for (const t of document.querySelectorAll('#node-allow [data-allow]')) t.addEventListener('change', () => saveAllow({}));
+for (const t of document.querySelectorAll('#node-allow [data-allow]')) t.addEventListener('change', () => {
+  const box = /** @type {HTMLInputElement} */ (t);
+  return box.dataset.allow === 'gpu' && box.checked ? gpuTurnOn(box) : saveAllow({});
+});
+
+// ---- GPU compute and Microsoft's shader compiler (src/gpucompiler.ts) ----
+// On Windows, GPU compute is turned on here only after this PC's owner agrees, in TOMLIN's own window, to Microsoft's
+// shader compiler (d3dcompiler_47.dll) being copied from this PC's Windows folder. A PC with GPU compute on from before
+// keeps it on and shows one line with Agree beside the switch (Not now hides it in this browser).
+
+/** This PC's answer about it, as last drawn (agreed: the date, or null). @type {{ windows: boolean, agreed: string | null } | null} */
+let gpuCompilerNow = null;
+
+/** The window: true on "Agree and turn on", false on Cancel, Escape or the X. */
+function gpuAgreeAsk() {
+  return new Promise(resolve => {
+    const dlg = /** @type {HTMLDialogElement} */ ($('#gpuc-dlg'));
+    let done = false;
+    const end = v => {
+      if (done) return;
+      done = true;
+      if (dlg.open) dlg.close();
+      resolve(v);
+    };
+    $('#gpuc-form').onsubmit = e => {
+      e.preventDefault();
+      end(true);
+    };
+    $('#gpuc-cancel').onclick = () => end(false);
+    dlg.onclose = () => end(false);
+    dlg.showModal();
+  });
+}
+
+/** What the server said after Agree (copied, or Windows has no such file), beside the switch. */
+function gpuSaidShown(text) {
+  $('#allow-gpu-said').hidden = !text;
+  $('#allow-gpu-said').textContent = text || '';
+}
+
+/** "Run GPU compute for apps" ticked: on Windows without the agreement, the window first; Cancel leaves it off. */
+async function gpuTurnOn(tick) {
+  const c = gpuCompilerNow;
+  if (!c?.windows || c.agreed) return saveAllow({});
+  tick.checked = false;
+  if (!(await gpuAgreeAsk())) return;
+  tick.checked = true;
+  await gpuAgreeSave(true);
+}
+
+/** Agree: the server copies the file, keeps the agreement and turns GPU compute on. `all`: with the other switches as shown. */
+function gpuAgreeSave(all) {
+  const now = Object.fromEntries([.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#node-allow [data-allow]'))].map(t => [t.dataset.allow, t.checked]));
+  return nodeShare(all ? { allow: { ...now, gpu: true }, gpuAgree: true } : { gpuAgree: true }, r => gpuSaidShown(r?.gpuSaid ?? ''));
+}
+
+/** The line beside the switch: GPU compute on from before, on Windows, with no agreement yet. */
+function gpuAgreeLine(sh, a) {
+  gpuCompilerNow = sh.gpuCompiler ?? null;
+  const c = gpuCompilerNow;
+  $('#allow-gpu-agree').hidden = !(c?.windows && !c.agreed && a.gpu === true && store('gpu-agree-later') !== '1');
+}
+$('#allow-gpu-agree-go').addEventListener('click', async e => {
+  const go = /** @type {HTMLButtonElement} */ (e.target);
+  go.disabled = true;
+  await gpuAgreeSave(false);
+  go.disabled = false;
+});
+$('#allow-gpu-agree-later').addEventListener('click', () => {
+  store('gpu-agree-later', '1');
+  $('#allow-gpu-agree').hidden = true;
+});
 $('#node-allow-all').addEventListener('change', e => {
   const on = /** @type {HTMLInputElement} */ (e.target).checked;
   saveAllow({ pull: on, backup: on, update: on, tune: on, receive: on, give: on, lend: on });
@@ -953,6 +1025,10 @@ const PERM_TICKS = [
   ['receive', 'Accept models from linked PCs'],
   ['give', 'Let linked PCs pull TOMLIN updates from here'],
   ['pull', 'Sharing of models'],
+  // Only on a PC whose TOMLIN has the compute doors (2.2.84 on): an older one would refuse the change.
+  ['compute', 'Run compute for apps'],
+  // Only on a PC whose TOMLIN has the GPU door (2.2.88 on).
+  ['gpu', 'Run GPU compute for apps'],
 ];
 /** The PCs whose permissions fold is open: it stays open while Network draws the cards again. */
 const permOpen = new Set();
@@ -972,9 +1048,18 @@ async function permSetWithPin(pc, set) {
 }
 
 /** "Permissions on <PC>": its switches, as it said last, each changed there with a PIN; or why they cannot be. */
+/** What TOMLIN's GPU check found on that PC (2.2.88 on): its card for apps' GPU compute, or why none. */
+function gpuLine(p) {
+  const g = p.gpu;
+  if (!g) return null;
+  return el('p', { class: 'hint', text: g.ok ? `Graphics card for apps' GPU compute: ${g.adapter} (${g.backend === 'vulkan' ? 'Vulkan' : 'Direct3D 12'}).` : `No graphics card for apps' GPU compute: ${g.reason}.` });
+}
+
 function permsPart(p) {
   if (!p.ok || !p.can?.includes('perm-set')) return null;
   const fold = el('details', { class: 'net-more node-perms' }, el('summary', { text: `Permissions on "${p.name}"` }));
+  const gl = gpuLine(p);
+  if (gl) fold.append(gl);
   fold.open = permOpen.has(p.id);
   fold.addEventListener('toggle', () => (fold.open ? permOpen.add(p.id) : permOpen.delete(p.id)));
   if (p.allow?.tune !== true) {
@@ -984,7 +1069,7 @@ function permsPart(p) {
   const said = el('p', { class: 'hint', role: 'status' });
   const now = k => (k === 'plainLinks' ? p.plainOk === true : p.allow?.[k] === true);
   fold.append(el('p', { class: 'hint', text: 'Each change needs that PC\'s own PIN (none is asked when that PC holds this PC\'s admin key), and is said on that PC\'s screen and in its log.' }),
-    ...PERM_TICKS.map(([k, words]) => el('label', { class: 'node-role' }, el('input', { type: 'checkbox', checked: now(k), 'data-key': `perm:${p.id}:${k}`, onchange: async e => {
+    ...PERM_TICKS.filter(([k]) => (k !== 'compute' || p.can?.includes('compute')) && (k !== 'gpu' || p.can?.includes('gpu-compute'))).map(([k, words]) => el('label', { class: 'node-role' }, el('input', { type: 'checkbox', checked: now(k), 'data-key': `perm:${p.id}:${k}`, onchange: async e => {
       const on = /** @type {HTMLInputElement} */ (e.target).checked;
       if (k === 'plainLinks' && on && !confirm(`Allow unencrypted cluster links on "${p.name}"?\n\nA PC that asks for it borrows "${p.name}"'s card and RAM over a link that is not encrypted. Anything on your home network could then read it, or send its model runner commands of its own.\n\nOnly on a wired home network you trust.`)) {
         /** @type {HTMLInputElement} */ (e.target).checked = false;

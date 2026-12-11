@@ -10,7 +10,7 @@ import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import * as adminkey from '../adminkey.ts';
 import * as usbadmin from '../usbadmin.ts';
-import { fetchPin, inspect, mintStick, partsHere, readPins, removeFromStick, sha256File, wanted, type StickLook } from '../usbmint.ts';
+import { fetchPin, INSTALL_LINES, INSTALL_ROOT_LINE, INSTALL_ROOT_LINE_SU, inspect, mintStick, partsHere, readPins, removeFromStick, sha256File, wanted, type StickLook } from '../usbmint.ts';
 import { STICK_ALLOW } from '../usbnode.ts';
 import { cleanAllow } from '../carry.ts';
 import { pcKey, hereKey } from '../speed.ts';
@@ -332,7 +332,10 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     if (look.why) return { status: 400, body: { error: look.why } };
     const key = r.key;
     if (look.minted && look.tag && look.tag !== adminkey.keyTag(key.pub) && b.takeOver !== true) return { status: 409, body: { error: `${root} was minted by another admin (tag ${look.tag}). Tick "Mint over another admin's stick" to make it yours.`, other: true } };
-    if (r.sticks.length >= adminkey.KEY_PCS) return { status: 409, body: { error: `This PC has minted ${adminkey.KEY_PCS} sticks, the most one admin keeps on its list.` } };
+    // Minted again by this admin: the key it carried comes off the list once the new one is written (never another
+    // admin's: a stick taken over was never on this list).
+    const oldId = look.minted && look.tag === adminkey.keyTag(key.pub) ? look.stickId : '';
+    if (r.sticks.filter(x => x.id !== oldId).length >= adminkey.KEY_PCS) return { status: 409, body: { error: `This PC has minted ${adminkey.KEY_PCS} sticks, the most one admin keeps on its list.` } };
     const name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'USB node';
     // Every stick may be part of a cluster and use unencrypted cluster links from the start: its admin changes either
     // later over the admin key's link (Sharing permissions), not at Mint.
@@ -344,12 +347,16 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     const install = b.install === true ? installkey.newInstallStick(String(b.installLabel ?? '') || `Install stick ${name}`) : null;
     return begin('mint', async t => {
       await mintStick(root, { adminPub: key.pub, stick, ...(install ? { install: install.identity } : {}), admin: adminName(), name, allow, plainLinks: true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l) });
-      const now = await records();
-      await saveRecords({ ...now, sticks: [...now.sticks, { id: stick.id, pub: stick.pub, at: new Date().toISOString(), drive: root, name }] });
+      const { records: next, replaced } = usbadmin.replaceStick(await records(), oldId, { id: stick.id, pub: stick.pub, at: new Date().toISOString(), drive: root, name });
+      await saveRecords(next);
+      if (replaced) t.lines.push(`Its old key (${adminkey.showId(replaced.id)}) is off this PC's list: a copy of the stick as it was links nothing.${next.sticks.at(-1)?.was ? ' Add my new sticks (Settings, Manage) links the PC it started as before, with its name and staff, under the new key.' : ''}`);
       if (install) {
         const s = await installs();
         await store.writeJson(installkey.INSTALLS_FILE, { ...s, sticks: [...s.sticks, install.record] });
-        t.lines.push(`It is also an install stick ("${install.record.label}"): plugged into a PC with Debian installed, it installs TOMLIN there. Each such PC waits for your approval under Network, Find PCs on my network.`);
+        // Linux runs nothing from a stick by itself: the steps are said here and written on the stick (INSTALL-ON-DEBIAN.txt).
+        t.lines.push(`It is also an install stick ("${install.record.label}"). To install TOMLIN on a PC with Debian installed: start that PC from its own drive, plug the stick in, log in, and type ${INSTALL_ROOT_LINE} with your password (if it says command not found, or not in the sudoers file, type ${INSTALL_ROOT_LINE_SU} and give the root password instead). Then type these three lines, each followed by Enter:`);
+        for (const l of INSTALL_LINES) t.lines.push(`    ${l}`);
+        t.lines.push('The same steps are on the stick, in tomlin\\INSTALL-ON-DEBIAN.txt (open it here before you take the stick out). Each such PC then waits for your approval under Network, Find PCs on my network.');
       }
     });
   }

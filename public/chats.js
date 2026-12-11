@@ -415,6 +415,8 @@ function drawHead() {
   if (deleted) $('#chat-software').after(el('button', { class: 'btn pick-model', type: 'button', id: 'chat-fix', text: 'Fix', title: `Give ${person.name} a model: it loads when you send the first message`, onclick: () => app.editStaff?.(person.who.slice('staff:'.length), { pick: true }) }));
   $('#chat-pc').textContent = deleted ? '' : software.length > 10 ? `${software.slice(0, 10)}…` : software;
   app.drawStaffModel?.(!gone && person && String(person.who).startsWith('staff:') ? person : null, deleted ? '' : software, pc);
+  // The hire this chat is with, for Connect's "no model here" line (app.js offerElsewhere).
+  app.chatPerson = !gone && person && String(person.who).startsWith('staff:') ? person : null;
   // Whole, for the top of a saved chat (app.js chatText).
   $('#chat-who-box').dataset.full = software && !deleted ? `${person.name} · ${software} on ${pc}` : $('#chat-with').textContent;
   $('#chat-who-box').title = software ? `${person.name} · ${software}\n${pc}${app.lastRan ? `\nThe last answer ran ${app.lastRan}.` : ''}` : $('#chat-name').textContent;
@@ -425,6 +427,10 @@ function drawHead() {
   const away = String(who).startsWith('node:') && !!person;
   const pcId = away ? String(who).split(':')[1] : (chat?.here !== false && person?.pcId) || '';
   $('#pane-chat').classList.toggle('away-chat', !!pcId);
+  // The loading screen follows at once (it is this PC's model: not shown in a chat that answers elsewhere).
+  app.loadingAgain?.();
+  // What this PC's Connect said stays with the chat it was pressed in, and never shows in one that answers elsewhere.
+  app.chatShown?.(String(chat?.id ?? ''), !!pcId && pcId !== 'here');
   // A hire here whose model runs on a linked PC: the gear's settings are that PC's (app.js drawFar), not this one's.
   const farKeyNow = JSON.stringify(app.farChat ?? null);
   app.farChat = !gone && person?.kind === 'chat' && String(person.who).startsWith('staff:') && !away && pcId && pcId !== 'here' ? { pc: pcId, model: person.farModel ?? '', name: person.pc } : null;
@@ -470,7 +476,8 @@ async function askMeters() {
     // Who the chat is with: that PC keeps only their model loaded while the chat is open, not every model it loaded here.
     const r = await api(`/api/node/stats?pc=${encodeURIComponent(pc)}&who=${encodeURIComponent(meters.who)}`);
     if (pc !== meters.pc || !chatOnScreen()) return;
-    app.showBarPc?.(r.state === 'gone' ? null : r);
+    // Which PC it is goes with it: the bar's Drop asks that PC to let go of what it loaded for this one.
+    app.showBarPc?.(r.state === 'gone' ? null : { ...r, pc });
     // Too old to share them: asked once, not every 3 s (the bar keeps saying so).
     if (r.state === 'old' || r.state === 'gone') {
       clearInterval(meters.timer);
@@ -724,6 +731,8 @@ async function openChat(id) {
   }
 }
 app.openChat = openChat;
+/** A hire's latest chat id ('' when none), for Model storage's Jump to chat. */
+app.lastChatOf = who => chatUi.list.filter(c => c.who === who).sort((a, b) => String(b.updated).localeCompare(String(a.updated)))[0]?.id ?? '';
 app.showOpened = showOpened;
 
 // ---- New chat: who with? ----

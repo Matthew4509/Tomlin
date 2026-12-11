@@ -3,7 +3,7 @@
 // code each build carries (cudaOrder); a model can also be held to one of them (RunOptions.runner).
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fetchChecked, type Progress } from './download.ts';
@@ -69,9 +69,29 @@ function exeIn(base: string, engine: Engine): string | null {
   return null;
 }
 
+/** True when `path` is there, asked without holding TOMLIN's thread. */
+const thereAsync = (path: string): Promise<boolean> => access(path).then(() => true, () => false);
+
+/** exeIn, read without holding TOMLIN's thread. */
+async function exeInAsync(base: string, engine: Engine): Promise<string | null> {
+  const name = process.platform === 'win32' ? `${EXE[engine]}.exe` : EXE[engine];
+  if (await thereAsync(join(base, name))) return join(base, name);
+  let names: string[];
+  try {
+    names = await readdir(base);
+  } catch {
+    return null;
+  }
+  for (const d of names) if (await thereAsync(join(base, d, name))) return join(base, d, name);
+  return null;
+}
+
 /** What a downloaded build was unpacked from, kept beside it so a later version knows whether it is still the pinned one. */
 export const PIN_FILE = 'pin.json';
 export const pinKey = (pin: RuntimePin | undefined): string => JSON.stringify(pin?.parts.map(p => p.sha256) ?? []);
+
+/** How old a remembered look at the runner folders may be before it is looked at again (in the background). */
+export const FOUND_MS = 5000;
 
 export class Runtimes {
   /** The runners the zip ships (in the app folder). */
@@ -133,16 +153,70 @@ export class Runtimes {
    * (downloaded) build counts only when it was unpacked from the files this version pins.
    */
   exePin(id: string, engine: Engine = this.pins[id]?.engine ?? (id.startsWith('sd-') ? 'sd' : 'llama')): string | null {
-    // Remembered a few seconds: Home asked this hundreds of times a poll (each model's fit and place), each a read of
-    // pin.json and a look in the folder, on the server's thread. Unpacking or removing a build here forgets it at once.
+    // Remembered: Home asked this hundreds of times a poll (each model's fit and place), each a read of pin.json and a
+    // look in the folder, on the server's thread. Once known, an answer older than a few seconds is given as it is and
+    // looked up again in the background, so no poll and no linked PC's hello waits on a disk busy with a model's load.
+    // Unpacking or removing a build here forgets it at once; only the first look waits.
     const had = this.found.get(id);
-    if (had && Date.now() - had.at < 5000) return had.exe;
+    if (had) {
+      if (Date.now() - had.at >= FOUND_MS) this.lookUpLater(id, engine, had);
+      return had.exe;
+    }
     const exe = this.lookUp(id, engine);
     this.found.set(id, { exe, at: Date.now() });
     return exe;
   }
 
   private found = new Map<string, { exe: string | null; at: number }>();
+  private looking = new Set<string>();
+
+  /** Looks a build up again off TOMLIN's thread; an answer forgotten meanwhile (unpacked, removed) is not put back. */
+  private lookUpLater(id: string, engine: Engine, had: { exe: string | null; at: number }): void {
+    if (this.looking.has(id)) return;
+    this.looking.add(id);
+    void this.lookUpAsync(id, engine)
+      .then(exe => { if (this.found.get(id) === had) this.found.set(id, { exe, at: Date.now() }); }, () => undefined)
+      .finally(() => this.looking.delete(id));
+  }
+
+  private async lookUpAsync(id: string, engine: Engine): Promise<string | null> {
+    const pin = this.pins[id];
+    if (!pin) return null;
+    if (this.kept !== this.dir) {
+      const was = await readFile(join(this.kept, id, PIN_FILE), 'utf8').catch(() => '');
+      const found = was === pinKey(pin) ? await exeInAsync(join(this.kept, id), engine) : null;
+      if (found) return found;
+    }
+    return exeInAsync(join(this.dir, id), engine);
+  }
+
+  private there = new Map<string, { yes: boolean; at: number }>();
+  private thereLooking = new Set<string>();
+
+  /**
+   * Whether a runner's file is there (an RPC server beside its program), remembered as exePin is: asked in every linked
+   * PC's hello and in each chat model's start, it is looked at again in the background once a few seconds old.
+   */
+  fileThere(path: string): boolean {
+    const had = this.there.get(path);
+    if (had) {
+      if (Date.now() - had.at >= FOUND_MS && !this.thereLooking.has(path)) {
+        this.thereLooking.add(path);
+        void thereAsync(path)
+          .then(yes => { if (this.there.get(path) === had) this.there.set(path, { yes, at: Date.now() }); })
+          .finally(() => this.thereLooking.delete(path));
+      }
+      return had.yes;
+    }
+    const yes = existsSync(path);
+    this.there.set(path, { yes, at: Date.now() });
+    return yes;
+  }
+
+  /** Forgets every file looked at (a build unpacked or taken away). */
+  private forgetFiles(): void {
+    this.there.clear();
+  }
 
   private lookUp(id: string, engine: Engine): string | null {
     const pin = this.pins[id];
@@ -276,6 +350,7 @@ export class Runtimes {
     if (!pin) throw new Error(`There is no pinned ${id} build.`);
     const target = join(this.kept, id);
     this.found.delete(id);
+    this.forgetFiles();
     await rm(target, { recursive: true, force: true });
     await mkdir(target, { recursive: true });
     // Windows' own tar unpacks zips; named by full path because Git's tar reads "C:\..." as a remote machine.
@@ -284,6 +359,7 @@ export class Runtimes {
     await writeFile(join(target, PIN_FILE), pinKey(pin));
     for (const file of zips) await rm(file, { force: true });
     this.found.delete(id);
+    this.forgetFiles();
     if (!this.installedPin(id)) throw new Error(`The ${pin.name} download unpacked, but its server program was not inside. The release may have changed shape.`);
   }
 
@@ -304,6 +380,7 @@ export class Runtimes {
   async removePin(id: string): Promise<void> {
     if (this.kept === this.dir) throw new Error('A runner in the app folder is taken away by hand, not from here.');
     this.found.delete(id);
+    this.forgetFiles();
     const pin = this.pins[id];
     await rm(join(this.kept, id), { recursive: true, force: true });
     for (const k of pin?.parts.keys() ?? []) {
@@ -311,6 +388,9 @@ export class Runtimes {
       await rm(`${this.zipOfPin(id, k)}.part`, { force: true });
       await rm(rangesOf(this.zipOfPin(id, k)), { force: true });
     }
+    // A look made while it was being taken away is not kept.
+    this.found.delete(id);
+    this.forgetFiles();
   }
 
   remove(engine: Engine, device: Device): Promise<void> {

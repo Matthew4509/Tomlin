@@ -2,6 +2,7 @@
 // room and withheld when the text looks like a key or a password. Tested in test/camhelper.test.ts.
 import { MACHINE_TOOLS, callHelper, isHelperTool, type HelperLink, type HelperTool } from './camhelper.ts';
 import type { ToolDef } from './webtools.ts';
+import { stamped } from './webtools.ts';
 import { looksSecret } from './rules.ts';
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -28,7 +29,7 @@ export class MachineTurn {
     const now = this.o.now ?? Date.now;
     const start = now();
     const done = (ok: boolean, said: string, result: string) => {
-      this.uses.push({ name, input: this.o.helper.name, ok, said: said.slice(0, 200), ms: Math.max(0, now() - start) });
+      this.uses.push(stamped({ name, input: this.o.helper.name, ok, said: said.slice(0, 200), ms: Math.max(0, now() - start) }));
       return result;
     };
     let args: Record<string, unknown> = {};

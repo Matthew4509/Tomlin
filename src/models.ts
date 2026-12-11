@@ -5,8 +5,9 @@ import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { writeAtomicSync } from './atomic.ts';
-import { listModels, listModelsAsync, type ModelFile } from './llama.ts';
+import { listModels, listModelsAsync, splitPart, type ModelFile } from './llama.ts';
 import { listOllama, listOllamaAsync, ollamaDir, type OllamaModel } from './ollama.ts';
+import { uncheckedTorrentFiles } from './torrentdirs.ts';
 
 const OTHER = '*/';
 /** A walk of the models folders the caller waited this long for is said in the log (the disk was slow to answer). */
@@ -106,6 +107,8 @@ export class Models {
   copies: () => string[] = () => [];
   /** A folder in RAM that models streamed here are kept in (src/memmodels.ts); null: none. Its files count as this copy's own. */
   memory: string | null = null;
+  /** Files never listed (lower case, whole paths): a torrent's files not yet checked against their SHA-256 (src/torrentdirs.ts). */
+  unchecked: () => Set<string> = uncheckedTorrentFiles;
   /**
    * How long a listing is reused, in ms (0: every call walks the folders). The server keeps it a moment, so a big or
    * slow "other folder" (a network drive) is walked once a few seconds, not on every status and search call.
@@ -252,7 +255,9 @@ export class Models {
     return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : []), ...(other ? [other] : [])];
   }
 
-  private walk(read: (dir: string) => ModelFile[], dir: string | null, ollamaModels: () => OllamaModel[]): ModelEntry[] {
+  private walk(readAll: (dir: string) => ModelFile[], dir: string | null, ollamaModels: () => OllamaModel[]): ModelEntry[] {
+    const no = this.unchecked();
+    const read = no.size ? (d: string) => readAll(d).filter(m => !no.has(resolve(d, ...m.file.split('/')).toLowerCase())) : readAll;
     // A split model's part count and missing parts go with it (src/llama.ts listModels).
     const split = (m: { parts?: number; missing?: number[] }) => ({ ...(m.parts ? { parts: m.parts } : {}), ...(m.missing?.length ? { missing: m.missing } : {}) });
     const own: ModelEntry[] = read(this.own).map(m => ({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
@@ -288,7 +293,10 @@ export class Models {
   /** True when a file of this name is already in either folder (so a pinned model is "installed"). */
   has(fileName: string): boolean {
     const name = basename(fileName).toLowerCase();
-    return this.list().some(m => m.where !== 'ollama' && basename(m.file).toLowerCase() === name);
+    // A split model is listed by its first part: a later part is here when that model is, with that part not missing.
+    const sp = splitPart(name);
+    const first = sp ? `${sp.base}-00001-of-${String(sp.of).padStart(5, '0')}.gguf` : name;
+    return this.list().some(m => m.where !== 'ollama' && basename(m.file).toLowerCase() === first && !(sp && m.missing?.includes(sp.part)));
   }
 
   /** Where a new download goes. */

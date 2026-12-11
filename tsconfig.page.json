@@ -18,7 +18,7 @@
     "public/arcade.js", "public/backup.js", "public/banter.js", "public/board.js", "public/calc.js",
     "public/chatlog.js", "public/claude.js", "public/clips.js", "public/clusterextra.js", "public/crash.js",
     "public/faces.js", "public/files.js", "public/homeview.js", "public/jobs.js", "public/keep.js",
-    "public/dlgx.js", "public/look.js", "public/memory.js", "public/modelmove.js", "public/modelsdone.js", "public/mute.js",
+    "public/dlgx.js", "public/look.js", "public/memory.js", "public/modelmove.js", "public/modelbackups.js", "public/modelsdone.js", "public/mute.js",
     "public/netmap.js", "public/network.js", "public/notes.js", "public/notify.js", "public/owner.js",
     "public/pcgrid.js", "public/project.js", "public/projectpage.js", "public/queue.js", "public/recentside.js", "public/remote.js", "public/roles.js",
     "public/runnercheck.js", "public/sendto.js", "public/shots.js", "public/speed.js", "public/storage.js",

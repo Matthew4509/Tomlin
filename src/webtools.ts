@@ -673,6 +673,31 @@ export interface ToolUse {
   ocrMs?: number;
 }
 
+/** When each tool use was made, counted across every tool set, so their lists can be put back in call order. */
+const callOrder = new WeakMap<object, number>();
+let callCount = 0;
+
+/** A tool use marked as made now (its place in inCallOrder); the use itself is given back unchanged. */
+export function stamped<T extends object>(use: T): T {
+  callOrder.set(use, ++callCount);
+  return use;
+}
+
+/** A copy of a tool use keeps the place of the use it was made from. */
+export function sameCall<T extends object>(from: object, copy: T): T {
+  const n = callOrder.get(from);
+  if (n !== undefined) callOrder.set(copy, n);
+  return copy;
+}
+
+/**
+ * Tool uses from several tool sets (web, the newer tools, files) in the order they were made. A use with no mark (one
+ * sent from a linked PC) keeps its place among the other unmarked ones, ahead of the marked.
+ */
+export function inCallOrder<T extends object>(uses: T[]): T[] {
+  return uses.map((u, i) => ({ u, i, n: callOrder.get(u) ?? 0 })).sort((a, b) => a.n - b.n || a.i - b.i).map(x => x.u);
+}
+
 /** The addresses of the pages an answer opened, each once, in the order read. */
 export const pagesRead = (uses: ToolUse[]): string[] => [...new Set(uses.filter(u => u.name === 'open_page' && u.ok && u.input).map(u => u.input))];
 
@@ -755,7 +780,7 @@ export class WebTurn {
   }
 
   private use(u: ToolUse): void {
-    this.uses.push(u);
+    this.uses.push(stamped(u));
   }
 
   /** What a tool gives the model, cut to the room left; with nothing left, says so (the model then answers). */

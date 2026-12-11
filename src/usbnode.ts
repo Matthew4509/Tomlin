@@ -38,10 +38,11 @@ export interface StickConfig {
 }
 
 /**
- * What a minted node may do at first (its admin changes it later over the link): take models, be tested, lend, be turned off,
- * and let the PCs its admin introduces connect to it directly (stick nodes copy models straight to each other).
+ * What a minted node may do at first (its admin changes it later over the link): take models, share its models (other
+ * PCs may copy them, as from any PC), be tested, lend, be turned off, and let the PCs its admin introduces connect to it
+ * directly (stick nodes copy models straight to each other).
  */
-export const STICK_ALLOW: Allow = { pull: false, backup: false, update: false, tune: true, lend: true, receive: true, give: false, off: true, peer: true };
+export const STICK_ALLOW: Allow = { pull: true, backup: false, update: false, tune: true, lend: true, receive: true, give: false, off: true, peer: true };
 
 /** A stick config made safe: null when it is not one (no key, or a newer format). */
 export function cleanStick(raw: unknown): StickConfig | null {

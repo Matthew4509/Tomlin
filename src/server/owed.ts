@@ -130,7 +130,8 @@ export function reconnectSaid(r: { got: number; working: number; off: string[]; 
   if (r.working) parts.push(`${r.working === 1 ? 'It is' : `${r.working} are`} still being written: press Reconnect again in a while (it is also collected by itself once a minute).`);
   if (r.off.length) parts.push(`${r.off.map(n => `"${n}"`).join(' and ')} did not answer: check that PC is on and TOMLIN is open there, then press Reconnect again.`);
   if (r.gone && !r.got) parts.push('It could not be collected: see the note under it.');
-  return parts.join(' ') || 'Nothing is owed to this chat any more.';
+  // Nothing left to collect (the answer is in already): nothing said.
+  return parts.join(' ');
 }
 
 export const owedPost: Routes = {

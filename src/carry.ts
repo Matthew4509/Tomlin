@@ -58,6 +58,19 @@ export interface Allow {
    * apply to what such a PC does. Left out when off, so a set of ticks saved before reads back the same.
    */
   peer?: boolean;
+  /**
+   * "Run compute for apps" (PLAN-2026-12-11-APP-API-COMPUTE.md): a linked admin PC may run an app's WebAssembly job
+   * here, on this PC's CPU and RAM (src/compute.ts). Off until ticked, never for a guest, and not part of "Allow all".
+   * Left out when off, so a set of ticks saved before reads back the same.
+   */
+  compute?: boolean;
+  /**
+   * "Run GPU compute for apps" (Phase 2, PLAN-2026-12-11-GPU-COMPUTE-IDLE-DROP.md): a linked admin PC may run an app's
+   * WebGPU compute shader here on this PC's graphics card (src/gpu.ts). Its own tick, apart from "Run compute for apps":
+   * a shader is held to its buffers, but graphics drivers have faults. Off until ticked, never for a guest, not part of
+   * "Allow all". Left out when off.
+   */
+  gpu?: boolean;
 }
 
 /** The ticks of a PC that has saved none: every one off except "Allow host to turn this PC off", which is on until unticked. */
@@ -68,7 +81,7 @@ export const NO_ALLOW: Allow = { pull: false, backup: false, update: false, tune
  */
 export function cleanAllow(raw: unknown): Allow {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return { pull: o.pull === true, backup: o.backup === true, update: o.update === true, tune: o.tune === true, lend: o.lend === true, receive: o.receive === true, give: o.give === true, off: o.off !== false, ...(o.peer === true ? { peer: true } : {}) };
+  return { pull: o.pull === true, backup: o.backup === true, update: o.update === true, tune: o.tune === true, lend: o.lend === true, receive: o.receive === true, give: o.give === true, off: o.off !== false, ...(o.peer === true ? { peer: true } : {}), ...(o.compute === true ? { compute: true } : {}), ...(o.gpu === true ? { gpu: true } : {}) };
 }
 
 /** "Allow all" is ticked when every one is. */
@@ -1039,7 +1052,7 @@ export interface Progress {
  * Copies a shared model from a linked PC: each file into its place here (a .part beside it until it is whole, so a copy
  * cut short carries on from there next time). `dest(k, name, bytes)` says where file k goes, or why it cannot.
  */
-export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; dest: (files: { name: string; bytes: number }[]) => Promise<string[] | string>; progress: (p: Progress) => void; signal: AbortSignal }): Promise<{ files: string[] }> {
+export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; dest: (files: { name: string; bytes: number }[]) => Promise<string[] | string>; progress: (p: Progress) => void; signal: AbortSignal }): Promise<{ files: string[]; wrote: string[] }> {
   const got = await w.ask('/worker/carry-files', { kind: o.kind, model: o.model });
   const files = (Array.isArray(got.files) ? got.files : []).map(f => ({ name: String((f as Record<string, unknown>).name ?? ''), bytes: int((f as Record<string, unknown>).bytes) }));
   if (!files.length || files.some(f => f.bytes <= 0)) throw new Error('that PC named no files for this model.');
@@ -1047,6 +1060,8 @@ export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; 
   if (typeof where === 'string') throw new Error(where);
   const bytes = files.reduce((n, f) => n + f.bytes, 0);
   let before = 0;
+  // The files this pull wrote (not the ones it found whole already): a copy that fails its check deletes these.
+  const wrote: string[] = [];
   for (const [k, f] of files.entries()) {
     const part = partOf(where[k]);
     if ((await sizeOf(where[k])) === f.bytes) {
@@ -1065,10 +1080,18 @@ export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; 
       at = r.at;
     }
     if (!(await finish(part, where[k], f.bytes))) throw new Error('the copy came in at the wrong size, so it was not used. Press it again.');
+    wrote.push(where[k]);
     before += f.bytes;
   }
   o.progress({ done: bytes, bytes });
-  return { files: where };
+  return { files: where, wrote };
+}
+
+/** A pulled copy that failed its check: deletes the files this pull wrote, so a retry copies them again (it would skip a whole one).
+ *  True when every file of the copy went (a file found whole before the pull is left: it was not this copy's). */
+export async function dropPulled(got: { files: string[]; wrote: string[] }): Promise<boolean> {
+  for (const f of got.wrote) await rm(f, { force: true }).catch(() => undefined);
+  return got.wrote.length === got.files.length;
 }
 
 /** Sends one of this PC's models to a linked PC, carrying on from what it has of it. False when it was there already. */
@@ -1261,6 +1284,12 @@ export class Transfers {
   private running = 0;
   private waiting: { job: Transfer; go: () => void }[] = [];
 
+  /** `label`: a linked PC's name for the log, told apart from another of the same name (the name given by default). */
+  private label: (pc: string, pcName: string) => string;
+  constructor(label: (pc: string, pcName: string) => string = (_pc, pcName) => pcName) {
+    this.label = label;
+  }
+
   /** This transfer's turn, when AT_ONCE others run: it comes when one of them ends. Refused when it is stopped first. */
   private turn(job: Transfer, signal: AbortSignal): Promise<void> {
     job.queued = true;
@@ -1327,7 +1356,7 @@ export class Transfers {
       job.state = ac.signal.aborted ? 'stopped' : 'failed';
       job.said = ac.signal.aborted ? Transfers.stopped(job.kind, job.pcName) : (e as Error).message;
       // Every failed transfer is said in the log (2 Dec 2026: a copy refused on 1 Dec left no line on either PC).
-      if (!ac.signal.aborted) log.warn('transfer', `${job.kind} of "${job.what}" with "${job.pcName}" failed at ${job.bytes ? Math.floor((job.done / job.bytes) * 100) : 0}%: ${job.said}`);
+      if (!ac.signal.aborted) log.warn('transfer', `${job.kind} of "${job.what}" with "${this.label(job.pc, job.pcName)}" failed at ${job.bytes ? Math.floor((job.done / job.bytes) * 100) : 0}%: ${job.said}`);
     }).finally(() => {
       job.ended = Date.now();
       delete job.away;

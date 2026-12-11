@@ -1,6 +1,9 @@
 // F7 E5, on a node: it gives way to its owner at a button, never by itself. "I need to use the pc" (or the main PC's
 // yes to it) stops new work and unloads the models once the work running finishes; started again, they load again.
+// An app's compute job running here (CPU or GPU) gets one minute, then it is stopped (src/giveback.ts).
 import * as share from '../share.ts';
+import { cancelGiveBack, startGiveBack } from '../giveback.ts';
+import { log } from '../log.ts';
 import { d, sleep } from './shared.ts';
 import { drawing, saveShare, serving, shareLoaded, shareState } from './node.ts';
 
@@ -20,6 +23,7 @@ export async function goAway(until?: string): Promise<{ ok: true } | { error: st
     shareState.away.until = until;
     await saveShare();
   }
+  startGiveBack(() => !!shareState.away, stopped => log.info('compute', `stopped for its owner after a minute: ${stopped.join(' and ')} job`));
   void dropWhenFree();
   return { ok: true };
 }
@@ -63,6 +67,7 @@ export async function comeBack(confirm: boolean, by: string): Promise<{ status: 
   const minutes = Math.floor((Date.now() - Date.parse(a.since)) / 60_000);
   if (minutes < 60 && !confirm) return { status: 409, body: { needConfirm: true, error: `someone at ${shareState.name} pressed "I need to use the pc" ${minutes < 1 ? 'less than a minute' : `${minutes} minute${minutes > 1 ? 's' : ''}`} ago. Start it again anyway? (After an hour it starts without asking.)` } };
   shareState.away = null;
+  cancelGiveBack();
   // The request that logged it out is done with: the lock screen no longer shows its answer.
   if (shareState.ask?.answer) shareState.ask = null;
   await saveShare();

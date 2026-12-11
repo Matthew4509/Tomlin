@@ -1,11 +1,11 @@
 // Chat models from Hugging Face: search, sizes, the downloads list (one at a time, in order: src/dlqueue.ts); and models
 // in another folder.
-import { readFileSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { plainFault } from '../plainfault.ts';
 import { readFile, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
-import { cursorPlaces, fetchChecked, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
+import { cursorPlaces, fetchChecked, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
 import { rangesOf } from '../dlranges.ts';
 import { hasVisionFlags, isMoe, ordered, pick } from '../hflist.ts';
 import { capsPass, cleanKinds } from '../capabilities.ts';
@@ -149,7 +149,8 @@ async function inTurns<T, R>(items: T[], n: number, f: (x: T) => Promise<R>): Pr
 // ---- Where each downloaded chat model came from (data/model-sources.json), so the speed finder can find the same
 // model's other files on Hugging Face (src/server/smaller.ts). Written when a download is whole. ----
 
-export interface ModelSource { repo: string; rev: string; bytes: number; at: string }
+/** `via`: 'torrent' for one fetched by qBittorrent (src/server/torrents.ts); none for a Hugging Face download. */
+export interface ModelSource { repo: string; rev: string; bytes: number; at: string; via?: 'torrent'; files?: { path: string; sha256: string }[] }
 const SOURCES = join(HOME.data, 'model-sources.json');
 export async function modelSources(): Promise<Record<string, ModelSource>> {
   try {
@@ -159,12 +160,37 @@ export async function modelSources(): Promise<Record<string, ModelSource>> {
     return {};
   }
 }
-async function keepSource(name: string, s: ModelSource): Promise<void> {
+export async function keepSource(name: string, s: ModelSource): Promise<void> {
   await writeAtomic(SOURCES, JSON.stringify({ ...(await modelSources()), [name]: s }, null, 2));
 }
 
+/**
+ * The SHA-256 of each file of a chat model as Hugging Face gives it, keyed by file name (lower case), for a move's check
+ * (src/modelhome.ts copyCheckWhy). Written down when it was downloaded; for one downloaded before that, Hugging Face is
+ * asked once at the revision it came from and the answer kept. Empty when not known (not from Hugging Face, or it could
+ * not be reached): the move then checks the copy against the bytes read only.
+ */
+export async function knownHashes(name: string): Promise<Record<string, string>> {
+  const sources = await modelSources();
+  const key = name.replace(/-\d{5}-of-\d{5}$/i, '');
+  const s = sources[name] ?? sources[key];
+  if (!s) return {};
+  let files = s.files;
+  if (!files?.length && s.repo && s.rev) {
+    try {
+      files = await hfHashes(s.repo, s.rev);
+      await keepSource(sources[name] ? name : key, { ...s, files });
+    } catch {
+      return {};
+    }
+  }
+  const out: Record<string, string> = {};
+  for (const f of files ?? []) if (/^[0-9a-f]{64}$/i.test(f.sha256)) out[f.path.split('/').pop()!.toLowerCase()] = f.sha256.toLowerCase();
+  return out;
+}
+
 /** Where one of a download's files is written: the models folder, or the Model store folder on its drive. */
-const dlTarget = (x: DQ.DlItem, path: string) => (x.to === 'store' ? join(`${x.drive}\\`, DQ.STORE_FOLDER, path) : chatModels.target(path));
+const dlTarget = (x: DQ.DlItem, path: string) => (x.to === 'store' ? join(DQ.storeRoot(x.drive, existsSync), path) : chatModels.target(path));
 
 /** Starts the next one waiting, when none runs; each one that ends starts the next. */
 function dlPump(): void {
@@ -186,7 +212,7 @@ function dlPump(): void {
         x.got = before;
       }
       if (x.to === 'models') {
-        await keepSource(x.name, { repo: x.repo, rev: x.rev, bytes: x.bytes, at: new Date().toISOString() }).catch(e => console.error(`Where ${x.name} came from was not written down: ${(e as Error).message}`));
+        await keepSource(x.name, { repo: x.repo, rev: x.rev, bytes: x.bytes, at: new Date().toISOString(), files: x.files.map(f => ({ path: f.path, sha256: f.sha256 })) }).catch(e => console.error(`Where ${x.name} came from was not written down: ${(e as Error).message}`));
         chatModels.forget();
         void loadShapes().catch(() => undefined);
       }
@@ -282,6 +308,7 @@ async function addHf(repo: string, rev: string, name: string, place: { to?: DQ.D
     // The folder models are kept in is on a drive that is not there now (a USB drive unplugged): said, not tried.
     const gone = to === 'models' ? modelsHome.missing() : '';
     if (gone) return { status: 400, json: { error: `Your models are kept in ${gone}, and that folder is not there now. Plug its drive in, or choose another folder (Models, Import models, Where models are kept), then try again.` } };
+    // Short of room: said, never made by deleting anything (backups on the drive stay: the person decides what goes).
     const free = to === 'store' ? await freeOn(`${drive}\\`) : m.files.length ? await freeOn(dirname(chatModels.target(m.files[0].path))) : Infinity;
     const before = DQ.stillToCome(dlNow(), to, drive);
     // SPARE (2 GB) is left free on the drive after it, as every other writer keeps; the ones before it in line count.

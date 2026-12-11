@@ -485,15 +485,28 @@ export function answerTrace(l: ChatLine): string {
   return text.length > TRACE_MAX ? `${text.slice(0, TRACE_MAX - 2)}…]` : text;
 }
 
+/** A "[Done in this answer: …]" line in an answer's own words: the model wrote it, so it is not TOMLIN's record. */
+const MODEL_TRACE = /^[ \t>*_]*\[Done in this answer:[^\n]*$\n?/gim;
+
+/** An answer's words with any trace line the model wrote itself taken out (only TOMLIN's own goes back under it). */
+export function withoutModelTraces(text: string): string {
+  const kept = text.replace(MODEL_TRACE, '');
+  return kept === text ? text : kept.replace(/\n{3,}/g, '\n\n').trimEnd();
+}
+
 /**
  * The history with each earlier answer's trace under it, so the model knows what it did (and its size counts in the room).
- * An answer that was cut off is left as it is: Continue carries on from its very last word.
+ * A trace line the model wrote in its own answer is taken out first, so it never reads as TOMLIN's record. An answer that
+ * was cut off is otherwise left as it is: Continue carries on from its very last word.
  */
 export function withTraces(history: ChatLine[]): ChatLine[] {
   return history.map(l => {
-    if (l.role !== 'assistant' || l.cut) return l;
+    if (l.role !== 'assistant') return l;
+    const own = withoutModelTraces(l.content);
+    const line = own === l.content ? l : { ...l, content: own };
+    if (l.cut) return line;
     const t = answerTrace(l);
-    return t ? { ...l, content: `${l.content.trimEnd()}\n\n${t}` } : l;
+    return t ? { ...line, content: `${own.trimEnd()}\n\n${t}` } : line;
   });
 }
 

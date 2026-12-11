@@ -25,6 +25,7 @@ import { askedOf, chatList, cleanRun, images, runOf, threadsOf } from './panes.t
 import { setWho, whoId } from './people.ts';
 import { jobRoutes } from './jobs.ts';
 import { appKeyPin, appKeys } from './apps.ts';
+import { endsAt } from '../appkeys.ts';
 
 /** The Import question, while it is unanswered (the page asks it once). */
 let offer = ready.state === 'offer' ? ready.sources : null;
@@ -71,7 +72,7 @@ async function claudeView(appKey?: string) {
   const key = appKeys.list().find(k => k.name.toLowerCase() === claude.CLAUDE_KEY_NAME.toLowerCase());
   return {
     prompt,
-    key: key ? { made: key.made, expires: key.expires, last: key.last ?? null, paused: key.paused === true, expired: Date.parse(key.expires) <= Date.now() } : null,
+    key: key ? { made: key.made, expires: key.expires, last: key.last ?? null, paused: key.paused === true, expired: endsAt(key) <= Date.now() } : null,
     where: { appFolder: ROOT, kind, version: VERSION, homeFolder: HOME.home, installFolder: install?.folder ?? null, current: install?.current?.dir ?? null, port: PORT },
   };
 }

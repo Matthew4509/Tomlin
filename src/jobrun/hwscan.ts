@@ -14,21 +14,23 @@ export async function hardwareScan(only = ''): Promise<{ status: number; body: R
   if (only && !pcs.length) return { status: 404, body: { error: 'That PC is not linked to this one any more.' } };
   const mine = !only && d.rescanHardware ? await d.rescanHardware() : [];
   const labels = brains.pcLabels(s.remotes);
-  const theirs = await Promise.all(pcs.map(async r => {
-    const name = labels[r.id] ?? r.name;
+  // One row a PC, for the results list under the button (Settings, Manage): its name and what became of it.
+  const theirs = await Promise.all(pcs.map(async (r): Promise<{ pc: string; status: string; changed: boolean }> => {
+    const pc = labels[r.id] ?? r.name;
     const h = await hello(r, 10_000).catch(() => null);
-    if (!h) return `"${name}": not answering now.`;
-    if (!h.can.includes('hardware-rescan')) return `"${name}": runs an older TOMLIN, which reads its hardware only when it starts: update it, then scan again.`;
+    if (!h) return { pc, status: 'Not answering now', changed: false };
+    if (!h.can.includes('hardware-rescan')) return { pc, status: 'Runs an older TOMLIN, which reads its hardware only when it starts: update it, then scan again', changed: false };
     try {
       const a = await wireFor(r).ask('/worker/hardware-rescan', {});
       const changes = Array.isArray(a.changes) ? a.changes.map(String) : [];
       // Asked again, so every page shows its new figures at once.
       await hello(r, 10_000).catch(() => undefined);
-      return `"${name}": ${changes.length ? changes.join('; ') : 'no change'}.`;
+      return { pc, status: changes.length ? changes.join('; ') : 'No change', changed: changes.length > 0 };
     } catch (e) {
-      return `"${name}": ${(e as { said?: string }).said ?? (e as Error).message}`;
+      return { pc, status: String((e as { said?: string }).said ?? (e as Error).message), changed: false };
     }
   }));
-  const here = only ? '' : `This PC: ${mine.length ? mine.join('; ') : 'no change'}.`;
-  return { status: 200, body: { said: [here, ...theirs].filter(Boolean).join(' '), changed: mine.length > 0 || theirs.some(t => !/: (no change|not answering now|runs an older)/.test(t)) } };
+  const rows = [...(only ? [] : [{ pc: 'This PC', status: mine.length ? mine.join('; ') : 'No change', changed: mine.length > 0 }]), ...theirs];
+  const said = rows.map(x => `"${x.pc}": ${x.status.charAt(0).toLowerCase()}${x.status.slice(1)}.`).join(' ').replace(/^"This PC": /, 'This PC: ');
+  return { status: 200, body: { said, rows, changed: rows.some(x => x.changed) } };
 }
