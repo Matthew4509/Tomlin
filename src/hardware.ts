@@ -158,6 +158,11 @@ export interface ProcessUse {
   /** Graphics memory: on the card itself, and borrowed from RAM. */
   gpuDedicated: number;
   gpuShared: number;
+  /**
+   * Its card memory was read in this reading (a graphics counter or nvidia-smi listed it). False while the counters
+   * are starting again after a model started, or where nothing lists it: its 0 then means "not read", not "none".
+   */
+  gpuRead?: boolean;
 }
 
 export interface Snapshot {
@@ -1014,8 +1019,8 @@ export class Sampler {
     }
     const processes: Record<number, ProcessUse> = {};
     for (const pid of this.pids) {
-      const g = perPid.get(pid) ?? { dedicated: 0, shared: 0 };
-      processes[pid] = { pid, ram: ram.get(pid) ?? 0, gpuDedicated: g.dedicated, gpuShared: g.shared };
+      const g = perPid.get(pid);
+      processes[pid] = { pid, ram: ram.get(pid) ?? 0, gpuDedicated: g?.dedicated ?? 0, gpuShared: g?.shared ?? 0, gpuRead: !!g };
     }
     this.snap = {
       at: Date.now(),

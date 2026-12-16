@@ -101,7 +101,12 @@ async function runJob(job: JobIn, adapter: Any): Promise<void> {
   dbg('group');
   const group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: tomlin } }, ...job.buffers.map((b, i) => ({ binding: b.binding, resource: { buffer: bufs[i] } }))] });
   const v = await device.popErrorScope();
-  if (v) return fail('bad_wgsl', `The shader does not fit its buffers: ${String(v.message).slice(0, 400)} (binding 0 is TOMLIN's own uniform; the entry point is "${job.entry}").`);
+  if (v) {
+    // The driver's own words, its doubled quotes made single (""x"" read as a typo); a missing entry point is said as one (L32).
+    const said = String(v.message).replace(/""([^"]*)""/g, '"$1"').slice(0, 400);
+    if (/entry ?point/i.test(said) && /(doesn't|does not|not) exist|not found|missing/i.test(said)) return fail('bad_wgsl', `The shader has no entry point "${job.entry}": name its @compute function that, or send "entry" with its name (${said}).`);
+    return fail('bad_wgsl', `The shader does not fit its buffers: ${said} (binding 0 is TOMLIN's own uniform; the entry point is "${job.entry}").`);
+  }
   await say({ type: 'compiled' });
 
   let first = 0, count = Math.min(job.workgroups, FIRST_COUNT), dispatch = 0, longest = 0;

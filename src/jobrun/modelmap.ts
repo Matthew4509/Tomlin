@@ -6,7 +6,7 @@
 // /api/network/models-where there).
 import { assignedTo } from '../assigned.ts';
 import { type MapBackup, backingUp, hooks as backupHooks, lockWhy } from '../backuphooks.ts';
-import { driveOf } from '../modelhome.ts';
+import { driveHereNow, driveOf, driveSpeed, type DriveKind, type DriveSpeed } from '../modelhome.ts';
 import { heldRefresh, inTorrents, makeTorrentDir, torrentDrives } from '../torrentdirs.ts';
 import { copyFrom, moveTo, removeModelOn, sendTo, transfers, wireFor } from './copies.ts';
 import { modelsWhereOn } from './storage.ts';
@@ -16,6 +16,7 @@ import { d } from './shared.ts';
 import { lastHello } from './links.ts';
 import type { DriveMove } from '../jobrun.ts';
 import { storageView } from './storage.ts';
+import { log } from '../log.ts';
 
 export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; bytes: number; guess?: boolean; seeding?: boolean; out?: { move: boolean; to: string; done: number | null; queued?: number }; use?: ModelUse }
 /**
@@ -26,7 +27,7 @@ export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; by
 export interface ModelUse { loaded?: true; busy?: true; hires: { id?: string; name: string; as: string[] }[] }
 /** A model on its way to a drive (started from Model storage): shown greyed with how far it is, its room held. */
 export interface MapPending { id: string; kind: 'chat' | 'image'; key: string; name: string; bytes: number; done: number | null; failed: string; via: string; queued?: number; retry?: boolean }
-export interface MapDrive { drive: string; label: string; total: number; free: number; home: boolean; torrents?: boolean; models: MapModel[]; pending?: MapPending[]; reserved?: number; /** A backup drive: the backups on it (marked "backup", never loaded from). */ backups?: MapBackup[]; backupDrive?: { id: string; name: string } }
+export interface MapDrive { drive: string; label: string; total: number; free: number; home: boolean; /** How fast it is, and its measured load speed (bytes a second), when known. */ speed?: DriveSpeed; read?: number; torrents?: boolean; models: MapModel[]; pending?: MapPending[]; reserved?: number; /** A backup drive: the backups on it (marked "backup", never loaded from). */ backups?: MapBackup[]; backupDrive?: { id: string; name: string } }
 export interface MapPc { id: string; name: string; here: boolean; ok: boolean; why: string; drives: MapDrive[]; elsewhere: MapModel[]; torrentWhy: string; busy?: number; batch?: { n: number; of: number }; lastMove?: string }
 
 /** The drive each model's first file is on, keyed "chat:<id>" / "image:<id>" (a model with no file here is left out). */
@@ -34,8 +35,8 @@ export function drivesOfModels(models: { kind: string; id: string }[]): Record<s
   const out: Record<string, string> = {};
   for (const m of models) {
     if (m.kind !== 'chat' && m.kind !== 'image') continue;
-    const f = (m.kind === 'image' ? d.carry.pictureFiles(m.id) : d.carry.chatFiles(m.id))?.[0];
-    const drive = f ? driveOf(f.path) : '';
+    const f = pathsOf(m)?.[0];
+    const drive = f ? driveOf(f) : '';
     if (/^[A-Za-z]:$/.test(drive)) out[`${m.kind}:${m.id}`] = drive.toUpperCase();
   }
   return out;
@@ -43,7 +44,17 @@ export function drivesOfModels(models: { kind: string; id: string }[]): Record<s
 
 /** The models kept for seeding (a file in a torrents folder), keyed "chat:<id>" / "image:<id>". */
 export function seedingOf(models: { kind: string; id: string }[]): string[] {
-  return models.filter(m => (m.kind === 'image' ? d.carry.pictureFiles(m.id) : m.kind === 'chat' ? d.carry.chatFiles(m.id) : null)?.some(f => inTorrents(f.path))).map(m => `${m.kind}:${m.id}`);
+  return models.filter(m => (m.kind === 'image' || m.kind === 'chat' ? pathsOf(m) : null)?.some(f => inTorrents(f))).map(m => `${m.kind}:${m.id}`);
+}
+
+/**
+ * A model's file paths for the hello: a chat model's as last listed, never read from the disk on TOMLIN's thread (a
+ * folder read and a size per part, for every model, waited behind a big load from the same disk); a picture model's as
+ * its registry keeps them. A server without chatPaths reads the folder as before.
+ */
+function pathsOf(m: { kind: string; id: string }): string[] | null {
+  if (m.kind === 'image') return d.carry.pictureFiles(m.id)?.map(f => f.path) ?? null;
+  return d.carry.chatPaths ? d.carry.chatPaths(m.id) : d.carry.chatFiles(m.id)?.map(f => f.path) ?? null;
 }
 
 /** Marks each drive that has a torrents folder, and each model kept for seeding. */
@@ -53,8 +64,12 @@ function withTorrents(p: Pick<MapPc, 'drives' | 'elsewhere'>, drives: string[], 
 }
 
 /** Puts each model in its drive's box; a drive not in the PC's list (unplugged, or a Linux path) goes in `elsewhere`. */
-export function placeModels(drives: { drive: string; label: string; total: number; free: number }[], home: string, models: MapModel[], where: Record<string, string>, sure: boolean): Pick<MapPc, 'drives' | 'elsewhere'> {
-  const boxes: MapDrive[] = drives.map(x => ({ drive: x.drive, label: x.label, total: x.total, free: x.free, home: x.drive.toUpperCase() === home.toUpperCase(), models: [] }));
+export function placeModels(drives: { drive: string; label: string; total: number; free: number; kind?: DriveKind | 'nvme'; read?: number }[], home: string, models: MapModel[], where: Record<string, string>, sure: boolean): Pick<MapPc, 'drives' | 'elsewhere'> {
+  const boxes: MapDrive[] = drives.map(x => {
+    // NVMe, SSD, hard disk or very slow (src/modelhome.ts driveSpeed); a PC before 2.3.2 says neither, and gets no word.
+    const speed = driveSpeed(x.kind, x.read);
+    return { drive: x.drive, label: x.label, total: x.total, free: x.free, home: x.drive.toUpperCase() === home.toUpperCase(), models: [], ...(speed ? { speed } : {}), ...(x.read ? { read: x.read } : {}) };
+  });
   const elsewhere: MapModel[] = [];
   for (const m of models) {
     const said = where[`${m.kind}:${m.id}`];
@@ -74,7 +89,7 @@ export function placeModels(drives: { drive: string; label: string; total: numbe
  * hours pass). `via`: 'transfer' (this PC's own copy, send or move: `ref` is its transfer), 'peer' (a direct copy between
  * two linked PCs: `from` is the source), 'move' (between two drives of one PC: no progress is told, only that it runs).
  */
-interface Going { id: string; lane: string; pc: string; drive: string; fromDrive: string; move: boolean; kind: 'chat' | 'image'; key: string; name: string; bytes: number; via: 'transfer' | 'peer' | 'move'; ref: string; from: string; at: number; failedAt?: number; failed?: string; model: string; removing?: boolean; removed?: boolean; op?: QueueOp; seenAt?: number; before?: string; fresh?: boolean }
+interface Going { id: string; lane: string; pc: string; drive: string; fromDrive: string; move: boolean; kind: 'chat' | 'image'; key: string; name: string; bytes: number; via: 'transfer' | 'peer' | 'move'; ref: string; from: string; at: number; failedAt?: number; failed?: string; model: string; removing?: boolean; removed?: boolean; proved?: string[]; op?: QueueOp; seenAt?: number; before?: string; fresh?: boolean }
 const going: Going[] = [];
 let goingN = 0;
 const GOING_MS = 12 * 3600_000;
@@ -100,6 +115,9 @@ export function goingAdd(b: Record<string, unknown>) {
   }
   going.push(g);
   if (going.length > 200) going.splice(0, going.length - 200);
+  // Said in this PC's log as well, so a move started here can be followed afterwards (only the PCs it ran on said it).
+  const where = (id: string) => (id === 'here' ? 'this PC' : `linked PC ${id}`);
+  log.info('storage', `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} started: ${g.from ? `from ${where(g.from)}${g.fromDrive ? ` ${g.fromDrive}` : ''} ` : ''}to ${where(g.pc)} ${g.drive}.`);
   return { status: 200, body: { id: g.id } };
 }
 
@@ -124,7 +142,7 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
       if (t) ({ state, said } = t), (done = t.bytes > 0 ? Math.round((t.done / t.bytes) * g.bytes) : 0);
     } else if (g.via === 'peer') {
       const r = await peerHooks.copy({ from: g.from, to: g.pc, action: 'state', copy: g.ref }).catch(() => null);
-      const pc = (r?.body as { peerCopy?: { transfer?: { done?: number; bytes?: number; state?: string; said?: string; copy?: string } | null; checked?: { copy?: string } | null } } | undefined)?.peerCopy;
+      const pc = (r?.body as { peerCopy?: { transfer?: { done?: number; bytes?: number; state?: string; said?: string; copy?: string } | null; checked?: { copy?: string; files?: unknown } | null } } | undefined)?.peerCopy;
       const t = pc?.transfer;
       // Only an answer for this very copy counts (an older PC answers with its latest copy, whichever it was).
       if (t && (!t.copy || t.copy === g.ref)) {
@@ -133,6 +151,8 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
         done = t.bytes ? Math.round(((t.done ?? 0) / t.bytes) * g.bytes) : 0;
       }
       checked = !!g.ref && pc?.checked?.copy === g.ref;
+      // The files that copy proved, by name: the first PC deletes only those (an older PC there does not say them).
+      if (checked && Array.isArray(pc?.checked?.files)) g.proved = (pc.checked.files as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, 64);
       if (g.move) {
         // A move deletes from the first PC: it is done only when the PC it went to says this copy came in checked.
         if (checked) state = 'done';
@@ -171,7 +191,7 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
       if (!g.removing) {
         g.removing = true;
         const fromName = pcs.find(p => p.id === g.from)?.name ?? 'the first PC';
-        void removeModelOn({ pc: g.from, kind: g.kind, id: g.model }).then(r => {
+        void removeModelOn({ pc: g.from, kind: g.kind, id: g.model, ...(g.proved ? { files: g.proved } : {}) }).then(r => {
           if (r.status === 200) g.removed = true;
           else Object.assign(g, { failedAt: Date.now(), failed: `copied and checked, but not deleted from ${fromName}: ${String((r.body as { error?: unknown }).error ?? 'it was refused')} Select it there and press Delete.` });
         }, e => Object.assign(g, { failedAt: Date.now(), failed: `copied and checked, but not deleted from ${fromName}: ${(e as Error).message}` }));
@@ -179,7 +199,10 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
       state = 'working';
       done = g.bytes;
     }
-    if ((state === 'failed' || state === 'stopped') && !g.failedAt) Object.assign(g, { failedAt: now, failed: said || (state === 'stopped' ? 'Stopped.' : 'It failed.') });
+    if ((state === 'failed' || state === 'stopped') && !g.failedAt) {
+      Object.assign(g, { failedAt: now, failed: said || (state === 'stopped' ? 'Stopped.' : 'It failed.') });
+      log.warn('storage', `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${g.drive}: ${g.failed}`);
+    }
     // A failed one stays on show, with its reason, until Retry or Cancel (or 12 hours): it went after 2 minutes, unseen.
     if (g.failedAt ? now - g.failedAt > GOING_MS : ((there || moved) && state !== 'working') || now - g.at > GOING_MS) {
       going.splice(i, 1);
@@ -330,7 +353,7 @@ export async function torrentFolderOn(b: Record<string, unknown>) {
   const drive = String(b.drive ?? '').toUpperCase();
   if (!/^[A-Z]:$/.test(drive)) return { status: 400, body: { error: 'Choose a drive first.' } };
   if (b.pc === 'here' || !b.pc) {
-    const on = (await drivesHere()).find(x => x.drive.toUpperCase() === drive);
+    const on = (await drivesHere()).find(x => x.drive.toUpperCase() === drive) ?? (await driveHereNow(drive));
     if (!on) return { status: 404, body: { error: `This PC has no drive ${drive} now.` } };
     const made = makeTorrentDir(drive, on.fs);
     if ('error' in made) return { status: 409, body: { error: made.error } };

@@ -84,6 +84,7 @@ export function cleanRunWith(raw: unknown, id: string, list: Listed[], contexts:
   const model = list.find(m => m.id === id);
   const draft = typeof r.draft === 'string' && r.draft && model && guessersFor(model, list).includes(r.draft) ? r.draft : '';
   const threads = whole(r.threads, 1, 256);
+  const batch = whole(r.batch, 64, 8192);
   const builtIn = r.spec === 'mtp' && !!model?.mtp && !draft;
   // Longer guesses only where something guesses (a guessing model or the built-in guesser).
   const draftMax = draft || builtIn ? whole(r.draftMax, 2, 16) : 0;
@@ -93,7 +94,7 @@ export function cleanRunWith(raw: unknown, id: string, list: Listed[], contexts:
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 10) / 10 : null);
   const str = (v: unknown, n: number) => (typeof v === 'string' && v.length <= n && !/[\u0000-\u001f<>]/.test(v) ? v : null);
   const found = f && str(f.at, 40) && !Number.isNaN(Date.parse(String(f.at))) && str(f.build, 40) !== null && str(f.runner, 20) !== null && str(f.card, 120) !== null && num(f.write) !== null && num(f.read) !== null
-    ? { at: String(f.at), build: String(f.build), runner: String(f.runner), card: String(f.card), write: num(f.write)!, read: num(f.read)! }
+    ? { at: String(f.at), build: String(f.build), runner: String(f.runner), card: String(f.card), ...(Number.isInteger(f.cards) && (f.cards as number) >= 0 && (f.cards as number) <= 64 ? { cards: f.cards as number } : {}), write: num(f.write)!, read: num(f.read)! }
     : null;
   return {
     ctx,
@@ -107,6 +108,7 @@ export function cleanRunWith(raw: unknown, id: string, list: Listed[], contexts:
     ...(r.fitMargin === 256 || r.fitMargin === 512 ? { fitMargin: r.fitMargin } : {}),
     ...(r.fa === 'on' || (r.fa === 'off' && cache === 'f16') ? { fa: r.fa } : {}),
     ...(threads ? { threads } : {}),
+    ...(batch ? { batch } : {}),
     // One guessing method at a time: the built-in guesser only for a file with one, and never beside a guessing model.
     ...(r.spec === 'ngram' ? { spec: 'ngram' as const } : builtIn ? { spec: 'mtp' as const } : {}),
     ...(draftMax ? { draftMax } : {}),
@@ -224,6 +226,14 @@ export const hasLazyMode = (help: string): boolean => /--lazy-mode\b/.test(help)
  * needs it: only on a build that has the switch; always for a model set to 'resident' or 'whole'; never for one set to
  * 'lazy'; otherwise when the PC has room in RAM for the whole file with LOAD_SPARE over. A PC without that room keeps
  * llama.cpp's own way.
+ *
+ * A file with a lookup table (src/gguf.ts isLookupTable: Qwen 4's 10.7 GB `per_layer_token_embd`) keeps this rule, the
+ * whole file counted, table and all. llama.cpp's lazy mode (`auto`) leaves only tensors the model marks lazy over 4 GiB
+ * on the disk, and in qwen4exp that is the table alone: the experts load as with lazy mode off either way. The switch
+ * is the whole mode, with no choice per tensor (and a lazy tensor ignores -ot). Left on, each new word's table rows come
+ * from the disk: Qwen 4 on Worker PC wrote new words at 10-14 t/s with it on and 19-20 with it off (6 Dec 2026). So
+ * the table is read into RAM when there is room for it (and llama.ts keeps it off the cards with -ot), and left on the
+ * disk when not; the fit sums count it as on the disk (calc.ts neededBytes), so a PC short of that room can still load it.
  */
 export function lazyOffFor(run: { load?: 'whole' | 'resident' | 'lazy' }, o: { bytes: number; ramFree: number; lazySwitch: boolean }): boolean {
   if (!o.lazySwitch || run.load === 'lazy') return false;

@@ -123,6 +123,11 @@ export function checkSave(old: string | null, text: string, r: Rules = current):
   return null;
 }
 
+/** A save over a file too big to read here (over 1 MB): with the rules on it is refused, since nothing shows it keeps the file. */
+export function checkUnreadSave(text: string, r: Rules = current): string | null {
+  return checkSave(null, text, r) ?? (r.on ? 'Not saved: that file is over 1 MB, too big to read here, so this save could cut it. Standing rules: never delete. Tell the person instead.' : null);
+}
+
 // ---- Rules for one project (jobs/<id>/rules.md in the workspace, beside its Scope card) ----
 
 export const PROJECT_RULES_MAX = 2000;

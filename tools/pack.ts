@@ -28,6 +28,13 @@ if (!existsSync(join(ROOT, 'runtime', 'node', 'node.exe')) || !existsSync(join(R
   console.error('runtime/node/node.exe or its LICENSE is missing: run  npm run fetch -- node  first.');
   process.exit(1);
 }
+// Both CPU chat runners ship: b11284 for every model, b12977 for the ones only it reads (Qwen 4) on a PC with no card.
+for (const id of ['llama-cpu', 'llama-cpu2']) {
+  if (!existsSync(join(ROOT, 'runtime', id, 'llama-server.exe'))) {
+    console.error(`runtime/${id}/llama-server.exe is missing: run  npm run fetch -- ${id}  first.`);
+    process.exit(1);
+  }
+}
 // The release key first: with a new one (--new-key), src/release.ts carries its public half before it is copied in.
 const key = ensureKey({ newKey: process.argv.includes('--new-key') });
 if ('error' in key) {

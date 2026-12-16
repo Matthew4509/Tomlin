@@ -16,7 +16,7 @@
   "files": [
     "types/page-ids.d.ts", "types/page-globals.d.ts",
     "public/arcade.js", "public/backup.js", "public/banter.js", "public/board.js", "public/calc.js",
-    "public/chatlog.js", "public/claude.js", "public/clips.js", "public/clusterextra.js", "public/crash.js",
+    "public/chatfolder.js", "public/chatlog.js", "public/claude.js", "public/clips.js", "public/clusterextra.js", "public/crash.js",
     "public/faces.js", "public/files.js", "public/homeview.js", "public/jobs.js", "public/keep.js",
     "public/dlgx.js", "public/look.js", "public/memory.js", "public/modelmove.js", "public/modelbackups.js", "public/modelsdone.js", "public/mute.js",
     "public/netmap.js", "public/network.js", "public/notes.js", "public/notify.js", "public/owner.js",

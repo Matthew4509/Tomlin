@@ -9,6 +9,7 @@ import * as folders from '../folders.ts';
 import * as ws from '../workspace.ts';
 import { cleanProjectFolder } from '../jobs.ts';
 import * as externals from '../externalstore.ts';
+import * as chatFolders from '../chatfolders.ts';
 import { type WorkFile, playPage, sortWork } from '../projectwork.ts';
 import type { ChatInfo } from '../chats.ts';
 import type { Picture } from '../gallery.ts';
@@ -50,6 +51,9 @@ export async function projectWhere(id: string | undefined): Promise<{ root: stri
  * and written over from it (1 Dec, 2.2.18). A project kept at the top of the workspace ('') still works there.
  */
 export async function chatFilesRoot(project: string | undefined, chatId?: string): Promise<string> {
+  // A folder given to this chat itself (Folder in the chat box, src/chatfolders.ts) comes first.
+  const given = chatId ? chatFolders.get(chatId) : null;
+  if (given) return chatFolders.use(given);
   const dir = await workspaceDir();
   const where = await projectWhere(project);
   if (where?.external) return where.root;

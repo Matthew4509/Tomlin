@@ -1,6 +1,6 @@
 // Signing a release, as npm run pack does after every zip it makes (and npm run release on its own, for a zip made
 // earlier). The release key's private half lives outside the repo: at TOMLIN_RELEASE_KEY when that is set, otherwise
-// in the private folder in your home folder (KEY_DEFAULT). A missing or different key stops the pack (a lost file never
+// in .tomlin-release in your home folder (KEY_DEFAULT). A missing or different key stops the pack (a lost file never
 // makes a new key by itself); --new-key makes a new pair and writes its public half into src/release.ts, and that one
 // version is then installed by hand once (Check zip, Install anyway). Every signature is checked against the public
 // half TOMLIN carries before it is written, so a wrong key is caught here, not on every PC. Tested in test/sign.test.ts.
@@ -13,7 +13,7 @@ import { publicOf, signRelease, zipCheck } from '../src/release.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_TS = join(ROOT, 'src', 'release.ts');
-export const KEY_DEFAULT = join(homedir(), 'claude-private', 'tomlin-release-key.pem');
+export const KEY_DEFAULT = join(homedir(), '.tomlin-release', 'tomlin-release-key.pem');
 const keyPath = () => process.env.TOMLIN_RELEASE_KEY || KEY_DEFAULT;
 const KEY_LINE = /export const RELEASE_KEY = '([^']*)';/;
 

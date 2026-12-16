@@ -5,9 +5,17 @@
       "engine": "llama", "device": "cpu", "name": "llama.cpp b11284, CPU", "licence": "MIT",
       "parts": [{ "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11284/llama-b11284-bin-win-cpu-x64.zip", "bytes": 19197239, "sha256": "d1ae718af63497d74caf4a012e4550bbbdfab2d9faceefbd5f06b73dacbe903a" }]
     },
+    "llama-cpu2": {
+      "engine": "llama", "device": "cpu", "name": "llama.cpp b12977, CPU (the newer build: reads Qwen 4)", "licence": "MIT",
+      "parts": [{ "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cpu-x64.zip", "bytes": 25598865, "sha256": "1c61e1b217253870cd32b1f8b066c8d9873776b30a3f26720f33468361dd78f8" }]
+    },
     "llama-vulkan": {
       "engine": "llama", "device": "vulkan", "name": "llama.cpp b11284, Vulkan (any graphics chip)", "licence": "MIT",
       "parts": [{ "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11284/llama-b11284-bin-win-vulkan-x64.zip", "bytes": 33126908, "sha256": "69c70371c2c9fe3e80859cdbb48596aed3e4265627e470a90d5a9f66dd6779d5" }]
+    },
+    "llama-vulkan2": {
+      "engine": "llama", "device": "vulkan", "name": "llama.cpp b12977, Vulkan (any graphics chip, the newer build: reads Qwen 4)", "licence": "MIT",
+      "parts": [{ "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-vulkan-x64.zip", "bytes": 38599391, "sha256": "7eb25d19b6279242eadcd6bca45a1ffb2660b7de7fe074014ae6e2dc739c511f" }]
     },
     "llama-cuda": {
       "engine": "llama", "device": "cuda", "name": "llama.cpp b11284, CUDA 12.4 (NVIDIA, older cards too)", "licence": "MIT; CUDA runtime under NVIDIA's licence",

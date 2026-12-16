@@ -147,15 +147,81 @@ export function drivesFrom(text: string): Drive[] {
 
 const VOLUMES = 'Get-Volume | Where-Object DriveLetter | ForEach-Object { [pscustomobject]@{ d = [string]$_.DriveLetter; l = [string]$_.FileSystemLabel; t = [string]$_.DriveType; x = [string]$_.FileSystem; s = [double]$_.Size; f = [double]$_.SizeRemaining } } | ConvertTo-Json -Compress';
 let drivesKept: { at: number; list: Drive[]; full: number } | null = null;
-/** The next asking reads the drives again (a folder was chosen, models were moved). */
+/**
+ * The next asking reads the drives again (a folder was chosen, models were moved). The list as last read is still what
+ * answers without waiting until then: emptied, a linked PC asking for one of its drives meanwhile was told this PC had
+ * no such drive (the Z820's E:, while a big copy ran there).
+ */
 export function forgetDrives(): void {
-  drivesKept = null;
+  if (drivesKept) drivesKept = { ...drivesKept, at: 0, full: 0 };
+}
+
+/**
+ * How one drive is read on its own (tests give their own): its size and free space, the letters Windows has (fsutil),
+ * and how long a drive's answer is waited for. A drive that is slow to answer (a busy disk) is not taken as gone.
+ */
+export const driveProbe = {
+  stat: (drive: string) => statfs(`${drive}\\`),
+  letters: (): Promise<Set<string> | null> => lettersNow(),
+  waitMs: 4000,
+};
+
+/** One drive read now: its size and free space, 'gone' when it is not there, 'slow' when it did not answer in time. */
+export async function statDrive(drive: string): Promise<{ free: number; total: number } | 'gone' | 'slow'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<'slow'>(done => (timer = setTimeout(() => done('slow'), driveProbe.waitMs)));
+  try {
+    const read = Promise.resolve()
+      .then(() => driveProbe.stat(drive))
+      .then(s => (s && s.blocks > 0 ? { free: s.bavail * s.bsize, total: s.blocks * s.bsize } : ('gone' as const)), () => 'gone' as const);
+    return await Promise.race([read, slow]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const byLetter = (list: Drive[]): Drive[] => [...list].sort((a, b) => a.drive.localeCompare(b.drive));
+
+/**
+ * A new reading of the drives, with any drive the last reading had and this one left out put back while that drive still
+ * answers (or is only slow to): Windows' list can come back short or not at all when a disk is busy (PowerShell timed
+ * out), and a drive dropped from it was refused to a linked PC. A drive that does not answer at all (unplugged) is left out.
+ */
+export async function withDrivesKept(list: Drive[], before: Drive[]): Promise<Drive[]> {
+  const left = before.filter(b => !list.some(d => d.drive === b.drive));
+  if (!left.length) return list;
+  const back = await Promise.all(left.map(async b => {
+    const s = await statDrive(b.drive);
+    return s === 'gone' ? null : s === 'slow' ? b : { ...b, ...s };
+  }));
+  return byLetter([...list, ...back.filter((d): d is Drive => !!d)]);
+}
+
+/**
+ * Whether this PC has `drive` now, for an action that names one by its letter (a linked PC choosing where models go, the
+ * jobs of a drive): the drives as last read when they name it; else the drive itself, read now, since that list can be
+ * old or short while a disk is busy. A drive that answers is put back in that list. Null only when it does not answer.
+ */
+export async function driveHereNow(drive: string): Promise<Drive | null> {
+  if (!/^[A-Z]:$/.test(drive)) return null;
+  const known = drivesKnown().find(d => d.drive === drive);
+  if (known) return known;
+  const s = await statDrive(drive);
+  if (s === 'gone') return null;
+  // Slow to answer: it is there, but its size is not known yet; it is not added to the list with no size.
+  if (s === 'slow') return { drive, label: '', removable: false, fs: '', free: 0, total: 0 };
+  const d: Drive = { drive, label: '', removable: false, fs: '', ...s };
+  // Its name and format come with the next whole reading (full: 0 asks for one).
+  if (drivesKept && !drivesKept.list.some(x => x.drive === drive)) drivesKept = { ...drivesKept, list: byLetter([...drivesKept.list, d]), full: 0 };
+  return d;
 }
 
 /** This PC's drives with their free space now (asked of Windows, at most once in 15 s). Empty when it cannot be read. */
 export async function drives(): Promise<Drive[]> {
   if (process.platform !== 'win32') return [];
   if (drivesKept && Date.now() - drivesKept.at < 15_000) return drivesKept.list;
+  // While a model loads (see setLoadingNow), a reading up to DRIVES_FULL_MS old does: no program is started for it.
+  if (drivesKept && Date.now() - drivesKept.at < DRIVES_FULL_MS && diskHeld()) return drivesKept.list;
   // One reading at a time: callers meanwhile share it (each started its own PowerShell before).
   return (drivesReading ??= readDrives().finally(() => {
     drivesReading = null;
@@ -167,16 +233,17 @@ let drivesReading: Promise<Drive[]> | null = null;
 async function readDrives(): Promise<Drive[]> {
   const exe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const text = await new Promise<string>(done => execFile(exe, ['-NoProfile', '-NonInteractive', '-Command', VOLUMES], { windowsHide: true, timeout: 8000, maxBuffer: 1 << 20 }, (_e, out) => done(String(out ?? ''))));
+  const before = drivesKept?.list ?? [];
   let list = drivesFrom(text);
   if (!list.length) {
-    // Windows did not say: the letters that answer, without a name.
-    for (const l of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
-      const s = await statfs(`${l}:\\`).catch(() => null);
-      if (s && s.blocks > 0) list.push({ drive: `${l}:`, label: '', removable: false, fs: '', free: s.bavail * s.bsize, total: s.blocks * s.bsize });
-    }
+    // Windows did not say: the letters that answer, without a name (a busy one keeps its last reading, below).
+    const got = await Promise.all([...'CDEFGHIJKLMNOPQRSTUVWXYZ'].map(async l => ({ drive: `${l}:`, s: await statDrive(`${l}:`) })));
+    for (const { drive, s } of got) if (typeof s === 'object') list.push({ ...(before.find(b => b.drive === drive) ?? { label: '', removable: false, fs: '' }), drive, ...s });
   }
+  // A drive the last reading had is not dropped because this one left it out (see withDrivesKept).
+  list = await withDrivesKept(list, before);
   // The letters Windows has that are not drives in that list (a network drive, a card reader with no card): not a change.
-  const letters = await lettersNow();
+  const letters = await driveProbe.letters();
   notVolumes = new Set([...(letters ?? [])].filter(l => !list.some(d => d.drive === l)));
   drivesKept = { at: Date.now(), list, full: Date.now() };
   return list;
@@ -210,15 +277,17 @@ export const DRIVES_FULL_MS = 10 * 60_000;
 async function freshenDrives(): Promise<void> {
   const kept = drivesKept;
   if (!kept || Date.now() - kept.full >= DRIVES_FULL_MS) return void (await drives());
-  const letters = await lettersNow();
+  const letters = await driveProbe.letters();
+  // A drive slow to answer (a busy disk) keeps its last reading; only one that does not answer at all is read again.
   const list = letters && sameDrives(letters, notVolumes, kept.list)
     ? await Promise.all(kept.list.map(async d => {
-      const s = await statfs(`${d.drive}\\`).catch(() => null);
-      return s && s.blocks > 0 ? { ...d, free: s.bavail * s.bsize, total: s.blocks * s.bsize } : null;
+      const s = await statDrive(d.drive);
+      return s === 'gone' ? null : s === 'slow' ? d : { ...d, ...s };
     }))
     : null;
   if (!list || list.some(d => !d)) {
-    if (drivesKept === kept) drivesKept = null;
+    // Read whole again, the list as last read still answering meanwhile (emptied, every drive was "not there now").
+    if (drivesKept === kept) drivesKept = { ...kept, at: 0, full: 0 };
     return void (await drives());
   }
   if (drivesKept === kept) drivesKept = { at: Date.now(), list: list as Drive[], full: kept.full };
@@ -262,8 +331,9 @@ export function kindsFrom(text: string): Record<string, DriveKind> {
 }
 
 // Get-PhysicalDisk once (it is the slow part: 10 s and more on some PCs), joined to each lettered partition's disk.
-const KINDS = '$pd = @{}; Get-PhysicalDisk | ForEach-Object { $pd[[string]$_.DeviceId] = [string]$_.MediaType }; Get-Partition | Where-Object DriveLetter | ForEach-Object { [pscustomobject]@{ d = [string]$_.DriveLetter; m = $pd[[string]$_.DiskNumber] } } | ConvertTo-Json -Compress';
-let kindsKept: { at: number; kinds: Record<string, DriveKind> } | null = null;
+// Its bus too ("NVMe", "SATA", "RAID", "USB"): Model storage marks an NVMe SSD apart from a SATA one.
+const KINDS = '$pd = @{}; $pb = @{}; Get-PhysicalDisk | ForEach-Object { $pd[[string]$_.DeviceId] = [string]$_.MediaType; $pb[[string]$_.DeviceId] = [string]$_.BusType }; Get-Partition | Where-Object DriveLetter | ForEach-Object { [pscustomobject]@{ d = [string]$_.DriveLetter; m = $pd[[string]$_.DiskNumber]; b = $pb[[string]$_.DiskNumber] } } | ConvertTo-Json -Compress';
+let kindsKept: { at: number; kinds: Record<string, DriveKind>; nvme: string[] } | null = null;
 let kindsAsking: Promise<Record<string, DriveKind>> | null = null;
 
 /**
@@ -273,10 +343,12 @@ let kindsAsking: Promise<Record<string, DriveKind>> | null = null;
 export async function driveKinds(): Promise<Record<string, DriveKind>> {
   if (process.platform !== 'win32') return {};
   if (kindsKept && Date.now() - kindsKept.at < (Object.keys(kindsKept.kinds).length ? 600_000 : 30_000)) return kindsKept.kinds;
+  // No PowerShell started while a model loads (see setLoadingNow): the kinds as last read do.
+  if (kindsKept && Object.keys(kindsKept.kinds).length && diskHeld()) return kindsKept.kinds;
   kindsAsking ??= (async () => {
     const exe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const text = await new Promise<string>(done => execFile(exe, ['-NoProfile', '-NonInteractive', '-Command', KINDS], { windowsHide: true, timeout: 45_000, maxBuffer: 1 << 20 }, (_e, out) => done(String(out ?? ''))));
-    kindsKept = { at: Date.now(), kinds: kindsFrom(text) };
+    kindsKept = { at: Date.now(), kinds: kindsFrom(text), nvme: nvmeFrom(text) };
     kindsAsking = null;
     return kindsKept.kinds;
   })();
@@ -284,6 +356,25 @@ export async function driveKinds(): Promise<Record<string, DriveKind>> {
 }
 /** The kinds as last read (empty before the first reading). */
 export const kindsKnown = (): Record<string, DriveKind> => kindsKept?.kinds ?? {};
+/** The drives on an NVMe SSD, as last read (Model storage marks them apart from a SATA SSD). */
+export const nvmeKnown = (): string[] => kindsKept?.nvme ?? [];
+/** A drive's kind for Model storage, NVMe apart; undefined when Windows has not said. */
+export const kindOfDrive = (drive: string): DriveKind | 'nvme' | undefined => (nvmeKnown().includes(drive) ? 'nvme' : kindsKnown()[drive]);
+
+/** The drive letters whose disk Windows says is an SSD on the NVMe bus (BusType "NVMe", or 17 from some versions). */
+export function nvmeFrom(text: string): string[] {
+  const kinds = kindsFrom(text);
+  let got: unknown;
+  try {
+    got = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  return (Array.isArray(got) ? got : [got])
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && /^(nvme|17)$/i.test(String(x.b ?? '').trim()))
+    .map(x => `${String(x.d ?? '').toUpperCase()}:`)
+    .filter(d => /^[A-Z]:$/.test(d) && kinds[d] === 'ssd');
+}
 
 /**
  * Where a model on a hard disk could go on an SSD: null when it is not on a hard disk, or no SSD of this PC has room
@@ -316,12 +407,49 @@ export function driveReadSpeeds(loads: { drive: string; bytes: number; seconds: 
   return out;
 }
 
-/** What a PC tells the others about its drives: letter, name, size and free space (the My PC window's "Free space" line). */
+/**
+ * What a PC tells the others about its drives: letter, name, size and free space (the My PC window's "Free space" line);
+ * from 2.3.2 also its kind, when Windows says, and how fast models loaded from it (bytes a second, data/loadspeeds.json).
+ */
 export interface DriveReport {
   drive: string;
   label: string;
   total: number;
   free: number;
+  /** 'nvme': an SSD on the NVMe bus. */
+  kind?: DriveKind | 'nvme';
+  read?: number;
+}
+
+/**
+ * How fast a drive is, for Model storage's traffic lights: an NVMe SSD (bright green), another SSD (green), a hard disk
+ * (orange), a very slow hard disk (red).
+ */
+export type DriveSpeed = 'nvme' | 'ssd' | 'hdd' | 'very slow';
+
+/** A hard disk models load from at under this (bytes a second) is very slow: the Z820's 2007 750 GB disk gave 47 MB/s. */
+export const HDD_SLOW = 60e6;
+
+/**
+ * The light for a drive: an SSD as Windows says (NVMe apart); a hard disk (or a drive Windows does not name) by its
+ * measured load speed, very slow under 60 MB/s. Null when nothing is known.
+ */
+export function driveSpeed(kind: DriveKind | 'nvme' | undefined, read: number | undefined): DriveSpeed | null {
+  if (kind === 'nvme' || kind === 'ssd') return kind;
+  if (typeof read === 'number' && read > 0) return read >= HDD_SLOW ? 'hdd' : 'very slow';
+  return kind === 'hdd' ? 'hdd' : null;
+}
+
+/** Each drive's measured load speed (bytes a second), given by the code that keeps them (src/server/panes.ts). */
+let rates: () => Record<string, number> = () => ({});
+export const setDriveRates = (f: () => Record<string, number>): void => void (rates = f);
+/** Those speeds now (empty when none is measured, or they cannot be read). */
+export function driveRatesNow(): Record<string, number> {
+  try {
+    return rates();
+  } catch {
+    return {};
+  }
 }
 
 /** This PC's drives as they are told to a linked PC (at most 8, the fixed ones first); empty when Windows does not say. */
@@ -330,16 +458,47 @@ export async function driveReport(): Promise<DriveReport[]> {
 }
 
 /**
- * The same, without waiting: as last read, and read again in the background when that is old. For a linked PC's
- * hello, which the main PC gives 3 s: a PowerShell reading on a busy PC took longer, and the PC read as off.
+ * Whether a model is loading on this PC now (given by src/server/panes.ts). While one does, the hello's drive reading is
+ * not taken again once there is one: on Windows TOMLIN's thread waits while a program (fsutil, PowerShell) is started,
+ * and with a big model read from a slow disk (31 MB/s, 99.5% busy) TOMLIN answered nobody for minutes after one, so
+ * the PC asking read it as off. Free space hardly moves while a model is read; it is read again once the load is over.
+ */
+let loadingNow: () => boolean = () => false;
+export const setLoadingNow = (f: () => boolean): void => void (loadingNow = f);
+const diskHeld = (): boolean => {
+  try {
+    return loadingNow();
+  } catch {
+    return false;
+  }
+};
+
+/** How the hello's drive reading is taken (tests give their own, to time a slow one). */
+export const driveReading = { freshen: (): Promise<void> => freshenDrives() };
+
+/**
+ * The same, without waiting: as last read, and read again in the background when that is old (not while a model loads
+ * and a reading is kept: see setLoadingNow). For a linked PC's hello, which the main PC gives 3 s: a PowerShell
+ * reading on a busy PC took longer, and the PC read as off.
  */
 export function driveReportNow(): DriveReport[] {
-  if (!drivesKept || Date.now() - drivesKept.at >= 15_000) freshening ??= freshenDrives().catch(() => undefined).finally(() => (freshening = null));
+  const old = !drivesKept || Date.now() - drivesKept.at >= 15_000;
+  if (old && !(drivesKept && diskHeld())) freshening ??= driveReading.freshen().catch(() => undefined).finally(() => (freshening = null));
   return reportOf(drivesKnown());
 }
 
+/** Drives as if read (tests): the hello answers from these. */
+export function keepDrivesForTest(list: Drive[] | null, at = Date.now()): void {
+  drivesKept = list ? { at, list, full: at } : null;
+}
+
 function reportOf(all: Drive[]): DriveReport[] {
-  return [...all].sort((a, b) => Number(a.removable) - Number(b.removable) || a.drive.localeCompare(b.drive)).slice(0, 8).map(d => ({ drive: d.drive, label: d.label, total: Math.round(d.total), free: Math.round(d.free) }));
+  const read = driveRatesNow();
+  return [...all].sort((a, b) => Number(a.removable) - Number(b.removable) || a.drive.localeCompare(b.drive)).slice(0, 8).map(d => ({
+    drive: d.drive, label: d.label, total: Math.round(d.total), free: Math.round(d.free),
+    ...(kindOfDrive(d.drive) ? { kind: kindOfDrive(d.drive)! } : {}),
+    ...(read[d.drive] > 0 ? { read: Math.round(read[d.drive]) } : {}),
+  }));
 }
 
 /** Free bytes on the drive `dir` is on (the nearest folder above it that is there); Infinity when it cannot be read. */
@@ -404,9 +563,11 @@ export interface MoveState {
   skipped: { name: string; why: string }[];
   /** The result in plain words, once it has ended. */
   said: string;
+  /** More to say: a model moved whole whose old copy could not all be removed. */
+  notes?: string[];
 }
 
-export const idleMove = (): MoveState => ({ state: 'idle', to: '', got: 0, bytes: 0, moved: 0, now: '', skipped: [], said: '' });
+export const idleMove = (): MoveState => ({ state: 'idle', to: '', got: 0, bytes: 0, moved: 0, now: '', skipped: [], said: '', notes: [] });
 
 /** The folders inside a models folder that hold model files. */
 const PARTS = ['chat', 'image', 'helpers'];
@@ -526,9 +687,10 @@ export interface MoveOptions {
 /**
  * Moves every model file under the folders `from` into `to`, keeping its place inside (chat/, image/, helpers/). On the
  * same drive that is a rename; to another drive each file is copied, checked (its size, then its SHA-256 read back
- * from the copy against the bytes read, and against Hugging Face's when known), put in place and only then
- * removed from where it was, so a move cut off never loses a model. A file in use is skipped and named, and so is one
- * there is no room for or whose name is taken by a different file; the rest carry on.
+ * from the copy against the bytes read, and against Hugging Face's when known), and a model's files are put in place
+ * and removed from where they were only when all of them are checked, so a move cut off never loses or splits a model.
+ * A model in use is skipped and named, and so is one there is no room for or whose name is taken by a different file;
+ * the rest carry on.
  */
 export async function moveModels(from: string[], to: string, o: MoveOptions = {}): Promise<MoveState> {
   return moveFiles(await filesToMoveAsync(from.filter(f => !same(f, to))), to, o);
@@ -542,58 +704,81 @@ export function modelFiles(paths: string[], relDir: string): MoveFile[] {
   });
 }
 
-/** Moves `files` into `to` at their `rel` places, as moveModels does (each file whole or not at all). */
-export async function moveFiles(files: MoveFile[], to: string, o: MoveOptions = {}): Promise<MoveState> {
+/**
+ * The name a move gives a copy on the new drive until every file of its model is copied and checked. It ends in .part,
+ * so nothing lists it as a model, and a copy cut off by a crash is cleared at the next start (clearMoveLeftovers).
+ */
+export const MOVING = '.tomlin-move.part';
+
+/** One model's files, moved together or not at all. `name`: what the words call it. */
+interface MoveUnit {
+  name: string;
+  files: MoveFile[];
+  /** For a model in parts: how many parts it has and the part numbers among `files`. */
+  count?: number;
+  numbers?: number[];
+}
+
+const SPLIT = /^(.*)-(\d{5})-of-(\d{5})(\.[^.]+)$/i;
+const fileName = (f: MoveFile) => f.rel.split('/').pop()!;
+const why1 = (e: unknown) => (busyCode(e) ? IN_USE : `Windows said: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 160)}`);
+
+/**
+ * `files` in models: the parts of a model in parts (name-00001-of-00003.gguf ...) in one folder go together, every other
+ * file alone. With `whole` (one model's name) every file is one model.
+ */
+function unitsOf(files: MoveFile[], whole?: string): MoveUnit[] {
+  if (whole) return files.length ? [{ name: whole, files }] : [];
+  const out: MoveUnit[] = [];
+  const split = new Map<string, MoveUnit>();
+  for (const f of files) {
+    const m = SPLIT.exec(fileName(f));
+    if (!m) {
+      out.push({ name: fileName(f), files: [f] });
+      continue;
+    }
+    const key = `${f.rel.split('/').slice(0, -1).join('/')}/${m[1]}-of-${m[3]}${m[4]}`.toLowerCase();
+    let u = split.get(key);
+    if (!u) {
+      u = { name: m[1], files: [], count: Number(m[3]), numbers: [] };
+      split.set(key, u);
+      out.push(u);
+    }
+    u.files.push(f);
+    u.numbers!.push(Number(m[2]));
+  }
+  for (const u of split.values()) {
+    const order = u.files.map((f, k) => ({ f, n: u.numbers![k] })).sort((a, b) => a.n - b.n);
+    u.files = order.map(x => x.f);
+    u.numbers = order.map(x => x.n);
+  }
+  return out;
+}
+
+/** "part 3" for a file of a model in parts, else its name. */
+function partName(u: MoveUnit, f: MoveFile): string {
+  if (u.files.length === 1 && !u.count) return fileName(f);
+  const m = SPLIT.exec(fileName(f));
+  return m ? `part ${Number(m[2])}` : fileName(f);
+}
+
+/**
+ * Moves `files` into `to` at their `rel` places, as moveModels does. A model goes whole or not at all: on the same
+ * drive each file is renamed, and put back if a later one cannot be; to another drive every file is copied and checked
+ * first (under the MOVING name), then all are put in place, and only then are they removed from where they were. If
+ * any file cannot be copied, or Stop is pressed, the copies made go and every file stays where it was. A model in parts
+ * with a part missing is not moved at all. `whole`: all of `files` are one model of that name (one model's move);
+ * without it the parts of a model in parts go together and every other file alone.
+ */
+export async function moveFiles(files: MoveFile[], to: string, o: MoveOptions & { whole?: string } = {}): Promise<MoveState> {
   const s = o.state ?? idleMove();
-  Object.assign(s, { state: 'moving', to, got: 0, bytes: files.reduce((n, f) => n + f.bytes, 0), moved: 0, now: '', skipped: [], said: '' });
+  Object.assign(s, { state: 'moving', to, got: 0, bytes: files.reduce((n, f) => n + f.bytes, 0), moved: 0, now: '', skipped: [], said: '', notes: [] });
   const move = o.rename ?? rename;
   const free = o.free ?? freeOn;
-  const skip = (f: MoveFile, why: string) => {
-    s.skipped.push({ name: f.rel.split('/').pop()!, why });
-    s.bytes -= f.bytes;
-  };
-  for (const f of files) {
+  for (const u of unitsOf(files, o.whole)) {
     if (o.signal?.aborted) break;
-    const dest = join(to, ...f.rel.split('/'));
-    s.now = f.rel.split('/').pop()!;
-    if (o.inUse?.(f.path) || !(await freeToMove(f.path))) {
-      skip(f, IN_USE);
-      continue;
-    }
-    const there = await sizeOf(dest);
-    // The same name and size is not the same file (another revision of a model can be as big): only a file whose bytes
-    // match is counted as already moved; any other is a different file and this one stays where it is.
-    if (there >= 0 && (there !== f.bytes || !(await sameBytes(f.path, dest).catch(() => false)))) {
-      skip(f, 'a different file of that name is already in the new folder');
-      continue;
-    }
-    try {
-      if (there === f.bytes) {
-        // Already in the new folder, whole: only the copy left behind goes.
-        await unlink(f.path);
-        s.got += f.bytes;
-      } else {
-        await mkdir(dirname(dest), { recursive: true });
-        let across = false;
-        try {
-          await move(f.path, dest);
-          s.got += f.bytes;
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-          across = true;
-        }
-        // Another drive: copied (its bytes are counted as they are written).
-        const why = across ? await copyAcross(f, dest, s, free, o.signal) : '';
-        if (why) {
-          skip(f, why);
-          continue;
-        }
-      }
-      s.moved++;
-    } catch (e) {
-      if (o.signal?.aborted) break;
-      skip(f, busyCode(e) ? IN_USE : `Windows said: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 160)}`);
-    }
+    const r = await moveUnit(u, to, s, move, free, o);
+    if (r === 'stopped') break;
   }
   s.now = '';
   s.state = o.signal?.aborted ? 'stopped' : 'done';
@@ -601,21 +786,163 @@ export async function moveFiles(files: MoveFile[], to: string, o: MoveOptions = 
   return s;
 }
 
-/** One file to another drive: copied beside its place, checked, put in place, then removed from where it was. Returns why not, or ''. */
-async function copyAcross(f: MoveFile, dest: string, s: MoveState, free: (dir: string) => Promise<number>, signal?: AbortSignal): Promise<string> {
-  const before = s.got;
-  const c = await copyChecked(f, dest, s, free, SPARE, signal);
-  if (c.why) return c.why;
-  try {
-    await unlink(f.path);
-  } catch (e) {
-    // It could not be taken from where it was (a model loaded meanwhile): it stays there, and the copy goes.
-    s.got = before;
-    await rm(dest, { force: true }).catch(() => undefined);
-    if (busyCode(e)) return IN_USE;
-    throw e;
+/** One model moved whole or not at all (moveFiles). */
+async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string, b: string) => Promise<void>, free: (dir: string) => Promise<number>, o: MoveOptions): Promise<'moved' | 'not' | 'stopped'> {
+  const startGot = s.got;
+  const from = driveOf(u.files[0].path);
+  const dests = u.files.map(f => join(to, ...f.rel.split('/')));
+  const nothing = `Nothing was removed from ${from}`;
+  const fail = (why: string) => {
+    s.skipped.push({ name: u.name, why });
+    s.bytes -= u.files.reduce((n, f) => n + f.bytes, 0);
+    s.got = startGot;
+    return 'not' as const;
+  };
+  // A model in parts with a part missing: refused before anything is copied. A part found only in the new folder was
+  // moved there already (a move on one drive cut off between two renames) and counts as there.
+  if (u.count) {
+    const missing: number[] = [];
+    for (let k = 1; k <= u.count; k++) {
+      if (u.numbers!.includes(k)) continue;
+      const first = u.files[0];
+      const other = join(to, ...first.rel.split('/').slice(0, -1), fileName(first).replace(SPLIT, (_a, pre, _n, of, ext) => `${pre}-${String(k).padStart(5, '0')}-of-${of}${ext}`));
+      if ((await sizeOf(other)) < 0) missing.push(k);
+    }
+    if (missing.length) return fail(`it is not complete (part${missing.length === 1 ? '' : 's'} ${missing.join(', ')} of ${u.count} ${missing.length === 1 ? 'is' : 'are'} missing), so none of it was moved. ${nothing}`);
   }
-  return '';
+  // Every file free to take, and no different file of its name in the new folder: else none of the model moves.
+  const there: boolean[] = [];
+  for (const [k, f] of u.files.entries()) {
+    s.now = fileName(f);
+    if (o.inUse?.(f.path) || !(await freeToMove(f.path))) return fail(IN_USE);
+    const size = await sizeOf(dests[k]);
+    // The same name and size is not the same file (another revision of a model can be as big): only a file whose bytes
+    // match is counted as already moved; any other is a different file and this model stays where it is.
+    if (size >= 0 && (size !== f.bytes || !(await sameBytes(f.path, dests[k]).catch(() => false)))) {
+      return fail(u.files.length === 1 ? 'a different file of that name is already in the new folder' : `a different file named as its ${partName(u, f)} is already in the new folder. ${nothing}`);
+    }
+    there.push(size >= 0);
+  }
+  // On the same drive: renamed one by one, and put back if one cannot be. A file whose rename says "another drive" is
+  // copied instead, with every file after it.
+  const renamed: number[] = [];
+  const copies: number[] = [];
+  const undo = async () => {
+    for (const k of copies) await rm(`${dests[k]}${MOVING}`, { force: true }).catch(() => undefined);
+    for (const k of renamed.reverse()) await rename(dests[k], u.files[k].path).catch(() => undefined);
+    s.got = startGot;
+  };
+  let across = false;
+  for (const [k, f] of u.files.entries()) {
+    if (there[k]) continue;
+    if (across) {
+      copies.push(k);
+      continue;
+    }
+    try {
+      await mkdir(dirname(dests[k]), { recursive: true });
+      await move(f.path, dests[k]);
+      renamed.push(k);
+      s.got += f.bytes;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EXDEV') {
+        across = true;
+        copies.push(k);
+        continue;
+      }
+      await undo();
+      return fail(u.files.length === 1 ? why1(e) : `${partName(u, f)} could not be moved (${why1(e)}). ${nothing}`);
+    }
+  }
+  if (copies.length) {
+    // Room for every copy first, so a model is not half copied to find the drive full.
+    const need = copies.reduce((n, k) => n + u.files[k].bytes, 0);
+    const room = await free(dirname(dests[copies[0]]));
+    if (need + SPARE > room) {
+      await undo();
+      return fail(`there is not enough free space on ${driveOf(dests[copies[0]])} (it needs ${gbText(need)}, and ${gbText(room)} is free)${u.files.length === 1 ? '' : `. ${nothing}`}`);
+    }
+    // Each copied and checked under its MOVING name, all before any is put in place.
+    for (const [i, k] of copies.entries()) {
+      const f = u.files[k];
+      let why = '';
+      try {
+        why = (await copyChecked(f, `${dests[k]}${MOVING}`, s, free, SPARE, o.signal)).why;
+      } catch (e) {
+        if (o.signal?.aborted) {
+          await undo();
+          s.skipped.push({ name: u.name, why: `the move was stopped before all of it was copied and checked. ${nothing}` });
+          s.bytes -= u.files.reduce((n, x) => n + x.bytes, 0);
+          return 'stopped';
+        }
+        why = why1(e);
+      }
+      if (why) {
+        // The copies made so far go, this one's included (copyChecked removed its own .part).
+        copies.splice(i + 1);
+        await undo();
+        return fail(u.files.length === 1 ? why : `${partName(u, f)} could not be copied (${why}). ${nothing}`);
+      }
+    }
+    // Every copy is proved: all are put in place. If one cannot be, the copies (in place or not) are removed, and every
+    // file stays where it was.
+    const placed: number[] = [];
+    for (const k of copies) {
+      try {
+        await rename(`${dests[k]}${MOVING}`, dests[k]);
+        placed.push(k);
+      } catch (e) {
+        for (const p of placed) await rm(dests[p], { force: true }).catch(() => undefined);
+        await undo();
+        return fail(`${u.files.length === 1 ? 'its copy' : `${partName(u, u.files[k])}`} could not be put in place (${why1(e)}). ${nothing}`);
+      }
+    }
+    // Before any is removed: each is still free to take (a model loaded meanwhile). Else the copies go, and it stays.
+    for (const k of copies) {
+      const f = u.files[k];
+      if (o.inUse?.(f.path) || !(await freeToMove(f.path))) {
+        for (const p of copies) await rm(dests[p], { force: true }).catch(() => undefined);
+        copies.length = 0;
+        await undo();
+        return fail(IN_USE);
+      }
+    }
+  }
+  // All of it is whole in the new folder: only now is it removed from where it was.
+  const left: string[] = [];
+  for (const [k, f] of u.files.entries()) {
+    if (renamed.includes(k)) continue;
+    try {
+      await unlink(f.path);
+      if (there[k]) s.got += f.bytes;
+    } catch (e) {
+      left.push(`${fileName(f)} (${why1(e)})`);
+    }
+  }
+  if (left.length) s.notes?.push(`${u.name} is moved and whole in ${to}, but ${left.join(', ')} could not be removed from ${from}: delete ${left.length === 1 ? 'it' : 'them'} there once ${left.length === 1 ? 'it is' : 'they are'} free.`);
+  s.moved += u.files.length;
+  return 'moved';
+}
+
+/**
+ * Copies a move cut off by a crash left on the new drive (their MOVING names, in `dirs`' chat, image and helpers folders
+ * and the folders inside them). The files they were copied from are still where they were, as a move removes them only
+ * after every copy is in place. Run once at the start, before any move. Returns the paths removed.
+ */
+export async function clearMoveLeftovers(dirs: string[]): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string, depth: number) => {
+    for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (depth < 5 && !e.name.startsWith('.')) await walk(full, depth + 1);
+      } else if (e.isFile() && /\.tomlin-move\.part(\.part)?$/i.test(e.name)) {
+        if (await rm(full, { force: true }).then(() => true, () => false)) out.push(full);
+      }
+    }
+  };
+  for (const root of new Set(dirs.filter(Boolean))) for (const part of PARTS) await walk(join(root, part), 0);
+  return out;
 }
 
 /**
@@ -699,5 +1026,6 @@ export function moveSaid(s: MoveState): string {
   for (const x of s.skipped.filter(x => x.why !== IN_USE).slice(0, 4)) out.push(`${x.name} was not moved: ${x.why}.`);
   const rest = s.skipped.filter(x => x.why !== IN_USE).length - 4;
   if (rest > 0) out.push(`${rest} more ${rest === 1 ? 'was' : 'were'} not moved.`);
+  out.push(...(s.notes ?? []));
   return out.join(' ');
 }

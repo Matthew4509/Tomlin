@@ -211,6 +211,9 @@ function enqueue(message, from, picture) {
   let q = queues.get(key);
   if (!q) queues.set(key, (q = newSendQueue()));
   queueAdd(q, message, from, picture);
+  // A new message while a card waits (B10): the answer carries on without it now, and the card stays open.
+  const s = streams.get(key);
+  if (s?.permitOpen) api('/api/chat/permit', { chatId: s.liveId || key, answer: 'later', id: s.permitOpen }).catch(() => undefined);
   input.value = '';
   drawQueue();
 }
@@ -256,7 +259,7 @@ function send(message, from = '', agree = false, now = false, scanOk = false, ro
   log.append(out);
   app.chatToEnd();
   large.hidden = true;
-  return talk('/api/chat', { ...chatNamed(), message, ...(from ? { from } : {}), ...(agree ? { agree: true } : {}), ...(now ? { now: true } : {}), ...(scanOk ? { scanOk: true } : {}), ...(room ? { room } : {}), ...(retry ? { retry: true } : {}), ...(thinkOn() ? { think: true } : {}), ...(webOn() ? { web: true } : {}), ...(maxOn() ? { max: true } : {}), ...(picture ? { picture } : {}) }, out, message, from);
+  return talk('/api/chat', { ...chatNamed(), message, ...(from ? { from } : {}), ...(agree ? { agree: true } : {}), ...(now ? { now: true } : {}), ...(scanOk ? { scanOk: true } : {}), ...(room ? { room } : {}), ...(retry ? { retry: true } : {}), ...(thinkOn() ? { think: true } : {}), ...(webOn() ? { web: true } : {}), ...(maxOn() ? { max: true } : {}), ...(picture ? { picture } : {}), ...(app.newChatFolder?.() ?? {}) }, out, message, from);
 }
 
 // ---- A picture for the model to look at (src/askpics.ts): added with the button, pasted or dropped; sent with the next message ----
@@ -404,6 +407,30 @@ function webOffCard(text, message, from) {
     rows ? el('details', { class: 'permit-now' }, el('summary', { text: 'Web permissions (Manual asks each time, Auto goes ahead)' }), rows) : '');
 }
 
+/** Chats where the quiet Web-off line was shown (the last 200, kept in this browser): it is said once a chat. */
+const WEB_HINT_KEY = 'tomlin.webOffHint';
+function webHintFirst() {
+  const id = app.chatId ?? '';
+  if (!id) return true;
+  let seen = [];
+  try { seen = JSON.parse(localStorage.getItem(WEB_HINT_KEY) ?? '[]'); } catch { seen = []; }
+  if (!Array.isArray(seen)) seen = [];
+  if (seen.includes(id)) return false;
+  try { localStorage.setItem(WEB_HINT_KEY, JSON.stringify([...seen, id].slice(-200))); } catch { /* not kept: shown again next time */ }
+  return true;
+}
+
+/** The quiet line under an answer in a chat with Web off (once a chat), with the switch turned on from here. */
+function webOffHint(text) {
+  const on = el('button', { class: 'link', type: 'button', text: 'Turn Web on' });
+  on.addEventListener('click', () => {
+    setWeb(true);
+    api('/api/chat/web', { chatId: app.chatId ?? '', on: true }).catch(() => undefined);
+    on.replaceWith('Web is on for your next message.');
+  });
+  return el('p', { class: 'hint web-off-hint' }, `${text} `, on);
+}
+
 /**
  * The chat on screen, named in everything sent about it (the server's "open chat" is whichever window opened one
  * last): its id, or for a chat with no messages yet who it is with, and how the host talks.
@@ -544,13 +571,20 @@ async function talk(url, body, out, message, from = '') {
   // The words written so far (the last 'text'), kept on screen under a status.
   /** @type {HTMLElement | null} */
   let said = null;
+  // The words of the last 'text', and the drafts: words taken off the screen when the model went to check something
+  // (a search, a file), kept folded above the answer ("Before it checked").
+  let saidText = '';
+  /** @type {string[]} */
+  const drafted = [];
+  /** @type {HTMLElement | null} */
+  let draftLine = null;
   // A "may it?" card not answered yet: whatever comes while it waits (words, a status, the working) is drawn above it and
   // never in its place. Sent again after a save call, the answer's words took the card away unseen, and it ran out after
   // five minutes with nobody knowing it was there (8 Dec 2026).
   /** @type {HTMLElement | null} */
   let openCard = null;
   const put = (...nodes) => out.replaceChildren(...nodes, ...(openCard && !openCard.dataset.answered ? [openCard] : []));
-  const withThought = (...rest) => put(...(thought ? [thought] : []), ...(loopLine ? [loopLine] : []), ...(hurry ? [hurry] : []), ...rest);
+  const withThought = (...rest) => put(...(thought ? [thought] : []), ...(draftLine ? [draftLine] : []), ...(loopLine ? [loopLine] : []), ...(hurry ? [hurry] : []), ...rest);
   const loopAsk = text => {
     const words = el('span', { class: 'hint' });
     const line = el('div', { class: 'loop-ask', role: 'alert' });
@@ -568,6 +602,16 @@ async function talk(url, body, out, message, from = '') {
       el('button', { class: 'btn primary', type: 'button', text: 'end now', onclick: () => answered('end') }),
       el('button', { class: 'btn quiet', type: 'button', text: 'continue for longer', onclick: () => answered('more') })), words);
     return line;
+  };
+  // A card's answer (src/server/chat.ts POST /api/chat/permit). A card that ran out (B10) and is allowed now gives back
+  // the words of a follow-up message: sent now, or queued behind an answer being written in this chat.
+  const answerCard = async (a, id, cardChat) => {
+    const r = await api('/api/chat/permit', { chatId: cardChat, answer: a, id });
+    if (r?.followUp && here()) {
+      if (streams.has(hereKey())) enqueue(r.followUp, '', null);
+      else send(r.followUp);
+    }
+    return r;
   };
   const hurryButton = () => {
     const b = el('button', { class: 'btn quiet answer-now', type: 'button', text: 'Answer now', title: 'Stop working it out and answer with what it has worked out so far' });
@@ -671,6 +715,13 @@ async function talk(url, body, out, message, from = '') {
           if (thought) /** @type {HTMLElement} */ (thought.querySelector('summary')).textContent = 'Thought first: the answer follows';
           hurry = null;
           loopLine = null;
+          // Words taken away to check something (the next round writes the answer afresh): kept in the drafts fold.
+          const now = String(data.text ?? '');
+          if (!now.trim() && saidText.trim()) {
+            drafted.push(saidText.trim());
+            draftLine = draftsFold(drafted, /** @type {any} */ (draftLine));
+          }
+          saidText = now;
           // Kept, so a status while it searches shows under the words already written, not instead of them.
           said = el('div', { class: 'msg-words' }, formatted(data.text));
           withThought(said);
@@ -707,7 +758,10 @@ async function talk(url, body, out, message, from = '') {
         } else if (ev === 'permit' && PERMIT_WORDS[data.kind]) {
           // A newer kind (the screen, the laptop helper, git, notes, a click, a key, a command): its own card.
           hurry = null;
-          openCard = tierCard(data, a => api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a, id: data.id }));
+          const cardChat = streams.get(key)?.liveId || chatId;
+          const s0 = streams.get(key);
+          if (s0) s0.permitOpen = data.id;
+          openCard = tierCard(data, a => answerCard(a, data.id, cardChat));
           out.replaceChildren(openCard);
           scroll();
         } else if (ev === 'permit') {
@@ -716,14 +770,17 @@ async function talk(url, body, out, message, from = '') {
           // every permission stands now, and they can be changed on it.
           hurry = null;
           const kind = data.kind === 'web' ? 'web' : 'files';
+          const cardChat = streams.get(key)?.liveId || chatId;
+          const s0 = streams.get(key);
+          if (s0) s0.permitOpen = data.id;
           const said = el('span', { class: 'hint' });
           const card = el('div', { class: 'permit' });
           const answered = async (a) => {
             card.dataset.answered = '1';
             for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (card.querySelectorAll('.permit-answers button'))) b.disabled = true;
             try {
-              await api('/api/chat/permit', { chatId: streams.get(key)?.liveId ?? chatId, answer: a, id: data.id });
-              said.textContent = a === 'no' ? `Not allowed: answering without ${kind === 'web' ? 'the web' : 'your files'}…` : 'Allowed. Working…';
+              const r = await answerCard(a, data.id, cardChat);
+              said.textContent = r?.followUp ? 'Allowed: a follow-up answer below does it.' : a === 'no' ? card.dataset.late ? 'Not allowed: nothing was done.' : `Not allowed: answering without ${kind === 'web' ? 'the web' : 'your files'}…` : 'Allowed. Working…';
             } catch (err) {
               said.textContent = err.message;
               // Not answered: the answer still waits, so the buttons can be pressed again.
@@ -751,7 +808,8 @@ async function talk(url, body, out, message, from = '') {
               answer('once', data.held ? 'Allow this once' : 'Allow once', true),
               ...(data.held ? [] : [answer('thread', 'Auto: this chat only'), answer('always', 'Auto: always')]),
               answer('no', 'Don\'t allow')),
-            data.wait ? el('p', { class: 'hint', text: `If nobody answers within ${Math.round(data.wait / 60000)} minutes, it is taken as Don't allow and the answer goes on without it.` }) : '',
+            // B10: how long the answer waits for it, floating at the foot of the chat while it waits.
+            data.note ? el('p', { class: 'permit-wait', role: 'status', text: String(data.note) }) : '',
             said,
             el('details', { class: 'permit-now', open: true },
               el('summary', { text: `Your permissions now${threadOn.length ? ` (Auto in this chat: ${threadOn.join(', ')})` : ''}` }),
@@ -785,11 +843,17 @@ async function talk(url, body, out, message, from = '') {
           const r = here() ? await api(chatUrl(data.handoff)).catch(() => null) : null;
           if (r?.chat) showChat(r);
         } else if (ev === 'done') {
+          // A card that ran out and is not answered yet stays under the answer (B10): Allow on it still does the step.
+          const lateCard = openCard?.dataset.late && !openCard.dataset.answered ? openCard : null;
           openCard = null;
           thought = data.thought?.text ? thoughtFold(data.thought.text, data.thought.seconds, true, /** @type {any} */ (thought)) : null;
+          // The drafts the server kept win; a linked PC older than 2.3.4 sends none, so those seen here stay.
+          const drafts = Array.isArray(data.drafts) && data.drafts.length ? data.drafts : drafted;
+          draftLine = drafts.length ? draftsFold(drafts, /** @type {any} */ (draftLine)) : null;
           hurry = null;
           loopLine = null;
           withThought(data.text ? formatted(data.text) : '(no answer)');
+          if (lateCard) out.append(lateCard);
           // Only its working came back after it filled its room: the bigger sizes, as when nothing came (roomCard).
           // The working stays in the chat as this answer, so asking again sends the message anew (no retry).
           if (data.room?.sizes?.length && message && here()) out.append(roomCard(data.room, message, from, null));
@@ -828,10 +892,19 @@ async function talk(url, body, out, message, from = '') {
           if (data.room?.sizes?.length && message && here()) out.append(roomCard(data.room, message, from, out));
           scroll();
         } else if (ev === 'weboff') {
-          if (message && here()) out.append(webOffCard(data.text, message, from));
+          if (data.quiet) {
+            if (here() && !webOn() && webHintFirst()) out.append(webOffHint(data.text));
+          } else if (message && here()) out.append(webOffCard(data.text, message, from));
           scroll();
         } else if (ev === 'maxload') {
           if (here()) out.append(maxCard(data.text, data.model));
+          scroll();
+        } else if (ev === 'permit-end' && data.late && openCard && !openCard.dataset.answered) {
+          // Nobody answered the card in time, or a new message was sent (B10): the answer carries on without it, and the
+          // card stays open, so Allow pressed now does that step in a follow-up answer.
+          openCard.dataset.late = '1';
+          openCard.querySelector('.permit-wait')?.remove();
+          openCard.append(el('p', { class: 'hint', role: 'status', text: String(data.text ?? '') }));
           scroll();
         } else if (ev === 'permit-end') {
           // Nobody answered the card in time: its buttons go, and why is said on it (crash.js).
@@ -839,8 +912,9 @@ async function talk(url, body, out, message, from = '') {
           openCard = null;
           scroll();
         } else if (ev === 'tools' && app.toolsNotice) {
-          // The model has no Tools mark: which PC and model, and models that have it. It only offers (crash.js).
-          out.append(app.toolsNotice(data));
+          // The model has no Tools mark: which PC and model, and models that have it. It only offers (crash.js). Said once
+          // a chat for each model: not again under every later answer while it is already showing.
+          if (!out.parentElement?.querySelector(`.tools-notice[data-model="${CSS.escape(String(data.model ?? ''))}"]`)) out.append(app.toolsNotice(data));
           scroll();
         } else if (ev === 'fault' && app.crashNotice) {
           // The runner crashed: the notice names the PC and the fault, and offers what to try (crash.js). It asks first.
@@ -1155,8 +1229,8 @@ function tierCard(data, answerWith) {
     card.dataset.answered = '1';
     for (const b of /** @type {NodeListOf<HTMLButtonElement>} */ (card.querySelectorAll('.permit-answers button'))) b.disabled = true;
     try {
-      await answerWith(a);
-      said.textContent = a === 'no' ? 'Not allowed: nothing was done.' : 'Allowed. Working…';
+      const r = await answerWith(a);
+      said.textContent = r?.followUp ? 'Allowed: a follow-up answer below does it.' : a === 'no' ? 'Not allowed: nothing was done.' : 'Allowed. Working…';
     } catch (err) {
       said.textContent = err.message;
       delete card.dataset.answered;
@@ -1179,6 +1253,8 @@ function tierCard(data, answerWith) {
       ...(data.each ? [] : [answer('always', 'Allowed: always')]),
       answer('no', 'Don\'t allow')),
     said,
+    // B10: how long the answer waits for it, floating at the foot of the chat while it waits.
+    data.note ? el('p', { class: 'permit-wait', role: 'status', text: String(data.note) }) : '',
     el('p', { class: 'hint', text: data.each ? 'Asked for every action of this kind. Change it in Settings, Chat permissions.' : 'Asked once in each answer. Change it in Settings, Chat permissions.' }));
   return readFirst(card);
 }

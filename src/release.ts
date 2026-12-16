@@ -48,7 +48,7 @@ function verifies(spki: string, version: string, sha256: string, signature: stri
  * Why a signature does not pass, each with a code the page uses ('' when it passes):
  *   none     no signature came with it               format   it is not a signature file TOMLIN makes
  *   version  it is for another version               changed  the zip is not the one that was signed
- *   newkey   whole, but made with a key this TOMLIN does not carry (the maker may have changed keys)
+ *   newkey   whole, but made with a key this TOMLIN does not carry: anyone can make one, so it counts for no more than bad
  *   bad      it does not check out with any key it names
  */
 export type SigCode = '' | 'none' | 'format' | 'version' | 'changed' | 'newkey' | 'bad';
@@ -60,7 +60,7 @@ export function zipCheck(raw: unknown, version: string, sha256: string, key: str
   if (s.version !== version) return { code: 'version', why: `its signature is for TOMLIN ${s.version.slice(0, 20)}, not ${version}` };
   if (s.sha256.toLowerCase() !== sha256.toLowerCase()) return { code: 'changed', why: 'the zip that came is not the one that was signed (it was changed, or cut short)' };
   if (verifies(key, version, sha256, s.signature)) return { code: '', why: '' };
-  if (typeof s.key === 'string' && s.key !== key && verifies(s.key, version, sha256, s.signature)) return { code: 'newkey', why: 'it is signed with a key this TOMLIN does not know (TOMLIN\'s maker may have changed keys)' };
+  if (typeof s.key === 'string' && s.key !== key && verifies(s.key, version, sha256, s.signature)) return { code: 'newkey', why: 'it is signed with a key this TOMLIN does not know, not the TOMLIN release key' };
   return { code: 'bad', why: 'its signature was not made with the TOMLIN release key, so it was not opened' };
 }
 
@@ -102,7 +102,7 @@ export const WARN: Record<Exclude<SigCode, ''>, string> = {
   format: 'The signature picked with it is not one TOMLIN\'s maker makes.',
   version: 'The signature picked with it is for another version.',
   changed: 'The zip was changed after it was signed (or the download was cut short).',
-  newkey: 'It is signed with a key this TOMLIN does not know. If TOMLIN\'s maker changed keys, this is expected once.',
+  newkey: 'It is signed with a key this TOMLIN does not know, not TOMLIN\'s release key. Anyone can make such a key, so it says nothing about who made the zip.',
   bad: 'Its signature was not made with TOMLIN\'s release key.',
 };
 

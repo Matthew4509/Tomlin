@@ -6,7 +6,7 @@
 // folder, and Model storage moved a finished, seeding Qwen 4 file to another PC: the torrent lost it). Asked of
 // qBittorrent's Web UI when it runs, else read from its own list of torrents on disk (BT_backup).
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { open, readdir } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { basename, join, resolve, sep } from 'node:path';
 import { resolveHome } from './keep.ts';
 
@@ -16,6 +16,56 @@ export const torrentDirOf = (drive: string): string => join(`${drive.toUpperCase
 /** The drives (of those given) that have a torrents folder now. */
 export function torrentDrives(drives: { drive: string }[], has: (dir: string) => boolean = isDir): string[] {
   return drives.map(x => x.drive.toUpperCase()).filter(dr => /^[A-Z]:$/.test(dr) && has(torrentDirOf(dr)));
+}
+
+/** Which drives had a torrents folder when last looked (drive -> yes or no, and when), for torrentDrivesNow. */
+const torrentDirsSeen = new Map<string, { has: boolean; at: number }>();
+let torrentDirsLooking: Promise<void> | null = null;
+/** How long a look at a drive's torrents folder is used before it is looked at again (in the background). */
+export const TORRENT_DIRS_MS = 30_000;
+
+/**
+ * The same, without waiting on a drive: as last looked, with the drives not looked at lately looked at again in the
+ * background (`has`: the look, for tests). For a linked PC's hello: a look on TOMLIN's thread at a disk a big model
+ * was loading from waited behind the load's reads, and TOMLIN answered nobody meanwhile. A drive never looked at counts
+ * as having none until its first look is in.
+ */
+export function torrentDrivesNow(drives: { drive: string }[], has: (dir: string) => Promise<boolean> = isDirAsync, now = Date.now(), firstNow?: (dir: string) => boolean): string[] {
+  const list = drives.map(x => x.drive.toUpperCase()).filter(dr => /^[A-Z]:$/.test(dr));
+  // `firstNow`: a drive never looked at is looked at now, once (the models listing must not miss a torrents folder).
+  if (firstNow) for (const dr of list) if (!torrentDirsSeen.has(dr)) torrentDirsSeen.set(dr, { has: firstNow(torrentDirOf(dr)), at: now });
+  const due = list.filter(dr => now - (torrentDirsSeen.get(dr)?.at ?? -Infinity) >= TORRENT_DIRS_MS);
+  if (due.length && !torrentDirsLooking) {
+    torrentDirsLooking = Promise.all(due.map(async dr => {
+      const yes = await has(torrentDirOf(dr)).catch(() => false);
+      torrentDirsSeen.set(dr, { has: yes, at: Date.now() });
+    })).then(() => undefined).finally(() => {
+      torrentDirsLooking = null;
+    });
+  }
+  return list.filter(dr => torrentDirsSeen.get(dr)?.has === true);
+}
+
+/**
+ * The models listing's torrents folders: a drive's first look is made now, later ones are as last looked (read again
+ * in the background). Every model path and listing asked for these, with a look at each drive on TOMLIN's thread.
+ */
+export const torrentDrivesKept = (drives: { drive: string }[]): string[] => torrentDrivesNow(drives, isDirAsync, Date.now(), isDir);
+
+/** The looks kept are dropped (a torrents folder was made; tests). */
+export function forgetTorrentDirs(): void {
+  torrentDirsSeen.clear();
+}
+
+/** Whether a torrents folder lookup in the background is still running (tests). */
+export const torrentDirsSettled = (): Promise<void> => torrentDirsLooking ?? Promise.resolve();
+
+async function isDirAsync(dir: string): Promise<boolean> {
+  try {
+    return (await stat(dir)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function isDir(dir: string): boolean {
@@ -239,5 +289,6 @@ export function makeTorrentDir(drive: string, fs = ''): { dir: string } | { erro
   } catch (e) {
     return { error: `The folder ${dir} could not be made (${((e as Error).message || '').split('\n')[0].slice(0, 160)}). Check the drive is plugged in and not read-only.` };
   }
+  torrentDirsSeen.set(drive.toUpperCase(), { has: true, at: Date.now() });
   return { dir };
 }

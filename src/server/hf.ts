@@ -2,14 +2,18 @@
 // in another folder.
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { plainFault } from '../plainfault.ts';
-import { readFile, rm, stat } from 'node:fs/promises';
+import { open, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
-import { cursorPlaces, fetchChecked, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
+import { FileClash, cursorPlaces, fetchChecked, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
 import { rangesOf } from '../dlranges.ts';
 import { hasVisionFlags, isMoe, ordered, pick } from '../hflist.ts';
 import { capsPass, cleanKinds } from '../capabilities.ts';
-import { GB, HOME, type Routes, chatModels, hfList, json, modelsHome } from './core.ts';
+import { GB, HOME, type Routes, chatModels, hfList, hidden, json, modelsHome } from './core.ts';
+import { folderOpener } from './places.ts';
+import { folderPicker, fromThisPc } from '../folderpick.ts';
+import { searchModels } from '../find.ts';
+import { sameDir } from '../models.ts';
 import { SPARE, drives, freeOn, otherDriveHint } from '../modelhome.ts';
 import { writeAtomic } from '../atomic.ts';
 import { randomBytes } from 'node:crypto';
@@ -98,7 +102,7 @@ const hfView = () => {
   // The ones in line for the models folder: their Download buttons say Pending.
   const pending = mine.filter(x => x.state === 'waiting').map(x => ({ repo: x.repo, name: x.name }));
   if (!j) return waiting ? { repo: '', name: '', state: 'waiting', got: 0, bytes: 0, error: '', waiting, pending } : null;
-  return { repo: j.repo, name: j.name, state: j.state === 'running' ? 'downloading' : j.state, got: j.got, bytes: j.bytes, error: j.error, waiting, pending };
+  return { id: j.id, repo: j.repo, name: j.name, state: j.state === 'running' ? 'downloading' : j.state, got: j.got, bytes: j.bytes, error: j.error, waiting, pending, ...(j.clash ? { clash: j.clash } : {}) };
 };
 /** This PC's downloads list, as the downloads window shows it. */
 export const dlLines = () => DQ.shown(dlNow());
@@ -190,7 +194,11 @@ export async function knownHashes(name: string): Promise<Record<string, string>>
 }
 
 /** Where one of a download's files is written: the models folder, or the Model store folder on its drive. */
-const dlTarget = (x: DQ.DlItem, path: string) => (x.to === 'store' ? join(DQ.storeRoot(x.drive, existsSync), path) : chatModels.target(path));
+const dlTarget = (x: DQ.DlItem, path: string) => {
+  // Checked here as well as when looked up and read back: a file is never written outside its folder.
+  if (!DQ.safeFilePath(path)) throw new Error(`Hugging Face named a file "${path.slice(0, 120)}", which would be written outside the models folder. Not downloaded.`);
+  return x.to === 'store' ? join(DQ.storeRoot(x.drive, existsSync), path) : chatModels.target(path);
+};
 
 /** Starts the next one waiting, when none runs; each one that ends starts the next. */
 function dlPump(): void {
@@ -199,14 +207,17 @@ function dlPump(): void {
   const ac = new AbortController();
   const run = { id: next.id, ac, why: null as 'stop' | 'cancel' | null };
   dlRun = run;
-  dlSet(dlNow().map(x => (x.id === next.id ? { ...x, state: 'running' as const, error: '' } : x)));
+  dlSet(dlNow().map(x => (x.id === next.id ? { ...x, state: 'running' as const, error: '', clash: undefined } : x)));
   void (async () => {
     const x = dlItem(next.id)!;
     let before = 0;
     let state: DQ.DlState = 'done';
     let error = '';
+    let clash: DQ.DlClash | undefined;
+    let at = '';
     try {
       for (const f of x.files) {
+        at = f.path;
         await fetchChecked(hfUrl(x.repo, x.rev, f.path), dlTarget(x, f.path), f.bytes, f.sha256, pr => { x.got = before + pr.got; }, ac.signal);
         before += f.bytes;
         x.got = before;
@@ -220,9 +231,14 @@ function dlPump(): void {
       state = ac.signal.aborted ? (run.why === 'cancel' ? 'cancelled' : 'stopped') : 'failed';
       // In plain words: a dropped connection said only its one network word (DL-S12, 5 Dec 2026).
       error = ac.signal.aborted ? '' : plainFault(e);
+      // A file of its name already there and not it: the facts stay on the line for Fix now.
+      if (!ac.signal.aborted && e instanceof FileClash) {
+        error = e.message;
+        clash = { kind: e.kind, path: at, have: e.have, want: e.want };
+      }
     }
     if (dlRun === run) dlRun = null;
-    dlSet(dlNow().map(y => (y.id === x.id ? { ...y, state, error, got: x.got, ended: new Date().toISOString() } : y)));
+    dlSet(dlNow().map(y => (y.id === x.id ? { ...y, state, error, got: x.got, ended: new Date().toISOString(), ...(clash ? { clash } : {}) } : y)));
     dlPump();
   })();
 }
@@ -256,6 +272,70 @@ export function clearDl(): void {
  * the person gets the room back without waiting for the old parts to be cleared away. It asks for no PIN: only a file
  * that is not yet a model goes, and it can be downloaded again.
  */
+/** True when another program holds the file open (a loaded model): Windows then refuses to open it for writing. */
+async function heldOpenHere(path: string): Promise<boolean> {
+  try {
+    await (await open(path, 'r+')).close();
+    return false;
+  } catch (e) {
+    return ['EBUSY', 'EPERM', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '');
+  }
+}
+
+/**
+ * Fix now on a download that failed because a file of its name is already there and is not it (line.clash):
+ * - 'look': both files, the one on this PC (its size and date, and the model it belongs to) and the one wanted;
+ * - 'delete': that one file goes (never one that changed since, is open in a program, or belongs to a hidden model),
+ *   and the download goes back in line, so it carries on from the parts it already has;
+ * - 'keep': the download is taken out of the list and the file stays;
+ * - 'show': the folder opens in File Explorer on this PC.
+ */
+export async function clashFix(id: string, act: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const x = dlItem(id);
+  if (!x) return { status: 404, json: { error: 'That download is not in the list any more.' } };
+  const c = x.clash;
+  if (!c || x.state !== 'failed') return { status: 409, json: { error: 'That download has nothing to fix now: it did not stop on a file already there.' } };
+  let file: string;
+  try {
+    file = dlTarget(x, c.path);
+  } catch (e) {
+    return { status: 400, json: { error: (e as Error).message } };
+  }
+  const now = await stat(file).catch(() => null);
+  const part = c.path.split('/').pop() ?? c.path;
+  // The model the file belongs to, as Models lists it (a later part of a split model is listed by its first part).
+  const sp = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/i.exec(part);
+  const first = (sp ? `${sp[1]}-00001-of-${sp[3]}.gguf` : part).toLowerCase();
+  const owner = chatModels.list().find(m => m.where === 'own' && (m.file.split('/').pop() ?? '').toLowerCase() === first);
+  if (act === 'look') {
+    return { status: 200, json: { name: x.name, kind: c.kind, file: part, folder: dirname(file), have: now ? { bytes: now.size, at: now.mtime.toISOString(), model: owner?.id ?? null } : null, want: { bytes: c.want, repo: x.repo } } };
+  }
+  if (act === 'show') {
+    if (!(await folderOpener.open(dirname(file)))) return { status: 500, json: { error: `File Explorer could not be opened. The folder is ${dirname(file)}.` } };
+    return { status: 200, json: { ok: true } };
+  }
+  if (act === 'keep') {
+    const r = await removeDl(id);
+    return r.status === 200 ? { status: 200, json: { ...r.json, said: `${part} is kept. ${x.name} is taken out of the downloads list.` } } : r;
+  }
+  if (act !== 'delete') return { status: 400, json: { error: 'Choose Delete mine and download, Keep mine or Show in folder.' } };
+  if (!now) {
+    againDl(id);
+    return { status: 200, json: { lines: dlLines(), said: `${part} is not there any more, so ${x.name} is downloading again.` } };
+  }
+  if (now.size !== c.have) return { status: 409, json: { error: `${part} has changed since the download stopped (it is ${(now.size / GB).toFixed(2)} GB now). Nothing was deleted. Press Download again to look at it afresh.` } };
+  if (owner && hidden.has(owner.id)) return { status: 409, json: { error: `${part} belongs to a hidden model, which keeps it from being deleted. Press Unhide on it under Models first.` } };
+  if (await heldOpenHere(file)) return { status: 409, json: { error: `${part} is open in a program (a loaded model, or another app). Nothing was deleted. Free the model, then press Delete mine and download again.` } };
+  try {
+    await rm(file);
+  } catch (e) {
+    return { status: 500, json: { error: `${part} could not be deleted (${plainFault(e)}). Nothing else was changed.` } };
+  }
+  chatModels.forget();
+  againDl(id);
+  return { status: 200, json: { lines: dlLines(), said: `${part} was deleted. ${x.name} is downloading again.` } };
+}
+
 export async function removeDl(id: string): Promise<{ status: number; json: Record<string, unknown> }> {
   const r = DQ.removed(dlNow(), id);
   if (r.why === 'gone') return { status: 404, json: { error: 'That download is not in the list any more.' } };
@@ -387,6 +467,9 @@ export async function fetchHere(p: string, b: Record<string, unknown>, by = 'A l
 
 // ---- Routes ----
 
+/** A look for models on this PC is running (one at a time: it walks the drives). */
+let finding = false;
+
 /** GET requests answered here, by path. */
 export const hfGet: Routes = {
   '/api/chatmodels/get': async ({ res }) => json(res, 200, hfView()),
@@ -397,11 +480,17 @@ export const hfGet: Routes = {
 /** POST requests answered here, by path (the body is read already). */
 export const hfPost: Routes = {
   '/api/models/folder': async ({ res, b }) => {
-    // {dir}: use the models in that folder where they are (chat models, and picture-model files by name and size);
-    // {dir: null} stops. Nothing is copied or moved.
+    // Models stored outside TOMLIN, used where they are (chat models, and picture-model files by name and size); nothing
+    // is copied or moved. {dir}: one more folder (added after the others); {remove: dir}: stop using that one;
+    // {dir: null}: stop using them all. The answer has every folder (folders) as Model storage and Import models show them.
+    const view = (extra: Record<string, unknown> = {}) => json(res, 200, { folders: chatModels.outside(), folder: chatModels.other(), ...extra });
+    if (typeof b.remove === 'string' && b.remove.trim()) {
+      chatModels.removeOther(b.remove.trim());
+      return view();
+    }
     if (b.dir === null || b.dir === '') {
-      chatModels.setOther(null);
-      return json(res, 200, { folder: null });
+      chatModels.setOthers([]);
+      return view();
     }
     const dir = String(b.dir).trim().replace(/^"|"$/g, '');
     // A network folder: models are run from it, and another PC could change them there.
@@ -413,8 +502,39 @@ export const hfPost: Routes = {
     } catch {
       return json(res, 400, { error: `There is no folder at ${dir}. Copy its path from File Explorer's address bar, then try again.` });
     }
-    chatModels.setOther(dir);
-    return json(res, 200, { folder: chatModels.other(), chat: chatModels.list().filter(m => m.where === 'other').length });
+    if (sameDir(dir, chatModels.own)) return json(res, 400, { error: `${dir} is TOMLIN's own models folder: its models are listed already.` });
+    const had = chatModels.namedAll().some(d => sameDir(d, dir));
+    chatModels.addOther(dir);
+    const chat = chatModels.outside().find(f => sameDir(f.dir, dir))?.chat ?? 0;
+    return view({ chat, said: had ? `${dir} is connected already: ${chat} chat model${chat === 1 ? '' : 's'} there.` : `Using the models in ${dir} where they are: ${chat} chat model${chat === 1 ? '' : 's'} found there.` });
+  },
+  // Looks for folders of .gguf models on this PC (where LM Studio, Jan and GPT4All keep them, the user folder's models
+  // and Downloads, then each drive for up to 40 s), leaving out TOMLIN's own folder and the ones connected already.
+  '/api/models/find': async ({ res }) => {
+    if (finding) return json(res, 409, { error: 'TOMLIN is looking already. Wait for it to finish.' });
+    finding = true;
+    try {
+      const r = await searchModels(chatModels.own, 40);
+      const connected = chatModels.namedAll();
+      const found = r.folders
+        .filter(f => !connected.some(d => sameDir(d, f.dir)) && !chatModels.copies().some(d => sameDir(d, f.dir)))
+        .map(f => ({ dir: f.dir, models: f.models.length, bytes: f.models.reduce((n, m) => n + m.bytes, 0) }));
+      return json(res, 200, { found, timedOut: r.timedOut });
+    } catch (e) {
+      return json(res, 500, { error: `The look for models stopped (${plainFault(e)}).` });
+    } finally {
+      finding = false;
+    }
+  },
+  // Select folder: Windows' folder picker on this PC's screen; the folder chosen, or cancelled. Only for a page on this PC.
+  '/api/models/pick-folder': async ({ req, res }) => {
+    if (!fromThisPc(req.socket.remoteAddress)) return json(res, 403, { error: 'Select folder opens a window on the PC TOMLIN runs on, so it works only on that PC. Type the folder path instead.' });
+    try {
+      const dir = await folderPicker.pick();
+      return json(res, 200, dir ? { dir } : { cancelled: true });
+    } catch (e) {
+      return json(res, 500, { error: (e as Error).message });
+    }
   },
   '/api/hflist/scan': async ({ res }) => {
     hfList.scan();
@@ -557,4 +677,6 @@ export const hfPost: Routes = {
   '/api/download-queue/again': async ({ res, b }) => (againDl(String(b.id ?? '')), json(res, 200, { lines: dlLines() })),
   '/api/download-queue/clear': async ({ res }) => (clearDl(), json(res, 200, { lines: dlLines() })),
   '/api/download-queue/remove': async ({ res, b }) => { const r = await removeDl(String(b.id ?? '')); json(res, r.status, r.json); },
+  // {id, act: look | delete | keep | show}: Fix now on a download stopped by a file of its name already there.
+  '/api/download-queue/clash': async ({ res, b }) => { const r = await clashFix(String(b.id ?? ''), String(b.act ?? '')); json(res, r.status, r.json); },
 };

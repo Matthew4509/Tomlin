@@ -47,6 +47,26 @@ export async function dropOwed(rid: string): Promise<void> {
   });
 }
 
+/**
+ * The chat was cleared: nothing owed to it is collected any more (it would come back into the emptied chat), and each
+ * linked PC is told so it does not keep the answer for nobody.
+ */
+export async function dropOwedFor(chatId: string): Promise<void> {
+  let gone: Owed[] = [];
+  await store.updateJson<unknown>(FILE, [], now => {
+    const list = cleanOwed(now);
+    gone = list.filter(x => x.chatId === chatId);
+    return gone.length ? list.filter(x => x.chatId !== chatId) : undefined;
+  });
+  if (!gone.length) return;
+  for (const o of gone) live.delete(o.rid);
+  const remotes = (await store.settings()).remotes;
+  for (const pc of new Set(gone.map(o => o.pc))) {
+    const r = remotes.find(x => x.id === pc);
+    if (r) await jobRoutes.owedTaken(r, gone.filter(o => o.pc === pc).map(o => o.rid)).catch(() => undefined);
+  }
+}
+
 /** One collection at a time: Reconnect pressed during the minute's round waits for it, so nothing is put in twice. */
 let round: Promise<unknown> = Promise.resolve();
 
@@ -65,6 +85,8 @@ async function collectNow(chatId?: string): Promise<{ got: number; working: numb
   const out = { got: 0, working: 0, off: [] as string[], gone: 0 };
   const owed = (await owedList()).filter(o => (!chatId || o.chatId === chatId) && !live.has(o.rid));
   if (!owed.length) return out;
+  // Each chat's mark as the list was read: a chat cleared while this round asks its PC is not written into again.
+  const marks = new Map(owed.map(o => [o.chatId, store.chatMark(`chats/${o.chatId}.json`)]));
   const remotes = (await store.settings()).remotes;
   for (const o of owed) {
     const c = await chats.get(o.chatId);
@@ -76,9 +98,9 @@ async function collectNow(chatId?: string): Promise<{ got: number; working: numb
       continue;
     }
     const file = chats.file(c.id);
-    await store.changeChat(file, lines => withOwedLine(lines, o));
+    await store.changeChat(file, lines => withOwedLine(lines, o), marks.get(o.chatId));
     if (!r) {
-      await store.changeChat(file, lines => settle(lines, o.rid, { state: 'gone', why: `${o.name} is no longer linked to this PC, so this answer cannot be collected. Send your message again.` }));
+      await store.changeChat(file, lines => settle(lines, o.rid, { state: 'gone', why: `${o.name} is no longer linked to this PC, so this answer cannot be collected. Send your message again.` }), marks.get(o.chatId));
       await dropOwed(o.rid);
       out.gone++;
       continue;
@@ -87,7 +109,7 @@ async function collectNow(chatId?: string): Promise<{ got: number; working: numb
     if (!said) {
       // Not answering for longer than it keeps a finished answer: given up, said once under it, never asked again.
       if (owedExpired(o)) {
-        await store.changeChat(file, lines => settle(lines, o.rid, { state: 'gone', why: owedExpiredWhy(o.name) }));
+        await store.changeChat(file, lines => settle(lines, o.rid, { state: 'gone', why: owedExpiredWhy(o.name) }), marks.get(o.chatId));
         await dropOwed(o.rid);
         out.gone++;
         continue;
@@ -96,7 +118,7 @@ async function collectNow(chatId?: string): Promise<{ got: number; working: numb
       continue;
     }
     const tidy = said.state === 'gone' ? said : { ...said, text: tidyFor(c, said.text) };
-    await store.changeChat(file, lines => settle(lines, o.rid, tidy));
+    await store.changeChat(file, lines => settle(lines, o.rid, tidy), marks.get(o.chatId));
     if (said.state === 'working') {
       out.working++;
       continue;

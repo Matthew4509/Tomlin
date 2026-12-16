@@ -159,8 +159,22 @@ fi
 cp -f "$MEDIUM/tomlin-node.json" "$OPT/tomlin-node.json"
 mkdir -p "$OPT/runners"
 for f in "$MEDIUM"/downloads/node-v*-linux-x64.tar.xz; do [ -f "$f" ] && unpack "$f" "$OPT/node" "--strip-components=1 -xJf"; done
-for f in "$MEDIUM"/downloads/llama-*-bin-ubuntu-x64.tar.gz; do [ -f "$f" ] && runner "$f" llama-cpu; done
-for f in "$MEDIUM"/downloads/llama-*-bin-ubuntu-vulkan-x64.tar.gz; do [ -f "$f" ] && runner "$f" llama-vulkan; done
+# Two CPU builds, each into the runtime id that pins it (runtimes.json): b12977 reads Qwen 4, the older one all else.
+for f in "$MEDIUM"/downloads/llama-*-bin-ubuntu-x64.tar.gz; do
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in
+    llama-b12977-*) runner "$f" llama-cpu2 ;;
+    *) runner "$f" llama-cpu ;;
+  esac
+done
+# Two Vulkan builds, each into the runtime id that pins it (runtimes.json): b12977 reads Qwen 4, the older one all else.
+for f in "$MEDIUM"/downloads/llama-*-bin-ubuntu-vulkan-x64.tar.gz; do
+  [ -f "$f" ] || continue
+  case "$(basename "$f")" in
+    llama-b12977-*) runner "$f" llama-vulkan2 ;;
+    *) runner "$f" llama-vulkan ;;
+  esac
+done
 for f in "$MEDIUM"/downloads/llama-*-bin-ubuntu-cuda-*-x64.tar.gz; do
   [ -f "$f" ] || continue
   runner "$f" llama-cuda
@@ -429,7 +443,12 @@ for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do
   [ -f "$f" ] && sed -i -E '/^(Components:|deb )/ { / contrib( |$)/! s/ main( |$)/ main contrib\1/; / non-free( |$)/! s/ main contrib( |$)/ main contrib non-free\1/; / non-free-firmware( |$)/! s/ non-free( |$)/ non-free non-free-firmware\1/ }' "$f"
 done
 apt-get update >> "$LOG" 2>&1
-apt-cache show "linux-headers-$K" >/dev/null 2>&1 || fail "Debian has moved past this stick's kernel ($K), so the driver cannot be built for it. Write the newest Debian live image to the stick with Rufus and mint it again."
+# A stick's kernel is fixed until it is minted again; a PC with Debian installed updates its own.
+if [ "$LIVE" = yes ]; then
+  apt-cache show "linux-headers-$K" >/dev/null 2>&1 || fail "Debian has moved past this stick's kernel ($K), so the driver cannot be built for it. Write the newest Debian live image to the stick with Rufus and mint it again."
+else
+  apt-cache show "linux-headers-$K" >/dev/null 2>&1 || fail "Debian has moved past this PC's kernel ($K), so the driver cannot be built for it. Update this Debian (as root: apt update, then apt full-upgrade) and restart: the driver is built for the new kernel."
+fi
 say "building Debian's driver for kernel $K (10-20 minutes)..."
 base="linux-headers-$K nvidia-driver nvidia-vulkan-icd nvidia-smi firmware-misc-nonfree"
 # libcuda1 (CUDA), nvidia-modprobe (the device files) and the GSP firmware (newer cards) by name; no recommended extras
@@ -530,10 +549,13 @@ chown -R "$NODE_USER:$NODE_USER" "$STATE" "$APP"
 # The admin key is read by TOMLIN only.
 chown "$NODE_USER:$NODE_USER" "$OPT/tomlin-node.json" && chmod 0600 "$OPT/tomlin-node.json"
 # "Allow host to turn this PC off": TOMLIN (the plain user) may power the PC off through logind, nothing else.
+# "clock outdate sync [auto]" (src/clocksync.ts): it may also set the time with timedated ("timedatectl set-time"), that
+# one action by its exact name only: not the time zone, the network time switch or the hardware clock's mode.
 if [ -d /etc/polkit-1 ] || [ -d /usr/share/polkit-1 ]; then
   mkdir -p /etc/polkit-1/rules.d
   printf '%s\n' 'polkit.addRule(function (action, subject) {' \
     '  if (subject.user == "tomlin-node" && action.id.indexOf("org.freedesktop.login1.power-off") == 0) return polkit.Result.YES;' \
+    '  if (subject.user == "tomlin-node" && action.id == "org.freedesktop.timedate1.set-time") return polkit.Result.YES;' \
     '});' > /etc/polkit-1/rules.d/50-tomlin-node.rules
 fi
 # The same turn-off with no polkit in it (a live Debian may carry none, and "systemctl poweroff" is then refused to a

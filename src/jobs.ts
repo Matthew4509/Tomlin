@@ -185,12 +185,24 @@ export function looksLikeFileName(path: string): boolean {
   return /^\d{4}-\d{2}-\d{2}-\d{4}(-\d+)? /.test(base) || base.split(/\s+/).length <= 5;
 }
 
+/**
+ * L3: a planner-named file that starts with a made-up date and time joined by hyphens ("2025-01-15-1000-article.md")
+ * loses it: the model copied the look of TOMLIN's own stamp (which has a space after the time, and is kept) with a date
+ * of its own. A date with no time ("2025-01-15-post.md", as a blog engine wants) is left alone.
+ */
+export const undatedName = (p: string | null): string | null => {
+  if (!p) return p;
+  const at = p.lastIndexOf('/') + 1;
+  const name = p.slice(at).replace(/^\d{4}-\d{2}-\d{2}-\d{4}-(?=[\p{L}\p{N}])/u, '');
+  return p.slice(0, at) + name;
+};
+
 /** A list of workspace paths from "a.js, b.css" or an array: only plain relative text files, no repeats, however many. */
 export function cleanFilesAll(input: unknown): string[] {
   const raw = Array.isArray(input) ? input.map(String) : String(input ?? '').split(/[,;\n]/);
   const out: string[] = [];
   for (const r of raw) {
-    const p = cleanPath(r.replace(/^[`'"\s-]+|[`'"\s]+$/g, ''));
+    const p = undatedName(cleanPath(r.replace(/^[`'"\s-]+|[`'"\s]+$/g, '')));
     if (p && looksLikeFileName(p) && !p.startsWith('jobs/') && !keptFromModels(p) && !out.includes(p)) out.push(p);
   }
   return out;
@@ -679,8 +691,29 @@ export function shrunk(before: Record<string, string | null>, after: { path: str
   });
 }
 
+/**
+ * The step's new files (not on the disk when it ran) that did not come back in the answer. A step is not done without
+ * them: a new file the plan named and nobody wrote would only be found missing later. A file that is already there and
+ * did not come back is left as it is (the step may only need to change some of its files).
+ */
+export function missingNew(planned: string[], before: Record<string, string | null>, got: { path: string }[]): string[] {
+  return planned.filter(f => before[f] == null && !got.some(x => x.path === f));
+}
+
+/** The check that fails when new files did not come back, naming each one. */
+export function missingWords(missing: string[]): string {
+  const list = missing.join(', ');
+  return missing.length === 1
+    ? `${list} did not come back. It is a new file this step must make, so the step is not done without it.`
+    : `${list} did not come back. They are new files this step must make, so the step is not done without them.`;
+}
+
 /** Told to the worker on a retry: what failed, and to give the whole files again. Last in the message, where a small model reads it. */
-export function fixMessage(problems: string[], allowed: string[], edit: string[] = []): string {
+export function fixMessage(problems: string[], allowed: string[], edit: string[] = [], missing: string[] = []): string {
+  // Only new files were left out: the ones that came back are kept, so the retry asks for exactly the missing ones.
+  if (missing.length && problems.length === 1 && problems[0] === missingWords(missing)) {
+    return `Your last answer left out ${missing.join(', ')}. The other files that came back are kept. Give only ${missing.length > 1 ? 'these files' : 'that file'}, whole, each in the "=== FILE: ${missing[0]} ===" form with its END FILE line, then the SUMMARY line.`;
+  }
   const whole = allowed.filter(f => !edit.includes(f));
   const again = [whole.length ? `${whole.length > 1 ? 'the files' : whole[0]} again, whole and fixed, in the same form` : '', edit.length ? `every EDIT block for ${edit.join(' and ')} again, in the "=== EDIT: ${edit[0]} ===" form, with SEARCH lines copied exactly from the file as it was given to you` : ''].filter(Boolean).join(', and ');
   return `Your last answer failed these checks:\n${problems.map(p => `- ${p}`).join('\n')}\n\nGive ${again}, then the SUMMARY line.`;
@@ -752,7 +785,7 @@ export function jobReviewUser(job: Job, findings: string[], files: string[], fro
   return [
     front,
     `Goal: ${job.goal}`,
-    job.team?.expect ? `What the person expects of this final audit: ${job.team.expect.replace(/[.!?\s]+$/, '')}. Say plainly how the work measures up to that, and what it would still take.` : '',
+    job.team?.expect ? `What the person expects of this final review: ${job.team.expect.replace(/[.!?\s]+$/, '')}. Say plainly how the work measures up to that, and what it would still take.` : '',
     `Steps:\n${job.steps.map((s, i) => `${i + 1}. [${s.status}] ${s.title}${s.summary ? `: ${s.summary}` : ''}${s.wrote.length ? ` (wrote ${s.wrote.join(', ')})` : ''}`).join('\n')}`,
     `Files in the workspace now: ${files.slice(0, 60).join(', ') || 'none'}`,
     handed.length ? `Work the specialists handed in (${SPECIALISTS} folders), newest first; the newest of each folder is the current one:\n${handed.map(h => `- ${h}`).join('\n')}` : '',

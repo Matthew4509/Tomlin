@@ -22,7 +22,18 @@ export interface ExternalOptions {
   profile?: string;
   /** Set for a guest: the folder must also be inside one of the owner's allowed folders. The owner passes none. */
   guest?: GuestFolders;
+  /**
+   * A whole drive may be given (a chat's folder, I5: offered, marked not recommended). The top of a drive is then let
+   * through, unless one of TOMLIN's own folders is on it outside the places Windows keeps for programs (those, like
+   * AppData and Program Files, stay closed to file tools file by file: src/workspace.ts inside).
+   */
+  drive?: boolean;
+  /** What is given the folder, in the refusal words: 'a project' (default) or 'a chat'. */
+  what?: string;
 }
+
+/** Whether a path is the top of a drive ("D:", "D:\"). */
+export const isDriveRoot = (p: string): boolean => /^[a-z]:[\\/]?$/i.test(String(p).trim());
 
 const norm = (p: string) => resolve(p).replace(/[\\/]+$/, '').toLowerCase();
 const within = (child: string, parent: string) => child === parent || child.startsWith(parent + sep) || child.startsWith(`${parent}/`);
@@ -39,10 +50,15 @@ function placeWhy(p: string, o: ExternalOptions, led: boolean): string | null {
   const env = o.env ?? process.env;
   const where = led ? 'That folder is a link that leads to' : 'That folder is';
   const n = norm(p);
-  if (parse(resolve(p)).root.replace(/[\\/]+$/, '').toLowerCase() === n || /^[a-z]:$/i.test(n)) return `${where} the top of a drive, which is too much to give a project. Choose a folder inside it.`;
+  if (parse(resolve(p)).root.replace(/[\\/]+$/, '').toLowerCase() === n || /^[a-z]:$/i.test(n)) {
+    if (!o.drive) return `${where} the top of a drive, which is too much to give ${o.what ?? 'a project'}. Choose a folder inside it.`;
+    // A whole drive: TOMLIN's own folders on it must be ones the file tools are kept out of anyway.
+    const open = (o.kept ?? kept).filter(k => overlaps(p, [k]) && !systemFolderWhy(k, env));
+    return open.length ? `${where} a drive that holds TOMLIN's own folders (where your chats and the program are kept), so the whole drive cannot be given. Choose a folder on it instead.` : null;
+  }
   const windows = /^[a-z]:[\\/](windows|program files|program files \(x86\)|programdata)([\\/]|$)/i;
   const sys = systemFolderWhy(p, env);
-  if (windows.test(p) || (sys && !isNetworkPath(p) && /Windows folder|Program Files|ProgramData/.test(sys))) return `${where} in Windows' own folders (Windows, Program Files or ProgramData), which a project must never work in. Choose a folder of your own.`;
+  if (windows.test(p) || (sys && !isNetworkPath(p) && /Windows folder|Program Files|ProgramData/.test(sys))) return `${where} in Windows' own folders (Windows, Program Files or ProgramData), which ${o.what ?? 'a project'} must never work in. Choose a folder of your own.`;
   const profile = norm(o.profile ?? env.USERPROFILE ?? homedir());
   if (n === profile || profile.startsWith(n + sep)) return `${where} your user folder itself (or one above it), which holds everything of yours. Choose a folder inside it, such as one in Documents.`;
   const temp = [env.TEMP, env.TMP].filter((t): t is string => !!t && isAbsolute(t)).map(norm);
@@ -58,7 +74,9 @@ function placeWhy(p: string, o: ExternalOptions, led: boolean): string | null {
  * also has to be inside a folder the owner allowed (links followed on both sides).
  */
 export function externalWhy(input: unknown, o: ExternalOptions = {}): { folder: string } | { error: string } {
-  const typed = String(input ?? '').trim().replace(/^["“”'](.*)["“”']$/, '$1').trim();
+  const raw = String(input ?? '').trim().replace(/^["“”'](.*)["“”']$/, '$1').trim();
+  // "D:" alone is the drive's current folder to Windows: a whole drive is always its top, "D:\".
+  const typed = o.drive && /^[a-z]:$/i.test(raw) ? `${raw}\\` : raw;
   if (!typed) return { error: 'Type the full path of the folder, such as C:\\Users\\you\\Documents\\Writing.' };
   if (isNetworkPath(typed)) return { error: `That is a network path: ${NETWORK_WHY}.` };
   if (/[\0<>"|?*]/.test(typed) || typed.replace(/\//g, '\\').split('\\').some(x => x === '..' || /[ .]$/.test(x) && x !== '.')) return { error: 'That is not a plain folder path (no < > " | ? *, no "..", no name ending in a dot or space).' };

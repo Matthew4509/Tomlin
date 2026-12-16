@@ -19,7 +19,7 @@ import { type AutoModel, autoPlan, backupDeleteText, backupMoveText, noBackupLin
 import { type BackupDrive, type BackupEntry, type BackupFile, type BackupModel, BackupStore, type HelloBackupDrive, backupModel, backupWire, backupsDirOf, backupsText, chatNameOf, countOnce, fitOf, groupQuants, helloEntry, keepList, linkedBackupWhy, locate, mergeModels, missingOn, modelOf, newDriveId, pickSource, readDriveList, readKeptLists, roomOf, safeRel, type SeenDrive, sourceText, volumeSerials, withEntry, writeBackupsText, writeDriveList } from '../backups.ts';
 import * as carry from '../carry.ts';
 import { gbText } from '../bytes.ts';
-import { modelParts } from '../carry.ts';
+import { missingParts, modelParts, partsWords } from '../carry.ts';
 import { type MoveState, SPARE, copyChecked, driveOf, drives, forgetDrives, freeOn, hashFile, idleMove, modelFiles } from '../modelhome.ts';
 import { quantOf } from '../quantfit.ts';
 import { wireFor } from '../jobrun/copies.ts';
@@ -72,12 +72,15 @@ async function placed(fresh = false) {
 }
 
 /** One chat model of this PC with its files (all its parts), as a backup takes it. Null when it is not TOMLIN's own. */
-async function chatModel(id: string): Promise<BackupModel | null> {
+async function chatModel(id: string): Promise<BackupModel | string | null> {
   const m = chatModels.list().find(x => x.id === id);
   const path = m && m.where === 'own' ? chatModels.path(id) : null;
   if (!m || !path) return null;
   const names = await readdir(dirname(path)).catch(() => [] as string[]);
   const name = basename(m.file).replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, '');
+  // A split model with a part missing is not backed up as part 1 alone: why is said instead.
+  const missing = missingParts(basename(path), names);
+  if (missing.length) return `it is missing ${partsWords(missing)} here, so it was not backed up: only a whole model can be. Download it again, or find its other parts`;
   const files = modelFiles(modelParts(basename(path), names).map(n => join(dirname(path), n)), ['chat', ...m.file.split('/').slice(0, -1)].join('/'));
   const sums = await knownHashes(basename(m.file).replace(/\.gguf$/i, '')).catch(() => ({} as Record<string, string>));
   const sources = await modelSources().catch(() => ({} as Awaited<ReturnType<typeof modelSources>>));
@@ -380,6 +383,7 @@ async function backupOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise
   if (typeof p === 'string') return p;
   const m = w.kind === 'image' ? pictureModel(w.id) : await chatModel(w.id);
   if (!m) return 'it is not on this PC any more';
+  if (typeof m === 'string') return m;
   s.to = `${p.k.name} (${p.at})`;
   setBackingUp({ kind: w.kind, id: w.id, name: w.name, to: s.to });
   s.bytes = m.files.reduce((n, f) => n + f.bytes, 0);
@@ -503,6 +507,7 @@ async function pushOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise<s
   if (locked) return locked.replace(/\.$/, '');
   const m = w.kind === 'image' ? pictureModel(w.id) : await chatModel(w.id);
   if (!m) return 'it is not on this PC any more';
+  if (typeof m === 'string') return m;
   setBackingUp({ kind: w.kind, id: w.id, name: w.name, to: s.to });
   const base = wireFor(r);
   const wire = backupWire(base, { drive: w.driveId, rels: m.files.map(f => f.rel) });

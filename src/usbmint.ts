@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { madeWithPersistence, NO_PARTITION_WORDS, patchGrub, patched, patchSyslinux, patchTimeout, strip, unpatchSyslinux } from './usbmenu.ts';
+import { INSTALL_LABEL, madeWithPersistence, NO_PARTITION_WORDS, patchGrub, patched, patchSyslinux, patchTimeout, strip, unpatchSyslinux } from './usbmenu.ts';
 import { cleanStick, STICK_ALLOW, type StickConfig } from './usbnode.ts';
 import type { Allow } from './carry.ts';
 import * as adminkey from './adminkey.ts';
@@ -152,7 +152,7 @@ export function timeoutFiles(root: string, menus = menuFiles(root)): string[] {
 }
 
 /** Puts the TOMLIN node entries in the stick's menus (the originals kept once as *.tomlin-orig). Returns the files changed. */
-export function patchMenus(root: string, menus = menuFiles(root)): string[] {
+export function patchMenus(root: string, menus = menuFiles(root), install = false): string[] {
   const done: string[] = [];
   const keepOrig = (path: string, text: string) => {
     const orig = `${path}.tomlin-orig`;
@@ -161,7 +161,7 @@ export function patchMenus(root: string, menus = menuFiles(root)): string[] {
   for (const m of menus) {
     const text = readFileSync(m.path, 'utf8');
     keepOrig(m.path, text);
-    writeWhole(m.path, m.kind === 'grub' ? patchGrub(text) : patchSyslinux(text));
+    writeWhole(m.path, m.kind === 'grub' ? patchGrub(text, install) : patchSyslinux(text, install));
     done.push(m.path);
   }
   if (menus.some(m => m.kind === 'syslinux')) {
@@ -274,6 +274,10 @@ export const INSTALL_WORDS = [
   '   why: send that text to whoever looks after your TOMLIN.',
   '6. On the admin PC: Network, Find PCs on my network. The PC is listed as waiting: press Approve, then Add.',
   '',
+  'Or from the stick itself: start the PC from this stick and pick "Install TOMLIN onto this PC\'s Debian" in its boot menu.',
+  'It warns first (type INSTALL), looks at the drives read-only, lists the Debian 12 or 13 ones it can use, and adds',
+  'TOMLIN to the one you pick; it never formats or partitions. Then take the stick out and restart, and do step 6.',
+  '',
   'The stick can be taken out once the installer ends. To take TOMLIN off that PC again, as root:',
   '     sh /opt/tomlin-medium/stick/uninstall.sh',
   '',
@@ -379,7 +383,7 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     await rename(appPart, join(t, 'app'));
     await mkdir(join(t, 'stick'), { recursive: true });
     // The scripts in Linux line ends (a Windows checkout may hold them with CRLF, which sh cannot run).
-    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh']) await writeWholeSoon(join(t, 'stick', f), (await readFile(join(usb, f), 'utf8')).replace(/\r\n/g, '\n'));
+    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh', 'stickinstall.sh']) await writeWholeSoon(join(t, 'stick', f), (await readFile(join(usb, f), 'utf8')).replace(/\r\n/g, '\n'));
     await writeWholeSoon(join(t, 'hook.sh'), (await readFile(join(usb, 'hook.sh'), 'utf8')).replace(/\r\n/g, '\n'));
     await writeWholeSoon(join(t, 'tomlin-node.json'), JSON.stringify(o.install ? { ...config, install: o.install } : config, null, 2));
     // An install stick says how to install from it; a live stick minted again over one loses the steps with the key.
@@ -404,7 +408,7 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
       say(`Copying model ${basename(m)}...`);
       await copyWhole(m, dest);
     }
-    for (const f of patchMenus(root)) say(`Boot menu: ${f.slice(root.length).replace(/^[\\/]/, '')} has the TOMLIN node entries (the default).`);
+    for (const f of patchMenus(root, undefined, !!o.install)) say(`Boot menu: ${f.slice(root.length).replace(/^[\\/]/, '')} has the TOMLIN node entry (the default)${o.install ? ` and "${INSTALL_LABEL}"` : ''}.`);
     if (!madeWithPersistence(menuFiles(root).map(m => readFileSync(m.path, 'utf8')))) say(NO_PARTITION_WORDS);
   } catch (e) {
     throw await stickGone(root, e);

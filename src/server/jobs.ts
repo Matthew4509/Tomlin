@@ -12,7 +12,7 @@ import { pinWhy } from '../runtimes.ts';
 import { BUILD, GB, HOME, ROOT, SECURITY_HEADERS, restartInto, STARTED_AT, VERSION, body, chatModels, hidden, lastUsed, byModel, byStaff, hardware, rescanHardware, json, ledger, meter, notebooks, notifier, runtimes, sampler, speeds, staff, startupOf, store, uptime, workspaceDir, backupsHome } from './core.ts';
 import { scope } from '../meter.ts';
 import { appLock, appLockOn, appPinCheck, hostPinDoor, hostPinDrop, hostKeyHeld, hostKeyTaken, hostPinHeld, recoveryHashes, sameAsLock, updatePinCheck, whenCodesChange } from './locks.ts';
-import { chat, chatCardBytes, chatList, chatPlace, connectChat, contextBytes, fit, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerFor, runnerOptions, runnerUsed, runners } from './panes.ts';
+import { chat, chatCardBytes, chatList, chatFit, chatPlace, connectChat, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerAsked, runnerFor, runnerOptions, runnerUsed, runners } from './panes.ts';
 import * as panesSlots from './panes.ts';
 import * as picmemory from '../picmemory.ts';
 import { checkBusy, checkState, checkTesting, checkTuneDoor, unsafeWhy } from './runnercheck.ts';
@@ -60,7 +60,7 @@ export function startJobs(): void {
     loadedChats: () => runners.filter(p => p.view.state === 'connected' && p.view.model).map(p => p.view.model!),
     runNow: () => runOn(main()),
     runOf,
-    fit: (id, run) => fit((chatModels.list().find(m => m.id === id)?.bytes ?? 0) + contextBytes(id, run), 'chat'),
+    fit: (id, run) => chatFit(id, run),
     claim: (ac, pane) => {
       const p = pane ?? main();
       // One slot: the answer there makes way, as always. A runner started with more (At once, src/slots.ts): beside it.
@@ -73,6 +73,7 @@ export function startJobs(): void {
     busy: pane => answeringBusy(pane),
     touch: p => {
       runnerUsed.set(p ?? main(), Date.now());
+      runnerAsked.add(p ?? main());
     },
     memory: () => memoryNow(),
     rescanHardware: () => rescanHardware(),
@@ -95,7 +96,7 @@ export function startJobs(): void {
     imagePane: images.pane,
     pictureModels,
     isHidden: id => hidden.has(id),
-    removeModel: async (kind, id) => (await import('./thispc.ts')).deleteModelHere(kind, id),
+    removeModel: async (kind, id, proved) => (await import('./thispc.ts')).deleteModelHere(kind, id, proved),
     removeBlock: async (kind, id) => (await import('./thispc.ts')).removeBlock(kind, id),
     modelsDrive: async drive => (await import('./modelhome.ts')).chooseModelsDrive(drive),
     toDrive: async b => (await import('./modelhome.ts')).moveToDrive(b),
@@ -149,7 +150,8 @@ export function startJobs(): void {
     rpcProgram,
     rpcBuilds,
     carry: {
-      // A chat model's files: its first part and the parts beside it. Ollama keeps its own (named by Ollama): not sent.
+      // A chat model's files: its first part and every part beside it. Ollama keeps its own (named by Ollama): not sent.
+      // A split model with a part missing gives none (never part 1 alone): chatMissing says which parts.
       chatFiles: id => {
         const path = id.startsWith('ollama:') ? null : chatModels.path(id);
         if (!path) return null;
@@ -161,10 +163,26 @@ export function startJobs(): void {
           return null;
         }
         try {
-          return carry.modelParts(basename(path), names).map(name => ({ name, path: join(dir, name), bytes: statSync(join(dir, name)).size }));
+          return carry.wholeParts(basename(path), names)?.map(name => ({ name, path: join(dir, name), bytes: statSync(join(dir, name)).size })) ?? null;
         } catch {
           return null;
         }
+      },
+      chatMissing: id => {
+        const path = id.startsWith('ollama:') ? null : chatModels.path(id);
+        if (!path) return null;
+        let names: string[] = [];
+        try {
+          names = readdirSync(dirname(path));
+        } catch {
+          return null;
+        }
+        const missing = carry.missingParts(basename(path), names);
+        return missing.length ? { name: basename(path).replace(/-\d{5}-of-\d{5}\.gguf$/i, ''), missing } : null;
+      },
+      chatPaths: id => {
+        const path = id.startsWith('ollama:') ? null : chatModels.path(id);
+        return path ? carry.partPaths(path) : null;
       },
       // Read each time: the folder models are kept in can be changed while TOMLIN runs (src/server/modelhome.ts).
       get chatDir() { return chatModels.own; },

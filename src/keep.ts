@@ -73,6 +73,8 @@ export interface VersionFile {
   data: number;
   /** The app version that last used this data. */
   app: string;
+  /** Which build of that version (src/update.ts buildId; '' when it could not be read). */
+  build?: string;
   /** True while the "Import" question is unanswered. */
   offer?: boolean;
   /** What the last import, restore or backup did, in plain words, until the page has shown it. */
@@ -176,7 +178,7 @@ function extraRunners(dir: string, root: string): string[] {
 }
 
 /** The runners every zip carries (tools/pack.ts); the rest are downloaded and belong in the home. */
-export const SHIPPED = new Set(['llama-cpu', 'llama-vulkan', 'sd-cpu', 'sd-vulkan']);
+export const SHIPPED = new Set(['llama-cpu', 'llama-cpu2', 'llama-vulkan', 'sd-cpu', 'sd-vulkan']);
 
 export function readVersion(home: Home): VersionFile | null {
   const v = readJson<VersionFile>(join(home.data, VERSION_FILE));
@@ -611,7 +613,7 @@ const saveNote = (home: Home, v: VersionFile) => writeVersion(home, v).catch(e =
  * Imports `from`'s data (copied; its own folder is left as it was) and moves its models and downloaded runners into
  * the home. The home's data/ is replaced. Returns the plain-words note.
  */
-export async function bringIn(home: Home, root: string, from: string, appVersion: string, startup?: { repoint: (fromRoot: string) => Promise<boolean> }): Promise<string> {
+export async function bringIn(home: Home, root: string, from: string, appVersion: string, startup?: { repoint: (fromRoot: string) => Promise<boolean> }, build = ''): Promise<string> {
   const src = findSources(root, home).find(s => resolve(s.dir).toLowerCase() === resolve(from).toLowerCase());
   if (!src) return `Nothing was imported: ${from} no longer holds a copy of TOMLIN with data.`;
   // The data here is kept first; without that copy nothing is replaced.
@@ -657,12 +659,12 @@ export async function bringIn(home: Home, root: string, from: string, appVersion
     repointed ? 'Starting with Windows now starts this copy.' : '',
     modelsFolderLost ? 'The setting for your other models folder could not be copied: if you use one, choose it again.' : '',
   ].filter(Boolean).join(' ');
-  await saveNote(home, { data: DATA_VERSION, app: appVersion, note });
+  await saveNote(home, { data: DATA_VERSION, app: appVersion, build, note });
   return note;
 }
 
 /** Puts a backup back (the data as it is now is backed up first). */
-export async function restore(home: Home, name: string, appVersion: string): Promise<string> {
+export async function restore(home: Home, name: string, appVersion: string, build = ''): Promise<string> {
   const zip = join(home.backups, basename(name));
   if (!existsSync(zip)) return `Nothing was restored: the backup "${name}" is no longer in ${home.backups}.`;
   const no = (why: string) => `Nothing was restored: ${why.charAt(0).toLowerCase()}${why.slice(1).replace(/\.$/, '')}. Your data is as it was.`;
@@ -724,7 +726,7 @@ export async function restore(home: Home, name: string, appVersion: string): Pro
   await swapData(home, fresh);
   const v = readVersion(home);
   const note = `Restored the backup "${name.replace(/\.zip$/, '')}". The data as it was just before is kept as the backup "${kept.replace(/\.zip$/, '')}".${elsewhere ? ' It was a restore point kept on another PC, so it held no keys to your linked PCs, no web search key, no sharing code and no PIN: this PC\'s own stayed as they were. A linked PC this PC holds no key for any more needs linking again (Network).' : ''} The app lock (PIN and recovery codes) and the link to TOMLIN OS stayed as they are now.`;
-  await saveNote(home, { data: v?.data ?? DATA_VERSION, app: appVersion, note });
+  await saveNote(home, { data: v?.data ?? DATA_VERSION, app: appVersion, build, note });
   return note;
 }
 
@@ -743,9 +745,11 @@ export type Ready =
 
 /**
  * Runs before anything reads the data: a planned import or restore, then the version check and the update backup.
+ * `build` is this copy's build id (src/update.ts buildId): the same version with other files backs the data up too.
  */
-export async function prepare(home: Home, root: string, appVersion: string, startup?: { repoint: (fromRoot: string) => Promise<boolean> }, o: { bring?: Bring } = {}): Promise<Ready> {
+export async function prepare(home: Home, root: string, appVersion: string, startup?: { repoint: (fromRoot: string) => Promise<boolean> }, o: { bring?: Bring; build?: string } = {}): Promise<Ready> {
   const bring = o.bring ?? 'ask';
+  const build = o.build ?? '';
   await mkdir(home.home, { recursive: true });
   await mkdir(home.models, { recursive: true });
   await settleSwap(home);
@@ -756,7 +760,7 @@ export async function prepare(home: Home, root: string, appVersion: string, star
     // so a plan that cannot work never stops every start.
     let said = '';
     try {
-      said = next.do === 'bring-in' ? await bringIn(home, root, next.from, appVersion, startup) : next.do === 'restore' ? await restore(home, next.name, appVersion) : '';
+      said = next.do === 'bring-in' ? await bringIn(home, root, next.from, appVersion, startup, build) : next.do === 'restore' ? await restore(home, next.name, appVersion, build) : '';
     } catch (e) {
       said = `The ${next.do === 'restore' ? 'restore' : 'import'} did not finish: ${(e as Error).message}. Your data is as it was before it began.`;
       await settleSwap(home).catch(() => undefined);
@@ -774,7 +778,7 @@ export async function prepare(home: Home, root: string, appVersion: string, star
     // Data already here with no version file (a test copy, a home made by hand, or the file lost) is adopted, after a
     // backup of it; an empty home with an older copy beside it asks once.
     if (hasData) await backup(home, `before ${appVersion}`).catch(e => console.error(`A backup before using this data could not be made: ${(e as Error).message}`));
-    await writeVersion(home, { data: DATA_VERSION, app: appVersion, offer: sources.length > 0 || undefined });
+    await writeVersion(home, { data: DATA_VERSION, app: appVersion, build, offer: sources.length > 0 || undefined });
     return sources.length ? { state: 'offer', sources } : { state: 'ready' };
   }
   if (v.data > DATA_VERSION) return { state: 'too-new', app: v.app };
@@ -795,8 +799,10 @@ export async function prepare(home: Home, root: string, appVersion: string, star
     if (v.note !== note) await writeVersion(home, { ...v, note, noteTitle: 'Your data', noteFor: appVersion });
     return { state: 'ready', note, noteTitle: 'Your data' };
   }
-  if (v.app !== appVersion) {
-    // A new version (or an older one started again) uses this data for the first time: keep a copy first.
+  // A data folder from before builds were kept counts as another build: the backup is made once more, never skipped.
+  if (v.app !== appVersion || v.build !== build) {
+    // A new version (or an older one started again, or the same version with other files) uses this data for the
+    // first time: keep a copy first.
     let fault = '';
     const name = await backup(home, `before ${appVersion}`).catch(e => ((fault = backupFault(e)), ''));
     if (!name) {
@@ -810,9 +816,10 @@ export async function prepare(home: Home, root: string, appVersion: string, star
     const up = newer(appVersion, v.app);
     const note = !name ? v.note
       : up ? `You have successfully updated to TOMLIN ${appVersion}.\nYour former account data was backed up as:\n${kept}`
-        : `TOMLIN ${appVersion} is using your data for the first time; the data as ${v.app} left it is kept as the backup "${kept}".`;
+        : v.app === appVersion ? `Another build of TOMLIN ${appVersion} is using your data for the first time; the data as the build before left it is kept as the backup "${kept}".`
+          : `TOMLIN ${appVersion} is using your data for the first time; the data as ${v.app} left it is kept as the backup "${kept}".`;
     const noteTitle = !name ? v.noteTitle : up ? 'Update Successful!' : undefined;
-    await writeVersion(home, { data: DATA_VERSION, app: appVersion, note, noteTitle });
+    await writeVersion(home, { data: DATA_VERSION, app: appVersion, build, note, noteTitle });
     return { state: 'ready', note, noteTitle };
   }
   // A note left for an older copy (it was started, and closed before its page was opened) is not this version's.
@@ -844,7 +851,8 @@ export function newer(a: string, b: string): boolean {
 /** The page's answer to the question: start with an empty home. */
 export async function startEmpty(home: Home, appVersion: string): Promise<void> {
   const v = readVersion(home);
-  await writeVersion(home, { data: v?.data ?? DATA_VERSION, app: appVersion });
+  // The build stays as prepare wrote it, so the next start does not take this for another build.
+  await writeVersion(home, { data: v?.data ?? DATA_VERSION, app: appVersion, build: v?.build });
 }
 
 /** The page has shown the note. */

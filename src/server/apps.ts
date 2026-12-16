@@ -22,17 +22,21 @@ import { ROLE_EXAMPLES_MAX, ROLE_TEXT_MAX } from '../staff.ts';
 import { othersView, reportFor } from './agents.ts';
 import { appLockOn, appPinCheck } from './locks.ts';
 import { jobRoutes } from './jobs.ts';
-import { chatList, images, modelOnCard, runnerFor, runnerUsed } from './panes.ts';
+import { chatList, images, modelOnCard, runnerFor, runnerUsed, setAppsHereHook } from './panes.ts';
 import { answeringBusy, stopChats } from './answering.ts';
 import { getHf, hfBusy, lookCached } from './hf.ts';
 import { availableParallelism } from 'node:os';
-import { COMPUTE_BODY, COMPUTE_CAN, COMPUTE_DOOR, COMPUTE_STOP_DOOR, cleanJob, computeHooks, computing, jobBody, runJob } from '../compute.ts';
+import { COMPUTE_BODY, COMPUTE_CAN, COMPUTE_DOOR, COMPUTE_STOP_DOOR, appThreads, cleanJob, computeHooks, computing, jobBody, runJob } from '../compute.ts';
 import { GPU_CAN, GPU_DOOR, cleanGpuJob, gpuComputing, gpuHooks, gpuJobBody, gpuProbeNow, gpuRefusal, probeGpu, runGpuJob } from '../gpu.ts';
 import { log } from '../log.ts';
 import { memoryNow } from './thispc.ts';
 import * as carry from '../carry.ts';
 import { Reservations } from '../appreserve.ts';
 import { wireFor } from '../jobrun/copies.ts';
+import { asksTo, helloSoon } from '../jobrun/links.ts';
+import { inUseRefusal, loadedRefusal } from '../jobrun/doors/compute.ts';
+import { inUse, lastInUse } from '../pcbusy.ts';
+import type { Remote } from '../store.ts';
 
 export const appKeys = new K.AppKeys(await store.readJson<unknown>(K.KEYS_FILE, { keys: [] }), await store.readJson<unknown>(K.CALLS_FILE, []), {
   saveKeys: keys => store.writeJson(K.KEYS_FILE, { keys }),
@@ -156,12 +160,27 @@ class Refused extends Error {
 
 /** The PC a call names ('here' when it names none), checked: on the key, linked, and not a guest link. */
 async function pcOf(key: K.AppKey, v: unknown): Promise<string> {
-  const pc = v === undefined || v === null || v === '' ? 'here' : String(v);
+  // Only text: a list ("[\"here\"]") or anything else is refused, never read as the PC it holds (F4).
+  if (v !== undefined && v !== null && typeof v !== 'string') throw new Refused(400, 'bad_pc', 'That is not a PC: "pc" is text, "here" or an id from GET /app/v1/pcs.');
+  const pc = v === undefined || v === null || v === '' ? 'here' : v;
   if (pc !== 'here' && !/^[0-9a-f]{8}$/.test(pc)) throw new Refused(400, 'bad_pc', 'That is not a PC: use "here" or an id from GET /app/v1/pcs.');
   if (pc !== 'here' && (await isGuest(pc))) throw new Refused(403, 'guest_link', 'That PC is linked with a guest pass, and a guest link never carries app calls.');
   if (!key.pcs.includes(pc)) throw new Refused(403, 'pc_not_allowed', `The key for "${key.name}" may not use that PC. Its PCs are ticked in TOMLIN, Settings, API.`);
   if (pc !== 'here' && !(await store.settings()).remotes.some(r => r.id === pc)) throw new Refused(404, 'pc_gone', 'That PC is not linked to this one any more.');
   return pc;
+}
+
+/**
+ * A compute job a linked PC did not run, as the app's refusal. That PC's own refusals keep their status and code
+ * (403 "compute_off", 409 "in_use", 408 "too_long", ...). A refusal of the link itself (that PC no longer knows this
+ * one: 401, or a 403 with no code) is 409 "refused", as the other routes to a linked PC say it: passed on as it was, an
+ * app read the 401 as its own key being wrong (13 Dec 2026, F1).
+ */
+function linkRefused(x: { status?: number; said?: string; data?: { code?: unknown } }, fallback: string): Refused {
+  const code = typeof x.data?.code === 'string' ? x.data.code : '';
+  const said = x.said || fallback;
+  if (x.status === 401 || (x.status === 403 && !code)) return new Refused(409, 'refused', said);
+  return new Refused(x.status && x.status >= 400 && x.status < 600 ? x.status : 502, code || 'failed', said);
 }
 
 /** The PCs of a key that can carry a call now: 'here' and its linked PCs that are still linked and not guest links. */
@@ -209,21 +228,23 @@ async function pcsView(key: K.AppKey) {
   const held = (pc: string) => { const h = holderOf(pc); return h ? { reserved: true, reservedByMe: h.key === key.id, reservedUntil: new Date(h.until).toISOString() } : { reserved: false, reservedByMe: false, reservedUntil: null }; };
   if (may.has('here')) {
     const load = loadOf(memoryNow());
-    const busy = answeringBusy() || images.busy() || hfBusy() || load.otherGpu;
+    // A person using this PC (src/pcbusy.ts, by its "Agents may run while I use this PC" setting) counts as busy, as
+    // POST /compute refuses it "in_use".
+    const busy = answeringBusy() || images.busy() || hfBusy() || load.otherGpu || hostInUseNow();
     const ownerAway = !!jobRoutes.nodeView().away;
-    const loaded = chatList().some(m => !!runnerFor(m.id));
+    const loaded = loadedChatHere();
     const r = held('here');
     out.push({
-      id: 'here', name: thisPcName(), computer: load.computer, version: VERSION, on: true, busy, ownerAway,
-      cpu: hardware.cpuName || null, computeThreads: availableParallelism(),
+      id: 'here', name: thisPcName(), computer: load.computer, version: VERSION, on: true, busy, ownerAway, paused: !!hostPaused,
+      cpu: hardware.cpuName || null, computeThreads: appThreads(availableParallelism()),
       graphicsCards: hardware.gpus.filter(g => !g.integrated && (g.total ?? 0) > 0).map(g => ({ name: g.name, memory: g.total ?? 0 })),
       memory: hardware.ram,
       drives: (await driveReport()).map(d => ({ drive: d.drive, label: d.label, total: d.total, free: d.free })),
       cpuPercent: load.cpuPercent, memoryFree: load.memoryFree, gpuPercent: load.gpuPercent, gpuMemoryFree: load.gpuMemoryFree,
       computing: computing(), ...r,
-      freeForWork: freeOf({ on: true, busy, ownerAway, loaded, computeOk: true, computing: computing(), reservedByOther: r.reserved && !r.reservedByMe }),
+      freeForWork: !hostPaused && freeOf({ on: true, busy, ownerAway, loaded, computeOk: true, computing: computing(), reservedByOther: r.reserved && !r.reservedByMe }),
       gpu: gpuView(gpuProbeNow()), gpuAllowed: true, gpuComputing: gpuComputing(),
-      freeForGpu: freeGpu({ on: true, busy, ownerAway, loaded, gpuOk: gpuProbeNow()?.ok === true, gpuAllowed: true, gpuComputing: gpuComputing(), reservedByOther: r.reserved && !r.reservedByMe }),
+      freeForGpu: !hostPaused && freeGpu({ on: true, busy, ownerAway, loaded, gpuOk: gpuProbeNow()?.ok === true, gpuAllowed: true, gpuComputing: gpuComputing(), reservedByOther: r.reserved && !r.reservedByMe }),
     });
   }
   for (const r of await linkedPcs()) {
@@ -232,7 +253,8 @@ async function pcsView(key: K.AppKey) {
     const h = jobRoutes.lastHello(r.id);
     const load = loadOf(r.ok ? r.memory : null);
     // A model loading there counts as busy (L10): from what it said last, as /api/nodes/others leaves it out.
-    const busy = r.ok && (!!h?.loading || (r.line?.running ?? 0) > 0 || (r.models ?? []).some(m => m.busy) || load.otherGpu);
+    // An answer this PC is waiting for from it now counts too (F3): its hello may be from before that answer began.
+    const busy = r.ok && (!!h?.loading || (r.line?.running ?? 0) > 0 || (r.models ?? []).some(m => m.busy) || load.otherGpu || asksTo(r.id).length > 0);
     const ownerAway = r.ok && !!r.away;
     const isComputing = r.ok && !!h?.computing;
     const computeOk = r.ok && Array.isArray(r.can) && r.can.includes(COMPUTE_CAN) && r.allow?.compute === true;
@@ -240,9 +262,10 @@ async function pcsView(key: K.AppKey) {
     const isGpuComputing = r.ok && !!h?.gpuComputing;
     const res = held(r.id);
     out.push({
-      id: r.id, name: r.name, computer: load.computer, version: h?.version || null, on: r.ok, busy, ownerAway,
+      // Paused by this PC's owner applies to this PC only: a linked PC is never paused from here.
+      id: r.id, name: r.name, computer: load.computer, version: h?.version || null, on: r.ok, busy, ownerAway, paused: false,
       // The threads a compute job there may use: its logical processors, as it said last (null before it has said).
-      cpu: h?.cpu?.name ? String(h.cpu.name).slice(0, 80) : null, computeThreads: Number(h?.cpu?.threads) || null,
+      cpu: h?.cpu?.name ? String(h.cpu.name).slice(0, 80) : null, computeThreads: Number(h?.cpu?.threads) ? appThreads(Number(h!.cpu!.threads)) : null,
       graphicsCards: r.ok && Array.isArray(cards) ? cards.map(c => ({ name: String(c.name ?? '').slice(0, 80), memory: Number(c.total) || 0 })) : [],
       memory: r.ok ? memOfReport(r.memory).ram : 0,
       drives: r.ok ? (r.drives ?? []).map(d => ({ drive: d.drive, label: d.label, total: d.total, free: d.free })) : [],
@@ -356,6 +379,47 @@ export async function stopJobsOf(keyId: unknown): Promise<void> {
   await Promise.all([...appJobs].filter(([, j]) => j.key === keyId).map(([id]) => stopJob(id)));
 }
 
+/**
+ * "API | Pause" on this PC's top bar: its owner pauses app jobs here, saved (HOST_PAUSE_FILE), so a restart of TOMLIN (an
+ * update, a crash, Windows starting again) never lets them run again unasked; the row says Paused until Resume. A new
+ * job here is refused 409 "paused" at once; one running is given a minute to finish (its answer still goes back), then
+ * stopped and answered 409 "paused". Resume lets them run again. Linked PCs are not touched.
+ */
+export const HOST_PAUSE_GIVE_MS = 60_000;
+export const HOST_PAUSE_FILE = 'app-host-pause.json';
+/** The saved pause, as read at start: { since } when on, else null (a missing or unreadable file is no pause). */
+export const cleanHostPause = (raw: unknown): { since: number } | null => {
+  const since = Number((raw as { since?: unknown } | null)?.since);
+  return (raw as { paused?: unknown } | null)?.paused === true && Number.isFinite(since) && since > 0 ? { since } : null;
+};
+let hostPaused: { since: number } | null = cleanHostPause(await store.readJson<unknown>(HOST_PAUSE_FILE, {}));
+const pausedJobs = new Set<string>();
+const pausedRefusal = () => new Refused(409, 'paused', 'This PC\'s owner has paused app jobs on it for now. Send the job to another PC, or try again later.');
+export async function pauseHere(on: boolean): Promise<void> {
+  if (!on) {
+    hostPaused = null;
+    pausedJobs.clear();
+    await store.writeJson(HOST_PAUSE_FILE, { paused: false });
+    return;
+  }
+  if (hostPaused) return;
+  const mine = (hostPaused = { since: Date.now() });
+  await store.writeJson(HOST_PAUSE_FILE, { paused: true, since: mine.since });
+  setTimeout(() => {
+    if (hostPaused !== mine) return;
+    for (const [id, j] of appJobs) if (j.pc === 'here') {
+      pausedJobs.add(id);
+      void stopJob(id);
+    }
+  }, HOST_PAUSE_GIVE_MS).unref();
+}
+/** The top bar's API row: each app job running here (its key's name), and the pause with when the minute ends. */
+export function appsHere() {
+  const jobs = [...appJobs].filter(([, j]) => j.pc === 'here').map(([id, j]) => ({ job: id, app: appKeys.get(j.key)?.name ?? 'An app', kind: j.kind, threads: j.threads, startedAt: j.startedAt }));
+  return { jobs, paused: hostPaused ? { since: hostPaused.since, stopsAt: hostPaused.since + HOST_PAUSE_GIVE_MS } : null };
+}
+setAppsHereHook(appsHere);
+
 /** PCs reserved by an app for its compute (src/appreserve.ts), in memory. */
 const reservations = new Reservations();
 /** A key that may still hold a PC: there, not paused, not ended. */
@@ -369,6 +433,50 @@ function holderOf(pc: string) {
 }
 /** True when another key holds `pc`. */
 const reservedFor = async (pc: string, key: K.AppKey) => { const h = holderOf(pc); return !!h && h.key !== key.id; };
+/** True when this key holds `pc` (POST /pcs/reserve). */
+const reservedByMe = (pc: string, key: K.AppKey) => holderOf(pc)?.key === key.id;
+
+/** A chat model held by a runner on this PC (connected or loading), as GET /pcs counts "loaded". */
+const loadedChatHere = () => chatList().some(m => !!runnerFor(m.id));
+
+/**
+ * Whether a person is using this PC, as last looked (src/pcbusy.ts), for GET /pcs: when no look was taken lately one is
+ * asked in the background (at most one every 30 s), so the list never waits for it.
+ */
+function hostInUseNow(): boolean {
+  const last = lastInUse();
+  if (!last) void inUse({ node: jobRoutes.shareOn(), ownGpu: gpuComputing() }).catch(() => undefined);
+  return last?.busy === true;
+}
+
+/**
+ * An app's job on this PC refused while a person uses it (a full-screen game or program, another program on the card,
+ * a key or mouse press lately), by this PC's own "Agents may run while I use this PC" setting on the Agents page (its
+ * default as shown there: on when this PC is shared as a node, off otherwise). A reservation does not override it.
+ */
+async function refuseInUseHere(ownGpu: boolean): Promise<void> {
+  const no = await inUseRefusal('This PC', { node: jobRoutes.shareOn(), ownGpu });
+  if (no) throw new Refused(no.status, no.code, no.error);
+}
+
+/**
+ * A linked PC's job refused here first, from what it said last, as GET /pcs reads it: a model loaded there (unless this
+ * key reserved it), or an answer of this PC's running there now. Its own door refuses these too (2.3.6 on); this holds
+ * a PC on an older TOMLIN the same. A hello saying "loaded" more than 10 s old is asked again first: the model may have
+ * been freed since (F3).
+ */
+async function refuseLinkedInUse(r: Remote, key: K.AppKey): Promise<void> {
+  if (asksTo(r.id).length) throw new Refused(409, 'busy', `"${r.name}" is answering for this PC now. Try again when it has finished.`);
+  if (reservedByMe(r.id, key)) return;
+  const said = (h: { models?: { kind: string; loaded: boolean }[] } | null) => loadedRefusal(`"${r.name}"`, { chat: (h?.models ?? []).some(m => m.loaded && m.kind !== 'image'), picture: (h?.models ?? []).some(m => m.loaded && m.kind === 'image'), reservedByMe: false });
+  const h = jobRoutes.lastHello(r.id);
+  let no = said(h);
+  if (no && Date.now() - (h?.at ?? 0) > 10_000) {
+    const again = await jobRoutes.hello(r, 3000).catch(() => null);
+    if (again) no = said(again);
+  }
+  if (no) throw new Refused(no.status, no.code, no.error);
+}
 
 /** Whether linked PC `pc` now says no model that is not answering is loaded there, asking it again for up to `ms`. */
 async function freedThere(pc: string, ms = 10_000): Promise<boolean> {
@@ -421,6 +529,13 @@ async function freeUnused(pc: string): Promise<string> {
 
 /** Most earlier turns an app may send with a message ("history"). */
 export const HISTORY_MAX = 400;
+
+/**
+ * A streamed answer sends a comment line (": keep-alive") this often while nothing else comes, as when a big model
+ * loads for minutes before its first word: an app's HTTP client may end a stream that is quiet too long (Node's fetch
+ * gives up after 300 s). Changeable for tests.
+ */
+export const APP_STREAM = { keepAliveMs: 20_000 };
 
 /** An app's "history": the earlier turns, oldest first, checked; refused when it is not that shape or too long. */
 function appHistory(v: unknown, messageChars: number): { role: 'user' | 'assistant'; content: string }[] {
@@ -489,6 +604,8 @@ const HANDLERS: Record<string, Handler> = {
     // TOMLIN is to an app what a node is to its host: it answers and keeps no chat. The app keeps the conversation and
     // sends its earlier turns as "history" with each message; the chat made for the answer is deleted once it is done.
     if (b.chat !== undefined && b.chat !== null && b.chat !== '') throw new Refused(400, 'bad_request', 'TOMLIN keeps no chats for apps: send the earlier messages as "history" ([{"role": "user" | "assistant", "content": "..."}]) with each message.');
+    // None named is a bad call (400), as /memory/add says; one named and not found is 404 (F5).
+    if (b.staff === undefined || b.staff === null || b.staff === '') throw new Refused(400, 'no_staff', 'Send "staff": an "id" from GET /app/v1/staff.');
     const member = staff.get(String(b.staff ?? ''));
     if (!member) throw new Refused(404, 'no_staff', 'There is no such member of staff: use an "id" from GET /app/v1/staff.');
     // A message over the most is refused, never cut and sent on as if whole.
@@ -525,6 +642,7 @@ const HANDLERS: Record<string, Handler> = {
     const closed = () => { if (!c.res.writableEnded) stopChats(a => a.chatId === chat); };
     c.res.once('close', closed);
     if (stream) c.res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' });
+    const beat = stream ? setInterval(() => { if (!c.res.writableEnded && !c.res.destroyed) c.res.write(': keep-alive\n\n'); }, APP_STREAM.keepAliveMs) : null;
     try {
       // The same door a message typed in the page goes through. Never "send now", never "I agree", never Web: it waits
       // its turn. A tool the model asks for that needs the person's say (files, a web page) is answered "no" at once,
@@ -560,6 +678,7 @@ const HANDLERS: Record<string, Handler> = {
       if (stream && e instanceof Refused) { send('error', { status: e.status, code: e.code, error: e.message }); c.res.end(); return { status: e.status, body: {}, said: e.message, streamed: true }; }
       throw e;
     } finally {
+      if (beat) clearInterval(beat);
       c.res.off('close', closed);
       await inner('POST', '/api/chats/delete', { id: chat }).catch(() => undefined);
     }
@@ -800,6 +919,9 @@ const HANDLERS: Record<string, Handler> = {
     if (pc !== 'here') {
       const k = await inner('POST', '/api/network/load', { pc, model });
       if (k.status !== 200) throw passOn(k, 'That PC could not be asked to load it.');
+      // What it has loaded is asked again at once (F3): GET /pcs must not call it free for the next minute.
+      const there = (await store.settings()).remotes.find(x => x.id === pc);
+      if (there) helloSoon(there);
       return { body: { ok: true, state: String(k.body.state ?? '') }, said: model };
     }
     // For the staff who run on it (not as the host's own model), and never over a model a linked PC is using.
@@ -818,7 +940,8 @@ const HANDLERS: Record<string, Handler> = {
     if (!key.ticks.includes(want)) throw new Refused(403, 'no_tick', `The key for "${key.name}" has not got the tick "${K.TICKS.find(t => t.id === want)!.label}". Ticks are changed in TOMLIN, Settings, API.`);
     if (b.kind === 'wgsl') return gpuCompute(c);
     const pc = await pcOf(key, b.pc);
-    const asked = cleanJob({ ...b, job: undefined }, pc === 'here' ? availableParallelism() : 1024);
+    if (pc === 'here' && hostPaused) throw pausedRefusal();
+    const asked = cleanJob({ ...b, job: undefined }, pc === 'here' ? appThreads(availableParallelism()) : 1024);
     if ('error' in asked) throw new Refused(asked.status, asked.code, asked.error);
     const job = asked.job;
     const stop = new AbortController();
@@ -826,23 +949,32 @@ const HANDLERS: Record<string, Handler> = {
     if (pc === 'here') {
       if (answeringBusy() || images.busy()) throw new Refused(409, 'busy', 'This PC is answering or drawing with a model now. Try again when it has finished.');
       if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', 'This PC is reserved by another app now.');
+      // A chat model loaded and idle: in use for chats, as GET /pcs says (not freeForWork), unless this key reserved it.
+      const loaded = loadedRefusal('This PC', { chat: loadedChatHere(), reservedByMe: reservedByMe(pc, key) });
+      if (loaded) throw new Refused(loaded.status, loaded.code, loaded.error);
+      await refuseInUseHere(gpuComputing());
       appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: job.threads, stop, kind: 'wasm' });
       try {
         const a = await runJob(job, stop.signal, `app:${key.id}`);
+        if (!a.ok && pausedJobs.has(job.id)) throw pausedRefusal();
         if (!a.ok) throw new Refused(a.status, a.code, a.error);
         return { body: { ok: true, pc, job: a.job, outputs: a.outputs, ms: a.ms, threads: a.threads, module: a.module }, said: `module ${a.module} on this PC: ${a.threads} threads, ${a.ms} ms` };
       } finally {
         appJobs.delete(job.id);
+        pausedJobs.delete(job.id);
       }
     }
     const r = (await store.settings()).remotes.find(x => x.id === pc)!;
     const h = jobRoutes.lastHello(pc);
     if (h && Array.isArray(h.can) && !h.can.includes(COMPUTE_CAN)) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without compute: update it first.`);
     if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', `"${r.name}" is reserved by another app now.`);
+    await refuseLinkedInUse(r, key);
+    // "reserved": this key holds that PC, so its door lets the job run beside a model loaded there (2.3.6 on).
+    const sent = { ...jobBody(job), ...(reservedByMe(pc, key) ? { reserved: true } : {}) };
     appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: job.threads, stop, kind: 'wasm' });
     try {
       // Asked under this call's Stop (L2): the app stopping waiting ends the request, and the node stops the job when it closes.
-      const v = await carry.transferStop.run(stop.signal, () => wireFor(r).ask(COMPUTE_DOOR, jobBody(job)));
+      const v = await carry.transferStop.run(stop.signal, () => wireFor(r).ask(COMPUTE_DOOR, sent));
       return { body: { ok: true, pc, job: job.id, outputs: v.outputs, ms: v.ms, threads: v.threads, module: v.module }, said: `module ${String(v.module)} on "${r.name}": ${String(v.threads)} threads, ${String(v.ms)} ms` };
     } catch (e) {
       if (e instanceof Refused) throw e;
@@ -850,9 +982,12 @@ const HANDLERS: Record<string, Handler> = {
       if (stop.signal.aborted) throw new Refused(409, 'stopped', 'Stopped.');
       if (x.unreached) throw new Refused(409, 'pc_off', `"${r.name}" is off or not answering.`);
       if (x.status === 404) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without compute: update it first.`);
-      throw new Refused(x.status && x.status >= 400 && x.status < 600 ? x.status : 502, typeof x.data?.code === 'string' ? x.data.code : 'failed', x.said || (e as Error).message);
+      throw linkRefused(x, (e as Error).message);
     } finally {
       appJobs.delete(job.id);
+      pausedJobs.delete(job.id);
+      // Its hello said "computing" while the job ran: asked again now it has ended (F3).
+      helloSoon(r);
     }
   },
 
@@ -861,6 +996,8 @@ const HANDLERS: Record<string, Handler> = {
     const pc = await pcOf(key, b.pc);
     const minutes = Reservations.minutes(b.minutes);
     if (minutes === null) throw new Refused(400, 'bad_request', '"minutes": a whole number from 1 to 1440 (a day).');
+    // A linked PC that /pcs shows as off is not held (L30): from what it said last, as /pcs reads it, so nothing waits.
+    if (pc !== 'here' && !(await linkedPcs()).find(x => x.id === pc)?.ok) throw new Refused(409, 'pc_off', 'That PC is off or not answering: GET /app/v1/pcs says which are on.');
     if (ownerWants(pc)) throw new Refused(409, 'owner_away', 'That PC\'s owner wants it for now.');
     const r = reservations.reserve(pc, key.id, minutes, keyLive);
     if ('heldBy' in r) throw new Refused(409, 'reserved', `That PC is reserved by another app until ${new Date(r.heldBy.until).toISOString()}.`);
@@ -947,6 +1084,7 @@ const HANDLERS: Record<string, Handler> = {
 async function gpuCompute(c: Call): Promise<Answer> {
   const { key, b, res } = c;
   const pc = await pcOf(key, b.pc);
+  if (pc === 'here' && hostPaused) throw pausedRefusal();
   const asked = cleanGpuJob({ ...b, job: undefined });
   if ('error' in asked) throw new Refused(asked.status, asked.code, asked.error);
   const job = asked.job;
@@ -961,13 +1099,19 @@ async function gpuCompute(c: Call): Promise<Answer> {
     const no = gpuRefusal();
     if (no) throw new Refused(no.status, no.code, no.error);
     if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', 'This PC is reserved by another app now.');
+    // A chat model loaded (on the card or not): in use for chats, as GET /pcs says (not freeForGpu), unless this key reserved it.
+    const loaded = loadedRefusal('This PC', { chat: loadedChatHere(), reservedByMe: reservedByMe(pc, key) });
+    if (loaded) throw new Refused(loaded.status, loaded.code, loaded.error);
+    await refuseInUseHere(false);
     appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: 0, stop, kind: 'wgsl' });
     try {
       const a = await runGpuJob(job, stop.signal, `app:${key.id}`);
+      if (!a.ok && pausedJobs.has(job.id)) throw pausedRefusal();
       if (!a.ok) throw new Refused(a.status, a.code, a.error);
       return done(a, 'this PC');
     } finally {
       appJobs.delete(job.id);
+      pausedJobs.delete(job.id);
     }
   }
   const r = (await store.settings()).remotes.find(x => x.id === pc)!;
@@ -975,9 +1119,11 @@ async function gpuCompute(c: Call): Promise<Answer> {
   if (h && Array.isArray(h.can) && !h.can.includes(GPU_CAN)) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without GPU compute: update it first.`);
   if (h?.gpu && !h.gpu.ok) throw new Refused(409, 'no_gpu', `"${r.name}" has no graphics card TOMLIN can use for compute: ${h.gpu.reason}.`);
   if (await reservedFor(pc, key)) throw new Refused(409, 'reserved', `"${r.name}" is reserved by another app now.`);
+  await refuseLinkedInUse(r, key);
+  const sent = { ...gpuJobBody(job), ...(reservedByMe(pc, key) ? { reserved: true } : {}) };
   appJobs.set(job.id, { key: key.id, pc, startedAt: Date.now(), threads: 0, stop, kind: 'wgsl' });
   try {
-    const v = await carry.transferStop.run(stop.signal, () => wireFor(r).ask(GPU_DOOR, gpuJobBody(job)));
+    const v = await carry.transferStop.run(stop.signal, () => wireFor(r).ask(GPU_DOOR, sent));
     return done(v, `"${r.name}"`);
   } catch (e) {
     if (e instanceof Refused) throw e;
@@ -985,9 +1131,11 @@ async function gpuCompute(c: Call): Promise<Answer> {
     if (stop.signal.aborted) throw new Refused(409, 'stopped', 'Stopped.');
     if (x.unreached) throw new Refused(409, 'pc_off', `"${r.name}" is off or not answering.`);
     if (x.status === 404) throw new Refused(409, 'old_version', `"${r.name}" runs a TOMLIN without GPU compute: update it first.`);
-    throw new Refused(x.status && x.status >= 400 && x.status < 600 ? x.status : 502, typeof x.data?.code === 'string' ? x.data.code : 'failed', x.said || (e as Error).message);
+    throw linkRefused(x, (e as Error).message);
   } finally {
     appJobs.delete(job.id);
+    pausedJobs.delete(job.id);
+    helloSoon(r);
   }
 }
 
@@ -1100,6 +1248,11 @@ export const appsPost: Routes = {
       if (taken === 'early') return json(res, 409, { error: 'That Allow came sooner than a person could read the question, so it was not taken. The question is still waiting.' });
       if (!taken) return json(res, 404, { error: 'That question is not waiting any more (it was answered, or its 5 minutes ran out).' });
       return json(res, 200, { asks: appAsks.list() });
+    }
+    // "API | Pause" / Resume on this PC's top bar: app jobs here only, no PIN (this PC's own owner, at its screen).
+    if (b.action === 'pause-here') {
+      await pauseHere(b.on === true);
+      return json(res, 200, appsHere());
     }
     if (b.action !== 'make' && b.action !== 'change' && b.action !== 'remove' && b.action !== 'pause') return json(res, 400, { error: 'Unknown action.' });
     // What was asked is checked first, so a typing mistake costs no try at the PIN.

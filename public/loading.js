@@ -2,8 +2,8 @@
 // The loading screen: while the open chat's model loads, the chat area says which model, what it is doing (reading
 // from the drive, sending to a lending PC, placing it on the card), how far it has got and how long it should take.
 // The figures come from the server (src/loadeta.ts, in /api/status): the estimate is the model's size over this PC's
-// measured drive speed, plus the bytes sent to lending PCs at the link's speed, plus 2%; it corrects itself as the
-// bytes are read from the drive. Its look is in style.css (the page allows no styles from scripts). A big model on a
+// measured drive speed, plus the bytes sent to lending PCs at the link's speed, plus 5%; for its first minute it says
+// it is working out how long, then it goes by the speed the drive has read at so far. Its look is in style.css (the page allows no styles from scripts). A big model on a
 // hard disk takes minutes: this says so, so nobody gives up on it.
 (() => {
   const found = document.getElementById('chat-log');
@@ -81,8 +81,11 @@
     const pct = Math.round(l.done * 100);
     part('.ls-fill').style.width = `${pct}%`;
     part('.ls-bar').setAttribute('aria-valuenow', String(pct));
-    part('.ls-time').textContent = `Estimated time to load: ${time(l.totalSeconds)}`;
-    part('.ls-left').textContent = l.late
+    // The first minute: the drive's speed is being measured, so no figure yet.
+    part('.ls-time').textContent = l.calculating ? 'Estimated time to load: working out how long: about a minute' : `Estimated time to load: ${time(l.totalSeconds)}`;
+    part('.ls-left').textContent = l.calculating
+      ? `${time(l.spentSeconds)} so far · ${pct}% done`
+      : l.late
       ? `${time(l.spentSeconds)} so far: longer than estimated. It is still working; a busy or slow drive takes longer.`
       : `About ${time(l.leftSeconds)} left · ${time(l.spentSeconds)} so far · ${pct}% done${l.basis === 'time' ? ' (by the clock: nothing read from the drive yet)' : ''}`;
     const how = [
@@ -90,7 +93,7 @@
       `${size(l.bytes - l.lentBytes)}${l.lenders.length ? " of this PC's own part" : ''} read from ${driveText(l)} at ${speed(l.read)} (${l.readFrom === 'measured' ? 'measured on earlier loads' : 'usual for this kind of drive; measured after this load'})`,
       l.rate ? `going at ${speed(l.rate)} now` : '',
     ].filter(Boolean);
-    part('.ls-how').textContent = `${how.join('; ')}. The estimate has 2% added.`;
+    part('.ls-how').textContent = `${how.join('; ')}. The estimate has 5% added.`;
     part('.ls-why').textContent = l.kind === 'hdd'
       ? 'A model is read whole before it can answer, and a hard disk reads several times slower than an SSD. Leave TOMLIN open: it is working.'
       : 'A model is read whole before it can answer, so a big one takes a while. Leave TOMLIN open: it is working.';

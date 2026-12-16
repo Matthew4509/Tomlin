@@ -33,6 +33,8 @@
   const list = { q: '', cat: 'all', sort: 'name', page: 0 };
   /** What a model's row last said (a speed test that failed, a Delete refused), kept across the redraws. */
   const rowSay = {};
+  /** Models whose last tune found a faster setup here: the row offers Use it. */
+  const tuneOffer = {};
   const BIN = 'M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z';
   const PC_PICTURE = 'M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM2 14h20M12 17v4M7 21h10';
   const GBs = n => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
@@ -415,10 +417,14 @@
     }
     // Find the fastest setup: a chat model here, or one a linked PC lends (that PC runs the test on itself).
     if (x.kind === 'chat' && !x.ollama) more.unshift(app.finderButton(v.here ? x.id : `remote:${v.id}:${x.id}`, { name: x.name, pcName: v.name, link: true }));
+    // Tune: threads, batch and cache tried one at a time for 2 minutes, the fastest kept as its speed record (this PC only).
+    if (v.here && x.kind === 'chat' && !x.ollama) more.splice(1, 0, tuneButton(v, x));
     return el('li', { class: `pc-model${x.hidden ? ' hidden-model' : ''}` },
       el('span', { class: 'pc-model-text' },
         el('strong', {}, x.name, v.here && x.disk?.hdd ? el('span', { class: 'pc-hdd', title: `On ${x.disk.drive}, a hard disk: it loads slower than from an SSD`, text: 'HDD' }) : null),
-        el('span', { class: 'hint', text: facts || 'Size not known' })),
+        el('span', { class: 'hint', text: facts || 'Size not known' }),
+        // Its speed record on this PC (or the linked PC's own), from the one record kept there.
+        x.kind === 'chat' ? app.recordLine?.(x.record, v.here ? 'this PC' : `"${v.name}"`) ?? null : null),
       state ? el('span', { class: `pc-model-state${x.loaded || x.busy ? ' on' : ''}`, text: state }) : null,
       acts.length || more.length ? el('span', { class: 'pc-model-acts' }, ...acts,
         more.length ? el('details', { class: 'pc-model-more' }, el('summary', { 'aria-label': `More for ${x.name}`, title: 'Find the fastest setup, Hide, Move, Delete', text: '…' }), el('span', { class: 'pc-model-more-list' }, ...more)) : null) : null,
@@ -427,7 +433,44 @@
       x.copiesNote ? el('p', { class: 'hint pc-model-staff', text: x.copiesNote }) : null,
       x.incomplete ? el('p', { class: 'hint fault-line pc-model-staff', text: x.incomplete }) : null,
       diskLine(v, x),
-      said ? el('p', { class: 'hint fault-line pc-model-said', role: 'status', text: said }) : null);
+      said ? el('p', { class: 'hint fault-line pc-model-said', role: 'status', text: said }) : null,
+      v.here && tuneOffer[x.id] ? useTunedButton(v, x) : null);
+  }
+
+  /** Tune settings: up to 2 minutes of tries (plus loading), then what it found in the row's line. */
+  function tuneButton(v, x) {
+    const b = el('button', { class: 'link', type: 'button', text: 'Tune settings (2 min)', title: 'Tries other threads, batch and cache settings one at a time for 2 minutes, keeps the faster each time, and keeps the figures as its speed record. Not while a model answers or this PC lends to another.' });
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      rowSay[x.id] = `Tuning ${x.name}: about 2 minutes of tries, plus loading it each time. It is put back as it was at the end.`;
+      drawList(v);
+      try {
+        const r = await api('/api/speed/tune', { model: x.id });
+        rowSay[x.id] = r.said;
+        if (r.better) tuneOffer[x.id] = true;
+        else delete tuneOffer[x.id];
+      } catch (e) {
+        rowSay[x.id] = e.message;
+      }
+      await load(showing);
+    });
+    return b;
+  }
+
+  /** Use the faster setup the last tune found: saved as the model's settings (loaded again with it if it is loaded). */
+  function useTunedButton(v, x) {
+    const b = el('button', { class: 'btn', type: 'button', text: 'Use the faster setup' });
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        rowSay[x.id] = (await api('/api/speed/tune/use', { model: x.id })).said;
+      } catch (e) {
+        rowSay[x.id] = e.message;
+      }
+      delete tuneOffer[x.id];
+      await load(showing);
+    });
+    return el('p', { class: 'pc-model-staff' }, b);
   }
 
   /**
@@ -1022,6 +1065,24 @@
         if (current()) await load(v.id);
       } }) : null;
     const active = loadedLine ? el('span', { class: 'pc-head-active' }, el('span', { class: 'pc-active-k', text: 'Active model' }), el('span', { class: 'pc-active-line' }, loadedLine, dropBtn ?? '')) : null;
+    // My PC: the app jobs running here (the top bar's API row, src/server/apps.ts appsHere), with Pause; once paused, Resume.
+    const apps = v.here ? app.status?.apps : null;
+    const apiBtn = (on, text, tip) => el('button', { class: 'chip-drop', type: 'button', 'data-key': `api:${text}`, text, title: tip, onclick: async e => {
+      /** @type {HTMLButtonElement} */ (e.currentTarget).disabled = true;
+      try {
+        const now = await api('/api/apps', { action: 'pause-here', on });
+        if (app.status) app.status.apps = now;
+        say(on ? 'App jobs on this PC are paused: new ones are refused, and one running stops within a minute.' : 'Apps may run jobs on this PC again.');
+      } catch (err) {
+        say(`Not changed: ${err.message}`, true);
+      }
+      if (current()) await load(v.id);
+    } });
+    const apiNames = apps ? [...new Set(apps.jobs.map(j => j.app))].join(', ') : '';
+    const apiLine = !apps ? null : apps.paused
+      ? el('span', { class: 'pc-head-active' }, el('span', { class: 'pc-active-k', text: 'API' }), el('span', { class: 'pc-active-line' }, el('span', { class: 'pc-active-name', text: apps.jobs.length ? `Paused: ${apiNames} stops within a minute` : 'Paused: new app jobs refused' }), apiBtn(false, 'Resume', 'Let apps run jobs on this PC again')))
+      : apps.jobs.length ? el('span', { class: 'pc-head-active' }, el('span', { class: 'pc-active-k', text: 'API' }), el('span', { class: 'pc-active-line' }, el('span', { class: 'pc-active-name', text: apiNames }), apiBtn(true, 'Pause', 'Pause app jobs on this PC: the one running gets a minute to finish, then stops')))
+      : null;
     const head = el('div', { class: 'pc-head' },
       pcPicture(v),
       el('span', { class: 'pc-head-name' },
@@ -1031,6 +1092,7 @@
         fine ? el('strong', { text: `TOMLIN ${v.version ?? ''}` }) : version,
         fine && !v.here ? el('span', { class: 'pc-head-ok', text: '✓ Up to date' }) : null),
       active,
+      apiLine,
       manage,
       pcWarnSign(v, () => logFold));
 
@@ -1378,6 +1440,20 @@
     p.className = `pc-warn ${fault ? 'fault-line' : 'hint'}`;
   };
 
+  /**
+   * My PC drawn at once from what the page already holds (its processor, RAM, card and version, from the status it reads
+   * anyway): a busy PC took 9 to 30 s to answer /api/pc, with the window on "Reading…". The full answer replaces it.
+   */
+  function herePlaceholder() {
+    const hw = app.status?.hardware;
+    const gb = n => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
+    const specs = [hw?.cpu?.name, hw?.ram?.total ? `${gb(hw.ram.total)} of RAM` : null, hw?.gpu?.name && !hw.gpu.shared ? `${hw.gpu.name}${hw.gpu.total ? ` with ${gb(hw.gpu.total)}` : ''}` : null].filter(Boolean).join(', ');
+    return [
+      specs ? el('p', { text: specs }) : null,
+      app.status?.version ? el('p', { class: 'hint', text: `TOMLIN ${app.status.version}` }) : null,
+      el('p', { class: 'hint', role: 'status', text: 'Reading models, staff, permissions and costs…' }),
+    ].filter(Boolean);
+  }
   /** Opens a PC's window: 'here' for this PC, else a linked PC's id. */
   app.openPc = id => {
     visit++;
@@ -1387,7 +1463,7 @@
     logAsk.shown = null;
     // Its name at once (a linked PC's window said "My PC" until it answered).
     $('#pc-title').textContent = app.pcLabel?.(id || 'here') ?? (id && id !== 'here' ? 'A linked PC' : 'My PC');
-    body.replaceChildren(el('p', { class: 'hint', text: 'Reading…' }));
+    body.replaceChildren(...(id && id !== 'here' ? [el('p', { class: 'hint', text: 'Reading…' })] : herePlaceholder()));
     if (!dlg.open) dlg.showModal();
     load(id || 'here', true);
   };

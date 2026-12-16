@@ -103,16 +103,28 @@ app.permitEnded = (out, text) => {
  * Nothing is swapped: the person picks another model where models are picked, and sends again.
  */
 app.toolsNotice = n => {
-  const card = el('div', { class: 'permit crash', role: 'status' });
+  const card = el('div', { class: 'permit crash tools-notice', role: 'status', 'data-model': n.model ?? '' });
   const offers = n.offers ?? [];
   const models = el('button', { class: 'btn quiet', type: 'button', text: 'Open Models' });
   models.addEventListener('click', () => setView('models'));
+  // Pick a model: a hire's chat opens Edit staff at Select model (tool marks and the Tools filter there); the host's chat
+  // opens the gear at its model list. A chat with a linked PC that is not a hire picks its model on that PC.
+  const staff = $('#chat-staff-model');
+  const hireId = staff && !staff.hidden ? staff.dataset.id ?? '' : '';
+  const pick = el('button', { class: 'btn primary', type: 'button', text: 'Pick a model' });
+  pick.addEventListener('click', () => {
+    if (hireId && app.editStaff) return void app.editStaff(hireId, { pick: true });
+    const gear = /** @type {HTMLDetailsElement | null} */ ($('#pane-chat .pane-settings'));
+    if (gear) gear.open = true;
+    $('#pane-chat select.model')?.focus();
+  });
+  // Each offer with its tool mark (app.js toolMarks), as the Models page and Select model show it.
+  const markOf = o => { const m = app.models?.chat?.find(x => x.id === o.id); return m ? toolMarks(m) : []; };
   card.append(
-    el('p', { class: 'crash-title', text: `"${n.model}" cannot use tools${n.pc && n.pc !== 'This PC' ? ` on "${n.pc}"` : ''}.` }),
-    el('p', { text: n.text }),
-    offers.length ? el('ul', {}, ...offers.map(o => el('li', { text: `${o.name}${o.loaded ? ' (loaded now)' : ''}` }))) : '',
+    el('p', { class: 'crash-title', text: n.text }),
+    offers.length ? el('ul', {}, ...offers.map(o => el('li', {}, `${o.name}${o.loaded ? ' (loaded now)' : ''} `, ...markOf(o)))) : '',
     el('p', { text: n.how }),
-    el('div', { class: 'row' }, models),
+    el('div', { class: 'row' }, ...(hireId || !n.away ? [pick] : []), ...(n.away ? [] : [models])),
   );
   return card;
 };

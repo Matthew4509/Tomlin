@@ -141,7 +141,7 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/ask-answer', '/worker/back', '/worker/owner-set', '/worker/claim', '/worker/claim-state', '/worker/log', '/worker/switch',
   '/worker/fetch-start', '/worker/fetch-state', '/worker/fetch-stop', '/worker/dl-queue', '/worker/dl-cancel', '/worker/dl-again', '/worker/dl-clear', '/worker/dl-remove',
   '/worker/runner-offer', '/worker/runner-put', '/worker/runner-state', '/worker/runner-drop', '/worker/runner-remove',
-  '/worker/run-set', '/worker/model-remove', '/worker/ctx-set', '/worker/free', '/worker/load',
+  '/worker/run-set', '/worker/model-remove', '/worker/ctx-set', '/worker/free', '/worker/let-go', '/worker/load',
   '/worker/update-offer', '/worker/update-put', '/worker/update-finish', '/worker/update-drop', '/worker/update-pin',
   '/worker/carry-files', '/worker/carry-get', '/worker/carry-offer', '/worker/carry-put', '/worker/carry-drop', '/worker/carry-sum',
   '/worker/backup-list', '/worker/backup-get', '/worker/backup-put',
@@ -158,6 +158,8 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/linux-state', '/worker/linux-put', '/worker/linux-plan', '/worker/linux-install', '/worker/linux-drop',
   // The answer to "possible loop detected - end now?" in a host's watched chat (src/jobrun/loopask.ts); a guest is never asked.
   '/worker/loop',
+  // The admin PC sets this PC's clock to its own time (src/clocksync.ts CLOCK_DOOR); a guest never may.
+  '/worker/clock-set',
 ];
 
 /**

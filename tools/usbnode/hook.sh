@@ -4,10 +4,28 @@
 # puts in place is kept and works on later boots too: the service, started at every boot, runs start.sh straight from
 # the stick. Named on the kernel line as live-config.hooks=file:///run/live/medium/tomlin/hook.sh
 set -u
-grep -qw 'tomlin.node=1' /proc/cmdline || exit 0
-
 MEDIUM=/run/live/medium/tomlin
 LOG=/var/log/tomlin-node-setup.log
+
+# The install stick's second entry, "Install TOMLIN onto this PC's Debian" (tomlin.install=1): no node here, only the
+# installer's screen on tty1 (tools/usbnode/stickinstall.sh), in place of tty1's login. That entry has no persistence,
+# so all of this is in memory and gone at power-off.
+if grep -qw 'tomlin.install=1' /proc/cmdline; then
+  echo "$(date -Is) hook: install entry" >> "$LOG"
+  printf '%s\n' '[Unit]' "Description=TOMLIN: install onto this PC's Debian" 'After=systemd-user-sessions.service' \
+    'ConditionKernelCommandLine=tomlin.install=1' '' '[Service]' 'Type=simple' \
+    "ExecStart=/bin/sh $MEDIUM/stick/stickinstall.sh" 'StandardInput=tty' 'StandardOutput=tty' 'StandardError=tty' \
+    'TTYPath=/dev/tty1' 'TTYReset=yes' 'TTYVHangup=yes' '' '[Install]' 'WantedBy=multi-user.target' \
+    > /etc/systemd/system/tomlin-install.service
+  mkdir -p /etc/systemd/system/multi-user.target.wants /etc/systemd/system/getty@tty1.service.d
+  ln -sf /etc/systemd/system/tomlin-install.service /etc/systemd/system/multi-user.target.wants/tomlin-install.service
+  printf '[Unit]\nConditionKernelCommandLine=!tomlin.install=1\n' > /etc/systemd/system/getty@tty1.service.d/tomlin-install.conf
+  systemctl daemon-reload >> "$LOG" 2>&1 || true
+  systemctl --no-block start tomlin-install.service >> "$LOG" 2>&1 || true
+  exit 0
+fi
+
+grep -qw 'tomlin.node=1' /proc/cmdline || exit 0
 mkdir -p /opt/tomlin
 echo "$(date -Is) hook: start" >> "$LOG"
 

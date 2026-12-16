@@ -6,7 +6,7 @@
 // another drive (/api/models/to-drive). A drive that is not where that PC keeps new models becomes so first.
 'use strict';
 (() => {
-  const st = { map: /** @type {any} */ (null), picked: /** @type {any[]} */ ([]), sel: '', drag: /** @type {any} */ (null), dragging: false, timer: 0, layout: store('tomlin.modelstore.layout') === 'rows' ? 'rows' : 'side', focus: { pc: '', drive: '' } };
+  const st = { map: /** @type {any} */ (null), picked: /** @type {any[]} */ ([]), sel: '', drag: /** @type {any} */ (null), dragging: false, wasGoing: false, after: 0, timer: 0, layout: store('tomlin.modelstore.layout') === 'rows' ? 'rows' : 'side', focus: { pc: '', drive: '' } };
   const size = n => (n >= 2 ** 40 ? `${(n / 2 ** 40).toFixed(1)} TB` : n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
   const say = t => { $('#ms-said').textContent = t || ''; };
   /** The same model on two PCs: its kind and file name (a chat model's id is its path inside its folder). */
@@ -21,7 +21,12 @@
   const RESERVE = 5 * 2 ** 30;
   /** The room on a drive for one more model: free now, less what is on its way there, less the reserve. */
   const roomOf = x => x.free - (x.reserved ?? 0) - RESERVE;
-  const freeWords = x => `${size(x.free)} free of ${size(x.total)}${x.reserved ? `, ${size(x.reserved)} on its way` : ''}`;
+  /** How fast a drive is (src/modelhome.ts driveSpeed), with the speed models loaded from it at; '' when not known. */
+  const SPEED_WORDS = { nvme: 'NVMe SSD', ssd: 'SSD', hdd: 'hard disk', 'very slow': 'very slow hard disk' };
+  const speedWords = x => {
+    const said = SPEED_WORDS[x.speed] ?? '';
+    return said && x.read ? `${said}, loads at ${Math.round(x.read / 1e6)} MB/s` : said;
+  };  const freeWords = x => `${size(x.free)} free of ${size(x.total)}${x.reserved ? `, ${size(x.reserved)} on its way` : ''}`;
   /** A failed one: its name, Retry and Cancel on the first line, why on a line of its own (beside the name it squeezed the name to a letter a line). */
   const failedRow = g => {
     const ask = async (b) => { try { say((await api('/api/storage/queue', b)).said); } catch (e) { say(e.message); } load(); };
@@ -111,8 +116,17 @@
     if (!st.dragging) draw();
     // Copies and moves run behind: the map is read again while the page is open.
     const going = pcs().some(p => p.busy);
-    st.timer = setTimeout(() => { if (shown()) load(); }, going ? 3000 : 10_000);
+    // L9: a copy or send that just ended is read again soon (the PC it went to says what it holds a moment later),
+    // not left to the slow 10 s round.
+    const ended = st.wasGoing && !going;
+    st.wasGoing = going;
+    if (ended) st.after = 3;
+    const soon = going || (st.after ?? 0) > 0;
+    if (!going && st.after) st.after--;
+    st.timer = setTimeout(() => { if (shown()) load(); }, soon ? 3000 : 10_000);
   }
+  // Back on the page (another window or tab was in front): read the map again at once.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && shown()) load(); });
 
   function chip(p, x, m) {
     const key = keyOf(m);
@@ -196,7 +210,7 @@
     fill.style.width = `${Math.round(used * 100)}%`;
     const has = st.sel && x.models.some(m => keyOf(m) === st.sel);
     const b = el('div', { class: `ms-drive${has ? ' ms-has' : ''}` },
-      el('div', { class: 'ms-drive-head' }, el('b', { text: `${x.drive}${x.label ? ` (${x.label})` : ''}` }), x.home ? el('span', { class: 'ms-home', text: 'new models go here' }) : null, x.backupDrive ? el('span', { class: 'ms-home', text: `backup drive ${x.backupDrive.name}` }) : null),
+      el('div', { class: 'ms-drive-head' }, el('b', { text: `${x.drive}${x.label ? ` (${x.label})` : ''}` }), speedWords(x) ? el('span', { class: `ms-speed ms-speed-${x.speed.replace(' ', '-')}`, text: speedWords(x) }) : null, x.home ? el('span', { class: 'ms-home', text: 'new models go here' }) : null, x.backupDrive ? el('span', { class: 'ms-home', text: `backup drive ${x.backupDrive.name}` }) : null),
       el('div', { class: 'ms-drive-room', text: freeWords(x) }),
       torrentLine(p, x),
       el('div', { class: `storage-bar${used > 0.9 ? ' full' : ''}` }, fill),
@@ -234,6 +248,7 @@
     const item = (mark, text) => el('span', { class: 'ms-key-item' }, mark, el('span', { text }));
     const dotOn = c => el('span', { class: `ms-dot ${c}`, 'aria-hidden': 'true' });
     const box = c => el('span', { class: `ms-key-box ${c}`, 'aria-hidden': 'true' });
+    const light = s => el('span', { class: `ms-speed ms-speed-${s.replace(' ', '-')}`, 'aria-hidden': 'true' });
     const qty = (c, t) => el('span', { class: `ms-qty${c ? ` ${c}` : ''}`, text: t });
     return el('div', { class: 'ms-key', role: 'note', 'aria-label': 'Colour key' }, el('b', { text: 'Key: ' }),
       item(dotOn('red'), 'in use or seeding: cannot be moved'),
@@ -244,7 +259,9 @@
       item(qty('dupe', 'on 2 drives here'), 'an extra copy on this PC'),
       item(box('lit'), 'holds the clicked model'),
       item(box('leaving'), 'moving away'),
-      item(box('picked'), 'picked with Ctrl and click'));
+      item(box('picked'), 'picked with Ctrl and click'),
+      // The drive lights (src/modelhome.ts driveSpeed): very slow is under 60 MB/s, as TOMLIN timed loads from it.
+      item(light('nvme'), 'NVMe SSD'), item(light('ssd'), 'SSD'), item(light('hdd'), 'hard disk'), item(light('very slow'), 'very slow hard disk (under 60 MB/s)'));
   }
 
   function drawRows() {
@@ -286,8 +303,8 @@
         el('b', { text: p.name }), el('span', { class: 'ms-srv-n', text: p.ok ? `${count} model${count === 1 ? '' : 's'}` : 'off' }), busyLine(p));
       const folders = p.drives.map(x => {
         const on = sel.some(h => h.pc.id === p.id && h.drive.drive === x.drive);
-        const f = el('button', { type: 'button', class: `ms-folder${on ? ' ms-has' : ''}${st.focus.pc === p.id && st.focus.drive === x.drive ? ' on' : ''}`, title: `${x.drive} on ${p.name}: ${size(x.free)} free of ${size(x.total)}. Drop a model here to copy or move it.`, onclick: () => { st.focus = { pc: p.id, drive: x.drive }; st.sel = ''; draw(); } },
-          el('span', { class: 'ms-folder-name', text: `${x.drive}${x.label ? ` ${x.label}` : ''}` }),
+        const f = el('button', { type: 'button', class: `ms-folder${on ? ' ms-has' : ''}${st.focus.pc === p.id && st.focus.drive === x.drive ? ' on' : ''}`, title: `${x.drive} on ${p.name}${speedWords(x) ? ` (${speedWords(x)})` : ''}: ${size(x.free)} free of ${size(x.total)}. Drop a model here to copy or move it.`, onclick: () => { st.focus = { pc: p.id, drive: x.drive }; st.sel = ''; draw(); } },
+          el('span', { class: 'ms-folder-name', text: `${x.drive}${x.label ? ` ${x.label}` : ''}` }, x.speed ? el('span', { class: `ms-speed ms-speed-${x.speed.replace(' ', '-')}`, 'aria-hidden': 'true' }) : null),
           el('span', { class: 'ms-folder-n', text: `${x.pending?.length ? `${x.pending.length} coming · ` : ''}${x.models.length} · ${size(Math.max(0, x.free - (x.reserved ?? 0)))} free` }));
         dropOn(f, p, x);
         return f;
@@ -317,7 +334,7 @@
       twice.length ? el('p', { class: 'ms-dupes', text: `${twice.length} model${twice.length === 1 ? ' is' : 's are'} on two or more drives of ${p.name}: deleting the extra cop${twice.length === 1 ? 'y' : 'ies'} frees about ${size(spare)}. They are marked "on 2 drives here" below.` })
         : el('p', { class: 'set-about', text: `No model is on two drives of ${p.name}. Drag a model onto another of its drives on the left to move it there.` })];
     for (const x of drives) {
-      out.push(el('div', { class: 'ms-group' }, el('b', { text: `${x.drive}${x.label ? ` (${x.label})` : ''}` }), el('span', { class: 'set-about', text: `  ${freeWords(x)}${x.home ? ', new models go here' : ''}` }), torrentLine(p, x)));
+      out.push(el('div', { class: 'ms-group' }, el('b', { text: `${x.drive}${x.label ? ` (${x.label})` : ''}` }), el('span', { class: 'set-about', text: `  ${speedWords(x) ? `${speedWords(x)}, ` : ''}${freeWords(x)}${x.home ? ', new models go here' : ''}` }), torrentLine(p, x)));
       if (x.pending?.length) out.push(el('div', { class: 'ms-rows' }, ...x.pending.map(goingRow)));
       out.push(el('div', { class: 'ms-rows' }, ...(x.models.length ? x.models.map(m => {
         const n = holders(keyOf(m)).length - 1;
@@ -510,6 +527,8 @@
     st.focus = { pc, drive: '' };
     if (pc) st.layout = 'side';
     setView('modelstore');
+    // Models stored outside TOMLIN, folded under the drives: the same list as Import models, Connect (outside.js).
+    app.outsideFolders?.($('#ms-outside-box'));
     app.modelStoreTab?.('drives');
     draw();
     load();

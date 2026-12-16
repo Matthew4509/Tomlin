@@ -291,6 +291,7 @@ interface PageIds {
   'claim-later': HTMLElementTagNameMap['button'];
   'claim-line': HTMLElementTagNameMap['p'];
   'claim-title': HTMLElementTagNameMap['h2'];
+  'clash-dlg': HTMLElementTagNameMap['dialog'];
   'claude-copy': HTMLElementTagNameMap['button'];
   'claude-dlg': HTMLElementTagNameMap['dialog'];
   'claude-key': HTMLElementTagNameMap['button'];
@@ -401,6 +402,8 @@ interface PageIds {
   'ctx-runner-row': HTMLElementTagNameMap['div'];
   'ctx-runner-said': HTMLElementTagNameMap['p'];
   'ctx-runner-test': HTMLElementTagNameMap['button'];
+  'ctx-shared': HTMLElementTagNameMap['details'];
+  'ctx-shared-words': HTMLElementTagNameMap['p'];
   'ctx-size': HTMLElementTagNameMap['select'];
   'ctx-try': HTMLElementTagNameMap['button'];
   'ctx-try-line': HTMLElementTagNameMap['p'];
@@ -475,6 +478,8 @@ interface PageIds {
   'fold-hint': HTMLElementTagNameMap['p'];
   'fold-row': HTMLElementTagNameMap['label'];
   'fold-wait': HTMLElementTagNameMap['input'];
+  'folder-panel': HTMLElementTagNameMap['div'];
+  'folder-pick': HTMLElementTagNameMap['button'];
   'g-all': HTMLElementTagNameMap['button'];
   'g-ask': HTMLElementTagNameMap['div'];
   'g-clear-all': HTMLElementTagNameMap['button'];
@@ -811,11 +816,8 @@ interface PageIds {
   'mp-expand': HTMLElementTagNameMap['button'];
   'mp-filter-clear': HTMLElementTagNameMap['button'];
   'mp-filters-title': HTMLElementTagNameMap['h3'];
-  'mp-folder': HTMLElementTagNameMap['input'];
   'mp-folder-box': HTMLElementTagNameMap['div'];
-  'mp-folder-form': HTMLElementTagNameMap['form'];
   'mp-folder-line': HTMLElementTagNameMap['p'];
-  'mp-folder-stop': HTMLElementTagNameMap['button'];
   'mp-frame': HTMLElementTagNameMap['div'];
   'mp-heading': HTMLElementTagNameMap['h3'];
   'mp-hf-list': HTMLElementTagNameMap['p'];
@@ -833,6 +835,7 @@ interface PageIds {
   'mp-move-what': HTMLElementTagNameMap['p'];
   'mp-next': HTMLElementTagNameMap['button'];
   'mp-order': HTMLElementTagNameMap['span'];
+  'mp-outside-box': HTMLElementTagNameMap['div'];
   'mp-own-folder': HTMLElementTagNameMap['p'];
   'mp-prev': HTMLElementTagNameMap['button'];
   'mp-search': HTMLElementTagNameMap['input'];
@@ -853,6 +856,8 @@ interface PageIds {
   'ms-again': HTMLElementTagNameMap['button'];
   'ms-ask': HTMLElementTagNameMap['section'];
   'ms-layout': HTMLElementTagNameMap['p'];
+  'ms-outside': HTMLElementTagNameMap['details'];
+  'ms-outside-box': HTMLElementTagNameMap['div'];
   'ms-pcs': HTMLElementTagNameMap['div'];
   'ms-said': HTMLElementTagNameMap['p'];
   'ms-tab-backups': HTMLElementTagNameMap['button'];
@@ -934,6 +939,13 @@ interface PageIds {
   'node-cap-tools': HTMLElementTagNameMap['input'];
   'node-cap-web': HTMLElementTagNameMap['input'];
   'node-claims': HTMLElementTagNameMap['div'];
+  'node-clock-how': HTMLElementTagNameMap['p'];
+  'node-clock-line': HTMLElementTagNameMap['p'];
+  'node-clock-said': HTMLElementTagNameMap['p'];
+  'node-clock-setup': HTMLElementTagNameMap['button'];
+  'node-clock-sync': HTMLElementTagNameMap['select'];
+  'node-clock-sync-tip': HTMLElementTagNameMap['span'];
+  'node-clock-tile': HTMLElementTagNameMap['div'];
   'node-cluster': HTMLElementTagNameMap['section'];
   'node-cluster-line': HTMLElementTagNameMap['span'];
   'node-cluster-title': HTMLElementTagNameMap['h3'];
@@ -1409,7 +1421,6 @@ interface PageIds {
   'upd-network': HTMLElementTagNameMap['section'];
   'upd-network-title': HTMLElementTagNameMap['h3'];
   'upd-steps': HTMLElementTagNameMap['ol'];
-  'upd-stop': HTMLElementTagNameMap['button'];
   'upd-title': HTMLElementTagNameMap['h2'];
   'upd-x': HTMLElementTagNameMap['button'];
   'updates-page': HTMLElementTagNameMap['section'];

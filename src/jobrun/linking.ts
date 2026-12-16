@@ -270,6 +270,13 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // The list as it is now (read again after the network work): a PC removed or renamed meanwhile stays so.
     const now = (await d.store.settings()).remotes;
     const id = /^[0-9a-f]{8}$/.test(done.id) ? done.id : randomBytes(4).toString('hex');
+    // A card here already has that id: the new link takes it over (its staff and jobs go to the PC answering now) only
+    // when that PC proves it held the card's link. Ids are not secret, so another PC answering with it is refused, and
+    // the card stays. (An admin's stick proves itself with the stick's key: src/link.ts adminHostFinish.)
+    const clash = own && usb ? undefined : now.find(r => r.id === id);
+    if (clash && !link.tookOverProven(link.keysOf(clash.key), String(data.pub ?? ''), data.took)) {
+      return { status: 409, body: { error: `That PC says it is "${clash.name}" (${clash.url.replace(/^https?:\/\//, '')}), which is already linked here, but it could not prove it holds that link. Not linked. If it is the same PC, remove its old card here first, then link it again.` } };
+    }
     // A stick of this admin's minted again on a box this PC knows (the same address, or the same network card: its
     // MAC, read from the ARP table now that it has answered): that linked PC is taken over, not left as a second card.
     const ip = own ? wake.ipOf(url) : null;
@@ -426,7 +433,7 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       }
     }
     if (refused) return { status: 409, body: { error: findagain.cannotRepairWords(r.name) } };
-    return { status: 404, body: { error: findagain.notFoundWords(r.name, found.length) } };
+    return { status: 404, body: { error: findagain.notFoundWords(r.name, found.length, found.filter(f => f.linked && f.id !== r.id).map(f => ({ name: s.remotes.find(x => x.id === f.id)?.name ?? f.name, url: f.url }))) } };
   } else if (b.action === 'answer') {
     // "I need to use the pc, please log out for N hours", from that PC's lock screen: Log out (for those hours) or Not now.
     const r = s.remotes.find(x => x.id === String(b.id ?? ''));
@@ -690,6 +697,9 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
   // One box can hold two links at one address (Windows with its own TOMLIN, and a Bootable USB stick, given the same
   // address by the router): the one found there is told by its own id, or its kind (src/stickheal.ts systemAt).
   const all = (await d.store.settings()).remotes;
+  // The names given to linked PCs, read with the list above: a stick of this PC's linked again by itself while the scan
+  // runs (relinkOwnStick) moves its name to its new id, and read after that, the offer below named the stick, not the PC.
+  const profiles = await new PcProfileStore(join(d.store.dir, 'pc-profiles')).all().catch(() => ({}) as Record<string, never>);
   const isStick = (r: Remote) => wasStick(r, usb) || seen.get(r.id)?.usb === true;
   const linked = new Set(all.map(r => r.url));
   const saved = new Map<string, Remote>();
@@ -766,7 +776,6 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
   const fresh = found.filter(f => f.mine && !f.linked);
   if (fresh.length) {
     const arp = await readArp();
-    const profiles = await new PcProfileStore(join(d.store.dir, 'pc-profiles')).all().catch(() => ({}) as Record<string, never>);
     for (const f of fresh) {
       // Only a stick's link is taken over: Windows on the same box has the same address and network card.
       const atUrl = all.some(x => x.url === f.url && isStick(x));

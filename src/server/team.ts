@@ -28,7 +28,20 @@ import { resetRoleDefault, rolesView, saveRoleDefault } from '../roles.ts';
 
 /** Whether any hire of this PC still uses this model (first choice, fallback, or a backup picked in a chat). */
 const usedByHire = (ref: string): boolean => staff.list().some(m => m.model === ref || m.fallback === ref || m.cover?.ref === ref);
-import { freeOn } from '../jobrun/copies.ts';
+
+/**
+ * A picture model an artist left, when no other hire draws with it (modelLeft): on a linked PC that PC is asked to let
+ * it go; here it is unloaded when it is not drawing, so it does not hold the card until a restart.
+ */
+async function pictureLeft(left: string | null, who: string): Promise<void> {
+  if (!left) return;
+  if (left.startsWith('remote:')) return void letGoOn(left, 'image', usedByHire).catch(() => undefined);
+  // Loaded here for a linked PC's artist too: that PC's use keeps it, and it drops by itself after.
+  if (images.pane.view.model !== left || images.pane.view.state !== 'connected' || images.busy() || jobRoutes.linkedUse().some(x => x.kind === 'image' && x.id === left)) return;
+  console.log(`Unloading ${left}: ${who} no longer draws with it and nobody else does.`);
+  await images.pane.disconnect();
+}
+import { freeOn, letGoOn } from '../jobrun/copies.ts';
 import { officeFeed } from './notices.ts';
 import { queueHome } from './queue.ts';
 import { agentHome } from './agents.ts';
@@ -40,6 +53,8 @@ import { VIDEO_MODELS, shortVideoName, videoModel, videoState } from '../videomo
 import { drawingFor } from './queue.ts';
 import { drawingStaff } from './pictures.ts';
 import { sampleStyles } from '../styles.ts';
+import { helloRecordFor, type HelloRecord, type RecordView } from '../speedrecords.ts';
+import { keepRecord, recordNow } from './speedrecs.ts';
 
 // ---- Staff ----
 
@@ -224,16 +239,22 @@ function remoteState(ref: string | null | undefined, image: boolean, video = fal
   return loaded ? { state: 'on', text: `On, on "${r.name}"`, modelName: nm(loaded), pc: r.name } : { state: 'asleep', text: `Asleep: "${r.name}" has no model loaded`, modelName: '', pc: r.name };
 }
 
+/** A summary with the model's speed record on the PC the hire works on (src/speedrecords.ts) beside it. */
+type SpeedWithRecord = (SpeedSummary & { record?: RecordView | HelloRecord | null }) | { expect: null; where: string; record: RecordView | HelloRecord } | null;
+const withRecord = (s: SpeedSummary | null, record: RecordView | HelloRecord | null, where = 'this PC'): SpeedWithRecord => (s ? { ...s, record } : record ? { expect: null, where, record } : null);
+
 /** The speed figures for a chat brain ref: a model here, a linked PC's loaded model, or (none) the model connected here. */
-function speedOfRef(ref: string | null | undefined): SpeedSummary | null {
+function speedOfRef(ref: string | null | undefined): SpeedWithRecord {
   const b = brains.parseRef(ref ?? '');
-  if (b.kind === 'here') return speeds.get(hereKey(b.id));
+  if (b.kind === 'here') return withRecord(speeds.get(hereKey(b.id)), recordNow(b.id));
   if (b.kind === 'remote') {
     const model = b.model ? jobRoutes.sharedName(b.pc, b.model) : jobRoutes.lastHello(b.pc)?.model;
-    return model ? speeds.get(pcKey(b.pc, model)) : null;
+    // That PC's own record of the model, as its hello last carried it.
+    const record = helloRecordFor(jobRoutes.lastHello(b.pc)?.speed?.records, b.model ?? '', model ?? '');
+    return model ? withRecord(speeds.get(pcKey(b.pc, model)), record, jobRoutes.lastHello(b.pc)?.name ?? 'that PC') : null;
   }
   const id = chat.view.state === 'connected' ? chat.view.model : store.peek()?.chat.model;
-  return id ? speeds.get(hereKey(id)) : null;
+  return id ? withRecord(speeds.get(hereKey(id)), recordNow(id)) : null;
 }
 
 // ---- Test speed: one fixed example prompt on a person's model (here or on a linked PC), timed ----
@@ -346,12 +367,17 @@ async function speedTest(b: Record<string, unknown>): Promise<{ status: number; 
     };
     try { await got.brain.chat(turns, TEST_TOKENS, onText, ac.signal); } catch (e) { await release().catch(() => undefined); release = null; throw e; }
     const total = (Date.now() - t0) / 1000;
+    // The runner and device it ran on, read before the model may be let go: the speed record's fingerprint.
+    const ran = got.here && id ? { pin: got.pane?.view.pin ?? '', device: got.pane?.view.device ?? '' } : null;
     const unloaded = await release().catch(() => '');
     release = null;
     const pc = rb.kind === 'remote' ? rb.pc : '';
     const where = got.pc === 'this PC' ? 'this PC' : got.pc;
     const extra = await snapshotOf(rb, where, shortName(got.model), got.here ? got.pane?.view ?? null : null).catch(() => null);
-    return keepTest(got.here ? hereKey(id) : pcKey(pc, got.model), shortName(got.model), where, got.brain.last ?? null, first, total, extra, unloaded);
+    const kept = keepTest(got.here ? hereKey(id) : pcKey(pc, got.model), shortName(got.model), where, got.brain.last ?? null, first, total, extra, unloaded);
+    // A model here: kept as its speed record too, until a part of its fingerprint changes (src/speedrecords.ts).
+    if (ran && kept.status === 200 && got.brain.last) await keepRecord(id, { name: shortName(got.model), write: got.brain.last.write, read: got.brain.last.read, ...ran, by: 'test' }).catch(() => null);
+    return kept;
   } catch (e) {
     // A model that cannot answer now says why in plain words (not as a hire's backup question).
     const reasons = (e as { reasons?: string[] }).reasons;
@@ -915,6 +941,7 @@ export const teamPost: Routes = {
         }
         const ran = was ? { model: was.model, group: [...(was.group ?? [])], active: was.active } : null;
         const wasChat = !!was && !roleOf(was.role).kind;
+        const wasDraws = !!was && roleOf(was.role).kind === 'image';
         if (b.drawAs === true && !roleOf(change.role ?? was?.role).kind) return json(res, 400, { error: 'Only a hire who draws (an artist or a designer) can be "Draw as".' });
         if (!(await staff.change(String(b.id), change))) return json(res, 404, { error: 'There is no such person on the team.' });
         // {drawAs: true | false}: they become "Draw as", or stop being it; a hire who no longer draws stops being it.
@@ -925,11 +952,17 @@ export const teamPost: Routes = {
         // takes its place instead of loading beside it.
         const now = staff.get(String(b.id));
         const left = ran && wasChat && now ? modelLeft(ran, roleOf(now.role).kind ? { model: null } : now, staff.list().filter(o => o.id !== now.id && !roleOf(o.role).kind)) : null;
-        const holder = runnerFor(left);
+        // The manager (host) answers on its own model: one they shared stays loaded for the person, as on Let go.
+        const hostModel = (await store.settings()).hostModel;
+        const holder = left === hostModel ? null : runnerFor(left);
         if (holder?.view.state === 'connected' && !answeringBusy(holder)) {
           console.log(`Unloading ${left}: ${now!.name} was given another model and nobody else runs on it.`);
           await holder.disconnect();
         }
+        // On a linked PC (moved off it): that PC is asked to let it go, as nobody may sit at it to do so.
+        if (left?.startsWith('remote:') && left !== hostModel) void letGoOn(left, 'chat', usedByHire).catch(() => undefined);
+        // An artist's picture model is let go the same way.
+        if (ran && wasDraws && now) await pictureLeft(modelLeft(ran, roleOf(now.role).kind === 'image' ? now : { model: null }, staff.list().filter(o => o.id !== now.id && roleOf(o.role).kind === 'image')), now.name);
         // A model they left that was streamed into a USB node's memory: let go there when no hire uses it now. (`ran`:
         // what they had before; `was` is the same record as `now`, changed in place.)
         if (ran?.model && ran.model !== now?.model) void jobRoutes.freeStreamLeft(ran.model, usedByHire).catch(() => undefined);
@@ -947,12 +980,16 @@ export const teamPost: Routes = {
         // takes a moment to let go of its runner; one still busy then (someone else's) keeps the model loaded.
         stopChats(a => a.who === `staff:${String(b.id)}`);
         const left = was && !roleOf(was.role).kind ? modelLeft(was, { model: null }, staff.list().filter(o => !roleOf(o.role).kind)) : null;
-        const holder = left === (await store.settings()).hostModel ? null : runnerFor(left);
+        const hostModel = (await store.settings()).hostModel;
+        const holder = left === hostModel ? null : runnerFor(left);
         for (let i = 0; i < 20 && holder && answeringBusy(holder); i++) await new Promise(r => setTimeout(r, 100));
         if (holder?.view.state === 'connected' && !answeringBusy(holder)) {
           console.log(`Unloading ${left}: ${was!.name} left the team and nobody else runs on it.`);
           await holder.disconnect();
         }
+        // On a linked PC: that PC is asked to let it go; an artist's picture model is let go too.
+        if (left?.startsWith('remote:') && left !== hostModel) void letGoOn(left, 'chat', usedByHire).catch(() => undefined);
+        if (was && roleOf(was.role).kind === 'image') await pictureLeft(modelLeft(was, { model: null }, staff.list().filter(o => roleOf(o.role).kind === 'image')), was.name);
       } else if (b.action === 'order') {
         // The left panel's Staff list, dragged into a new order: kept in staff.json, so every list follows it.
         await staff.order(b.ids);

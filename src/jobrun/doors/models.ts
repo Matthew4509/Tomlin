@@ -2,7 +2,7 @@
 // drives, where new models go, how a model runs and its context, deleting one, letting go of loaded ones, loading one.
 import * as carry from '../../carry.ts';
 import * as runset from '../../runset.ts';
-import { driveReportNow } from '../../modelhome.ts';
+import { driveHereNow } from '../../modelhome.ts';
 import { makeTorrentDir } from '../../torrentdirs.ts';
 import { cleanJobList, jobRefused, jobsHere, setJobsHere } from '../../drivejobs.ts';
 import { d } from '../shared.ts';
@@ -26,7 +26,8 @@ export const driveJobs: Door = async (c, n) => {
   const { workerJson, noted } = n;
   const drive = String(body.drive ?? '').toUpperCase();
   const jobs = cleanJobList(body.jobs);
-  if (!driveReportNow().some(x => x.drive === drive)) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
+  // The drive itself is read when the list as last read does not name it (that list can be old or short while a disk is busy).
+  if (!(await driveHereNow(drive))) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
   const had = jobsHere()[drive] ?? [];
   const why = jobRefused(jobs.filter(j => !had.includes(j)), carry.cleanAllow(n.shareState.allow), n.shareState.name);
   if (why) return workerJson(res, 403, { error: `${why}.` });
@@ -42,9 +43,9 @@ export const torrentFolder: Door = async (c, n) => {
   const { workerJson, noted } = n;
   if (!carry.cleanAllow(n.shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(n.shareState.name)}.` });
   const drive = String(body.drive ?? '').toUpperCase();
-  const on = driveReportNow().find(x => x.drive === drive);
-  if (!/^[A-Z]:$/.test(drive) || !on) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
-  const made = makeTorrentDir(drive, (on as { fs?: string }).fs ?? '');
+  const on = await driveHereNow(drive);
+  if (!on) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
+  const made = makeTorrentDir(drive, on.fs);
   if ('error' in made) return workerJson(res, 409, { error: made.error });
   d.carry.onInstalled();
   noted(`"${who.name}" made a torrents folder here: ${made.dir}.`);
@@ -75,7 +76,7 @@ export const modelsWhere: Door = async (c, n) => {
   if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
   if (!carry.cleanAllow(n.shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(n.shareState.name)}.` });
   const drive = String(body.drive ?? '').toUpperCase();
-  if (!/^[A-Z]:$/.test(drive) || !driveReportNow().some(x => x.drive === drive)) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
+  if (!(await driveHereNow(drive))) return workerJson(res, 404, { error: `${n.shareState.name} has no drive ${drive || 'by that name'} now.` });
   if (!d.modelsDrive) return workerJson(res, 400, { error: `${n.shareState.name} cannot change where its models are kept for another PC.` });
   const a = await d.modelsDrive(drive);
   if (a.status !== 200) return workerJson(res, a.status, { error: String(a.body.error ?? 'It was refused.') });
@@ -109,7 +110,9 @@ export const modelRemove: Door = async (c, n) => {
   // enough to delete. A Bootable USB stick has no app lock: there its admin's link (made with the admin key) stands for it.
   const pin = await usbAdminCheck((v, w, h) => d.updatePinCheck(v, w, true, h))(body.appPin, keepOf(who), body.hostPin !== undefined ? { pin: body.hostPin, link: who.hash } : undefined);
   if ('error' in pin) return workerJson(res, pin.status, { error: `"${n.shareState.name}" ${pin.error}.`, needPin: pin.status === 403 });
-  const a = await d.removeModel(kind, id);
+  // The end of a move: the file names the move copied and checked. Only those go; with any other file of it here, none do.
+  const proved = Array.isArray(body.files) ? body.files.slice(0, 64).filter((x): x is string => typeof x === 'string').map(x => x.slice(0, 300)) : undefined;
+  const a = await d.removeModel(kind, id, proved);
   if (a.status === 200) noted(`"${who.name}" deleted ${id} from this PC.`);
   return workerJson(res, a.status, a.body);
 };
@@ -133,6 +136,16 @@ export const free: Door = async (c, n) => {
   if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
   if (!carry.cleanAllow(n.shareState.allow).tune) return workerJson(res, 403, { error: runset.tuneRefused(n.shareState.name) });
   const a = await freeHere(who.name);
+  return workerJson(res, a.status, a.json);
+};
+
+// A linked PC moved its hire off one of this PC's models: let go now when it was loaded only for that PC (no tick
+// needed: it touches only what that PC itself had loaded here). Never a guest's.
+export const letGo: Door = async (c, n) => {
+  const { res, body, who, guest } = c;
+  const { workerJson, keepOf, letGoHere } = n;
+  if (guest) return workerJson(res, 403, { error: `"${n.shareState.name}" lets go of models only for its host.` });
+  const a = await letGoHere(keepOf(who), body.kind === 'image' ? 'image' : 'chat', String(body.model ?? '').slice(0, 300));
   return workerJson(res, a.status, a.json);
 };
 

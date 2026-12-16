@@ -279,6 +279,7 @@ async function refresh() {
 // meanwhile (after a change) runs once when it ends. A failed ask keeps the PCs as last seen (the top bar already
 // says when TOMLIN is not answering).
 let pcsAsking = false, pcsAgain = false;
+let pcsSeen = null;
 async function refreshPcs() {
   if (pcsAsking) { pcsAgain = true; return; }
   pcsAsking = true;
@@ -289,6 +290,10 @@ async function refreshPcs() {
     await app.loadPcProfiles?.();
     homeUi.cluster = got.cluster ?? { on: false, members: [] };
     drawRail();
+    // A PC that came back (or went off, or was linked) redraws the Network page's list at once, not at its next 30 s read.
+    const seen = got.pcs.map(p => `${p.id}:${p.activity ?? p.state}`).sort().join(' ');
+    if (pcsSeen !== null && seen !== pcsSeen) refreshOthers();
+    pcsSeen = seen;
   } catch {
     // Kept as they were.
   } finally {

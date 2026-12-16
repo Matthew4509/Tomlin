@@ -21,7 +21,7 @@
 <p class="lead">Borrow linked PCs to run a model too big for one (Cluster), or to help a model that fits one (Max mode).</p>
 <h2>Which one?</h2>
 <ul>
-<li><b>Max mode</b> is for a model that fits on this PC alone. Another PC lends its memory and graphics card to this chat's model. It helps most with reading long messages; writing speed is often the same or slower.</li>
+<li><b>Max mode</b> is for a model that fits on this PC alone. Another PC lends its memory and graphics card to this chat's model. It adds room, not speed: it helps most with reading long messages, and writing speed is often the same or slower.</li>
 <li><b>Cluster</b> is for a model too big for one PC. The PCs together let it run at all.</li>
 </ul>
 <h2>Max mode</h2>
@@ -29,11 +29,15 @@
 <ul>
 <li>switched on and not being used,</li>
 <li>set to allow it: "Allow to be used as part of a cluster" ticked on that PC, and not set to "Don't borrow from it" here,</li>
-<li>on the same llama.cpp build as this PC.</li>
+<li>on the same llama.cpp build as this PC (below).</li>
 </ul>
-<p>What it did on our own PCs, in tokens a second while writing: Qwen3-Next-80B wrote 10.9 on one PC and 4.6 with Max mode; LFM2.5-8B wrote 39.3 on one PC and 41.1 with a graphics card lent. With Qwen3.5-35B, reading a long message went from 101 to 403 tokens a second, while writing stayed at 5 to 6.</p>
+<p><b>Max mode adds room, not speed.</b> A model that already fits one PC usually writes slower with Max mode than on that PC alone.</p>
+<p>What it did on our own PCs, in tokens a second while writing: Qwen3-Next-80B wrote 10.9 on one PC and 4.6 with Max mode, and in a later run 8.67 on a bigger PC alone and 3.7 with Max mode; LFM2.5-8B wrote 39.3 on one PC and 41.1 with a graphics card lent. With Qwen3.5-35B, reading a long message went from 101 to 403 tokens a second, while writing stayed at 5 to 6.</p>
 <p>Cluster is for a model that will not fit on one PC: it borrows so the model can run at all, by itself, with or without the switch. Press it (<b>Max: on</b>) and it stays on for that chat.</p>
 <p>Nothing reloads by itself: when the model is loaded on this PC alone, a card under the next answer says what a Max load needs and about how long it takes (loads over the link took 3 to 16 minutes), with <b>Reload with linked PCs</b> and <b>Not now</b>; it is offered once for each load. The model stays loaded until the Max load can start: when it cannot, the card says why and nothing changes.</p>
+<p><b>A Max load is slow.</b> The model's weights are sent over the network to the lending PCs, so expect 3 to 16 minutes. It has not hung: leave it to finish.</p>
+<h3 id="help-max-build">Every PC needs the same runner build</h3>
+<p>Max mode and Cluster pass the model's work between PCs in llama.cpp's own format, which changes from one build to the next. A lender on another llama.cpp build crashes the load, so every PC must run the same build. When a PC links, it reports the builds it can lend with (<code>runner.rpc</code>), and this PC compares them with its own: on a mismatch the Max switch is faded and names the PC that differs. To fix it, update TOMLIN on every PC to the same version. For an NVIDIA card, send the same CUDA runner from Network.</p>
 <p>The switch is faded, with the reason under the chat box once you press it, when the model does not fit one PC (Cluster runs it), when no linked PC allows it ("Allow to be used as part of a cluster" on that PC), when none is on, or when the PCs run different llama.cpp builds (the PC that blocks is named).</p>
 <p>What Max mode uses: only expert parallel, for a mixture-of-experts model (Qwen3-30B-A3B, gpt-oss, Qwen3-Next and the like) on a PC with an NVIDIA card, every PC on the same build. It never uses a layer split itself: a mixture-of-experts model, or one that fits this PC's graphics card, ran slower split than on one PC every time it was measured. Any other model loads as it would with Max off, so the switch never makes a load worse: a dense model too big for this PC's card still gets a card lent by a linked PC, as without the switch.</p>
 <p>The first Max load of a model on a set of PCs is measured: if it was not faster than this PC alone, Max mode is not used for that model again, and the line under the answer says so with both speeds.</p>

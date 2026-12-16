@@ -113,8 +113,12 @@ const runOut = (file: string, args: string[], ms: number): Promise<string> => ne
   execFile(file, args, { windowsHide: true, timeout: ms }, (err, out) => resolve(err ? '' : String(out)));
 });
 
+/** Stand-in looks for tests (the real ones need Windows and a person); unset, the real looks are taken. */
+export const lookHooks: { look?: (o: { ownGpu: boolean }) => Promise<Looks> } = {};
+
 /** Takes the three looks now (Windows only; anything that fails is null). */
 export async function lookNow(o: { ownGpu: boolean }): Promise<Looks> {
+  if (lookHooks.look) return lookHooks.look(o);
   if (process.platform !== 'win32' || process.env.TOMLIN_NO_PCLOOK) return { screen: null, gpu: null, idleMs: null };
   const ps = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const encoded = Buffer.from(SCRIPT, 'utf16le').toString('base64');
@@ -143,7 +147,7 @@ async function smiUse(): Promise<number | null> {
 // ---- The saved switch, and the cached answer ----
 
 let file = '';
-let cache: { at: number; ownGpu: boolean; answer: { busy: boolean; why: string } } | null = null;
+let cache: { at: number; ownGpu: boolean; node: boolean; answer: { busy: boolean; why: string } } | null = null;
 
 export function settingsFile(dataDir: string): string {
   file = join(dataDir, 'agent-inuse.json');
@@ -169,10 +173,10 @@ export async function saveInUse(change: Partial<InUseSettings>): Promise<InUseSe
  */
 export async function inUse(o: { node: boolean; ownGpu?: boolean }, now = Date.now()): Promise<{ busy: boolean; why: string }> {
   const ownGpu = !!o.ownGpu;
-  if (cache && now - cache.at < LOOK_EVERY_MS && cache.ownGpu === ownGpu) return cache.answer;
+  if (cache && now - cache.at < LOOK_EVERY_MS && cache.ownGpu === ownGpu && cache.node === o.node) return cache.answer;
   const s = await readInUse();
   const answer = (s.whileInUse ?? o.node) ? { busy: false, why: '' } : busyWhy(await lookNow({ ownGpu }), s, { node: o.node, ownGpu });
-  cache = { at: now, ownGpu, answer };
+  cache = { at: now, ownGpu, node: o.node, answer };
   return answer;
 }
 

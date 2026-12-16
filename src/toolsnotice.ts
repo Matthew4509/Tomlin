@@ -18,23 +18,28 @@ export interface ToolsNotice {
   offers: ToolsOffer[];
   /** Where to switch, in words. */
   how: string;
+  /** The model is on a linked PC: it is picked there, so no models of this PC are offered. */
+  away: boolean;
 }
 
 /**
  * The notice: names the PC and the model, says what it could not do, and offers models with the Tools mark (loaded ones
  * first, at most `max`). `offers` are this PC's models with the mark; a model on another PC is chosen there.
  */
-export function toolsNotice(o: { pc: string; model: string; offers: ToolsOffer[]; max?: number }): ToolsNotice {
-  const offers = [...o.offers].filter(x => x.name !== o.model).sort((a, b) => Number(b.loaded) - Number(a.loaded)).slice(0, o.max ?? 6);
-  const where = o.pc === 'This PC' || o.pc === 'this PC' ? 'on this PC' : `on "${o.pc}"`;
+export function toolsNotice(o: { pc: string; model: string; offers: ToolsOffer[]; max?: number; away?: boolean }): ToolsNotice {
+  const away = !!o.away;
+  const offers = away ? [] : [...o.offers].filter(x => x.name !== o.model).sort((a, b) => Number(b.loaded) - Number(a.loaded)).slice(0, o.max ?? 6);
   return {
     pc: o.pc,
     model: o.model,
-    text: `${o.model} ${where} has no Tools mark: its chat format has no place for tools, so it could not search the web or use the chat's tools, and it answered from what it knows.`,
+    text: `${o.model}${away ? ` on "${o.pc}"` : ''} cannot use tools, so it cannot search the web or open files here. Pick a model marked for tools.`,
     offers,
-    how: offers.length
-      ? 'A model with the Tools mark can. To use one, pick it at the top of this chat (or in the hire\'s card) and send again: TOMLIN does not change the model in the middle of a chat.'
-      : 'No chat model on this PC has the Tools mark. Models such as Qwen 3 and 3.5 have it: Models, tick Tools to see them.',
+    away,
+    how: away
+      ? `Pick one that "${o.pc}" has with Pick a model, then send again: the chat keeps its model until you change it.`
+      : offers.length
+      ? 'These models on this PC can use tools. Pick one with Pick a model, then send again: the chat keeps its model until you change it.'
+      : 'No chat model on this PC can use tools. Models such as Qwen 3 and 3.5 can: open Models and tick Uses tools to find them.',
   };
 }
 
@@ -65,6 +70,25 @@ export function webOffWords(message: string): string {
   return `Web is off in this chat, so ${asked === 'the web' ? 'nothing was looked up on the web' : `${asked} was not opened`}: this answer is from what the model already knows. Switch Web on (under the message box) and send again to use it.`;
 }
 
+/**
+ * A tool name that stands for the web (web_search, open_page, google_search, browse, fetch_url…). Only asked of a call
+ * the model wrote to a tool it was not offered, so a name of a tool it has (find_in_text, read_file) never counts.
+ */
+export function webToolName(name: string): boolean {
+  return /web|search|brows|google|bing|internet|online|open_?page|open_?url|fetch|http|url|news/i.test(name);
+}
+
+/** Said under the answer when Web is off and the model tried to call a web tool it was not given. */
+export function webTriedWords(): string {
+  return 'The model tried to search the web, but Web is off for this chat, so this answer is from the model\'s own knowledge. Turn Web on to let it search.';
+}
+
+/**
+ * Said quietly under an answer in a chat with Web off, once a chat (the page keeps count): whether a question needs the
+ * web cannot be told from its words, so it is said plainly once rather than guessed each time.
+ */
+export const WEB_OFF_HINT = 'Web is off for this chat, so answers are from the model\'s own knowledge. Turn Web on to let it search.';
+
 /** Said under the answer when Web is on and the message asked for it, but the model looked nothing up ('' when it did not ask). */
 export function webUnusedWords(message: string): string {
   const asked = asksForWeb(message);
@@ -72,8 +96,8 @@ export function webUnusedWords(message: string): string {
   return `Web is on, but the model did not use it: ${asked === 'the web' ? 'nothing was looked up on the web' : `${asked} was not opened`}, so this answer is from what the model already knows and may be made up. Ask again, or try a larger model.`;
 }
 
-/** How long a permit card waits for an answer before the answer goes on without it. */
-export const PERMIT_WAIT_MS = 5 * 60_000;
+/** How long a permit card waits for an answer before the answer goes on without it, unless changed (src/permitwait.ts). */
+export const PERMIT_WAIT_MS = 2 * 60_000;
 
 /** A card answered with no id this soon after the last answer is taken as the same click again (TL-17). */
 export const PERMIT_DOUBLE_MS = 1000;

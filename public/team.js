@@ -929,7 +929,7 @@ function drawPerson(m) {
 /** Under their role: how fast they answer (a picture hire: nothing). The tokens are folded at the foot of the page. */
 function personFigures(m) {
   if (notChat(m)) return null;
-  const speed = typeof m.speed === 'number' ? m.speed : m.speed?.expect;
+  const speed = typeof m.speed === 'number' ? m.speed : m.speed?.expect ?? m.speed?.record?.write;
   return el('p', { class: 'person-figures', title: 'What their model is expected to write (Works on > Speed).' },
     el('span', { text: speed ? app.speedWords(speed, true) : 'speed not measured yet' }));
 }
@@ -1152,7 +1152,7 @@ function drawEdit() {
   // speed folded under one line), how they write, what they remember; then the tokens, folded, beside Fire. The Look is
   // a pop-up from the pencil on their picture (lookPopup).
   const sub = (title, ...kids) => el('div', { class: 'profile-sub' }, el('h4', { text: title }), ...kids);
-  const speed = typeof m.speed === 'number' ? m.speed : m.speed?.expect;
+  const speed = typeof m.speed === 'number' ? m.speed : m.speed?.expect ?? m.speed?.record?.write;
   // Their models are drawn inside the tile of the PC they work on; on a PC that is not in the list (no longer linked)
   // they keep a part of their own under the tiles.
   const models = modelOptions(m);

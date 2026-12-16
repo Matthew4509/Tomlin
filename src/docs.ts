@@ -354,9 +354,14 @@ export function textParts(text: string, size = PART_CHARS): DocPart[] {
   /** The line the last piece taken came from. */
   let at = 0;
   const flush = (last: number) => {
-    // Blank lines off both ends, but the first line keeps its indent (code read whole needs it).
-    const t = cur.join('\n').replace(/^(\s*\n)+/, '').trimEnd();
-    if (t) out.push({ page: null, lines: [first, last], text: t });
+    // Blank lines off both ends, but the first line keeps its indent (code read whole needs it). The part's line
+    // numbers leave out the blank lines taken off, so a document read whole puts them back where they were.
+    const raw = cur.join('\n');
+    const head = raw.match(/^(\s*\n)+/)?.[0] ?? '';
+    const t = raw.slice(head.length).trimEnd();
+    const tail = raw.slice(head.length + t.length);
+    const count = (s: string) => s.split('\n').length - 1;
+    if (t) out.push({ page: null, lines: [first + count(head), last - count(tail)], text: t });
     cur = [];
     n = 0;
   };

@@ -353,15 +353,17 @@ export function nowModel(m: { model?: string | null; group?: string[]; active?: 
 }
 
 type Runs = { model?: string | null; group?: string[]; active?: string | null };
+/** The model a hire runs on now, on this PC (nowModel) or on a linked PC (its "remote:" ref). */
+const runsOn = (m: Runs): string | null => nowModel(m) ?? (m.model?.startsWith('remote:') ? m.model : null);
 /**
- * The model on this PC a hire ran on before their model was changed, when nobody else runs on it: the one to unload
- * (otherwise the new one loads beside it while the memory says there is room). null when it is the same model, it
- * was on a linked PC, or another hire still runs on it.
+ * The model a hire ran on before their model was changed or they were moved, when nobody else runs on it: the one to
+ * let go (otherwise the new one loads beside it while the memory says there is room). On a linked PC it is its
+ * "remote:" ref, so that PC is asked to let it go. null when it is the same model or another hire still runs on it.
  */
 export function modelLeft(before: Runs, after: Runs, others: Runs[]): string | null {
-  const old = nowModel(before);
-  if (!old || old === nowModel(after)) return null;
-  return others.some(o => nowModel(o) === old) ? null : old;
+  const old = runsOn(before);
+  if (!old || old === runsOn(after)) return null;
+  return others.some(o => runsOn(o) === old) ? null : old;
 }
 
 /**
@@ -520,7 +522,8 @@ export function cleanAnswer(text: string): string {
   return text
     // A paragraph that starts "Note: As an AI ..." (a disclaimer added to the answer) goes whole; it is never the answer.
     .replace(/(^|\n|(?<=[.!?]))[ \t]*[(*_]*note[*_]*:[*_]*\s*(?:as an ai\b|i am an ai\b|i'm an ai\b)[^\n]*(?:\n(?![ \t]*\n)[^\n]*)*/gi, '$1')
-    .replace(/(^|\n)\s*(?:as an ai(?: language model)?|as a language model|i am just an ai|i'm just an ai)[^.!?\n]*[.!?]\s*/gi, '$1')
+    // Only the disclaimer itself ("As an AI, I ..."): a sentence like "As an AI engineer, you will need ..." is the answer.
+    .replace(/(^|\n)\s*(?:(?:as an ai(?: language model| model| assistant)?|as a language model),?\s+i(?:'m| am)?\b|i am just an ai\b|i'm just an ai\b)[^.!?\n]*[.!?]\s*/gi, '$1')
     .replace(/\s+$/, '');
 }
 

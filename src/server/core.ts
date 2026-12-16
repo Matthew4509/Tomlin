@@ -16,13 +16,14 @@ import { endBecause, startLastWords } from '../lastwords.ts';
 import { overlaps, setOnSaved, systemFolderWhy } from '../workspace.ts';
 import { setKeptFolders } from '../externalfolder.ts';
 import * as externals from '../externalstore.ts';
+import * as chatFolders from '../chatfolders.ts';
 import { ModelSaved } from '../modelsaved.ts';
 import { crashedHere, cudaOrder, Runtimes } from '../runtimes.ts';
 import { hardwareKey, RunnerChecks } from '../runnercheck.ts';
 import { Models } from '../models.ts';
 import { memoryDir } from '../memmodels.ts';
 import { ModelsHome, drivesKnown } from '../modelhome.ts';
-import { torrentDirOf, torrentDrives } from '../torrentdirs.ts';
+import { torrentDirOf, torrentDrivesKept } from '../torrentdirs.ts';
 import * as driveJobs from '../drivejobs.ts';
 import { Store, type ChatLine, type Settings } from '../store.ts';
 import * as leftovers from '../leftovers.ts';
@@ -91,12 +92,12 @@ export const ALREADY_RUNNING = 77;
 
 export const VERSION = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')).version as string;
 /**
- * What code this copy is (src/update.ts buildId): a short hash of its app files, read once in the background so start-up
- * never waits for it. '' until it is read (a fraction of a second), or when the files could not be read; linked PCs
- * then go by the version alone.
+ * What code this copy is (src/update.ts buildId): a short hash of its app files, read once in the background; only the
+ * data check below waits for it (a fraction of a second). '' until it is read, or when the files could not be read;
+ * linked PCs then go by the version alone.
  */
 export let BUILD = '';
-void buildId(ROOT).then(b => { BUILD = b; }, () => undefined);
+const building = buildId(ROOT).then(b => (BUILD = b), () => '');
 // What he keeps lives in one home folder outside the app folder (src/keep.ts), so an update finds it again. An import
 // or a restore asked for last time runs now, before anything opens a file; a new version backs the data up first.
 export const HOME = keep.resolveHome();
@@ -136,7 +137,7 @@ await openWaitDoor(PORT);
 export const ready = await keep.prepare(HOME, ROOT, VERSION, {
   // "Start TOMLIN when this PC starts" pointed at the copy imported from: it now starts this one (the tick meant the app, not the folder).
   repoint: async from => (await autostart(from).on()) && (await startupOf.set(true), true),
-}, { bring: process.env.TOMLIN_HOME || process.env.TOMLIN_DATA ? 'never' : 'ask' });
+}, { bring: process.env.TOMLIN_HOME || process.env.TOMLIN_DATA ? 'never' : 'ask', build: await building });
 if (ready.state === 'too-new') {
   console.error(`Your data in ${HOME.data} was last used by TOMLIN ${ready.app}, which changed how it is kept. This copy (${VERSION}) is older and cannot read it safely. Start ${ready.app} or newer, or put a backup back from ${HOME.backups} with that version.`);
   process.exit(1);
@@ -150,6 +151,7 @@ if (process.env.TOMLIN_PREV && process.env.TOMLIN_TRAY !== '1') {
 
 export const store = new Store(HOME.data);
 externals.initExternals(join(HOME.data, 'external-folders.json'));
+chatFolders.initChatFolders(join(HOME.data, 'chat-folders.json'));
 await store.settings();
 // Standing rules (src/rules.ts): data/rules.md, written with the defaults the first time.
 await loadRules(HOME.data);
@@ -194,7 +196,7 @@ export const cachedCopies = () => [join(ROOT, 'models'), ...besideCopies()];
   const copies = cachedCopies;
   // The folders models were kept in before another was chosen are read where they are, until their models are moved.
   // And every drive's torrents folder (src/torrentdirs.ts): models qBittorrent downloaded there are used where they are.
-  chatModels.copies = () => [...[...copies(), ...modelsHome.others()].map(d => join(d, 'chat')), ...torrentDrives(drivesKnown()).map(torrentDirOf)];
+  chatModels.copies = () => [...[...copies(), ...modelsHome.others()].map(d => join(d, 'chat')), ...torrentDrivesKept(drivesKnown()).map(torrentDirOf)];
 }
 export const staff = await Staff.load(HOME.data);
 // How fast each model answers, here and on linked PCs: every real answer, and Test speed (src/speed.ts).
@@ -264,6 +266,8 @@ startLastWords(join(HOME.data, 'logs'), VERSION);
 // The [pc] line (src/pcline.ts): what this machine is, written after "started" once the processor has said what it can
 // do (asked off the start, so the start does not wait for it), and as the first entry of each new day's log file.
 let cpuFlags: { avx: boolean; avx2: boolean } | null = null;
+/** The processor's flags as read (null: not read yet), for a speed record's fingerprint (src/speedrecords.ts). */
+export const cpuFlagsNow = () => cpuFlags;
 /** This PC's [pc] line now: no name, address or folder is in it. */
 export const pcLineHere = (): string => pcLine(pcFacts({ root: ROOT, hardware, runtimes, modelsDir: modelsHome.dir(), flags: cpuFlags }));
 setPcLine(pcLineHere);

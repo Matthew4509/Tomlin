@@ -4,12 +4,13 @@
 // once when the server answers ranges (src/dlranges.ts), and over one connection when it does not.
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { access, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { capsFromHf, type Caps } from './capabilities.ts';
 import { RANGE_CONNS, RANGE_MIN, fetchRanges, planGot, rangesOf, readPlan, type RangeTune } from './dlranges.ts';
+import { safeFilePath } from './dlqueue.ts';
 import { log } from './log.ts';
 
 export async function sha256(path: string): Promise<string> {
@@ -85,18 +86,45 @@ export async function fetchChecked(url: string, dest: string, bytes: number, has
   }
 }
 
+/**
+ * A file of the download's name is already where it would go and is not it: another model with the same file name
+ * ('other', any size but this one), or this file damaged ('damaged': the same size, the wrong bytes). Never written
+ * over: the downloads list keeps the facts so Fix now can show both and let the person choose (src/server/hf.ts).
+ */
+export class FileClash extends Error {
+  readonly kind: 'other' | 'damaged';
+  readonly dest: string;
+  readonly have: number;
+  readonly want: number;
+  constructor(kind: 'other' | 'damaged', dest: string, have: number, want: number, message: string) {
+    super(message);
+    this.name = 'FileClash';
+    this.kind = kind;
+    this.dest = dest;
+    this.have = have;
+    this.want = want;
+  }
+}
+
 const BAD_HASH = 'The downloaded file did not match its SHA-256 check, so it was deleted. Try again; if it fails again, the file on the server has changed.';
 
 async function fetchOnce(url: string, dest: string, bytes: number, hash: string, onProgress?: (p: Progress) => void, signal?: AbortSignal, tune?: RangeTune): Promise<'kept' | 'already'> {
   if ((await stat(dest).catch(() => null))?.size === bytes && (await sha256(dest)) === hash) return 'already';
-  // Another model with the same file name (a different repo, or another size of it): never written over.
-  if (await access(dest).then(() => true, () => false)) throw new Error(`A different model file named ${basename(dest)} is already on this PC. Delete it under Models first (or pick another model), then download this one.`);
+  // Another model with the same file name (a different repo, or another size of it): never written over. The same size
+  // with the wrong bytes is this file, damaged (a faulty RAM stick flips bits in a file as it is written): said as such.
+  const there = await stat(dest).catch(() => null);
+  if (there?.size === bytes) throw new FileClash('damaged', dest, there.size, bytes, `${basename(dest)} is already on this PC, but it is damaged: its bytes do not match the SHA-256 Hugging Face gives for it. Press Fix now to delete it and download it again.`);
+  if (there) throw new FileClash('other', dest, there.size, bytes, `A different model file named ${basename(dest)} is already on this PC. Press Fix now to see both and choose.`);
   await mkdir(dirname(dest), { recursive: true });
   const part = `${dest}.part`;
   const side = rangesOf(dest);
   const sizeNow = () => stat(part).then(s => s.size, () => 0);
   // A .part written in ranges has gaps: its notes say what it holds, not its size. Notes that are not of this file and
   // this .part are dropped, and the .part is read as one written from its start.
+  // Notes of another file (another SHA-256 or size: the same file name from another repo): the .part beside them is
+  // that file's start, never this one's, so it goes too (read as this file's first bytes, the whole check failed at the end).
+  const notesOf = await readFile(side, 'utf8').then(t => JSON.parse(t) as { bytes?: unknown; sha256?: unknown } | null).catch(() => null);
+  if (notesOf && typeof notesOf === 'object' && (notesOf.sha256 !== hash || notesOf.bytes !== bytes)) await rm(part, { force: true });
   let plan = await readPlan(dest, bytes, hash);
   if (!plan) await rm(side, { force: true });
   let have = plan ? planGot(plan) : await sizeNow();
@@ -308,6 +336,15 @@ export function groupGguf(files: HfFile[]): HfModel[] {
     models.set(key, m);
   }
   for (const m of models.values()) m.files.sort((a, b) => a.path.localeCompare(b.path));
+  // Sizes kept in folders of their own under one file name (Q8_0/model.gguf, Q4_K_M/model.gguf): each named with its
+  // folder, so Download gets the one picked, not the first of that name.
+  const count = new Map<string, number>();
+  for (const m of models.values()) count.set(m.name, (count.get(m.name) ?? 0) + 1);
+  for (const m of models.values()) {
+    if ((count.get(m.name) ?? 0) < 2) continue;
+    const folder = m.files[0].path.split('/').slice(0, -1).join('/');
+    m.name = `${m.name} (${folder || 'top folder'})`;
+  }
   return [...models.values()].sort((a, b) => a.bytes - b.bytes);
 }
 
@@ -326,6 +363,18 @@ export async function hfFetch(url: string, signal?: AbortSignal): Promise<Respon
   }
 }
 
+/**
+ * Hugging Face's answer read as JSON. A web page in its place (a network that wants a sign-in first, a proxy) or a broken
+ * answer is said in words, never as the JavaScript fault it would be.
+ */
+export async function hfJson(r: Response): Promise<unknown> {
+  try {
+    return await r.json();
+  } catch {
+    throw new Error('Hugging Face sent an answer TOMLIN could not read (a web page, not the list it asked for). If this network asks you to sign in first (hotel or office Wi-Fi), sign in, then try again; otherwise try again later.');
+  }
+}
+
 /** Whether a fault is hfFetch's own "not reached" or "took too long" (no internet, DNS, refused, the site down), not an answer from Hugging Face. */
 export const hfUnreached = (error: unknown): boolean => /^Hugging Face (could not be reached|took too long)/.test((error as Error)?.message ?? '');
 
@@ -336,12 +385,13 @@ export async function lookUpHf(link: string): Promise<HfLookup> {
   const info = await hfFetch(`https://huggingface.co/api/models/${at.repo}/revision/${encodeURIComponent(at.rev)}`);
   if (info.status === 401 || info.status === 404) throw new Error(`Hugging Face has no public model ${at.repo}. Check the link.`);
   if (!info.ok) throw new Error(`Hugging Face answered ${info.status}. Try again later.`);
-  const meta = await info.json() as { sha: string; gated?: unknown; cardData?: { license?: string }; gguf?: { total?: number; chat_template?: unknown }; pipeline_tag?: unknown; siblings?: { rfilename?: unknown }[] };
+  const meta = (await hfJson(info) ?? {}) as { sha: string; gated?: unknown; cardData?: { license?: string }; gguf?: { total?: number; chat_template?: unknown }; pipeline_tag?: unknown; siblings?: { rfilename?: unknown }[] };
   if (meta.gated) throw new Error('This model needs a Hugging Face account and an accepted licence to download. Download it with LM Studio or the website, then use Search this PC.');
   const dir = at.path && !/\.gguf$/i.test(at.path) ? at.path : at.path.split('/').slice(0, -1).join('/');
   // Every folder, not only the top one: bigger models keep each size in a folder of its own (Q4_K_M/...-00001-of-00003.gguf).
   const entries = await hfTree(at.repo, meta.sha, dir);
-  const files = entries.filter(e => e.type === 'file' && e.lfs).map(e => ({ path: e.path, bytes: e.lfs!.size, sha256: e.lfs!.oid }));
+  // A name Windows would read as another folder or a drive ("..\\x.gguf") is never offered: it could be written anywhere.
+  const files = entries.filter(e => e.type === 'file' && e.lfs && safeFilePath(String(e.path ?? ''))).map(e => ({ path: e.path, bytes: e.lfs!.size, sha256: e.lfs!.oid }));
   let models = groupGguf(files);
   if (/\.gguf$/i.test(at.path)) {
     const want = SPLIT.exec(at.path)?.[1] ?? at.path;
@@ -355,15 +405,21 @@ export async function lookUpHf(link: string): Promise<HfLookup> {
 
 type TreeEntry = { type: string; path: string; size: number; lfs?: { oid: string; size: number } };
 /** A repo's files at one revision, every folder down (Hugging Face pages a long list: its Link header names the next page). */
+/** Pages of a repo's file list read at most (Hugging Face gives 1,000 files a page). */
+const TREE_PAGES = 50;
 async function hfTree(repo: string, rev: string, dir: string): Promise<TreeEntry[]> {
   let url: string | null = `https://huggingface.co/api/models/${repo}/tree/${rev}${dir ? `/${dir.split('/').map(encodeURIComponent).join('/')}` : ''}?recursive=true`;
   const all: TreeEntry[] = [];
-  for (let page = 0; url && page < 10; page++) {
+  for (let page = 0; url && page < TREE_PAGES; page++) {
     const r: Response = await hfFetch(url);
     if (!r.ok) throw new Error(`Hugging Face answered ${r.status} for the file list. Try again later.`);
-    all.push(...await r.json() as TreeEntry[]);
+    const lot = await hfJson(r);
+    if (!Array.isArray(lot)) throw new Error('Hugging Face sent a file list TOMLIN could not read. Try again later.');
+    all.push(...(lot as TreeEntry[]));
     url = /<([^>]+)>;\s*rel="next"/.exec(r.headers.get('link') ?? '')?.[1] ?? null;
   }
+  // Never cut off without a word: a split model offered with the parts seen so far downloads, says done, and cannot load.
+  if (url) throw new Error(`That repo holds more files than TOMLIN reads (over ${TREE_PAGES} pages). Paste the link to the model's own folder or file instead.`);
   return all;
 }
 
@@ -453,7 +509,7 @@ export async function searchHf(q: string, size: { minB?: number | null; maxB?: n
   const url = `https://huggingface.co/api/models?${words.length >= 2 ? `search=${encodeURIComponent(words)}&` : ''}filter=gguf${range ? `&num_parameters=${range}` : ''}&sort=downloads&direction=-1&limit=${Math.max(1, Math.min(100, Math.round(limit)))}&${expand}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
   const r = await hfFetch(url, signal);
   if (!r.ok) throw new Error(`Hugging Face did not answer the search (${r.status}). Try again in a minute.`);
-  return { found: hfFound(await r.json()), next: nextCursor(r.headers.get('link')) };
+  return { found: hfFound(await hfJson(r)), next: nextCursor(r.headers.get('link')) };
 }
 
 /**

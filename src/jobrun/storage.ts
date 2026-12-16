@@ -3,12 +3,14 @@
 // tick) and a pool's Spread or Mirror. Guests are left out: a guest's host tells it nothing about its drives.
 import * as brains from '../brains.ts';
 import * as dj from '../drivejobs.ts';
-import { drives, drivesKnown, driveOf, type Drive } from '../modelhome.ts';
+import { driveHereNow, driveRatesNow, drives, drivesKnown, driveOf, kindOfDrive, type Drive, type DriveKind } from '../modelhome.ts';
 import { d } from './shared.ts';
 import { lastHello, remoteStatus } from './links.ts';
 import { wireFor } from './copies.ts';
 
-interface PcDrive { drive: string; label: string; total: number; free: number; jobs: dj.Job[] }
+interface PcDrive { drive: string; label: string; total: number; free: number; jobs: dj.Job[]; kind?: DriveKind | 'nvme'; read?: number }
+/** A drive's kind and measured load speed, when known (Model storage's SSD / hard disk / slow / very slow). */
+const speedOf = (x: { kind?: DriveKind | 'nvme'; read?: number }) => ({ ...(x.kind ? { kind: x.kind } : {}), ...(x.read ? { read: x.read } : {}) });
 interface PcStorage {
   id: string;
   name: string;
@@ -63,7 +65,7 @@ async function pcsNow(): Promise<PcStorage[]> {
   const mine = dj.jobsHere();
   const here: PcStorage = {
     id: 'here', name: 'This PC', here: true, ok: true, modelsDrive: driveOf(d.carry.chatDir),
-    drives: (await drivesHere()).map(x => withSet('here', { drive: x.drive, label: x.label, total: x.total, free: x.free, jobs: mine[x.drive] ?? [] })),
+    drives: (await drivesHere()).map(x => withSet('here', { drive: x.drive, label: x.label, total: x.total, free: x.free, jobs: mine[x.drive] ?? [], ...speedOf({ kind: kindOfDrive(x.drive), read: driveRatesNow()[x.drive] }) })),
     may: { store: true, backups: true }, why: '', modelsWhy: '',
   };
   const status = await remoteStatus();
@@ -86,7 +88,7 @@ async function pcsNow(): Promise<PcStorage[]> {
     return {
       id: r.id, name: labels[r.id] ?? r.name, here: false, ok, answered, slow: ok && 'slow' in r && r.slow === true,
       modelsDrive: modelsDriveOf(r.id, (ok && 'modelsDrive' in r ? r.modelsDrive : h?.modelsDrive) ?? ''),
-      drives: hd.map(x => withSet(r.id, { drive: x.drive, label: x.label, total: x.total, free: x.free, jobs: dj.cleanJobList(x.jobs) })),
+      drives: hd.map(x => withSet(r.id, { drive: x.drive, label: x.label, total: x.total, free: x.free, jobs: dj.cleanJobList(x.jobs), ...speedOf(x) })),
       may: { store: allow?.receive === true, backups: allow?.backup === true }, why, modelsWhy,
     };
   });
@@ -111,7 +113,8 @@ export async function driveJobsOn(b: Record<string, unknown>) {
   const jobs = dj.cleanJobList(b.jobs);
   if (!/^[A-Z]:$/.test(drive)) return { status: 400, body: { error: 'Choose a drive first.' } };
   if (b.pc === 'here' || !b.pc) {
-    if (!(await drivesHere()).some(x => x.drive === drive)) return { status: 404, body: { error: `This PC has no drive ${drive} now.` } };
+    // Not in the list as last read: the drive itself is read before it is refused (that list can be short while a disk is busy).
+    if (!(await drivesHere()).some(x => x.drive === drive) && !(await driveHereNow(drive))) return { status: 404, body: { error: `This PC has no drive ${drive} now.` } };
     try {
       dj.setJobsHere(drive, jobs);
     } catch (e) {

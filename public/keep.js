@@ -202,7 +202,7 @@ app.keepBox = () => {
   api('/api/keep').then(draw, err => (note.textContent = err.message));
   // How often the projects go to the linked PCs that keep backups (Network): only what changed is sent each time.
   const every = /** @type {HTMLSelectElement} */ (el('select', { id: 'project-backup-every', 'aria-label': 'Back up projects to linked PCs' },
-    el('option', { value: '10', text: 'Every 10 minutes' }),
+    el('option', { value: '10', text: 'Every 10 minutes (busy: the network and the linked PCs)' }),
     el('option', { value: '60', text: 'Every hour' }),
     el('option', { value: '1440', text: 'Once a day' })));
   every.addEventListener('change', async () => {
@@ -213,7 +213,7 @@ app.keepBox = () => {
       note.textContent = err.message;
     }
   });
-  api('/api/models').then(m => { every.value = String(m.settings?.projectBackupMinutes ?? 10); }).catch(() => undefined);
+  api('/api/models').then(m => { every.value = String(m.settings?.projectBackupMinutes ?? 60); }).catch(() => undefined);
   const projects = app.setRow({ icon: 'backup', name: 'Project backups to linked PCs', about: 'How often your projects go to the linked PCs that keep them. Only what changed is sent.', side: every });
   return app.setPart('Your data', app.setCard(folder, backups, projects), note);
 };

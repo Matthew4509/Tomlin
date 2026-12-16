@@ -533,16 +533,17 @@ export function pcState(r: { ok: boolean; model?: string | null; image?: { name:
 }
 
 /** The short word for a PC's state, as the left panel shows it (public/home.js ACTIVITY_WORD). */
-const PC_WORD = { available: 'Available', asleep: 'Asleep', owner: 'In use by its owner', offline: 'Offline' } as const;
+const PC_WORD = { available: 'Available', asleep: 'Asleep', api: 'API mode', owner: 'In use by its owner', offline: 'Offline' } as const;
 
 /**
  * A linked PC's state, the one source for the left panel and its window: pcState, how free it is for work, and the
- * one word both show (Available, Asleep, In use by its owner, Offline). Answering with no model loaded is Asleep.
+ * one word both show (Available, Asleep, API mode, In use by its owner, Offline). Answering with no model loaded is Asleep;
+ * running an app's CPU or GPU job (`api`, from its hello) is API mode, though no model is loaded.
  */
-export function pcLook(r: Parameters<typeof pcState>[0] & { backupsOnly?: boolean }): { state: State; text: string; activity: 'available' | 'owner' | 'offline'; word: string } {
+export function pcLook(r: Parameters<typeof pcState>[0] & { backupsOnly?: boolean; api?: boolean }): { state: State; text: string; activity: 'available' | 'owner' | 'offline'; word: string } {
   const st = pcState(r);
   const activity = r.ok ? (r.away ? 'owner' : 'available') : 'offline';
-  const word = activity === 'available' && st.state === 'asleep' && !r.backupsOnly ? PC_WORD.asleep : PC_WORD[activity];
+  const word = activity === 'available' && r.api ? PC_WORD.api : activity === 'available' && st.state === 'asleep' && !r.backupsOnly ? PC_WORD.asleep : PC_WORD[activity];
   return { ...st, activity, word };
 }
 

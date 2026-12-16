@@ -5,6 +5,7 @@
 // only for a model it shares (its "Sharing of models" tick). When the last byte is in, both PCs hash the file in ranges
 // and it is used only when every range matches. The copy lives here: if the host goes away, it goes on.
 import { randomBytes } from 'node:crypto';
+import { basename } from 'node:path';
 import * as carry from '../carry.ts';
 import * as peerlink from '../peerlink.ts';
 import { destFor } from './copies.ts';
@@ -58,7 +59,8 @@ async function checkedNow(copy: string): Promise<Checked | null> {
 async function stateOf(copy: string): Promise<Done> {
   const t = transfers.view().find(x => copyOf.get(x.id) === copy) ?? null;
   const c = await checkedNow(copy);
-  return { status: 200, body: { transfer: t && { ...t, copy }, checked: c ? { copy: c.copy, kind: c.kind, model: c.model, at: c.at } : null } };
+  // `files`: the names of the files that came in and were checked: a host moving the model deletes only those on the first PC.
+  return { status: 200, body: { transfer: t && { ...t, copy }, checked: c ? { copy: c.copy, kind: c.kind, model: c.model, at: c.at, files: c.files.map(f => basename(f.path)) } : null } };
 }
 
 /** The host's order at /worker/peer-copy: `start` a copy of model `model` from the peer `pc`, or ask its `state`, or `stop` it. */

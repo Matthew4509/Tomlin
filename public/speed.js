@@ -170,12 +170,29 @@ function speedChart(s) {
       el('ul', { class: 'speed-list' }, ...[...xs].reverse().map(a => el('li', { text: `${speedWhen(a.at)}: ${a.write} tokens a second, ${a.tokens} written${a.read ? `, read ${a.read} a second` : ''}` })))));
 }
 
+/**
+ * A speed record (src/speedrecords.ts) in words: "8.7 tok/s on this PC, measured 14 Dec" while it holds; once a part of
+ * what it was measured on changed, the date and what changed ("measured before the driver update").
+ */
+function recordWords(r, where = 'this PC') {
+  if (!r || !(r.write > 0)) return '';
+  const day = new Date(r.at).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const on = `${speedTok(r.write)} tok/s on ${where}${r.device === 'processor' ? ' (processor only)' : ''}`;
+  return r.stale ? `${on} on ${day}, ${r.stale}. Test speed measures it again.` : `${on}, measured ${day}`;
+}
+app.recordWords = recordWords;
+
+/** The record as a line under a model, a hire or a PC; dimmed with what changed once it no longer holds. */
+app.recordLine = (r, where = 'this PC') => (r && r.write > 0 ? el('p', { class: `hint speed-record${r.stale ? ' speed-record-old' : ''}`, text: recordWords(r, where), title: r.stale ? 'Kept until the next test of this model replaces it' : 'Kept until the processor, card, driver, RAM, runner, model file or its settings change' }) : null);
+
 /** The words for a summary: the expected speed, where the figure comes from, the test and the average. */
 function speedLines(s) {
-  if (!s || s.expect == null) return [el('p', { class: 'hint', text: 'Not measured yet. Test speed runs one example prompt (about 150 words) and times it; every real answer is timed too from now on.' })];
+  const rec = s?.record ? app.recordLine(s.record, s.where || 'this PC') : null;
+  if (!s || s.expect == null) return [rec, el('p', { class: 'hint', text: rec ? 'Every real answer is timed from now on.' : 'Not measured yet. Test speed runs one example prompt (about 150 words) and times it; every real answer is timed too from now on.' })];
   const t = s.test;
   const a = s.average;
   return [
+    rec,
     el('p', { class: 'speed-expect' }, el('strong', { text: `Expected: ${speedWords(s.expect)}` }), ` (${s.basis === 'answers' ? `the average of the last ${a.n} answers` : 'from the speed test'}; ${s.name} on ${s.where}).`),
     el('p', { class: 'hint', text: [
       t ? `Speed test, ${speedWhen(t.at)}: writes ${t.write} tokens a second${t.read ? `, reads the prompt at ${Math.round(t.read)}` : ''}${t.first != null ? `, first word after ${t.first} s` : ''}.` : 'No speed test yet.',

@@ -24,7 +24,7 @@ export const NEXT_COPY_FILE = 'next-copy.txt';
 
 // ---- What an app copy is: the same list the release zip is made from (tools/pack.ts) ----
 
-export const PARTS = ['src', 'public', 'tools', 'test', 'registry', 'runtime/node', 'runtime/llama-cpu', 'runtime/sd-cpu', 'runtime/llama-vulkan', 'runtime/sd-vulkan', 'node_modules', 'package.json', 'package-lock.json',
+export const PARTS = ['src', 'public', 'tools', 'test', 'registry', 'runtime/node', 'runtime/llama-cpu', 'runtime/llama-cpu2', 'runtime/sd-cpu', 'runtime/llama-vulkan', 'runtime/sd-vulkan', 'node_modules', 'package.json', 'package-lock.json',
   'runtimes.json', 'README.md', 'LICENSE', 'THIRD-PARTY.md', 'Start TOMLIN.cmd', 'Install TOMLIN.cmd', 'Welcome to TOMLIN.html', 'models/helpers/u2netp.onnx', 'stick-files.json'];
 /**
  * What a release zip and an update carry: PARTS but the tests (2.2.18). Users do not run them, and every test file was
@@ -44,10 +44,11 @@ export const SHIPPED_PARTS = PARTS.filter(p => !NOT_SHIPPED.includes(p));
 // Nor Microsoft's shader compiler in its Windows build (d3dcompiler_47.dll): TOMLIN does not ship Microsoft's file. A PC
 // whose owner agreed has it copied from its own Windows folder (src/gpucompiler.ts); being left out here, an update
 // neither names nor needs it, and the next GPU job copies it into a new app folder again.
+// The tool that makes the public git copy (tools/publish-public.ts) is for the building PC only: the app never runs it.
 // Test runners' caches in node_modules (.vitest-cache, .vite, .cache) never ship: they hold the building PC's folder paths.
 // The type check's tools (devDependencies: typescript and its program, @types/node and undici-types, the tsc
 // shortcuts) stay on the PC that builds; a test holds this to every "dev" package in package-lock.json.
-export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|src[\\/]partner\.ts$|src[\\/]scene\.ts$|test[\\/]partner\.test\.ts$|test[\\/]scene\.test\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32-arm64)|webgpu[\\/]dist[\\/]win32-x64[\\/]d3dcompiler_47\.dll$|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
+export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|src[\\/]partner\.ts$|src[\\/]scene\.ts$|test[\\/]partner\.test\.ts$|test[\\/]scene\.test\.ts$|tools[\\/]publish-public\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32-arm64)|webgpu[\\/]dist[\\/]win32-x64[\\/]d3dcompiler_47\.dll$|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
 /** Folders a node keeps from its old copy when the update has none of them (a host without its own Node.js). */
 export const KEEP_OWN_DIRS = ['runtime/node'];
 
@@ -62,20 +63,23 @@ export interface AppFile {
 /**
  * Files at the top of the folder that newer copies list in PARTS and older ones do not (each older copy refuses a copy
  * that names one, before anything is kept): left out for such a PC. Its next update from a newer copy brings them.
- * "Welcome to TOMLIN.html": 2.0.50. "stick-files.json": 2.2.5.
+ * "Welcome to TOMLIN.html": 2.0.50. "stick-files.json": 2.2.5. A folder counts with every file in it: "runtime/llama-cpu2" (the
+ * b12977 CPU runner, which reads Qwen 4).
  */
-export const NEWER_FILES = ['Welcome to TOMLIN.html', 'stick-files.json'];
-export const withoutNewer = (files: AppFile[]) => files.filter(f => !NEWER_FILES.includes(f.path));
+export const NEWER_FILES = ['Welcome to TOMLIN.html', 'stick-files.json', 'runtime/llama-cpu2'];
+/** A file an older PC may not know: one of NEWER_FILES, or inside one of its folders. */
+export const isNewer = (path: string) => NEWER_FILES.some(n => path === n || path.startsWith(`${n}/`));
+export const withoutNewer = (files: AppFile[]) => files.filter(f => !isNewer(f.path));
 /** The file name an older PC refused the copy for ("…not named as an app file (<name>)…"), or null. */
 const refusedName = (e: unknown) => /not named as an app file \(([^)]+)\)/.exec(String((e as Error)?.message ?? e))?.[1] ?? null;
 /** That PC refused the copy for a file newer than it (NEWER_FILES): sent again without them. */
-export const refusedNewerFile = (e: unknown) => NEWER_FILES.includes(refusedName(e) ?? '');
+export const refusedNewerFile = (e: unknown) => isNewer(refusedName(e) ?? '');
 /**
  * The same copy again for a PC that refused this one for a file newer than it (a PC before 2.0.50), or null when the
  * refusal was for something else or the newer files were already left out.
  */
 export function retryFor(sent: AppFile[], e: unknown): AppFile[] | null {
-  if (refusedNewerFile(e)) return sent.some(f => NEWER_FILES.includes(f.path)) ? withoutNewer(sent) : null;
+  if (refusedNewerFile(e)) return sent.some(f => isNewer(f.path)) ? withoutNewer(sent) : null;
   return null;
 }
 

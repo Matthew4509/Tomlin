@@ -21,7 +21,7 @@
   /** @param {HTMLDialogElement} dlg */
   function footButton(dlg) {
     const all = [...dlg.querySelectorAll('button')].filter(b => !b.classList.contains('dlg-x-auto'));
-    const named = all.filter(b => /^(close|cancel)/i.test((b.textContent || '').trim()));
+    const named = all.filter(b => /^(close|cancel)\b/i.test((b.textContent || '').trim()));
     return named[named.length - 1] || null;
   }
 

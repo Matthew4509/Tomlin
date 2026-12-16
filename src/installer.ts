@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from
 import { access, readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { psQuote } from './psquote.ts';
+import { resolveHome } from './keep.ts';
 
 /** The program in an install folder made with the TOMLIN name. */
 export const EXE = 'TOMLIN.exe';
@@ -83,12 +84,15 @@ export function installRoot(local: string): string {
  * Checks the folder typed in setup. Empty = the one offered. It must be a full path on a drive, not inside the unzipped
  * setup folder (which a person deletes afterwards), and either new, empty or already holding a TOMLIN install.
  */
-export function chooseRoot(typed: string, offered: string, setupDir: string): { root: string } | { error: string } {
+export function chooseRoot(typed: string, offered: string, setupDir: string, home = resolveHome().home): { root: string } | { error: string } {
   const text = typed.trim().replace(/^"(.*)"$/, '$1');
   if (!text) return { root: offered };
   if (!/^[A-Za-z]:[\\/]/.test(text)) return { error: 'Type a full folder path that starts with a drive, for example D:\\Apps\\TOMLIN.' };
   const root = resolve(text);
   const low = (p: string) => resolve(p).toLowerCase().replace(/[\\/]+$/, '');
+  // Uninstall removes the install folder whole: the folder that keeps the chats, models and backups, or one around it,
+  // would go with it.
+  if (holdsHome(root, home)) return { error: `That folder holds your chats, models and backups (${home}), which Uninstall would delete with it. Pick another folder.` };
   if (low(root) === low(setupDir) || low(root).startsWith(`${low(setupDir)}\\`)) return { error: 'That is inside the folder this setup is running from. Pick another folder: this one is deleted when you tidy up.' };
   if (root.length < 4) return { error: 'Pick a folder, not a whole drive.' };
   if (existsSync(root) && !existsSync(join(root, CURRENT))) {
@@ -99,6 +103,14 @@ export function chooseRoot(typed: string, offered: string, setupDir: string): { 
     }
   }
   return { root };
+}
+
+/** True when `root` is the data home or a folder around it: removing it whole would delete the data. */
+export function holdsHome(root: string, home: string): boolean {
+  const low = (p: string) => resolve(p).toLowerCase().replace(/[\\/]+$/, '');
+  const r = low(root);
+  const h = low(home);
+  return h === r || h.startsWith(`${r}\\`) || h.startsWith(`${r}/`);
 }
 
 /** A copy of TOMLIN started from a folder (not installed), found by setup: its folder, version, and whether it keeps its own data/ inside. */

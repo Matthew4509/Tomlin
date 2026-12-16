@@ -23,7 +23,7 @@ import { cleanFrom, cleanWritten, markSent, promptFor } from '../sendto.ts';
 import { cleanFoldWait, findInChat, FOLD_WAIT_MAX, isBigRead, leaving, LOG_KINDS, recallLine, sentLines, startIn, SUM_ANSWER_TOKENS, sumAsk, sumInputRoom, type LogKind } from '../layers.ts';
 import { HOME, HOST_OFF, HOST_ON, type Route, type Routes, SECURITY_HEADERS, chatLogs, chatModels, chats, faultWords, json, notebooks, shortName, staff, staffId, store, workspaceDir } from './core.ts';
 import { testingWords } from './finder.ts';
-import { chat, chatList, fitsAloneNow, lastUsed, main, maxEngineFor, maxGateNow, maxLoadEta, maxRunOf, maxSpeeds, runOn, runnerFor, runners, runnerUsed, seesPictures, toolsModels } from './panes.ts';
+import { chat, chatList, fitsAloneNow, lastUsed, main, maxEngineFor, maxGateNow, maxLoadEta, maxRunOf, maxSpeeds, runOn, runnerAsked, runnerFor, runners, runnerUsed, seesPictures, toolsModels } from './panes.ts';
 import { AskPics, dataUrlOf, noVisionWords, PICTURES_HERE_ONLY, PICTURES_SENT, readPicture, type Picture, type PicTurn } from '../askpics.ts';
 import { modelThinkSwitch, visionPathFor } from '../capabilities.ts';
 import { plainModelName } from '../llama.ts';
@@ -33,15 +33,16 @@ import { artistPointer, chatPeople, chatPersonHere, chatToSend, openChat, previe
 import { namedChat } from '../chats.ts';
 import { jobRoutes } from './jobs.ts';
 import { newRid, owedLine, type Owed } from '../outbox.ts';
-import { addOwed, dropOwed, notLive, owedList } from './owed.ts';
+import { addOwed, dropOwed, dropOwedFor, notLive, owedList } from './owed.ts';
 import { keepFirstAnswer, saveToOf } from './places.ts';
 import { inScope, staffOfWho } from '../meter.ts';
 import { queueOn } from './queue.ts';
 import { callWords, inCallOrder, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
 import * as savePoints from '../savepoints.ts';
 import { ARTIST_LINE, ASK_ARTIST, artistArgs, artistCallWords } from '../artisttool.ts';
-import { FILES_HELD_NOTE, FILE_ROUNDS, FILE_TOOLS, FileTurn, asksChangeIn, deniedFor, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { FILES_HELD_NOTE, FILE_GROW, FILE_ROUNDS, FILE_TOOLS, FileTurn, NONE_SAVED_NOTE, asksChangeIn, changeClaimed, deniedFor, earlierFilesLine, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
+import { cardTimer, followUpWords, lateCardWords, latePermits, notYetWords, skippedLine, waitingNote } from '../permitwait.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
 import { loadAsk, widenForWeb } from './webctx.ts';
@@ -50,13 +51,15 @@ import type { Kit } from '../toolkit.ts';
 import type { RoundsSummary } from '../speedline.ts';
 import { holdFindings, holdUndo, kitFor } from './tools.ts';
 import { chatFilesRoot } from './places.ts';
+import * as chatFolders from '../chatfolders.ts';
+import { PICK_CHAT, folderPicker, fromThisPc } from '../folderpick.ts';
 import { projectRulesForModel, withProjectRules } from '../rules.ts';
 import { lastSent } from '../sentlast.ts';
 import { todayLine } from '../today.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import type { Pane } from '../pane.ts';
 import { faultFor, faultFrom, thisPc } from './faults.ts';
-import { permitTimedOut, PERMIT_DOUBLE_MS, PERMIT_REST_NO, PERMIT_WAIT_MS, toolsNotice, webOffWords, webUnusedWords } from '../toolsnotice.ts';
+import { PERMIT_DOUBLE_MS, PERMIT_REST_NO, toolsNotice, WEB_OFF_HINT, webOffWords, webToolName, webTriedWords, webUnusedWords } from '../toolsnotice.ts';
 import { noticeTitle } from '../faults.ts';
 import * as Q from '../queue.ts';
 import { beatTo } from '../heartbeat.ts';
@@ -108,8 +111,21 @@ async function picTurns(chatId: string, lines: readonly ChatLine[]): Promise<Pic
   return out;
 }
 
-/** A new message, answered in the chat it names (`to`): never in whichever chat another window opened last. `pic`: a picture sent with it. */
-async function chatMessage(res: ServerResponse, message: string, to: SendTarget, from = '', agree = false, think = false, now = false, web = false, scanOk = false, room = 0, max = false, retry = false, pic: Picture | null = null, keeps: MemoryWrites = 'owner'): Promise<void> {
+/**
+ * The chat a message goes into (made by it when new). `folder`: one given to a new chat with its first message (checked
+ * already), set as the chat is made, before its first answer uses file tools.
+ */
+async function chatInto(to: SendTarget, folder: string): Promise<ChatInfo> {
+  const c = await chatToSend(to);
+  if (folder && !to.chat) await chatFolders.set(c.id, folder);
+  return c;
+}
+
+/**
+ * A new message, answered in the chat it names (`to`): never in whichever chat another window opened last. `pic`: a
+ * picture sent with it. `folder`: one picked for a new chat before its first message (L14).
+ */
+async function chatMessage(res: ServerResponse, message: string, to: SendTarget, from = '', agree = false, think = false, now = false, web = false, scanOk = false, room = 0, max = false, retry = false, pic: Picture | null = null, keeps: MemoryWrites = 'owner', folder = ''): Promise<void> {
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', ...SECURITY_HEADERS });
   const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   // A message that looks like a pasted attempt to take a model over (src/promptscan.ts): nothing is saved or sent on until
@@ -155,9 +171,10 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
     }
     const reply = artistPointer();
     const at = new Date().toISOString();
-    const into = await chatToSend(to);
+    const into = await chatInto(to, folder);
     send('chat', { chat: into.id });
     const file0 = chats.file(into.id);
+    await afterLiveAnswer(into.id, res);
     await store.changeChat(file0, lines => [...lines, { role: 'user', content: message, at, ...(from ? { from } : {}) }, { role: 'assistant', content: reply, at, ran: 'written by the app, no model' }]);
     send('done', { text: reply, perSecond: 0, ran: 'written by the app, no model', note: '', saved: true });
     return void res.end();
@@ -194,7 +211,7 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
       return void res.end();
     }
   }
-  const openChat0 = await chatToSend(to);
+  const openChat0 = await chatInto(to, folder);
   const openId = openChat0.id;
   // The chat it went into (a new one is made just above): the page reads it back by this id.
   send('chat', { chat: openId });
@@ -228,6 +245,7 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
     const r = await notebooks.add(scope, cmd.text, 'suggested', memory.INBOX_GROUP);
     const where = scope === 'team' ? 'the team memory' : `${books.name}'s memory`;
     const reply = 'error' in r ? r.error : `Suggested for ${where}: "${r.text}". It waits in the Inbox there; nothing is read by a model until a person keeps it.`;
+    await afterLiveAnswer(openId, res);
     const at = new Date().toISOString();
     await store.changeChat(file, lines => [...lines, { role: 'user', content: message, at, ...(from ? { from } : {}) }, { role: 'assistant', content: reply, at, ran: 'written by the app, no model' }]);
     send('done', { text: reply, perSecond: 0, ran: 'written by the app, no model', note: '', saved: !('error' in r) });
@@ -240,12 +258,30 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
     // A Default hire reads no notebooks, so the reply does not promise that they will.
     const reader = isPlain(member) ? `${books.name} has the Default role and reads no memory; it is kept there for when you give ${books.name} a role.` : `${scope === 'team' ? 'Everyone on the team' : books.name} will read it from now on, in chats and in job steps.`;
     const reply = 'error' in r ? r.error : `Saved in ${where}: "${r.text}". ${reader} See, change or delete it under Memory.`;
+    await afterLiveAnswer(openId, res);
     const at = new Date().toISOString();
     await store.changeChat(file, lines => [...lines, { role: 'user', content: message, at, ...(from ? { from } : {}) }, { role: 'assistant', content: reply, at, ran: 'written by the app, no model' }]);
     send('done', { text: reply, perSecond: 0, ran: 'written by the app, no model', note: '', saved: !('error' in r) });
     return void res.end();
   }
   return answerTurn(res, send, { who, member, own, file, openId, mode: 'message', message, from, think, web, room, max, retry, ...(pic ? { picture: pic } : {}), ...(keeps !== 'owner' ? { keeps } : {}) });
+}
+
+/**
+ * A message the app answers at once (a "remember: ..." line, a picture asked for) while an answer is being written in
+ * the same chat waits for that answer to end: saved now, it would land between the message and its answer.
+ */
+async function afterLiveAnswer(chatId: string, res: ServerResponse): Promise<void> {
+  const live = liveAnswers.get(chatId);
+  if (!live) return;
+  res.write(`event: status\ndata: ${JSON.stringify({ text: 'An answer is being written in this chat: this goes in under it when it ends.' })}\n\n`);
+  // A line now and then, so the page does not give up while it waits.
+  const stop = beatTo(() => [res]);
+  try {
+    await new Promise<void>(done => live.once('close', done));
+  } finally {
+    stop();
+  }
 }
 
 /**
@@ -402,6 +438,8 @@ class LiveAnswer {
   permit: ((p: Permit) => void) | null = null;
   /** The open card's id (sent with it), and when the last card was answered (TL-17). */
   permitId = '';
+  /** A new message was sent while the open card waits (B10): the answer carries on without it now, the card stays open. */
+  permitSkip: (() => void) | null = null;
   answeredAt = 0;
   /** The open "possible loop detected - end now?" question (true: end now), answered by POST /api/chat/loop. */
   loop: ((end: boolean) => void) | null = null;
@@ -735,6 +773,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     sendThought(text, seconds);
   }, onReading: everyFew(1000, (r: Reading) => send('reading', r)) };
   let thought: { text: string; seconds: number; stopped?: ThoughtStop } | null = null;
+  // Words written before a round of tool calls (a first try it then checked): folded above the answer, never sent back.
+  let drafts: string[] = [];
   // The chat it is in: a new chat gets its id with its first message, and Stop and Answer now need it.
   send('brain', { ran, note: target?.note ?? '', chat: openId });
   if (target && !target.here) takeChat(ac, null, openId, who);
@@ -844,19 +884,27 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // llama.cpp streams a continued answer's start back first: only what comes after it is new.
   const fresh = (text: string) => (before && text.startsWith(before) ? text.slice(before.length) : text);
   // Permissions (src/permits.ts): a Manual kind is asked on a card the first time in this answer; Auto (in Settings, or
-  // for this thread) is not. The card shows where every kind stands; up to PERMIT_WAIT_MS (said, then a no), Stop is a no.
+  // for this thread) is not. The card shows where every kind stands; it waits as long as Settings says (src/permitwait.ts), Stop is a no.
   const perms = { ...(await store.settings()).permissions };
   const threadOk: Partial<Record<Kind, boolean>> = { files: info?.files === true, web: info?.webOk === true };
   // The newer tools of this answer (src/toolkit.ts): the screen, the laptop helper, git and notes.
   let kit: Kit | null = null;
   let filesFolder = '';
+  // T4: the files this chat's earlier answers saved or changed, said to the model with the file tools so it keeps track.
+  const earlierFiles = earlierFilesLine(history);
   // This answer's file tools, when it had them: what save_file saved is held against what the answer says it saved.
   let fileTurn: FileTurn | null = null;
   let webNo = '';
   const WEB_NOT_ALLOWED = 'Web was not allowed for this answer, so it answered from what it knows.';
   // The model called a web tool and the call was refused (a no on the card, or nobody answered it in time).
   let webRefused = false;
+  // Web is off and the model called a web tool anyway (it was not offered): said under the answer (B10).
+  let webTried = false;
   const permitLate: string[] = [];
+  // Kinds whose card ran out (or came after one that did) in this answer, and the last such step (B10): a call refused
+  // for them is told "not allowed yet: no answer", not "the person did not allow it".
+  const unanswered = new Set<Kind>();
+  let skippedWhat = '';
   let stalledNote = '';
   // What a tool gave, read before the model sees it (src/promptscan.ts guardData): text that looks like orders for an AI
   // is fenced as data, and every tool use after it in this answer is asked on a card (Gate.hold), said under the answer.
@@ -883,9 +931,17 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const gate = new Gate({
     allowed: k => (k === 'files' || k === 'web' ? perms[k] === 'auto' : false) || threadOk[k] === true,
     ask: (kind, what, each, extra) => new Promise<Permit>(resolve => {
+      // Allow pressed on a card that ran out in an earlier answer in this chat (B10): this exact step goes ahead once,
+      // with no card. Not in an answer that read text that looked like orders for an AI: that is asked afresh.
+      const lateYes = extra?.held ? null : latePermits.use(openId, kind, what);
+      if (lateYes) return resolve(lateYes);
       // A card in this answer already ran out with nobody there: the rest are a no at once, said under the answer, not
-      // another five-minute wait each (stress test FILES-S30, 5 Dec 2026).
+      // another wait each (stress test FILES-S30, 5 Dec 2026). The model is told "not allowed yet" for them too.
       if (permitLate.length) {
+        unanswered.add(kind);
+        skippedWhat = what;
+        const line = skippedLine(what);
+        if (!permitLate.includes(line)) permitLate.push(line);
         if (!permitLate.includes(PERMIT_REST_NO)) permitLate.push(PERMIT_REST_NO);
         return resolve('no');
       }
@@ -895,26 +951,36 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       const mine = !(target && !target.here);
       if (mine) takeChat(ac, null, openId, who);
       let ended = false;
+      const id = randomUUID().slice(0, 8);
+      // How long this card waits (Settings, Chat permissions; 0 is Wait for me). Each card has its own timer.
+      const wait = perms.permitWait;
       const done = (p: Permit) => {
         if (ended) return;
         ended = true;
-        clearTimeout(timer);
+        stopTimer();
         if (live.permit === done) live.permit = null;
+        if (live.permitId === id) live.permitSkip = null;
         if (!mine || ac.signal.aborted) return resolve(p);
         void takeTurn(ac, runner, openId, who, send).then(() => resolve(p), () => resolve(p));
       };
-      // Nobody answered in time: said on the card and under the answer, then a no (the answer goes on without it).
-      const timer = setTimeout(() => {
-        const words = permitTimedOut(kind);
-        permitLate.push(words);
-        send('permit-end', { kind, text: words });
+      // Nobody answered in time, or a new message was sent meanwhile (B10): the model is told "not allowed yet", the
+      // answer says what it skipped, and the card stays open: Allow pressed later does that step in a follow-up answer.
+      const ranOut = (moved = false) => {
+        if (ended) return;
+        unanswered.add(kind);
+        skippedWhat = what;
+        permitLate.push(skippedLine(what));
+        latePermits.add(openId, { id, kind, what });
+        send('permit-end', { id, kind, late: true, text: lateCardWords(wait, moved) });
         done('no');
-      }, PERMIT_WAIT_MS);
+      };
+      const stopTimer = cardTimer(wait, () => ranOut());
       ac.signal.addEventListener('abort', () => done('no'), { once: true });
       live.permit = done;
-      live.permitId = randomUUID().slice(0, 8);
+      live.permitSkip = () => ranOut(true);
+      live.permitId = id;
       holdNoMore();
-      send('permit', { id: live.permitId, kind, who: member ? member.name.split(/\s+/)[0] : 'This chat', what, folder: kind === 'files' ? filesFolder : '', perms, thread: threadOk, wait: PERMIT_WAIT_MS, ...(each ? { each: true } : {}), ...(extra ?? {}) });
+      send('permit', { id, kind, who: member ? member.name.split(/\s+/)[0] : 'This chat', what, folder: kind === 'files' ? filesFolder : '', perms, thread: threadOk, wait, note: waitingNote(what, wait), ...(each ? { each: true } : {}), ...(extra ?? {}) });
     }),
     keep: async (k, p) => {
       if (isTierKind(k)) {
@@ -966,8 +1032,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     kit = turnKit;
     // A message that asks for no change (only to read, look or summarise): each save is asked on its own card.
     if (mode === 'message' && !asksChangeIn(message, history.filter(l => l.role === 'user' && !l.refused).map(l => l.content))) gate.readOnly('your message asked to read or look, not to change a file');
-    // The web and files together: the web's rounds and two more for the saves. With FILE_ROUNDS (6) alone, a "look it up,
-    // then save a table" answer used all six on the web and never saved (1 Dec, 2.2.18).
+    // The web and files together: the web's rounds and two more for the saves, or FILE_ROUNDS when that is more. With six
+    // file rounds alone, a "look it up, then save a table" answer used all six on the web and never saved (1 Dec, 2.2.18).
+    // With files, more rounds are granted while the answer is getting on with them (FILE_GROW, src/rounds.ts); the web
+    // alone keeps its own rounds.
     const webRounds = turnWeb ? (research ? RESEARCH_BUDGET.rounds : WEB_ROUNDS) : 0;
     const baseRounds = files && turnWeb ? Math.max(FILE_ROUNDS, webRounds + 2) : files ? FILE_ROUNDS : webRounds;
     const tools = turnWeb || files || turnKit ? {
@@ -981,7 +1049,17 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           const { askArtist } = await import('./queue.ts');
           return guardWords('ask_artist', await askArtist({ chat: openId, ...got }));
         }
-        if (turnKit?.has(n)) return guard(`the tool ${n}`, await turnKit.run(n, a, sig));
+        if (turnKit?.has(n)) {
+          const was = permitLate.length;
+          const got = await turnKit.run(n, a, sig);
+          // Its card ran out during this call (B10): "not allowed yet", not the kit's "the person did not allow it".
+          return permitLate.length > was ? notYetWords(skippedWhat) : guard(`the tool ${n}`, got);
+        }
+        // Web is off and the model asked for a web tool anyway: noted for the line under the answer, and told it is not there.
+        if (!turnWeb && !isFileTool(n) && webToolName(n)) {
+          webTried = true;
+          return `There is no tool called "${n}".`;
+        }
         if (!files && !turnWeb) return `There is no tool called "${n}".`;
         const toFiles = !!files && (isFileTool(n) || !turnWeb);
         const kind: Kind = toFiles ? 'files' : 'web';
@@ -997,6 +1075,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
             webRefused = true;
             // Only when nothing was looked up: earlier calls in this answer that were allowed and used are not called "not allowed".
             if (permitLate.length === late && !permitLate.includes(PERMIT_REST_NO) && !ac.signal.aborted && !turnWeb?.uses.length) webNo ||= WEB_NOT_ALLOWED;
+          }
+          // Nobody answered its card in time (B10): not a no, a "not yet", and the answer says what it skipped.
+          if (unanswered.has(kind)) {
+            if (!permitLate.includes(skippedLine(words))) permitLate.push(skippedLine(words));
+            return notYetWords(words);
           }
           return toFiles ? deniedFor(n) : deniedWords(kind);
         }
@@ -1014,9 +1097,12 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       // Web calls in one go run side by side: each site keeps its own pace, so pages on two sites take turns.
       parallel: (n: string) => !isFileTool(n) && n !== 'ask_artist' && !turnKit?.has(n),
       rounds: Math.max(baseRounds, turnKit?.rounds ?? 0),
+      ...(files ? { grow: { ...FILE_GROW } } : {}),
       // A long research answer: older results are cut down and the working notes handed back (src/researchtools.ts).
       ...(turnKit?.fold ? { fold: turnKit.fold } : {}),
       onCall: (n: string, a: string) => i.say(turnKit?.has(n) ? turnKit.words(n, a) : n === 'ask_artist' ? artistCallWords(a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a)),
+      // A call written to a tool that was not offered (src/engine.ts): a web one, with Web off, is said under the answer.
+      onMissing: (n: string) => { if (!turnWeb && webToolName(n)) webTried = true; },
     } : undefined;
     return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(files ? [ARTIST_LINE] : []), ...(turnKit?.lines ?? [])], withFiles: !!i.filesRoot };
   };
@@ -1048,13 +1134,14 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         if (filesRoot) filesFolder = filesRoot;
         return assembleTools({ say: text => send('status', { text }), filesRoot, kitOk: true, webPerCall: Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3))), webTotal, second: secondModelFor(shortName(target.model ?? '').toLowerCase()) });
       })() : null;
-      const farBase = farBox ? farBox.lines.reduce((all, line) => withLine(all, line), farBox.withFiles ? withFilesLine(turns, filesFolder, !info?.project) : turns) : turns;
+      const farBase = farBox ? farBox.lines.reduce((all, line) => withLine(all, line), farBox.withFiles ? withFilesLine(turns, filesFolder, !info?.project, earlierFiles) : turns) : turns;
       // Continue: a linked PC takes only a conversation that ends with the person's message, so it is asked to carry on.
       const farTurns = mode === 'continue' ? withContinueAsk(farBase) : farBase;
       try {
         shown = fresh(await target.brain.chat(webThere ? withLine(farTurns, WEB_LINE) : farTurns, answerTokens, text => show((shown = fresh(text))), inner.signal, { ...askOpts, ...(owe ? { rid: owe.rid } : {}), ...(webThere ? { web: webThere } : {}), ...(farBox?.tools ? { tools: farBox.tools } : {}) }));
         if (target.brain.tools?.length) awayTools = target.brain.tools;
         thought = target.brain.thought ?? null;
+        drafts = target.brain.drafts ?? [];
         // Stopped at its length limit (a linked PC says so from 2.0.43): Continue is offered, as for a model here.
         cut = target.brain.cut === true;
       } catch (error) {
@@ -1101,7 +1188,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         };
         const { tools, lines, withFiles } = await assembleTools({ say, filesRoot, kitOk, webPerCall, webTotal, second: secondModel });
         const repeats = repeatWatch();
-        const lined = lines.reduce((all, line) => withLine(all, line), withFiles ? withFilesLine(turns, filesFolder, !info?.project) : turns);
+        const lined = lines.reduce((all, line) => withLine(all, line), withFiles ? withFilesLine(turns, filesFolder, !info?.project, earlierFiles) : turns);
         return streamChat(runner.worker.base!, runner.view.model ?? '', lined, text => {
           const loop = repeats(text);
           shown = fresh(loop ?? text);
@@ -1150,6 +1237,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       if (r.stalled) stalledNote = `The model went quiet for ${Math.round(r.stalled / 60)} minutes part-way, so the answer was ended there. Press Continue to go on.`;
       if (r.thought) thought = { text: r.thought, seconds: r.thoughtSeconds, ...(r.thoughtStopped ? { stopped: r.thoughtStopped } : {}) };
       fromWorking = r.fromWorking === true;
+      drafts = r.drafts ?? [];
     }
   } catch (error) {
     holdNoMore();
@@ -1184,6 +1272,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     // The answer stays listed until the turn ends (live 'close'), not here: until it is saved, the next message in this
     // chat waits for it (and a queued subagent check after this still uses the runner and can be stopped).
     runnerUsed.set(runner, Date.now());
+    runnerAsked.add(runner);
     holdNoMore();
     // Came in whole, stopped, or failed there: nothing is owed any more.
     if (owe && !stillOwed) await dropOwed(owe.rid);
@@ -1203,13 +1292,17 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // The answer says it saved a file that no save_file call saved (and the chat's folder does not have): said under it.
   const turnFiles = fileTurn as FileTurn | null;
   const notSaved = mode === 'message' && shown.trim() ? await foundFirst(there => unsavedNote(shown, turnFiles?.saved ?? [], name => !!filesFolder && there(join(filesFolder, ...name.split(/[\\/]/)))), exists, false) : '';
+  // The file tools were on (a folder given, or files allowed) and the answer says it changed files, yet it saved none:
+  // said under it, as the person would otherwise take the claim for a change (an "I added a sidebar to all five pages"
+  // came with no tool call at all). Not when the note above already names the files.
+  const noneSaved = mode === 'message' && !!turnFiles && !turnFiles.saved.length && !notSaved && shown.trim() && changeClaimed(shown) ? NONE_SAVED_NOTE : '';
   // Its working ran to the end of what this chat's context leaves (the room was cut to it): said in those words, as the
   // context is the one limit nothing can lift (2 Dec 2026).
   const stoppedSaid = !thought?.stopped || !shown.trim() ? '' : thought.stopped === 'long' && thinkRoom < thinkAsked ? STOPPED_AT_CONTEXT : STOPPED_WORKING[thought.stopped];
   // Its message mentioned files but was about text pasted into it, so no file tools (src/filetools.ts filesAsk): what
   // to type to have them, shown with the answer rather than folded away.
   const filesHeld = mode === 'message' && !filesOffered && filesAskFor(message, history, !!info?.project).held ? FILES_HELD_NOTE : '';
-  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, stoppedSaid, used?.note() ?? '', notSaved, sumNote, filesHeld].filter(Boolean).join(' ');
+  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, stoppedSaid, used?.note() ?? '', notSaved, noneSaved, sumNote, filesHeld].filter(Boolean).join(' ');
   // A save point of the project folder after an answer that saved files in it (src/savepoints.ts): what it changed can
   // be seen (What changed under the answer, by its id) and put back. Said under the answer only the first time, or when
   // something was left out or went wrong. Not for a project kept at the top of the workspace: that history would hold
@@ -1305,7 +1398,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // found in the tool sweep of 5 Dec 2026, where the note was gone after a reload).
   const lineNote = [answerNote, subNote, pointSaid].filter(Boolean).join(' ');
   const wholeSeconds = Math.round((Date.now() - askedAt) / 100) / 10;
-  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(firstWordSaid ? { firstWord: firstWordSaid } : {}), ...(wholeSeconds > 0 ? { seconds: wholeSeconds } : {}), ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
+  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(firstWordSaid ? { firstWord: firstWordSaid } : {}), ...(wholeSeconds > 0 ? { seconds: wholeSeconds } : {}), ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
   // A stand-in for this answer (owed, src/server/owed.ts) never stays beside the answer itself.
   const rid = owe?.rid;
   if (shown.trim() && !(await store.changeChat(file, lines => [...lines.filter(l => !rid || l.waiting?.rid !== rid), line], mark))) return gone();
@@ -1338,16 +1431,22 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const inbox = waiting && !('error' in waiting) ? (waiting.group === memory.INBOX_GROUP ? { suggestId: waiting.id } : { suggestKept: true }) : {};
   // Only its working came back after it filled its room: the bigger sizes are offered under it, as when nothing came.
   const roomUp = fromWorking && thought?.stopped === 'long' && !away ? THINK_SIZES.filter(s => s > thinkAsked && s <= ctxFree) : [];
-  send('done', { text: shown, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
+  send('done', { text: shown, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
-  if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });
+  // The model called a web tool it was not given comes first; with neither, a quiet line (the page shows it once a chat)
+  // when Web could be used here: no "turn Web on" for a model without the Tools mark or a PC that gives no web.
+  if (!webAsked && mode === 'message' && webTried) send('weboff', { text: webTriedWords() });
+  else if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });
+  else if (!webAsked && mode === 'message' && !ac.signal.aborted && !target?.brain.toolsOff && (here ? !(await toolsWhy(runner)) : guestCaps?.web !== false && (jobRoutes.canWeb(target!.ref) || jobRoutes.canTools(target!.ref)))) send('weboff', { text: WEB_OFF_HINT, quiet: true });
   // Max is on and the model is loaded here alone: a card offers a Max load (Reload with linked PCs / Not now). Nothing loads by itself.
   if (maxSaid.card && !ac.signal.aborted) send('maxload', { text: maxSaid.card, model: modelId });
   // Asked to use tools on a model without the Tools mark: the notice names the PC and the model and offers models that
   // have it. It only offers: the chat keeps its model until the person picks another.
-  const noTools = (webAsked && !webAway && !!webWhy) || !!target?.brain.toolsOff;
-  if (noTools && !ac.signal.aborted) send('tools', toolsNotice({ pc: target && !target.here ? target.pc : thisPc(), model: (target && !target.here ? target.model : runner.view.modelName) || 'This model', offers: toolsModels() }));
+  // The chat's folder offered (a project, files allowed, or files used before) counts as tools on, as Web on does (B10).
+  const filesNoPlace = mode === 'message' && !filesSmall && (!target || target.here) && filesOffered && filesFor(filesModel, member) && !!(await toolsWhy(runner));
+  const noTools = (webAsked && !webAway && !!webWhy) || filesNoPlace || !!target?.brain.toolsOff;
+  if (noTools && !ac.signal.aborted) send('tools', toolsNotice({ pc: target && !target.here ? target.pc : thisPc(), model: (target && !target.here ? target.model : runner.view.modelName) || 'This model', offers: toolsModels(), away: !!target && !target.here }));
   res.end();
 }
 
@@ -1619,6 +1718,19 @@ const moreOrHandoff: Route = async ({ res, p, b }) => {
   return chatMore(res, p === '/api/chat/continue' ? 'continue' : 'handoff', at);
 };
 
+/**
+ * A yes on a card that ran out (B10), kept as the same answer on an open card is (the Gate's keep in answerTurn): Auto
+ * for this chat is marked on it, Auto always (Allowed for a newer kind) is saved in Settings, and once is only the step.
+ */
+async function keepLate(chatId: string, k: Kind, p: Permit): Promise<void> {
+  if (p === 'once') return;
+  const now = (await store.settings()).permissions;
+  if (isTierKind(k)) {
+    if (p === 'always') await store.saveSettings({ permissions: cleanPermissions({ tiers: { ...now.tiers, [k]: 'allowed' } }, now) });
+  } else if (p === 'always') await store.saveSettings({ permissions: { ...now, [k]: 'auto' } });
+  else await chats.mark(chatId, k === 'files' ? { files: true } : { webOk: true });
+}
+
 /** POST requests answered here, by path (the body is read already). */
 export const chatPost: Routes = {
   '/api/prompt/write': async ({ res, b }) => {
@@ -1662,7 +1774,11 @@ export const chatPost: Routes = {
     // A picture sent with it, for the model to look at (src/askpics.ts).
     const pic = readPicture(b.picture);
     if (pic && 'error' in pic) return json(res, 400, { error: pic.error });
-    return chatMessage(res, message, at, cleanFrom(b.from), b.agree === true, b.think === true, b.now === true, b.web === true, b.scanOk === true, pickedRoom(b.room), b.max === true, b.retry === true, pic, b.keeps === 'inbox' || b.keeps === 'none' ? b.keeps : 'owner');
+    // L14: a folder picked for a chat not made yet comes with its first message ({folder, drive}), checked as the folder
+    // route checks it; refused, the message is not sent. Given to a chat already made, it is ignored (Folder sets that).
+    const folder = at.chat ? null : chatFolders.given(b.folder, b.drive);
+    if (folder && 'error' in folder) return json(res, 400, { error: `${folder.error} The message was not sent.` });
+    return chatMessage(res, message, at, cleanFrom(b.from), b.agree === true, b.think === true, b.now === true, b.web === true, b.scanOk === true, pickedRoom(b.room), b.max === true, b.retry === true, pic, b.keeps === 'inbox' || b.keeps === 'none' ? b.keeps : 'owner', folder?.folder ?? '');
   },
   '/api/chat/sees': async ({ res, b }) => {
     // {chatId, who, model}: whether a picture can go with a message in that chat now ({why: ''}), or why not.
@@ -1759,14 +1875,29 @@ export const chatPost: Routes = {
   },
   '/api/chat/permit': async ({ res, b }) => {
     // {chatId, answer: once | thread | always | no}: the person's answer on the permission card (src/permits.ts).
-    const live = liveAnswers.get(String(b.chatId ?? ''));
+    const chatId = String(b.chatId ?? '');
+    const live = liveAnswers.get(chatId);
+    const id = typeof b.id === 'string' ? b.id : '';
+    // later: a new message was sent while this card waits (B10). The answer carries on without it now; the card stays open.
+    if (b.answer === 'later') {
+      if (live?.permitSkip && id && id === live.permitId) live.permitSkip();
+      return json(res, 200, { ok: true });
+    }
     const answer = cleanPermit(b.answer);
     if (!answer) return json(res, 400, { error: 'Answer once, thread, always or no.' });
-    if (!live?.permit) return json(res, 404, { error: 'That question has been answered or has ended.' });
+    // A card that ran out (B10) answered now: a yes is kept as asked, and that one step goes ahead in the follow-up
+    // answer the page sends with the words given back here.
+    const late = id && !(live?.permit && id === live.permitId) ? latePermits.take(chatId, id) : null;
+    if (late) {
+      if (answer === 'no') return json(res, 200, { ok: true });
+      await keepLate(chatId, late.kind, answer);
+      latePermits.allow(chatId, late.kind, late.what);
+      return json(res, 200, { ok: true, followUp: followUpWords(late.what) });
+    }
+    if (!live?.permit) return json(res, 404, { error: 'That question has been answered or has ended. A card left open for an hour, or from before TOMLIN restarted, cannot be answered: send your message again.' });
     // TL-17: a second click on a card must not answer the next card, which the person has not seen. The page sends the
     // card's id; an answer for another card is refused, and one with no id that comes within a second of the last
     // answer is taken as that same click again.
-    const id = typeof b.id === 'string' ? b.id : '';
     if (id ? id !== live.permitId : Date.now() - live.answeredAt < PERMIT_DOUBLE_MS) return json(res, 409, { error: 'That answer was for a card that has gone: read the card showing now and answer it.' });
     live.answeredAt = Date.now();
     live.permit(answer);
@@ -1792,6 +1923,51 @@ export const chatPost: Routes = {
     const c = await chats.get(b.chatId);
     if (c) await chats.mark(c.id, { web: b.on === true });
     return json(res, 200, { ok: true });
+  },
+  '/api/chat/folder/get': async ({ res, b }) => {
+    // {chatId}: the folder given to this chat (Folder in the chat box), '' when it works in its own; `why` when the one
+    // given cannot be used now (gone, or a link that leads somewhere refused).
+    const c = await chats.get(b.chatId);
+    const given = c ? chatFolders.get(c.id) : null;
+    if (!given) return json(res, 200, { folder: '', drive: false });
+    try {
+      return json(res, 200, { folder: chatFolders.use(given), drive: chatFolders.isDriveRoot(given) });
+    } catch (e) {
+      return json(res, 200, { folder: given, drive: chatFolders.isDriveRoot(given), why: (e as Error).message });
+    }
+  },
+  '/api/chat/folder': async ({ res, b }) => {
+    // {chatId, folder, drive?}: I5, give this chat a folder of yours (or a whole drive, with drive: true) for its file
+    // tools; {chatId, folder: ''}: back to its own folder. The page's own door only (a guest or a linked PC has none);
+    // checked as src/externalfolder.ts says. "Auto: this chat only" for files is taken back: the first use in the new
+    // folder asks again. Nothing is copied, moved or deleted. {chatId: ''} (L14, a chat not made yet): only checked here;
+    // the page keeps it and sends it with the first message, which checks it again and sets it as the chat is made.
+    const e = chatFolders.given(b.folder, b.drive);
+    if (!b.chatId) {
+      if (e && 'error' in e) return json(res, 400, { error: e.error });
+      return json(res, 200, e ? { folder: e.folder, drive: chatFolders.isDriveRoot(e.folder) } : { folder: '', drive: false });
+    }
+    const c = await chats.get(b.chatId);
+    if (!c) return json(res, 404, { error: 'That chat is not there any more (it may have been deleted in another window). Nothing was changed.' });
+    if (!e) {
+      await chatFolders.set(c.id, '');
+      if (c.files) await chats.mark(c.id, { files: false });
+      return json(res, 200, { folder: '', drive: false });
+    }
+    if ('error' in e) return json(res, 400, { error: e.error });
+    await chatFolders.set(c.id, e.folder);
+    if (c.files) await chats.mark(c.id, { files: false });
+    return json(res, 200, { folder: e.folder, drive: chatFolders.isDriveRoot(e.folder) });
+  },
+  '/api/chat/folder/pick': async ({ req, res }) => {
+    // Select folder… for a chat: Windows' picker on this PC's screen; the page then sends what was picked to /api/chat/folder.
+    if (!fromThisPc(req.socket.remoteAddress)) return json(res, 403, { error: 'Select folder opens a window on the PC TOMLIN runs on, so it works only on that PC. Type the folder path instead.' });
+    try {
+      const dir = await folderPicker.pick(PICK_CHAT);
+      return json(res, 200, dir ? { dir } : { cancelled: true });
+    } catch (e) {
+      return json(res, 500, { error: (e as Error).message });
+    }
   },
   '/api/chat/max': async ({ res, b }) => {
     // {chatId, on}: Max switched on or off in a chat's box, kept on that chat (a chat not made yet keeps it at its first
@@ -1829,6 +2005,8 @@ export const chatPost: Routes = {
     if (open) {
       // An answer still running here saves nothing after this (its turn checks the mark).
       store.chatEmptied(chats.file(open.id));
+      // An answer a linked PC still owes it is not collected into the emptied chat later.
+      await dropOwedFor(open.id);
       // Under the same lock as every other change, so a save already on its way cannot bring the old lines back.
       await store.changeChat(chats.file(open.id), () => []);
       // The pictures sent in it go with its messages, as they do when the chat is deleted: no message shows them now.

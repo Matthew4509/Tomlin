@@ -60,8 +60,8 @@
             el('button', { class: 'btn', type: 'button', text: 'Change', onclick: () => openForm(k) }),
             el('button', { class: 'btn', type: 'button', text: k.paused ? 'Switch on' : 'Pause', title: k.paused ? 'This key works again' : 'This key is refused until you switch it on again; nothing is deleted', onclick: () => pause(k) }),
             el('button', { class: 'btn danger', type: 'button', text: 'Remove', onclick: () => remove(k) }))),
-        ticksPart(k, tickName),
-        el('p', { class: 'hint', text: `PCs: ${k.pcs.map(pcName).join(', ')}. ${k.never ? 'Never expires (not recommended).' : `${k.expired ? 'Ended' : 'Ends'} ${when(k.expires)}.`} At most ${k.perMinute} calls a minute.` }),
+        ticksPart(k, tickName, pcName),
+        el('p', { class: 'hint', text: k.never ? 'Never expires (not recommended).' : `${k.expired ? 'Ended' : 'Ends'} ${when(k.expires)}.` }),
         el('p', { class: 'hint apps-key-last', text: k.last ? `Last used ${when(k.last)}.` : 'Never used.' }));
     }) : [el('p', { class: 'hint', text: 'No keys yet. Press "Make a key" for the first app.' })]));
     const all = view?.log ?? [];
@@ -79,16 +79,17 @@
   }
 
   /**
-   * A key's ticks in a line: how many, and the Advanced ones by name (those are the ones to look at); every tick in a fold.
+   * A key in one short line, "19 permissions, 4 PCs"; which ones, the PCs by name and the call limit in its fold.
    * @param {any} k
    * @param {(id: string) => string} tickName
+   * @param {(id: string) => string} pcName
    */
-  function ticksPart(k, tickName) {
-    if (!k.ticks.length) return el('p', { class: 'hint', text: 'May: nothing yet (no ticks).' });
-    const adv = k.ticks.filter(isAdvanced);
-    const head = `${k.ticks.length} permission${k.ticks.length === 1 ? '' : 's'}${adv.length ? `, ${adv.length} advanced: ${adv.map(tickName).join(', ')}` : ', none advanced'}.`;
+  function ticksPart(k, tickName, pcName) {
+    const n = k.ticks.length, pcs = k.pcs.length;
+    const head = `${n ? `${n} permission${n === 1 ? '' : 's'}` : 'No permissions yet'}, ${pcs} PC${pcs === 1 ? '' : 's'}`;
     return el('details', { class: 'apps-key-ticks' }, el('summary', { class: 'hint', text: head }),
-      el('p', { class: 'hint', text: `May: ${k.ticks.map(tickName).join(', ')}. Frees a model only after it sat unused ${k.idleMinutes ?? 10} minute${k.idleMinutes === 1 ? '' : 's'}${k.ticks.includes('forceFree') ? ' (or at once: Force-free)' : ''}.` }));
+      el('p', { class: 'hint', text: n ? `May: ${k.ticks.map(tickName).join(', ')}. Frees a model only after it sat unused ${k.idleMinutes ?? 10} minute${k.idleMinutes === 1 ? '' : 's'}${k.ticks.includes('forceFree') ? ' (or at once: Force-free)' : ''}.` : 'May: nothing yet (no ticks).' }),
+      el('p', { class: 'hint', text: `PCs: ${k.pcs.map(pcName).join(', ')}. At most ${k.perMinute} calls a minute.` }));
   }
 
   async function load() {

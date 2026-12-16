@@ -72,6 +72,8 @@ import { startDiskLog } from '../disklog.ts';
 import { keptNow as stickKeeps, memBreakdown } from '../memlog.ts';
 import { startReadings } from '../worklog.ts';
 import { DOORS } from './doors/table.ts';
+import { clockNode } from './clocknode.ts';
+import { WIN_ASK_FILE, cleanClockMode } from '../clocksync.ts';
 import { pair } from './doors/pairing.ts';
 
 /** A change a linked PC made here, or one made for it, that the owner may want to read later: in the window and the log. */
@@ -83,6 +85,20 @@ const noted = (line: string) => {
 // ---- This PC as a worker for other PCs (off unless its owner turns it on) ----
 
 export let shareState: share.ShareState = { ...share.DEFAULT_SHARE };
+/** The network clock here (src/jobrun/clocknode.ts): the gap a host's hello shows, the switch, the door that sets it. */
+const clockHere = clockNode({
+  mode: () => cleanClockMode(shareState.clockSync),
+  pcName: () => shareState.name,
+  askFile: () => join(d.store.dir, WIN_ASK_FILE),
+  warn: line => {
+    console.log(line);
+    log.warn('clock', line);
+  },
+  info: line => {
+    console.log(line);
+    log.info('clock', line);
+  },
+});
 let shareServer: Server | null = null;
 let shareError = '';
 const guard = new share.PinGuard();
@@ -194,7 +210,7 @@ function clusterHello(local: string | undefined): { borrows: string[]; via: stri
 export const shareListening = () => !!shareServer;
 
 export function shareView() {
-  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: carry.cleanAllow(shareState.allow), gpuCompiler: { windows: process.platform === 'win32', agreed: shareState.gpuCompilerAgreed ?? null }, kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), usbNode: !!usbStick || shareState.usbNode === true, plainLinks: share.NODE_PLAIN_LINKS, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
+  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: myAllow(), gpuCompiler: { windows: process.platform === 'win32', agreed: shareState.gpuCompilerAgreed ?? null }, kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, clock: clockHere.view(), lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), usbNode: !!usbStick || shareState.usbNode === true, plainLinks: share.NODE_PLAIN_LINKS, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
 }
 
 /** Requests for more time from guests on passes made here (the node's own), for this PC's page. */
@@ -521,9 +537,12 @@ function claimView(c: owner.Claim) {
   return { id: c.id, state, name: c.name, said };
 }
 
+/** This PC's ticks as they count (a USB stick never keeps backups: carry.ownAllow). */
+export const myAllow = () => carry.ownAllow(shareState.allow, !!usbStick || shareState.usbNode === true);
+
 /** A3: a linked PC's backup name, backup PIN (a hash) and recovery codes (hashes), kept beside its restore points. */
 async function ownerSet(b: Record<string, unknown>, who: share.ShareState['paired'][number]): Promise<{ status: number; json: Record<string, unknown> }> {
-  if (!carry.cleanAllow(shareState.allow).backup) return { status: 403, json: { error: `"${shareState.name}" does not keep backups for other PCs now (its owner ticks "Enable backups" on This PC).` } };
+  if (!myAllow().backup) return { status: 403, json: { error: `"${shareState.name}" does not keep backups for other PCs now (its owner ticks "Enable backups" on This PC).` } };
   const keep = keepOf(who);
   const owners = await owner.readOwners(d.carry.keptRoot);
   const mine = owners.find(o => o.keep === keep);
@@ -1182,6 +1201,30 @@ async function ctxSetHere(b: Record<string, unknown>, by: string): Promise<{ sta
 }
 
 /**
+ * A linked PC moved a hire off one of this PC's models (or let them go): that model is let go now if it was loaded only
+ * for that PC and is not answering or drawing. A worker nobody sits at never drops a model by itself, so without this
+ * it stayed loaded until a restart. A model another linked PC uses, or this PC's own owner loaded, is left as it is.
+ */
+async function letGoHere(link: string, kind: 'chat' | 'image', id: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const onlyFor = (links: Set<string>) => links.size > 0 && [...links].every(l => l === link);
+  if (kind === 'image') {
+    const v = d.imagePane.view;
+    if (!pictureFor || pictureFor.id !== id || v.model !== id || !onlyFor(pictureFor.links) || drawing || d.imageBusy()) return { status: 200, json: { letGo: false } };
+    pictureFor = null;
+    await d.imagePane.disconnect();
+  } else {
+    const v = loadedForPc.get(id);
+    const r = d.runnerFor(id);
+    if (!v || !onlyFor(v.links) || lending.has(id) || !r || r.view.state !== 'connected' || d.busy(r)) return { status: 200, json: { letGo: false } };
+    loadedForPc.delete(id);
+    await r.disconnect();
+  }
+  const name = kind === 'image' ? pictureName(d.pictureModels().find(m => m.id === id)) ?? id : d.chatList().find(m => m.id === id)?.name ?? id;
+  noted(`Let go of ${name}: the linked PC that loaded it moved its hire off it.`);
+  return { status: 200, json: { letGo: true, said: `${name} was let go on "${shareState.name}".` } };
+}
+
+/**
  * A linked PC asks this PC to let go of the models it loaded for linked PCs, now (not after the idle minutes), so another
  * model can load. A model answering or drawing is left to finish and named; a model this PC's own owner loaded is never
  * let go, only named.
@@ -1385,7 +1428,7 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
     // The answer so far is sealed and sent as it grows, not at every word-piece (src/engine.ts paced).
     const words = paced(text => send('text', { text }));
     try {
-      const got = await brainForRef(id, forPc, 'on that PC', text => send('status', { text }), signal);
+      const got = await brainForRef(id, forPc, 'on that PC', (text, load) => send('status', { text, ...(load ? { load } : {}) }), signal);
       loadedFor(id, forPc, link, fresh);
       // Someone at this PC started a chat on it while it loaded: theirs finishes first (it is never cut for a linked PC).
       // Not for ever: a busy mark that never clears held this PC's line for good (TOMLIN_OWNER_WAIT_SECONDS for tests).
@@ -1402,7 +1445,7 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
       if (turns) await got.brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send, link, keep?.rid, isGuest), ...(box ? { tools: box } : {}) });
       else await got.brain.ask(ask.system, ask.user, maxTokens, words.push, signal, { ...(box ? { tools: box } : {}), ...(b.repeatSentences === false ? { repeatSentences: false } : {}) });
       words.flush();
-      send('done', { model: name, speed: got.brain.last ?? null, thought: got.brain.thought ?? null, usage: usedHere(), ...(got.brain.cut ? { cut: true } : {}), ...(web?.turn.uses.length ? { tools: web.turn.uses } : {}), ...(offered && !hostTools ? { toolsOff: `${name} cannot call tools` } : {}) });
+      send('done', { model: name, speed: got.brain.last ?? null, thought: got.brain.thought ?? null, ...(got.brain.drafts?.length ? { drafts: got.brain.drafts } : {}), usage: usedHere(), ...(got.brain.cut ? { cut: true } : {}), ...(web?.turn.uses.length ? { tools: web.turn.uses } : {}), ...(offered && !hostTools ? { toolsOff: `${name} cannot call tools` } : {}) });
       answered = true;
     } catch (e) {
       words.flush();
@@ -1680,9 +1723,10 @@ const nodeSide = {
   get giveNode() { return giveNode; },
   get powerOffNode() { return powerOffNode; },
   get permNode() { return permNode; },
+  clockHere,
   workerJson, saveShare, keepOf, lockOf, noted, sharedNow, stickApps, LINUX_DOOR, line, GUEST_CAN, installedAt,
   keptDiskNow, memRoomNow, modelsRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere,
-  loadedForPc, ownerSet, claimAsk, claimView, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, loadHere,
+  loadedForPc, ownerSet, claimAsk, claimView, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, letGoHere, loadHere,
   usbAdminCheck, notOnPass, lineTurn, lineOld, lineNotStarted, workerDraw, modelChat, runFor, projectOf, webFor,
   hostToolsFor, callsTools, boxFor, askOpts, usedHere, toolWaits, loopWaits, guard, nodePairKey, usePairNonce,
 };
@@ -2115,6 +2159,10 @@ export async function setShare(b: Record<string, unknown>) {
   if ('name' in b) shareState.name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'Worker PC';
   shareState.port = port;
   if ('pinOn' in b) shareState.pinOn = b.pinOn === true;
+  // "Set up clock sync" (Windows): one Windows prompt makes the task that may set this PC's clock (src/clocksync.ts).
+  // Only at this PC, never from a linked one; the rest of this change is saved whatever the prompt's answer.
+  let clockSaid: { said: string } | { error: string } | null = null;
+  if (b.clockSetup === true) clockSaid = await clockHere.setup();
   // "Agree and turn on" (GPU compute, on Windows): Microsoft's shader compiler is copied from this PC's Windows folder,
   // the agreement kept, then GPU compute turned on (src/gpucompiler.ts). Only at this PC, never from a linked one.
   let gpuSaid = '';
@@ -2132,6 +2180,8 @@ export async function setShare(b: Record<string, unknown>) {
     if (!was && shareState.allow.lend === true) void checkSpeed('ticked');
   }
   if ('lendIdle' in b) shareState.lendIdle = cleanLendIdle(b.lendIdle);
+  // "clock outdate sync [auto]" (src/clocksync.ts): Auto, Ask first or Only warn; Auto unless changed.
+  if ('clockSync' in b) shareState.clockSync = cleanClockMode(b.clockSync);
   if ('freeUnused' in b) shareState.freeUnused = nodestaff.cleanFreeUnused(b.freeUnused);
   if ('plainLinks' in b) shareState.plainLinks = b.plainLinks === true;
   if ('guestCaps' in b) shareState.guestCaps = nodeline.cleanCaps(b.guestCaps);
@@ -2181,6 +2231,7 @@ export async function setShare(b: Record<string, unknown>) {
   // answer, step and picture the host is waiting for, and a name, a code or "Start when this PC starts" is read live.
   if (shareState.on !== was.on || shareState.port !== was.port || (shareState.on && !shareServer)) await applyShare();
   if (ownChanged) passHooks.changed();
+  if (clockSaid) return { status: 'error' in clockSaid ? 409 : 200, body: { ...shareView(), ...('error' in clockSaid ? { error: clockSaid.error } : { clockSaid: clockSaid.said }) } };
   return { status: 200, body: made ? { ...shareView(), madePass: { id: made.pass.id, code: made.code, label: made.pass.label, expires: made.pass.expires } } : gpuSaid ? { ...shareView(), gpuSaid } : shareView() };
 }
 
@@ -2216,10 +2267,11 @@ export function startNode(): void {
   void readKept();
   setInterval(readKept, 60_000).unref();
   carryNode = carry.nodeSide({
-    allow: () => shareState.allow ?? carry.NO_ALLOW,
+    allow: () => (shareState.allow ? myAllow() : carry.NO_ALLOW),
     shared: onThisPc,
     pcName: () => shareState.name,
     chatFiles: d.carry.chatFiles,
+    chatMissing: id => d.carry.chatMissing?.(id) ?? null,
     pictureFiles: d.carry.pictureFiles,
     // Read each time: the folder models are kept in can be changed while TOMLIN runs.
     get chatDir() { return d.carry.chatDir; },

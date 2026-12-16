@@ -8,7 +8,7 @@ import { stamped } from './webtools.ts';
 import { join } from 'node:path';
 import * as ws from './workspace.ts';
 import { paramsB, withFileTools } from './staff.ts';
-import { checkSave, looksSecret } from './rules.ts';
+import { checkSave, checkUnreadSave, looksSecret } from './rules.ts';
 import { unfence } from './promptscan.ts';
 import { secretPath } from './codetools.ts';
 import { OWNED_WHY, ownedByTomlin } from './folders.ts';
@@ -142,8 +142,51 @@ export const isFileTool = (name: string) => NAMES.has(name);
 export const hadFileTools = (lines: { role: string; filesSaved?: string; tools?: { name: string }[] }[]): boolean =>
   lines.some(l => l.role === 'assistant' && (!!l.filesSaved || (Array.isArray(l.tools) && l.tools.some(u => !!u && isFileTool(u.name)))));
 
-/** Rounds of calls before the answer is asked for with the tools off: a change is a list, a read or two and a save. */
-export const FILE_ROUNDS = 6;
+/** The most file names the "changed earlier" line names (the newest ones); the rest are counted. */
+export const EARLIER_MAX = 30;
+
+/**
+ * The files the chat's earlier answers saved or changed, newest last, from what TOMLIN kept on each answer (filesSaved,
+ * and its save_file and edit_file calls that worked): never the model's own words. Names are cleaned of line breaks and
+ * brackets. At most EARLIER_MAX (the newest); `more`: how many older ones were left out.
+ */
+export function filesChangedEarlier(lines: readonly { role: string; content?: unknown; filesSaved?: string; tools?: readonly { name: string; input?: unknown; ok?: boolean }[] }[]): { names: string[]; more: number } {
+  const clean = (t: string) => t.replace(/[\u0000-\u001f\u007f[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const seen: string[] = [];
+  for (const l of lines) {
+    if (l.role !== 'assistant') continue;
+    const saved = [...(l.filesSaved ?? '').replace(/^Saved:\s*/i, '').matchAll(/(.+?) \([\d,]+ bytes?\)(?:, |$)/g)].map(m => m[1]);
+    const called = (Array.isArray(l.tools) ? l.tools : []).filter(u => !!u && (u.name === 'save_file' || u.name === 'edit_file') && u.ok === true && typeof u.input === 'string').map(u => String(u.input));
+    for (const raw of [...saved, ...called]) {
+      const name = clean(raw.replace(/\\/g, '/').replace(/^\.\//, ''));
+      if (!name) continue;
+      const at = seen.indexOf(name);
+      if (at >= 0) seen.splice(at, 1);
+      seen.push(name);
+    }
+  }
+  return { names: seen.slice(-EARLIER_MAX), more: Math.max(0, seen.length - EARLIER_MAX) };
+}
+
+/**
+ * One line for a chat with file tools (T4, put after the person's newest message by withFilesLine): the files this
+ * chat's earlier answers saved or changed, so a model editing a site over several answers keeps track of what it did and
+ * does not say earlier edits were lost. '' when none.
+ */
+export function earlierFilesLine(lines: Parameters<typeof filesChangedEarlier>[0]): string {
+  const { names, more } = filesChangedEarlier(lines);
+  if (!names.length) return '';
+  return `[From TOMLIN, not the person: files you saved or changed earlier in this chat: ${names.join(', ')}${more ? ` and ${more} older ones` : ''}. They are in the folder as saved unless the person changed them since: read one with read_file to see it as it is now.]`;
+}
+
+/**
+ * Rounds of calls a file answer starts with. Six were too few: editing all six pages of a small site takes about 13 calls,
+ * and 6 of 8 such answers ran out after reading and before saving. When they are used up, FILE_GROW grants FILE_GROW.step
+ * more at a time while the answer reads or saves files it had not before and does not loop (src/rounds.ts), never past
+ * FILE_GROW.most in all; then the answer is asked for with the tools off, as before.
+ */
+export const FILE_ROUNDS = 15;
+export const FILE_GROW = { step: 15, most: 60 } as const;
 
 /** Added to the system turn when the file tools are on. */
 export const FILES_LINE = 'You can work on the person\'s files yourself, in the folder this chat works in: list_files shows them, read_file reads one, save_file writes one to the drive. The person is asked to allow it the first time. Read a file before you change it, save the whole file (or, for a small change to a long file, edit_file with the exact lines to change), and say which files you saved. Do not bring up files or these tools unless the person asks for something that needs them.';
@@ -315,6 +358,36 @@ export function unsavedNote(text: string, saved: string[], there: (name: string)
   ].filter(Boolean).join(' ');
 }
 
+/** "I added", "I've updated", "we have now changed": a change said as done, in the first person. */
+const DID_CHANGE = /\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:now|also|just|already|successfully|then)\s+)*(?:added|changed|updated|edited|saved|wrote|written|created|modified|inserted|replaced|fixed|removed|deleted|styled|applied|moved|renamed|rewrote|rewritten|appended|implemented|made\s+(?:the\s+|these\s+|those\s+|all\s+(?:the\s+)?)?(?:changes?|edits?))\b/i;
+/** "index.html has been updated", "the changes have been saved", "both pages are now updated". */
+const BEEN_CHANGED = new RegExp(`(?:\\b(?:files?|pages?|stylesheets?|changes?|edits?)|${CLAIM_NAME})\\s+(?:(?:has|have)\\s+(?:now\\s+)?been|(?:is|are|was|were)\\s+now)\\s+(?:successfully\\s+)?(?:added|changed|updated|edited|saved|written|created|modified|applied|made|fixed|styled)\\b`, 'i');
+/** "Updated index.html …", "- Added a sidebar to post-1.html": a line or sentence that opens with the change and names a file. */
+const OPENS_CHANGED = new RegExp(`^\\s*(?:[-*•]\\s+|\\d+\\.\\s+)?(?:\\*\\*)?(?:Added|Updated|Changed|Edited|Modified|Saved|Created|Wrote|Fixed|Inserted|Styled|Replaced|Removed)\\b[^\\n]{0,120}?${CLAIM_NAME}`);
+/** A file word or a file's name in the sentence: a first-person change counts only when it is about files. */
+const FILE_WORD = new RegExp(`\\b(?:files?|pages?|stylesheets?|folder|disk|drive)\\b|${CLAIM_NAME}`, 'i');
+/** A sentence that says nothing was changed: "no files were changed", "I could not save", "I ran out of tool calls". */
+const SAYS_NONE = /\b(?:no|nothing|none|not|never|unable|without|instead)\b|n't\b|\bran out\b|\bwould\b|\bcould\b|\bshould\b|\bif\b|\bwill\b|\bcan\b|\bplan\b/i;
+/** The answer as a whole says no change was made: then a change it also seems to claim is not said back to it. */
+const ANSWER_SAYS_NONE = /\b(?:no|none of the)\s+(?:files?|changes?|pages?|edits?)\b[^.!?\n]{0,40}?\b(?:were|was|have been|has been|got)\s+(?:changed|saved|made|written|edited|updated|modified)\b|\bnothing\s+(?:was|has been|is|got)\s+(?:changed|saved|written|edited|updated|modified)\b|\b(?:did ?n[o']?t|could ?n[o']?t|was ?n[o']?t able to|wasn't able to|unable to|can ?n[o']?t|cannot|have ?n[o']?t|haven't|has ?n[o']?t)\s+(?:yet\s+|actually\s+)?(?:save|change|edit|update|write|modify|make|add|apply)\b|\bran out of\b/i;
+
+/**
+ * Whether an answer says it changed files: "I added an article sidebar to all five article pages and styled it in
+ * styles.css", "index.html has been updated", "Updated styles.css". Not a plan, a question or a no ("I could not save",
+ * "no files were changed"), not a read or a list ("Here are the HTML files in your folder"); code blocks are left out.
+ * A model with the folder given answered with that sidebar claim and made no tool call at all, and nothing said so.
+ */
+export function changeClaimed(text: string): boolean {
+  const t = text.replace(/```[\s\S]*?```/g, ' ').slice(0, 20_000);
+  if (ANSWER_SAYS_NONE.test(t)) return false;
+  // Sentences: a full stop that ends one (not the one in "styles.css"), a ! or ?, or a line break.
+  const sentences = t.split(/(?<=[!?])\s+|\.(?!\w)\s*|\n+/);
+  return sentences.some(s => !SAYS_NONE.test(s) && ((DID_CHANGE.test(s) && FILE_WORD.test(s)) || BEEN_CHANGED.test(s) || OPENS_CHANGED.test(s)));
+}
+
+/** Under an answer that says it changed files when no file was saved in it (the folder given, its file tools on). */
+export const NONE_SAVED_NOTE = 'The answer says it changed files, but no file was saved in this answer: nothing on disk changed. Ask it again to save the changes.';
+
 /**
  * wantsFiles for an answer: a Continue has no message of its own, so it is asked about the last thing the person said in
  * the chat (the question the cut answer was answering). Offered the tools on every Continue, a plain chat could be given
@@ -342,13 +415,19 @@ export function filesLine(folder = '', own = false): string {
 
 /**
  * The turns with FILES_LINE at the end of the system turn (one is put first when there is none), and a hire's lines that
- * send code to a block for the Save button turned to save_file (src/staff.ts withFileTools).
+ * send code to a block for the Save button turned to save_file (src/staff.ts withFileTools). `earlier`: the line of
+ * files changed earlier in this chat (earlierFilesLine), put at the end of the newest message of the person's, not in
+ * the system turn: that turn stays the same from turn to turn, so a runner keeps its cached prompt.
  */
-export function withFilesLine<T extends { role: string; content: string }>(turns: T[], folder = '', own = false): T[] {
+export function withFilesLine<T extends { role: string; content: string }>(turns: T[], folder = '', own = false, earlier = ''): T[] {
   const line = filesLine(folder, own);
   const i = turns.findIndex(t => t.role === 'system');
-  if (i < 0) return [{ role: 'system', content: line } as T, ...turns];
-  return turns.map((t, j) => (j === i ? { ...t, content: t.content ? `${withFileTools(t.content)}\n\n${line}` : line } : t));
+  const lined = i < 0 ? [{ role: 'system', content: line } as T, ...turns] : turns.map((t, j) => (j === i ? { ...t, content: t.content ? `${withFileTools(t.content)}\n\n${line}` : line } : t));
+  if (!earlier) return lined;
+  // No message of the person's in words (none, or one sent as parts with a picture): at the end of the system turn.
+  const last = lined.findLastIndex(t => t.role === 'user');
+  const at = last >= 0 && typeof lined[last].content === 'string' ? last : i < 0 ? 0 : i;
+  return lined.map((t, j) => (j === at ? { ...t, content: `${t.content}\n\n${earlier}` } : t));
 }
 
 /** What a file call is doing, for the answer's place while it runs. */
@@ -491,7 +570,7 @@ export class FileTurn {
       return inFileTurn(this.root, owned ?? String(a.path ?? ''), async () => {
       // Standing rules, checked in code (src/rules.ts): no empty or gutted save, no keys or passwords.
       const was = await ws.read(this.root, a.path);
-      const refused = typeof a.text === 'string' ? checkSave('error' in was ? null : was.text, a.text) : null;
+      const refused = typeof a.text !== 'string' ? null : 'error' in was ? (was.big ? checkUnreadSave(a.text) : checkSave(null, a.text)) : checkSave(was.text, a.text);
       if (refused) return refused;
       const r = await ws.save(this.root, a.path, a.text, true, true);
       if ('error' in r) return r.error;

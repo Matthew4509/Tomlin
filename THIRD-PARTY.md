@@ -8,6 +8,7 @@ TOMLIN's own files are under the MIT licence with the Commons Clause (LICENSE). 
 |---|---|---|---|
 | Node.js (node.exe, Windows x64), runs TOMLIN and its installer | 24.16.0 | MIT; it contains parts under their own licences (V8, OpenSSL, ICU, libuv, and others), listed in full in runtime/node/LICENSE (the LICENSE file of that Node.js release, https://github.com/nodejs/node/blob/v24.16.0/LICENSE) | runtime/node |
 | llama.cpp (llama-server, CPU build) | b11284 | MIT | runtime/llama-cpu |
+| llama.cpp (llama-server, CPU build, the newer one: reads Qwen 4) | b12977 | MIT | runtime/llama-cpu2 |
 | stable-diffusion.cpp (sd-server, CPU build) | master-929 (3f8527a) | MIT | runtime/sd-cpu |
 | LLVM OpenMP runtime (inside the llama.cpp build) | | Apache-2.0 with LLVM exception | runtime/llama-cpu/LICENSE-LLVM-OpenMP |
 | distributed-llama (dllama worker, two CPU builds: AVX2 and AVX), only for the engine test of a linked PC | v0.17.1, built with Clang | MIT | tools/dllama (tools/dllama/LICENSE.txt) |

@@ -48,7 +48,8 @@ async function packedFits(file: string, at: number, packed: number, size: number
 /**
  * The entries a zip file lists in its central directory (read from its end; the file is never opened whole). A packed
  * (deflated) entry is unpacked and counted against its listing too (packedFits), and one packed any other way, or whose
- * own header disagrees with the listing, is marked as lying.
+ * own header disagrees with the listing (its name or way of packing for every entry, its sizes for a packed one), is
+ * marked as lying: Windows' tar writes each entry under the name in its own header, so that is the name checked.
  */
 export async function zipEntries(file: string): Promise<ZipEntry[]> {
   const f = await open(file, 'r');
@@ -79,7 +80,7 @@ export async function zipEntries(file: string): Promise<ZipEntry[]> {
     if (cd + cdSize > size || cdSize > 64 * 1024 ** 2) throw new Error('not a zip (its listing is not where it says)');
     const b = await read(cd, cdSize);
     const out: ZipEntry[] = [];
-    const packed: { entry: ZipEntry; method: number; packed: number; local: number }[] = [];
+    const all: { entry: ZipEntry; method: number; packed: number; local: number; raw: Buffer }[] = [];
     let p = 0;
     // The count it gives is not trusted past the listing itself, nor past one more than any limit.
     for (let n = 0; n < count && n <= MAX_ENTRIES && p + 46 <= b.length && b.readUInt32LE(p) === 0x02014b50; n++) {
@@ -110,17 +111,36 @@ export async function zipEntries(file: string): Promise<ZipEntry[]> {
       // A Unix zip tool marks a symlink in the high half of the attributes; Windows tools leave it empty.
       const entry: ZipEntry = { name, size: entrySize, link: host === 3 && ((attrs >>> 16) & 0o170000) === 0o120000 };
       out.push(entry);
-      // Stored entries are only ever as big as the zip itself; packed ones are checked below. A TOMLIN zip uses no other way.
-      if (method !== 0) packed.push({ entry, method, packed: packedSize, local });
+      all.push({ entry, method, packed: packedSize, local, raw: b.subarray(p + 46, p + 46 + nl) });
       p += 46 + nl + xl + cl;
     }
-    for (const e of packed) {
-      if (e.method !== 8 || e.packed < 0 || e.entry.size < 0 || e.local < 0) {
+    // Each entry's own header is read in its place in the file, a small block at a time: tens of thousands of tiny
+    // entries are then a few hundred reads, not one each.
+    let blockAt = -1;
+    let block = Buffer.alloc(0);
+    const near = async (at: number, n: number) => {
+      if (blockAt < 0 || at < blockAt || at + n > blockAt + block.length) {
+        blockAt = at;
+        block = await read(at, Math.max(n, 4096));
+      }
+      return block.subarray(at - blockAt, at - blockAt + n);
+    };
+    for (const e of [...all].sort((a, b) => a.local - b.local)) {
+      // Stored and packed (deflated) are the only ways a TOMLIN zip uses.
+      if ((e.method !== 0 && e.method !== 8) || e.local < 0) {
         e.entry.lies = true;
         continue;
       }
-      const h = await read(e.local, 30);
-      if (h.length < 30 || h.readUInt32LE(0) !== 0x04034b50 || h.readUInt16LE(8) !== 8) {
+      // tar writes the name in the entry's own header, so it must be the very name the listing gave (checked above).
+      const h = await near(e.local, 30 + e.raw.length);
+      if (h.length < 30 + e.raw.length || h.readUInt32LE(0) !== 0x04034b50 || h.readUInt16LE(8) !== e.method
+        || h.readUInt16LE(26) !== e.raw.length || !h.subarray(30).equals(e.raw)) {
+        e.entry.lies = true;
+        continue;
+      }
+      // Stored entries are only ever as big as the zip itself; packed ones are unpacked and counted below.
+      if (e.method === 0) continue;
+      if (e.packed < 0 || e.entry.size < 0) {
         e.entry.lies = true;
         continue;
       }

@@ -82,14 +82,23 @@ function cleanAssigned(raw: unknown[]): { name: string; as: string[]; spare: boo
     .filter(x => x.name && x.as.length);
 }
 
-/** What a node sent as its shared models, made safe to keep and show: at most 40, names capped, numbers only. */
+/**
+ * The most models a node's hello is read for. It was 40: a node lists its chat models smallest first, so on a PC with
+ * more than 40 the biggest ones (a 155 GB model just moved to another of its drives) were dropped here without a word,
+ * and were then on none of its drives, in no list and in no picker on this PC.
+ */
+export const SHARED_MOST = 2000;
+
+/** What a node sent as its shared models, made safe to keep and show: at most SHARED_MOST, names capped, numbers only. */
 export function cleanShared(raw: unknown): SharedModel[] {
   if (!Array.isArray(raw)) return [];
   const out: SharedModel[] = [];
-  for (const r of raw.slice(0, 40)) {
+  const seen = new Set<string>();
+  for (const r of raw.slice(0, SHARED_MOST)) {
     const x = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
     const id = modelId(x.id);
-    if (!id || out.some(m => m.id === id)) continue;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
     const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
     const kind = x.kind === 'image' ? 'image' : 'chat';
     const run = kind === 'chat' && Array.isArray(x.guessers) ? { draft: modelId(x.draft), guessers: x.guessers.map(modelId).filter(Boolean).slice(0, 40) } : {};

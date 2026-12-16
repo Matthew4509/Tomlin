@@ -5,7 +5,7 @@ import { freemem, totalmem } from 'node:os';
 import { Worker, type Asked, type LaunchSpec, type WorkerView } from './worker.ts';
 import type { Device } from './runtimes.ts';
 import { log } from './log.ts';
-import { MAX_STOPPED, maxFault } from './llama.ts';
+import { MAX_STOPPED, maxFault, ranOutOfMemory } from './llama.ts';
 import { RUNNER_WORD } from './vcrt.ts';
 import { LoadTrack, type LoadPlan } from './loadeta.ts';
 import { watchDrive } from './diskwatch.ts';
@@ -37,6 +37,8 @@ export interface ConnectRequest {
   started?: (device: Device, facts: string[]) => string;
   /** Said once connected (why Auto chose what it chose). */
   note?: string;
+  /** Said after `note` once it ends, read then: what a start or its second try changed (the cards it runs on). */
+  noteLater?: () => string | undefined;
 }
 
 /** A chat runner that crashed while loaded, or a model that did not load (src/faults.ts keeps the record). */
@@ -76,12 +78,25 @@ const DEVICE_NAME: Record<Device, string> ={ cpu: 'the CPU', vulkan: 'the graphi
 const upFirst = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`;
 const ramUsed = () => totalmem() - freemem();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+/** A runner that ran this long since its last start counts as well again: a later stop gets two restarts afresh. */
+const WELL_AGAIN_MS = 10 * 60_000;
 
 export class Pane {
   /** Told of every chat runner fault on this PC (set by the server: src/server/faults.ts). */
   static onFault: ((f: PaneFault) => void) | null = null;
   /** Every chat pane, so an answer that came back whole can be put down to the runner that wrote it (by its address). */
   static readonly chats = new Set<Pane>();
+  /** How long to wait before each restart of a chat runner that stopped on its own while loaded: two at most. */
+  static restartWaits: number[] = [3000, 10_000];
+  /** Why a model that stopped on its own must not be started again here ('' when it may), set by the server. */
+  restartWhy: ((model: string) => string) | null = null;
+  /** Each start, restart and drop takes a new number: a restart waiting from an older one is let go. */
+  private startNo = 0;
+  /** The last start asked, kept for a restart. */
+  private lastReq: ConnectRequest | null = null;
+  /** Restarts since the person last loaded it (or since it last ran well for a while). */
+  private restarts = 0;
+  private upSince = 0;
   readonly worker: Worker;
   private baseline = 0;
   private connectedRam = 0;
@@ -99,16 +114,53 @@ export class Pane {
     this.worker.onExit = () => {
       const v = this.worker.view;
       if (v.state === 'connected') {
+        const no = this.startNo;
         this.set({ state: 'failed', error: 'The model stopped on its own (often: the PC ran out of memory). Press Connect to load it again.', detail: this.worker.tail(), pid: null });
         // Its last lines arrive just after it ends: a PC lending its card for Max mode that took it back is said so.
         setTimeout(() => {
           const tail = this.worker.tail();
           if (this.worker.view.state === 'failed' && maxFault(tail)) this.set({ error: MAX_STOPPED, detail: tail });
           // A runner crash (not a lending PC that left) is kept as a fault, with its last lines.
-          else if (this.name === 'chat') this.fault('crash', v, tail, 'The model stopped on its own.');
+          else if (this.name === 'chat') {
+            this.fault('crash', v, tail, 'The model stopped on its own.');
+            this.afterCrash(no, tail);
+          }
         }, 500);
       }
     };
+  }
+
+  /**
+   * A chat runner that stopped on its own while loaded is started again, twice at most (Pane.restartWaits), then left
+   * stopped with the reason. Never after it ran out of memory: it would only run out again. A drop or a new load
+   * meanwhile takes a new start number, so this restart is let go.
+   */
+  private afterCrash(no: number, tail: string): void {
+    const req = this.lastReq;
+    if (no !== this.startNo || this.view.state !== 'failed' || !req) return;
+    if (this.upSince && Date.now() - this.upSince > WELL_AGAIN_MS) this.restarts = 0;
+    if (ranOutOfMemory(tail)) {
+      this.set({ error: 'The model ran out of memory and stopped, so it was not started again: it would only run out again. Close other programs, or choose a smaller context or a smaller model, then press Connect.' });
+      return;
+    }
+    const not = this.restartWhy?.(req.model) ?? '';
+    if (not) {
+      this.set({ error: `The model stopped on its own. It was not started again here: ${not}.` });
+      return;
+    }
+    const waits = Pane.restartWaits;
+    if (this.restarts >= waits.length) {
+      this.set({ error: `The model stopped on its own again after ${waits.length === 1 ? 'a restart' : `${waits.length} restarts`}, so it is not started again. Its last lines are below. Press Connect to load it again.` });
+      log.warn('chat model', `${req.modelName}: stopped on its own after ${waits.length} restarts; not started again.`);
+      return;
+    }
+    const wait = waits[this.restarts++];
+    this.set({ error: `The model stopped on its own, so it starts again in ${Math.round(wait / 100) / 10} s (restart ${this.restarts} of ${waits.length}).` });
+    log.warn('chat model', `${req.modelName}: stopped on its own; restart ${this.restarts} of ${waits.length} in ${wait} ms.`);
+    setTimeout(() => {
+      if (no !== this.startNo || this.view.state !== 'failed') return;
+      void this.connect(req, { again: true }).catch(e => console.error('Could not start the model again:', e));
+    }, wait).unref?.();
   }
 
   get view(): WorkerView {
@@ -141,7 +193,10 @@ export class Pane {
    * Loads the model; while it loads, the bytes read from its drive are counted for the loading screen
    * (src/diskwatch.ts), and the counting stops when the load ends, however it ends.
    */
-  async connect(req: ConnectRequest): Promise<WorkerView> {
+  async connect(req: ConnectRequest, o: { again?: boolean } = {}): Promise<WorkerView> {
+    this.startNo++;
+    this.lastReq = req;
+    if (!o.again) this.restarts = 0;
     let watch: { stop: () => void } | null = null;
     try {
       return await this.connectNow(req, () => {
@@ -177,7 +232,7 @@ export class Pane {
     // The devices that could not run it, each run of them with the same reason said once ("CUDA and Vulkan could not run
     // it (…), so it runs on the CPU"): the reason's first sentence only, so its advice is never repeated per device.
     const fell: { devices: Device[]; said: string; next: Device }[] = [];
-    const noteNow = () => [...(req.note ? [req.note] : []), ...fell.map(f => `${upFirst(f.devices.map(d => DEVICE_NAME[d]).join(' and '))} could not run it (${f.said}), so it runs on ${DEVICE_NAME[f.next]}.`)].join(' ') || null;
+    const noteNow = () => [...(req.note ? [req.note] : []), ...((later => (later ? [later] : []))(req.noteLater?.())), ...fell.map(f => `${upFirst(f.devices.map(d => DEVICE_NAME[d]).join(' and '))} could not run it (${f.said}), so it runs on ${DEVICE_NAME[f.next]}.`)].join(' ') || null;
     for (let i = 0; i < req.devices.length; i++) {
       const device = req.devices[i];
       let spec: LaunchSpec | null = req.build(device);
@@ -213,6 +268,7 @@ export class Pane {
           noCard = req.started?.(device, this.worker.facts) ?? '';
           if (!noCard) {
             this.connectedRam = ramUsed();
+            this.upSince = Date.now();
             this.set({ state: 'connected', pid: this.worker.pid, loadSeconds: seconds, stage: null, note: noteNow() });
             return this.view;
           }
@@ -242,6 +298,7 @@ export class Pane {
 
   /** Ends the worker (also while it is still loading) and reports how much memory came back. */
   disconnect(): Promise<WorkerView> {
+    this.startNo++;
     this.ending ??= this.end().finally(() => { this.ending = null; });
     return this.ending;
   }

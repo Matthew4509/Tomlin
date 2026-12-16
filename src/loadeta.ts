@@ -3,13 +3,18 @@
 // is on, plus, for a load that borrows linked PCs, the bytes each of them is sent over the network at the link's speed.
 // The speeds are measured: each finished load keeps its drive's speed (and the link's, for a borrowed load) in
 // data/loadspeeds.json, so the next estimate is better; until a drive has one, the kind of drive says (a hard disk is
-// much slower than an SSD). What is shown is the estimate plus 2%. While it loads, the runner's own progress (llama.cpp
+// much slower than an SSD). What is shown is the estimate plus 5%. While it loads, the runner's own progress (llama.cpp
 // prints a dot for each 1% of the weights it has read in) or the memory the runner holds corrects it.
 import { join } from 'node:path';
 import { readData, writeAtomic } from './atomic.ts';
 
-/** The shown estimate is the worked-out one plus 2%. */
-export const MARGIN = 1.02;
+/** The shown estimate is the worked-out one plus 5%. */
+export const MARGIN = 1.05;
+/**
+ * For this long from a load's start the estimate shown is "working out how long": the drive's speed is measured over
+ * it first. After it, the time is the file's size over the speed read so far, plus 5%.
+ */
+export const CALCULATING_SECONDS = 60;
 /** Seconds a start takes besides reading the weights: the runner starting, the header, the context memory. */
 export const START_SECONDS = 4;
 /** Read speeds (bytes a second) until a drive has a measured one. */
@@ -54,9 +59,9 @@ export interface LoadView {
   kind: DriveKind;
   lenders: string[];
   lentBytes: number;
-  /** The first estimate, plus 2% (seconds). */
+  /** The first estimate, plus 5% (seconds). */
   firstSeconds: number;
-  /** The estimate now, plus 2%: seconds so far plus seconds left. */
+  /** The estimate now, plus 5%: seconds so far plus seconds left. */
   totalSeconds: number;
   leftSeconds: number;
   spentSeconds: number;
@@ -75,9 +80,34 @@ export interface LoadView {
   doing: string;
   /** Past the estimate with no progress to go by. */
   late: boolean;
+  /** Within the first CALCULATING_SECONDS: the time is still being worked out (shown as such, not as a figure). */
+  calculating: boolean;
 }
 
-/** Seconds the load should take, before the 2%. */
+/** A load's live estimate: "working out how long" for its first minute, then the file over the speed read so far. */
+export interface LiveEta {
+  calculating: boolean;
+  /** Bytes a second read so far (null: not measured). */
+  rate: number | null;
+  /** Seconds in all and seconds left, the 5% in (null: not known). */
+  totalSeconds: number | null;
+  leftSeconds: number | null;
+}
+
+/**
+ * The live estimate of a load of `bytes` that has read `readBytes` in `spentSeconds`: calculating for the first
+ * CALCULATING_SECONDS; then the size over the measured rate (bytes read / seconds), plus 5%, less the time spent.
+ * Nothing read by then: no figure (the caller keeps its own).
+ */
+export function liveEta(bytes: number, readBytes: number, spentSeconds: number): LiveEta {
+  if (!(spentSeconds >= CALCULATING_SECONDS)) return { calculating: true, rate: null, totalSeconds: null, leftSeconds: null };
+  const rate = readBytes > 0 ? readBytes / spentSeconds : 0;
+  if (!(rate > 0) || !(bytes > 0)) return { calculating: false, rate: null, totalSeconds: null, leftSeconds: null };
+  const total = Math.ceil((bytes / rate) * MARGIN);
+  return { calculating: false, rate: Math.round(rate), totalSeconds: total, leftSeconds: Math.max(0, Math.round(total - spentSeconds)) };
+}
+
+/** Seconds the load should take, before the 5%. */
 export function rawSeconds(p: Pick<LoadPlan, 'bytes' | 'read' | 'lentBytes' | 'net'>): number {
   // One after the other, as a traced load ran: first the lenders' part, read and sent (at the slower of the drive and
   // the link), then this PC's own part from the drive. DeepSeek-V4-Flash on two PCs: 52 GB sent at 73 MB/s (710 s),
@@ -91,7 +121,7 @@ export function rawSeconds(p: Pick<LoadPlan, 'bytes' | 'read' | 'lentBytes' | 'n
 /** The part of the weights sent to the lenders (0-1): their part is loaded first. */
 const lentPart = (p: Pick<LoadPlan, 'bytes' | 'lentBytes'>) => (p.bytes > 0 ? Math.max(0, Math.min(1, p.lentBytes / p.bytes)) : 0);
 
-/** The estimate shown: the worked-out seconds plus 2%, rounded up to a whole second. */
+/** The estimate shown: the worked-out seconds plus 5%, rounded up to a whole second. */
 export function estimateSeconds(p: Pick<LoadPlan, 'bytes' | 'read' | 'lentBytes' | 'net'>): number {
   return Math.ceil(rawSeconds(p) * MARGIN);
 }
@@ -218,7 +248,7 @@ export class LoadTrack {
       measured = fromMemory;
     }
     const byTime = Math.min(0.97, spent / Math.max(1, this.first));
-    // Seconds left by the first estimate (it already holds the 2%).
+    // Seconds left by the first estimate (it already holds the 5%).
     const leftByPlan = Math.max(0, this.first - spent);
     let left = leftByPlan;
     let rate: number | null = null;
@@ -249,6 +279,16 @@ export class LoadTrack {
       const quiet = Math.max(0, (now - last) / 1000);
       left = Math.max(0, w * leftByRate * MARGIN - quiet) + (1 - w) * leftByPlan;
     }
+    // Past the first minute, a load on this PC alone that the drive (or the runner) counts: the file over the speed
+    // read so far, plus 5%. A load with lenders, or one going by memory or the clock, keeps the reckoning above.
+    const calculating = spent < CALCULATING_SECONDS;
+    if (!calculating && measured > 0 && measured < 1 && basis !== 'memory' && lentPart(p) === 0) {
+      const live = liveEta(p.bytes, measured * p.bytes, spent);
+      if (live.leftSeconds !== null) {
+        left = live.leftSeconds;
+        rate = live.rate;
+      }
+    }
     const done = basis === 'time' ? byTime : Math.min(0.99, measured);
     this.best = Math.max(this.best, done);
     const late = basis === 'time' && spent > this.first;
@@ -271,6 +311,7 @@ export class LoadTrack {
       netFrom: p.netFrom,
       doing: this.doing(basis === 'time' ? -1 : measured, spent, stage),
       late,
+      calculating,
     };
   }
 

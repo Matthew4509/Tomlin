@@ -8,6 +8,7 @@
 // Host side (the PC that asked): toWire, hostHandler. Model's side (the node): cleanWire, nodeBox, ToolWaits.
 // Tested in test/tooltalk.test.ts; the whole path with a real model in docs/handoffs/tests-2026-11-10-real-models.
 import type { ToolBox } from '../engine.ts';
+import type { Grow } from '../rounds.ts';
 
 /** How long the model's PC waits for the asking PC to run one call (a permission card waits up to 10 minutes). */
 export const TOOL_WAIT_MS = 15 * 60_000;
@@ -35,12 +36,19 @@ export const MAX_DEF_CHARS = 12_000;
 export const MAX_ARGS_CHARS = 20_000;
 export const MAX_RESULT_CHARS = 200_000;
 export const MAX_ROUNDS = 24;
+/** The most rounds one answer may grow to (src/rounds.ts: a file answer that is getting on is granted more). */
+export const MAX_GROWN = 60;
 
-/** What goes over: the definitions the model is shown, how many rounds of calls, and which may run side by side. */
+/**
+ * What goes over: the definitions the model is shown, how many rounds of calls, and which may run side by side. `grow`:
+ * the model's PC grants more rounds itself while the answer is getting on (src/rounds.ts); a PC from before it came
+ * leaves it out and stops at `rounds`.
+ */
 export interface WireTools {
   defs: unknown[];
   rounds: number;
   parallel: string[];
+  grow?: Grow;
 }
 
 const nameOf = (def: unknown): string | null => {
@@ -49,9 +57,21 @@ const nameOf = (def: unknown): string | null => {
 };
 
 /** The asking PC's tool box as it goes over the link. */
-export function toWire(box: Pick<ToolBox, 'defs' | 'rounds' | 'parallel'>): WireTools {
+export function toWire(box: Pick<ToolBox, 'defs' | 'rounds' | 'parallel' | 'grow'>): WireTools {
   const names = box.defs.map(nameOf).filter((n): n is string => !!n);
-  return { defs: box.defs, rounds: box.rounds, parallel: box.parallel ? names.filter(n => box.parallel!(n)) : [] };
+  return { defs: box.defs, rounds: box.rounds, parallel: box.parallel ? names.filter(n => box.parallel!(n)) : [], ...(box.grow ? { grow: { step: box.grow.step, most: box.grow.most } } : {}) };
+}
+
+/** The most rounds an answer may have, grown or not: what the asking PC holds the other PC to. */
+export const roundsCap = (box: Pick<ToolBox, 'rounds' | 'grow'>): number => Math.max(1, box.rounds, box.grow ? Math.min(MAX_GROWN, box.grow.most) : 0);
+
+/** A `grow` from the wire, within MAX_GROWN, or null when it is not one. */
+function cleanGrow(v: unknown, rounds: number): Grow | null {
+  const g = v as Partial<Grow> | null | undefined;
+  if (!g || typeof g !== 'object') return null;
+  const step = Math.floor(Number(g.step));
+  const most = Math.min(MAX_GROWN, Math.floor(Number(g.most)));
+  return Number.isFinite(step) && step >= 1 && Number.isFinite(most) && most > rounds ? { step: Math.min(step, MAX_GROWN), most } : null;
 }
 
 /** What the model's PC accepts from the wire: well-formed function definitions only, capped. Null: no tools asked. */
@@ -69,7 +89,9 @@ export function cleanWire(v: unknown): WireTools | null {
   }
   if (!defs.length) return null;
   const parallel = (Array.isArray(w.parallel) ? w.parallel : []).filter((n): n is string => typeof n === 'string' && seen.has(n));
-  return { defs, rounds: Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Number(w.rounds) || 1))), parallel };
+  const rounds = Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Number(w.rounds) || 1)));
+  const grow = cleanGrow(w.grow, rounds);
+  return { defs, rounds, parallel, ...(grow ? { grow } : {}) };
 }
 
 /** Calls the model's PC has sent and is waiting on, by "link|rid|id". */
@@ -132,6 +154,7 @@ export function nodeBox(wire: WireTools, send: (event: string, data: Record<stri
   return {
     defs: wire.defs,
     rounds: wire.rounds,
+    ...(wire.grow ? { grow: wire.grow } : {}),
     parallel: name => parallel.has(name),
     run: async (name, args, signal, round) => {
       if (!offered.has(name)) return `There is no tool called "${name}".`;
@@ -162,12 +185,14 @@ export function onlyTools<T extends Pick<ToolBox, 'defs' | 'run'>>(box: T, keep:
 /**
  * The asking PC: runs each call the model's PC sends, once (a connection that came back may send the same call again:
  * the result already got is posted again), and posts the result. Never throws: a tool that fails gives its words.
- * Only a tool it offered (by name), no more than MAX_HOST_CALLS calls, and no more rounds than it offered: the rounds
- * are counted here (each new round number the other PC gives is one more), never taken from the number it sends.
+ * Only a tool it offered (by name), no more than MAX_HOST_CALLS calls, and no more rounds than it offered (grown to its
+ * most, roundsCap: the model's PC decides when to grow): the rounds are counted here (each new round number the other PC
+ * gives is one more), never taken from the number it sends.
  */
-export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'rounds'>, signal: AbortSignal, post: (id: string, result: string) => Promise<unknown>): (data: Record<string, unknown>) => void {
+export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'rounds' | 'grow'>, signal: AbortSignal, post: (id: string, result: string) => Promise<unknown>): (data: Record<string, unknown>) => void {
   const calls = new Map<string, Promise<string>>();
   const offered = new Set(box.defs.map(nameOf).filter((n): n is string => !!n));
+  const cap = roundsCap(box);
   /** The round numbers the other PC has used, in the order they came: a call's round here is its place in this list. */
   const rounds: string[] = [];
   let ran = 0;
@@ -186,7 +211,7 @@ export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'roun
       const round = rounds.indexOf(said);
       if (++ran > MAX_HOST_CALLS) call = Promise.resolve(`This PC runs no more than ${MAX_HOST_CALLS} tool calls for one answer. Answer with what you have.`);
       else if (!offered.has(name)) call = Promise.resolve(`There is no tool called "${name}".`);
-      else if (round >= Math.max(1, box.rounds)) call = Promise.resolve(`This PC runs tools for no more than ${Math.max(1, box.rounds)} rounds in one answer. Answer with what you have.`);
+      else if (round >= cap) call = Promise.resolve(`This PC runs tools for no more than ${cap} rounds in one answer. Answer with what you have.`);
       if (call) {
         calls.set(id, call);
         void call.then(result => post(id, result)).catch(() => undefined);

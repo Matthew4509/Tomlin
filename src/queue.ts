@@ -221,17 +221,67 @@ export function reassign(q: Queue, ids: string[], as: string): number {
 }
 
 /**
+ * The finished lines a line still to do needs: the picture it waits for, and each finished picture of a project still
+ * in line (the newest for its step), because the project marks that step done from it when it goes on. Without its
+ * line the step has no picture and is drawn again.
+ */
+export function stillNeeded(q: Queue): Set<string> {
+  const out = new Set<string>();
+  const projects = new Set<string>();
+  for (const x of q.items) {
+    if (isFinished(x)) continue;
+    if (x.waitFor) out.add(x.waitFor);
+    if (x.kind === 'project' && x.project) projects.add(x.project);
+  }
+  const newest = new Map<string, QItem>();
+  for (const x of q.items) {
+    if (x.kind !== 'picture' || x.step === undefined || !projects.has(x.project)) continue;
+    const key = `${x.project}\n${x.step}`;
+    const had = newest.get(key);
+    if (!had || had.added.localeCompare(x.added) <= 0) newest.set(key, x);
+  }
+  for (const x of newest.values()) if (x.state === 'done') out.add(x.id);
+  return out;
+}
+
+/**
  * Room for `n` more: the oldest finished lines go first, but not one a line still to do waits for (its picture is
  * wanted yet). False when the list is full of work still to do, with nothing dropped: a batch refused costs no history.
  */
 export function makeRoom(q: Queue, n: number): boolean {
-  const wanted = new Set(q.items.filter(x => !isFinished(x)).map(x => x.waitFor));
+  const wanted = stillNeeded(q);
   const over = q.items.length + n - MAX_ITEMS;
   if (over <= 0) return true;
   const drop = q.items.filter(x => isFinished(x) && !wanted.has(x.id)).slice(0, over);
   if (drop.length < over) return false;
   q.items = q.items.filter(x => !drop.includes(x));
   return true;
+}
+
+/**
+ * A picture came back but its step could not be marked done (the plan answered `body`): while another job action runs
+ * the plan is only busy for now, so the words say busy and the project is put back to try again (againLater); any other
+ * refusal fails it.
+ */
+export function markRefused(n: number, status: number, body: unknown): { state: 'failed'; error: string } {
+  const b = (body && typeof body === 'object' ? body : {}) as { error?: unknown; busy?: unknown };
+  if (b.busy === true) return { state: 'failed', error: `Step ${n + 1}'s picture came back while another job action was running (busy)` };
+  return { state: 'failed', error: `Step ${n + 1}'s picture came back, but the step could not be marked done: ${String(b.error ?? status)}` };
+}
+
+/**
+ * A line that did not finish (or was cancelled) put back in line, at the end, with what came of it cleared. A project
+ * that has another line in the queue still to run is not put back: it would run twice. The words why, or null when done.
+ */
+export function putBack(q: Queue, id: string): string | null {
+  const i = q.items.findIndex(x => x.id === id && (x.state === 'failed' || x.state === 'cancelled'));
+  if (i < 0) return 'Only a line that did not finish, or was cancelled, goes back in line.';
+  const y = q.items[i];
+  if (y.kind === 'project' && q.items.some(x => x.id !== id && x.kind === 'project' && x.project === y.project && !isFinished(x))) return `${y.projectName || y.title} is in the queue already.`;
+  q.items.splice(i, 1);
+  for (const k of ['error', 'result', 'ended', 'started', 'after', 'tries', 'note', 'seen', 'lanes', 'laneName'] as const) delete y[k];
+  q.items.push({ ...y, state: 'waiting' });
+  return null;
 }
 
 /** "this PC", or the linked PC's name. */

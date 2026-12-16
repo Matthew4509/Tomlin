@@ -199,8 +199,8 @@ async function readFile(path: string, wanted: (key: string) => boolean, withTens
   }
 }
 
-/** ggml's quant types: bytes a block and values a block (llama.cpp's ggml.c type traits). */
-const TYPE_SIZE: Record<number, [number, number]> = {
+/** ggml's quant types: bytes a block and values a block (llama.cpp's ggml.c type traits). Also used by tools/model-audit.ts. */
+export const TYPE_SIZE: Record<number, [number, number]> = {
   0: [4, 1], 1: [2, 1], 2: [18, 32], 3: [20, 32], 6: [22, 32], 7: [24, 32], 8: [34, 32], 9: [36, 32],
   10: [84, 256], 11: [110, 256], 12: [144, 256], 13: [176, 256], 14: [210, 256], 15: [292, 256],
   16: [66, 256], 17: [74, 256], 18: [98, 256], 19: [50, 256], 20: [18, 32], 21: [110, 256], 22: [82, 256], 23: [136, 256],
@@ -358,6 +358,73 @@ export function partsFrom(tensors: { name: string; dims: number[]; type: number 
   out.layerRest = Array.from({ length: top + 1 }, (_, i) => Math.round(rest.get(i) ?? 0));
   out.expertLayer = Math.round(experts / expertLayers.size);
   return out;
+}
+
+/**
+ * A lookup table: a big embedding tensor outside the layers, other than the token table, that each word reads a few rows
+ * of and never multiplies (Qwen 4's and Qwen3.8's `per_layer_token_embd`, the qwen4exp.ple n-gram table: 16 rows a word).
+ * Its bytes need not be in memory for the model to run: llama.cpp maps it, and with lazy mode on never loads it at all.
+ */
+export const isLookupTable = (name: string, bytes: number): boolean => bytes >= 2 ** 30 && !name.startsWith('blk.') && name !== 'token_embd.weight' && /token_embd/.test(name);
+
+/** The lookup tables in a tensor list (any model, dense or not; a quant type not known: none counted). */
+export function lookupTablesFrom(tensors: { name: string; dims: number[]; type: number }[]): { name: string; bytes: number }[] {
+  const out: { name: string; bytes: number }[] = [];
+  for (const t of tensors) {
+    const size = TYPE_SIZE[t.type];
+    if (!size) continue;
+    const bytes = Math.round((t.dims.reduce((a, b) => a * b, 1) / size[1]) * size[0]);
+    if (isLookupTable(t.name, bytes)) out.push({ name: t.name, bytes });
+  }
+  return out;
+}
+
+/** Each file's lookup tables once read (key: path, size and time of its first part), so the fit sums can ask without waiting. */
+const tablesCache = new Map<string, { name: string; bytes: number }[]>();
+const tablesReading = new Map<string, Promise<{ name: string; bytes: number }[]>>();
+/** The last tables read for each path, for the sums that cannot wait (knownLookupTables). */
+const tablesByPath = new Map<string, { name: string; bytes: number }[]>();
+// L60: the size and time are asked of the disk without holding TOMLIN up. The model list asked them on its one thread
+// for every model on each refresh; with the Qwen 4 Q8_0 (55.9 GB) loading from the same spinning D: disk each one
+// waited behind the load's reads, and TOMLIN answered nobody for 55.9 s (15 Dec 2026).
+const tablesKey = async (path: string): Promise<string> => {
+  try {
+    const st = await stat(path);
+    return `${path}|${st.size}|${st.mtimeMs}`;
+  } catch {
+    return '';
+  }
+};
+
+/** Chat model file `path`'s lookup tables (all its parts' tensor lists, read once and kept); none when it cannot be read. */
+export async function lookupTables(path: string): Promise<{ name: string; bytes: number }[]> {
+  const key = await tablesKey(path);
+  if (!key) {
+    tablesByPath.delete(path);
+    return [];
+  }
+  const known = tablesCache.get(key);
+  if (known) {
+    tablesByPath.set(path, known);
+    return known;
+  }
+  if (!tablesReading.has(key)) {
+    tablesReading.set(key, tensorsOf(path).then(lookupTablesFrom, () => []).then(got => {
+      tablesCache.set(key, got);
+      tablesByPath.set(path, got);
+      tablesReading.delete(key);
+      return got;
+    }));
+  }
+  return tablesReading.get(key)!;
+}
+
+/** The lookup tables as far as already read (none until then: the whole file is counted); asks for the read when not. Never waits on the disk. */
+export function knownLookupTables(path: string | null | undefined): { name: string; bytes: number }[] {
+  if (!path) return [];
+  const known = tablesByPath.get(path);
+  if (!known) void lookupTables(path);
+  return known ?? [];
 }
 
 /** The family most of a file's weight bytes are in (the 1-D tensors, norms and biases, left out); null when it cannot be read. */

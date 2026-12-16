@@ -373,7 +373,7 @@
       <p class="hint set-block" id="node-allow-why" role="status" hidden></p>
       <div class="hint set-block" id="node-pin-need" role="status" hidden>
         <p>A node must have the app lock, so it is still off. The PIN is set under Settings, Data and lock, or here. <button class="btn" type="button" id="node-pin-set">Set a PIN…</button></p>
-        <p class="node-nopin-risk">Without a PIN: anyone who sits at this PC can open TOMLIN and change it (its sharing, staff, guest passes and links) with nothing asked; a linked PC cannot update it, turn it off, delete its models or change its permissions (there is no PIN to prove who asks), so those are done at this PC; and its chats and files are as readable as they are with a PIN (they are not encrypted either way). The links to other PCs stay encrypted.</p>
+        <p class="node-nopin-risk">Without a PIN: anyone who sits at this PC can open TOMLIN and change it (its sharing, staff, guest passes and links) with nothing asked; a PC linked with this PC's setup code (not a guest pass) holds its admin key, so it can update it, turn it off, delete its models and change its permissions with nothing typed here; and its chats and files are as readable as they are with a PIN (they are not encrypted either way). The links to other PCs stay encrypted.</p>
         <label class="check"><input type="checkbox" id="node-nopin-tick"> I refuse to have a PIN and acknowledge the risks</label>
         <button class="btn" type="button" id="node-nopin-go" disabled>Turn the node on without a PIN</button>
       </div>
@@ -513,6 +513,15 @@
           <div class="share-tile">
             <div class="share-tile-top"><span class="share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></svg></span><span class="perm-switch"><input type="checkbox" id="allow-off" data-allow="off" aria-describedby="allow-off-tip"><span class="perm-knob"></span></span></div>
             <div class="share-tile-name"><label for="allow-off">Allow host to turn this PC off</label><span class="info"><button class="info-mark" type="button" aria-label="About Allow host to turn this PC off" aria-describedby="allow-off-tip">!</button><span class="info-tip" role="tooltip" id="allow-off-tip">A linked host may shut this PC down, one PC at a time, with this PC's app lock PIN typed on the host. On unless you turn it off. A guest can never do it. It stays off until someone switches it on again.</span></span></div>
+          </div>
+          <div class="share-tile share-tile-wide" id="node-clock-tile">
+            <div class="share-tile-top"><span class="share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg></span></div>
+            <div class="share-tile-name"><label for="node-clock-sync">clock outdate sync [auto]</label><span class="info"><button class="info-mark" type="button" aria-label="About clock outdate sync [auto]" aria-describedby="node-clock-sync-tip">!</button><span class="info-tip" role="tooltip" id="node-clock-sync-tip">When this PC's clock is more than 2 minutes from the admin PC's (after a flat clock battery or a power cut), secure downloads fail and its log reads the wrong times. Auto: the admin PC sets this PC's clock to its own time, and says so in the log. Ask first: the admin PC's Network page offers a button for it. Only warn: it is said here, on the admin PC and in the log, and nothing is changed.</span></span></div>
+            <select id="node-clock-sync" aria-label="clock outdate sync [auto]"><option value="auto">Auto</option><option value="ask">Ask first</option><option value="warn">Only warn</option></select>
+            <p class="hint clock-warn" id="node-clock-line" role="status" hidden></p>
+            <p class="hint" id="node-clock-how" hidden></p>
+            <button class="btn" type="button" id="node-clock-setup" hidden>Set up clock sync</button>
+            <p class="hint ok" id="node-clock-said" role="status" hidden></p>
           </div>
           <div class="share-tile">
             <div class="share-tile-top"><span class="share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="12" r="3"/><path d="M9 12h6"/></svg></span><span class="perm-switch"><input type="checkbox" id="allow-peer" data-allow="peer" aria-describedby="allow-peer-tip"><span class="perm-knob"></span></span></div>
@@ -774,11 +783,8 @@
         <section class="mp-tile" aria-labelledby="mp-tile-connect">
           <h4 id="mp-tile-connect">Connect</h4>
           <p>Already have chat model files for another manager installed? Select the folder containing the files so that you have 1 folder for all your models.</p>
-          <form id="mp-folder-form" class="team-hire">
-            <label class="field grow"><span class="sr-only">The folder containing the files</span><input id="mp-folder" type="text" autocomplete="off" placeholder="D:\AI models"></label>
-            <button class="btn" type="submit">Use this folder</button>
-            <button class="btn quiet" type="button" id="mp-folder-stop" hidden>Stop using it</button>
-          </form>
+          <!-- Models stored outside TOMLIN (outside.js): the same list as Settings, Model storage. -->
+          <div class="out-box" id="mp-outside-box"></div>
           <p class="hint" id="mp-folder-line"></p>
         </section>
         <section class="mp-tile mp-tile-wide" aria-labelledby="mp-tile-where">
@@ -862,6 +868,12 @@
     <p class="ms-layout" id="ms-layout"></p>
     <div id="ms-pcs"></div>
     <p><button class="btn quiet" type="button" id="ms-again">Look again</button></p>
+    <!-- Models stored outside TOMLIN (outside.js): the same list as Models, Import models, Connect. -->
+    <details class="set-card ms-outside" id="ms-outside">
+      <summary>Models stored outside TOMLIN</summary>
+      <p class="hint">Have models stored or downloaded outside of TOMLIN, you can enable them here. They are used where they are: nothing is copied or moved.</p>
+      <div class="out-box" id="ms-outside-box"></div>
+    </details>
     </div>
     <div id="ms-view-backups" hidden>
     <p class="set-lead">A backup drive keeps a second copy of your models, each copy checked. Pick a drive under Back up to, then choose which models go on it. A backup is not loaded from.</p>
@@ -1062,7 +1074,9 @@
             <label class="field own-pc"><span>Run on</span><select class="device"><option value="auto">Auto</option><option value="gpu">GPU</option><option value="cpu">CPU</option></select></label>
             <label class="field own-pc"><span>CPU cores to use</span><input class="threads" type="number" min="0" step="1"></label>
             <p class="hint threads-hint own-pc"></p>
-            <label class="field own-pc"><span>Unload when idle (minutes, 10 unless changed, 0 = never)</span><input class="idle" type="number" min="0" max="1440" step="1"></label>
+            <label class="field own-pc" title="The model stays loaded unless you pick a time. The clock starts only after a message has been sent to it since it loaded, so a model loaded and not yet used is never unloaded."><span>Auto unload when idle</span><select class="idle"><option value="0">Never: it stays loaded (default)</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="480">8 hours</option></select></label>
+            <label class="check own-pc" title="While TOMLIN waits, the model of the person you last chatted with is loaded before you ask, if it fits in the free RAM and swaps nothing out, then warmed with one short hidden ask. A chat sent while it loads waits for that load; one sent while it warms stops the warm-up. After an unload it waits for your next chat."><input type="checkbox" class="preload"> Load early while TOMLIN waits, and warm it up</label>
+            <details class="shared-note own-pc" id="ctx-shared"><summary>Chat model settings for this machine</summary><p class="hint" id="ctx-shared-words"></p></details>
             <label class="field"><span>Context (what it reads at once)</span><select id="ctx-size"></select></label>
             <label class="field"><span>Memory for the context</span><select id="ctx-cache"><option value="f16">Full size (f16)</option><option value="q8_0">Half (q8_0, almost no loss)</option><option value="q4_0">Quarter (q4_0, some loss)</option></select></label>
             <label class="check" id="ctx-kvram-row" hidden title="The context cache is kept in RAM, not on the graphics card, so the card keeps its room for the model. Helps a long context on a small card; reading a long prompt can be slower."><input type="checkbox" id="ctx-kvram"> Keep the context in RAM (frees the graphics card for the model)</label>
@@ -1150,8 +1164,11 @@
               <div class="g-shelves think-pick web-pick" role="group" aria-label="Web">
                 <button class="g-shelf" type="button" id="web-pick" aria-pressed="false" title="Web: the model may search the web and read pages while it answers (models that can call tools, such as Qwen 3 and 3.5, on this PC). Your search words go to the search engine chosen in Settings, Chat permissions; a page on this PC or your home network is never opened.">Web: off</button>
               </div>
+              <div class="g-shelves think-pick web-pick folder-pick" role="group" aria-label="Folder">
+                <button class="g-shelf" type="button" id="folder-pick" aria-pressed="false" aria-expanded="false" aria-controls="folder-panel" title="This chat's file tools work in its own folder. Click to give it a folder of yours.">Folder: its own</button>
+              </div>
               <div class="g-shelves think-pick web-pick max-pick" role="group" aria-label="Max mode">
-                <button class="g-shelf" type="button" id="max-pick" aria-pressed="false" title="Max mode: needs another PC linked on your network that is switched on and not being used. That PC lends its memory and graphics card to this chat's model. It needs 'Allow to be used as part of a cluster' ticked on that PC, and the same llama.cpp build on both PCs. It helps most with reading long messages. Writing speed is often the same or slower. For a model too big for one PC, use Cluster instead.">Max: off</button>
+                <button class="g-shelf" type="button" id="max-pick" aria-pressed="false" title="Max mode: needs another PC linked on your network that is switched on and not being used. That PC lends its memory and graphics card to this chat's model. It needs 'Allow to be used as part of a cluster' ticked on that PC. Every PC needs the same llama.cpp build: a different build stops Max mode. Max mode adds room, not speed: it helps most with reading long messages. Writing speed is often the same or slower. A Max load sends the model over the network and takes 3 to 16 minutes: it has not hung. For a model too big for one PC, use Cluster instead.">Max: off</button>
               </div>
             </div>
           </div>
@@ -1165,6 +1182,7 @@
           <button class="btn primary" type="submit" id="chat-send">Send</button>
         </div>
         <p class="hint max-why" id="max-why" role="status" hidden></p>
+        <div class="folder-panel" id="folder-panel" role="group" aria-label="This chat's folder" hidden></div>
       </form>
     </div>
   </section>
@@ -1196,7 +1214,7 @@
             <label class="field"><span>Run on</span><select class="device"><option value="auto">Auto</option><option value="gpu">GPU</option><option value="cpu">CPU</option></select></label>
             <label class="field"><span>CPU cores to use</span><input class="threads" type="number" min="0" step="1"></label>
             <p class="hint threads-hint"></p>
-            <label class="field"><span>Unload after idle minutes (10 unless changed, 0 = never)</span><input class="idle" type="number" min="0" max="1440" step="1"></label>
+            <label class="field" title="The picture model stays loaded unless you pick a time. The clock starts only after it has drawn once since it loaded."><span>Auto unload when idle</span><select class="idle"><option value="0">Never: it stays loaded (default)</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="480">8 hours</option></select></label>
             <label class="field"><span>Old drafts</span><select id="draft-days"><option value="0">Keep forever</option><option value="7">Delete after 7 days</option><option value="30">Delete after 30 days</option><option value="90">Delete after 90 days</option></select></label>
             <p class="hint">Only drafts are deleted, never pictures in the gallery.</p>
             <div id="draft-days-ask" hidden></div>
@@ -1656,6 +1674,8 @@
 <dialog id="keep-dlg" class="small-dlg" aria-labelledby="keep-title"></dialog>
 <!-- Downloads: every PC's downloads list, from the top bar's downloads chip (dlchip.js). -->
 <dialog id="dl-dlg" class="small-dlg dl-dlg" aria-labelledby="dl-title"></dialog>
+<!-- Fix now on a download stopped by a file of its name already here: both files, Delete mine and download, Keep mine, Show in folder (dlclash.js). -->
+<dialog id="clash-dlg" class="small-dlg" aria-labelledby="clash-title"></dialog>
 <dialog id="backup-dlg" class="small-dlg" aria-labelledby="backup-title"></dialog>
 <dialog id="todo-dlg" class="small-dlg" aria-labelledby="todo-dlg-title"></dialog>
 <!-- After Hire staff, for a hire who chats: start a chat with them now, or not now (team.js afterHire). -->
@@ -2123,7 +2143,7 @@
               <div class="job-roles" id="job-roles"></div>
 
               <label class="check" id="job-web-row"><input type="checkbox" id="job-web"> Web: the staff may search the web and read pages for this job's steps (models that can call tools, on this PC or on a linked PC with the web tools; the search engine is in Settings, Chat permissions)</label>
-              <label class="field" id="job-expect-row"><span>For final audit, what is your expectations</span><textarea id="job-expect" rows="2" maxlength="300" placeholder="(eg, make 1 billion dollar saas, with no mistakes)"></textarea></label>
+              <label class="field" id="job-expect-row"><span>For final review, what is your expectations</span><textarea id="job-expect" rows="2" maxlength="300" placeholder="(eg, make 1 billion dollar saas, with no mistakes)"></textarea></label>
               <p class="hint" id="job-team-said" role="status"></p>
             </div>
 
@@ -2138,7 +2158,7 @@
 
             <div id="job-final-box">
               <h3>End-of-job report</h3>
-              <p class="hint">The auditor reads the plan, each step and every check (not the files), then writes what was built and what to do next, saved as review.md.</p>
+              <p class="hint">The final review reads the plan, each step and every check (not the files), then writes what was built and what to do next, saved as review.md.</p>
               <div class="team-actions"><button class="btn" type="button" id="job-final">Write the report</button></div>
               <div id="job-final-out"></div>
             </div>
@@ -2172,7 +2192,7 @@
               <button class="btn primary" type="button" id="job-run">Run the next step</button>
               <button class="btn" type="button" id="job-stop" hidden>Stop</button>
             </div>
-            <label class="check" id="job-review-each-row"><input type="checkbox" id="job-review-each"> The auditor also reads each step before LETS GO!!! saves it (slower; on a small model it raises false alarms)</label>
+            <label class="check" id="job-review-each-row"><input type="checkbox" id="job-review-each"> The final reviewer also reads each step before LETS GO!!! saves it (slower; on a small model it raises false alarms)</label>
             <label class="check" id="job-keep-going-row"><input type="checkbox" id="job-keep-going" checked> Keep going: when a step does not pass its checks, try it again by itself, and stop for you only when the same check fails twice</label>
             <label class="check" id="job-verify-row"><input type="checkbox" id="job-verify"> Run and check it when the steps are done: start it on this PC, ask for every page, form and file it uses, run its own tests, and let the model fix what fails (two rounds, then it stops and tells you). This runs the code the job wrote.</label>
             <p class="hint" id="job-note" aria-live="polite"></p>
@@ -2562,10 +2582,7 @@
     <div class="dlg-top"><h2 id="upd-title">Updating</h2><button class="btn quiet dlg-x" type="button" id="upd-x" title="Close" aria-label="Close">✕</button></div>
     <ol class="upd-steps" id="upd-steps" aria-label="Steps"></ol>
     <p class="hint" id="upd-line" role="status" aria-live="polite"></p>
-    <p class="hint" id="upd-keep">Safe to close this window: the update carries on. The turning wheel on the PC in the left panel shows it is still going; press that PC to see these steps again.</p>
-    <div class="team-actions">
-      <button class="btn quiet" type="button" id="upd-stop">Stop</button>
-    </div>
+    <p class="hint" id="upd-keep">Safe to close this window: the update carries on. Progress can be tracked in the side bar.</p>
   </div>
 </dialog>
 
@@ -2671,8 +2688,10 @@
 <script src="remote.js"></script>
 <script src="manage.js"></script>
 <script src="dlchip.js"></script>
+<script src="dlclash.js"></script>
 <script src="notify.js"></script>
 <script src="memory.js"></script>
+<script src="chatfolder.js"></script>
 <script src="chatlog.js"></script>
 <script src="memorypage.js"></script>
 <script src="agents.js"></script>
@@ -2681,6 +2700,7 @@
 <script src="banter.js"></script>
 <script src="office.js"></script>
 <script src="arcade.js"></script>
+<script src="outside.js"></script>
 <script src="models.js"></script>
 <script src="calc.js"></script>
 <script src="project.js"></script>

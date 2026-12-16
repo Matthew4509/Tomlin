@@ -99,6 +99,18 @@ export function chatNeed(bytes: number): number {
 }
 
 /**
+ * The bytes of a chat model file its fit counts: the file less its lookup tables (src/gguf.ts isLookupTable), which stay
+ * on the disk and are read a few rows a word, with an allowance for the rows held in the file cache (2% of the tables,
+ * at least 0.5 GB). Qwen4-35B-A3B Q4_K_XL: 33.8 GB of file, of it a 10.7 GB table, counts as about 23.5. A file with no
+ * table: its bytes as they are.
+ */
+export function neededBytes(bytes: number, tables: { bytes: number }[]): number {
+  const table = tables.reduce((n, t) => n + t.bytes, 0);
+  if (table <= 0 || table >= bytes) return bytes;
+  return bytes - table + Math.min(table, Math.max(0.5 * GB, table * 0.02));
+}
+
+/**
  * Whether a chat model file sits wholly on the graphics cards: an estimate, not llama.cpp's own fit. The file and room
  * for an 8K chat (0.5 GB under 3 GB, 0.8 GB under 6 GB, else 1 GB) against the cards' memory less 0.5 GB on each for
  * Windows (a 6 GB GTX 1060: about 5.5). A model that does not fit still runs, part on the card and part on the

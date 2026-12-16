@@ -93,14 +93,16 @@ export async function strongestHire(cached = false): Promise<StaffMember | null>
 
 /**
  * Who does a seat's work: a hire, or (hire null) the strongest worker available. The project manager is the hire picked,
- * else the strongest worker; the coder and the writer are the hire picked, the hire in that role on Default, else the
- * project manager; auditing is the hire picked, else the strongest worker. Null: nobody (auditing not assigned).
+ * the hire in the Project manager role on Default, else the strongest worker; the coder and the writer are the hire picked, the hire in that role on Default, else the
+ * project manager; auditing is the hire picked, else the project manager. Null: nobody (auditing not assigned).
  */
 export function whoDoes(team: Team, seat: 'pm' | 'coder' | 'writer' | 'audit'): { hire: StaffMember | null; pm: boolean } | null {
-  const pm = () => ({ hire: team.pm ? hireById(team.pm) : null, pm: true });
+  const pm = () => ({ hire: team.pm ? hireById(team.pm) : chatHires().find(m => m.role === 'pm') ?? null, pm: true });
   if (seat === 'pm') return pm();
   const v = team[seat];
-  if (seat === 'audit') return v === 'none' ? null : { hire: v === 'default' ? null : hireById(v), pm: false };
+  // L4: the final review on Default is the project manager's, so a job starts and ends on the planner (the strongest
+  // worker took it before, and on a busy PC pushed the coder's model out of memory).
+  if (seat === 'audit') return v === 'none' ? null : v === 'default' ? pm() : { hire: hireById(v), pm: false };
   if (v === 'none') return pm();
   if (v !== 'default') return { hire: hireById(v), pm: false };
   const own = chatHires().find(m => m.role === seat);
@@ -125,7 +127,7 @@ async function ownSeat(team: Team, role: string, cached = false): Promise<seats.
  */
 export async function seatBrain(team: Team, seat: 'pm' | 'coder' | 'writer' | 'audit', forWhat: string, stage: (text: string) => void, signal: AbortSignal): Promise<{ brain: Brain; hire: StaffMember | null; intern: boolean }> {
   const who = whoDoes(team, seat);
-  if (!who) throw new Error('Nobody is assigned to auditing on this job. Pick who audits under Roles, Auditing (in the job\'s Overview), then try again.');
+  if (!who) throw new Error('Nobody is assigned to the final review on this job. Pick who does it under Roles, Final review (in the job\'s Overview), then try again.');
   // What the seat's model answers from here on counts for the hire in it (or for nobody: the strongest worker).
   workAs(who.hire?.id);
   if (who.hire) {

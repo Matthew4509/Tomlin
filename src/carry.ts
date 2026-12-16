@@ -84,6 +84,15 @@ export function cleanAllow(raw: unknown): Allow {
   return { pull: o.pull === true, backup: o.backup === true, update: o.update === true, tune: o.tune === true, lend: o.lend === true, receive: o.receive === true, give: o.give === true, off: o.off !== false, ...(o.peer === true ? { peer: true } : {}), ...(o.compute === true ? { compute: true } : {}), ...(o.gpu === true ? { gpu: true } : {}) };
 }
 
+/**
+ * A PC started from a Bootable USB stick never keeps backups for other PCs (restore points or projects): its disk is
+ * small and can be wiped or pulled out. Its "Enable backups" tick, if it was ever set, reads as off.
+ */
+export function ownAllow(raw: unknown, onStick: boolean): Allow {
+  const a = cleanAllow(raw);
+  return onStick ? { ...a, backup: false } : a;
+}
+
 /** "Allow all" is ticked when every one is. */
 export const allowsAll = (a: Allow) => a.pull && a.backup && a.update && a.tune && a.lend && a.receive && a.give;
 
@@ -126,7 +135,10 @@ export function safeBackupName(v: unknown): string | null {
   return typeof v === 'string' && /^[\w][\w .()-]{0,150}\.zip$/i.test(v) && !v.includes('..') ? v : null;
 }
 
-/** The files of a chat model: its first part and the parts beside it (name-00001-of-00003.gguf ...), in order; else it. */
+/**
+ * The files of a chat model: its first part and the parts beside it (name-00001-of-00003.gguf ...), in order; else it.
+ * With a part missing this gives the first part alone: anything that copies, sends or moves uses wholeParts instead.
+ */
 export function modelParts(first: string, names: string[]): string[] {
   const m = /^(.*)-00001-of-(\d{5})\.gguf$/i.exec(first);
   if (!m) return [first];
@@ -134,6 +146,87 @@ export function modelParts(first: string, names: string[]): string[] {
   const want = Array.from({ length: count }, (_, k) => `${m[1]}-${String(k + 1).padStart(5, '0')}-of-${m[2]}.gguf`.toLowerCase());
   const byLower = new Map(names.map(n => [n.toLowerCase(), n]));
   return want.every(w => byLower.has(w)) ? want.map(w => byLower.get(w)!) : [first];
+}
+
+/**
+ * The part numbers of split chat model `first` that are not among `names`; [] when every part is there, or when it is
+ * not split. A model with any part missing is never moved, sent or copied: part 1 alone would cross, and a move would
+ * then delete the parts that never left.
+ */
+export function missingParts(first: string, names: string[]): number[] {
+  const m = /^(.*)-00001-of-(\d{5})\.gguf$/i.exec(first);
+  if (!m) return [];
+  const have = new Set(names.map(n => n.toLowerCase()));
+  const out: number[] = [];
+  for (let k = 1; k <= Number(m[2]); k++) if (!have.has(`${m[1]}-${String(k).padStart(5, '0')}-of-${m[2]}.gguf`.toLowerCase())) out.push(k);
+  return out;
+}
+
+/** The files of a chat model when every part is here (as modelParts); null when any part is missing, so part 1 is never taken alone. */
+export function wholeParts(first: string, names: string[]): string[] | null {
+  return missingParts(first, names).length ? null : modelParts(first, names);
+}
+
+/**
+ * The files of a chat model on the disk to delete: every part of a split model that is there, also when one is missing
+ * (a download cut off, a part deleted by hand), so no part is left behind to list the model again; else the file. After a
+ * move, unproved() of these against the files the move checked decides whether any go.
+ */
+export function partsPresent(first: string, names: string[]): string[] {
+  const m = /^(.*)-00001-of-(\d{5})\.gguf$/i.exec(first);
+  if (!m) return [first];
+  const byLower = new Map(names.map(n => [n.toLowerCase(), n]));
+  const found = Array.from({ length: Number(m[2]) }, (_, k) => byLower.get(`${m[1]}-${String(k + 1).padStart(5, '0')}-of-${m[2]}.gguf`.toLowerCase())).filter((n): n is string => !!n);
+  return found.length ? found : [first];
+}
+
+/** Part numbers in words: "part 2", "parts 2-6", "parts 2, 4 and 7". */
+export function partsWords(nums: number[]): string {
+  const runs: string[] = [];
+  for (let i = 0; i < nums.length; ) {
+    let j = i;
+    while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+    runs.push(j > i ? `${nums[i]}-${nums[j]}` : String(nums[i]));
+    i = j + 1;
+  }
+  const said = runs.length > 1 ? `${runs.slice(0, -1).join(', ')} and ${runs[runs.length - 1]}` : runs[0] ?? '';
+  return `${nums.length === 1 ? 'part' : 'parts'} ${said}`;
+}
+
+/** Why a chat model with parts missing was not moved, sent or copied (on `where`: "here", or a PC's name). */
+export function incompleteWhy(name: string, missing: number[], done: 'moved' | 'sent' | 'copied', where = 'here'): string {
+  return `${name} is missing ${partsWords(missing)} ${where}, so it was not ${done}: only a whole model can be moved or sent. Download it again, or find its other parts.`;
+}
+
+/**
+ * Of the files named for one chat model to cross: a split model among them with parts not named (its name and the part
+ * numbers), or null when each split model is named whole. A PC that sends part 1 alone (an older TOMLIN) is refused by it.
+ */
+export function splitGap(names: string[]): { name: string; missing: number[] } | null {
+  for (const n of names) {
+    const m = /^(.*)-\d{5}-of-(\d{5})\.gguf$/i.exec(n);
+    if (!m) continue;
+    const first = `${m[1]}-00001-of-${m[2]}.gguf`;
+    const missing = missingParts(first, names);
+    if (missing.length) return { name: m[1], missing };
+  }
+  return null;
+}
+
+/**
+ * The files about to be deleted after a move that were not proved (copied and checked) by it, by name in any case;
+ * [] when every one was. A move deletes only what it proved: when anything else would go, nothing is deleted.
+ */
+export function unproved(toDelete: string[], proved: string[]): string[] {
+  const ok = new Set(proved.map(p => basename(p.replace(/\\/g, '/')).toLowerCase()));
+  return toDelete.map(p => basename(p.replace(/\\/g, '/'))).filter(n => !ok.has(n.toLowerCase()));
+}
+
+/** Every part's path of a model split into parts, from its first part's path by its name alone (no look at the disk). */
+export function partPaths(first: string): string[] {
+  const m = /^(.*)-00001-of-(\d{5})(\.gguf)$/i.exec(first);
+  if (!m) return [first];
+  return Array.from({ length: Number(m[2]) }, (_, k) => `${m[1]}-${String(k + 1).padStart(5, '0')}-of-${m[2]}${m[3]}`);
 }
 
 /** What a model sent or copied between PCs is: a chat model (its files), a picture model or a video model (registry ids). */
@@ -334,15 +427,30 @@ export function fetchCode(pc: NetPc): '' | 'off' | 'backups' | 'old' {
 /** Why this PC's projects cannot be backed up to a linked PC now ('' when they can). */
 export function projectsWhy(pc: NetPc): string {
   if (!pc.ok) return `"${pc.name}" is off or not answering now`;
+  if (pc.usb) return `"${pc.name}" runs from a USB stick, and a stick never keeps backups`;
   if (pc.away) return `"${pc.name}" is being used by its owner for now`;
   if (!pc.can.includes('git') || !pc.allow) return `"${pc.name}" runs an older TOMLIN: update it there to back up projects to it`;
   if (!pc.allow.backup) return `"${pc.name}" does not keep backups for other PCs (its owner can tick "Enable backups" there)`;
   return '';
 }
 
+/**
+ * Why a timed projects backup waits this round ('' when it may go): a PC that runs an app's CPU or GPU job or loads a
+ * model, as its status says (a linked PC's hello, or this PC's own), would be slowed by it. A press of Back up now
+ * does not wait.
+ */
+export function backupBusyWhy(s: { computing?: unknown; gpuComputing?: unknown; loading?: unknown } | null | undefined, name: string): string {
+  if (!s) return '';
+  if (s.computing) return `${name} is running an app's compute job`;
+  if (s.gpuComputing) return `${name} is running an app's GPU job`;
+  if (s.loading) return `${name} is loading a model`;
+  return '';
+}
+
 /** Why a restore point cannot be kept on a linked PC now ('' when it can). */
 export function backupWhy(pc: NetPc): string {
   if (!pc.ok) return `"${pc.name}" is off or not answering now`;
+  if (pc.usb) return `"${pc.name}" runs from a USB stick, and a stick never keeps restore points`;
   if (pc.away) return `"${pc.name}" is being used by its owner for now`;
   if (!pc.can.includes('carry') || !pc.allow) return `"${pc.name}" runs an older TOMLIN: update it there first`;
   if (!pc.allow.backup) return `"${pc.name}" does not keep restore points for other PCs (its owner can tick "Enable backups" there)`;
@@ -400,15 +508,19 @@ export function modelRoom(pc: { disk?: { total: number; free: number } | null; d
   return pc.disk ? { drive: '', label: '', total: pc.disk.total, free: pc.disk.free } : null;
 }
 
-export function cleanDrives(v: unknown): { drive: string; label: string; total: number; free: number; jobs: Job[] }[] {
+export function cleanDrives(v: unknown): { drive: string; label: string; total: number; free: number; jobs: Job[]; kind?: 'nvme' | 'ssd' | 'hdd'; read?: number }[] {
   if (!Array.isArray(v)) return [];
-  const out: { drive: string; label: string; total: number; free: number; jobs: Job[] }[] = [];
+  const out: { drive: string; label: string; total: number; free: number; jobs: Job[]; kind?: 'nvme' | 'ssd' | 'hdd'; read?: number }[] = [];
   for (const x of v) {
     const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
     const drive = String(o.drive ?? '').toUpperCase();
     const total = Number(o.total), free = Number(o.free);
     if (!/^[A-Z]:$/.test(drive) || !Number.isFinite(total) || !Number.isFinite(free) || total <= 0 || free < 0 || free > total) continue;
-    out.push({ drive, label: String(o.label ?? '').replace(/[\u0000-\u001f]/g, '').slice(0, 32), total: Math.round(total), free: Math.round(free), jobs: cleanJobList(o.jobs) });
+    // 2.3.2 on: the drive's kind and its measured load speed (bytes a second), each only when it makes sense.
+    const read = Number(o.read);
+    const kind: 'nvme' | 'ssd' | 'hdd' | null = o.kind === 'nvme' || o.kind === 'ssd' || o.kind === 'hdd' ? o.kind : null;
+    const extra = { ...(kind ? { kind } : {}), ...(Number.isFinite(read) && read >= 1e6 && read <= 2e10 ? { read: Math.round(read) } : {}) };
+    out.push({ drive, label: String(o.label ?? '').replace(/[\u0000-\u001f]/g, '').slice(0, 32), total: Math.round(total), free: Math.round(free), jobs: cleanJobList(o.jobs), ...extra });
     if (out.length === 8) break;
   }
   return out;
@@ -441,6 +553,21 @@ export async function sizeOf(file: string): Promise<number> {
     return 0;
   }
 }
+
+/**
+ * A chat model already whole at one of these paths, of another size: another model under the same file name (another
+ * quantisation saved as model.gguf, say). A copy never writes over it: the person renames or deletes it first. (A copy
+ * part way is in the .part beside it, never at the path itself.)
+ */
+export async function otherModelAt(files: { path: string; bytes: number }[]): Promise<{ path: string; bytes: number } | null> {
+  for (const f of files) {
+    const n = await sizeOf(f.path);
+    if (n > 0 && n !== f.bytes) return { path: f.path, bytes: n };
+  }
+  return null;
+}
+export const otherModelWords = (o: { path: string; bytes: number }, where: string) =>
+  `${where} already has another model saved as ${basename(o.path)} (${(o.bytes / 1024 ** 3).toFixed(1)} GB, another size). Nothing was copied, so that one is kept: rename or delete it there first.`;
 
 /** One piece of `file` from byte `from` (shorter at the end). */
 export async function readPiece(file: string, from: number, size = PIECE): Promise<Buffer> {
@@ -572,8 +699,10 @@ export interface NodeDeps {
   /** The model ids linked PCs may use: every model on this PC. */
   shared: () => string[];
   pcName: () => string;
-  /** A chat model's files (all parts) by its id; null when it is not here or cannot be sent (Ollama). */
+  /** A chat model's files (all parts) by its id; null when it is not here, cannot be sent (Ollama) or has a part missing. */
   chatFiles: (id: string) => FileRef[] | null;
+  /** A split chat model of this PC with parts missing: its name and those part numbers; null when it is whole (or not here). */
+  chatMissing?: (id: string) => { name: string; missing: number[] } | null;
   /** An installed picture model's files by its id; null when it is not installed. */
   pictureFiles: (id: string) => FileRef[] | null;
   /** Where a chat model sent here goes (this PC's own chat models folder). */
@@ -634,6 +763,9 @@ export function nodeSide(d: NodeDeps) {
     if (!d.allow().pull) return `"${d.pcName()}" does not let other PCs copy its models now (its owner ticks "Sharing of models" on This PC).`;
     const id = typeof b.model === 'string' ? b.model : '';
     if (!d.shared().includes(id)) return `that model is not on "${d.pcName()}" any more.`;
+    // A split model with a part missing is never handed out as part 1 alone (an older PC asking would move it and delete the rest here).
+    const gap = b.kind === 'image' ? null : d.chatMissing?.(id) ?? null;
+    if (gap) return incompleteWhy(gap.name, gap.missing, 'copied', `on "${d.pcName()}"`);
     const files = b.kind === 'image' ? d.pictureFiles(id) : d.chatFiles(id);
     return files?.length ? files : `that model is not on "${d.pcName()}" any more, or it cannot be copied (an Ollama model).`;
   }
@@ -670,6 +802,10 @@ export function nodeSide(d: NodeDeps) {
       files.push({ name, path: join(memDir ?? d.chatDir, name), bytes });
     }
     if (!files.length) return 'no files were named.';
+    // A split model named without all its parts (an older PC sends part 1 alone of a model cut short there): refused, so a
+    // move from there never proves part 1 and deletes the rest. A stopped send's tidy-up (`asked` false) still goes on.
+    const gap = asked ? splitGap(files.map(f => f.name)) : null;
+    if (gap) return `${gap.name} came without its ${partsWords(gap.missing)}, so nothing was taken: only a whole model can be moved or sent. Find its other parts on the PC it comes from, or download it again there.`;
     // Asked for in memory and whole on its drive already: there, nothing is sent (the drive's copy is the one used).
     const onDrive = memDir ? await allWhole(files.map(f => ({ path: join(d.chatDir, f.name), bytes: f.bytes }))) : false;
     return { files, have: onDrive || (await allWhole(files)), memory: !!memDir };
@@ -697,6 +833,9 @@ export function nodeSide(d: NodeDeps) {
           if (got.memory && b.kind === 'image') d.onPictureHeld?.(String(b.model), inMemoryFolder(got.files).map(x => x.name));
           return { status: 200, json: { have: true } };
         }
+        // Another chat model under the same file name: kept, and said (never deleted to make way at the last piece).
+        const other = b.kind === 'image' || b.kind === 'video' ? null : await otherModelAt(got.files);
+        if (other) return no(409, otherModelWords(other, `"${d.pcName()}"`));
         // A file of it this PC is downloading now (one another picture model shares): the send waits for that, never
         // writes the same file beside it (both were spoiled, and a piece was refused as "changed on the way").
         const busy = downloadingOf(got.files);
@@ -723,6 +862,8 @@ export function nodeSide(d: NodeDeps) {
         // A file already whole here is never written over by a copy (only its unfinished part takes pieces).
         // (It answers with all its bytes, so a sender whose last answer was lost carries on with the next file.)
         if ((await sizeOf(f.path)) === f.bytes) return { status: 409, json: { error: `${basename(f.path)} is already whole on "${d.pcName()}".`, at: f.bytes } };
+        const other = b.kind === 'image' || b.kind === 'video' ? null : await otherModelAt([f]);
+        if (other) return no(409, otherModelWords(other, `"${d.pcName()}"`));
         const busy = downloadingOf([f]);
         if (busy) return no(409, busy);
         if (!claim(f.path, who.key)) return no(409, `another PC is sending that model to "${d.pcName()}" now.`);
@@ -1056,6 +1197,10 @@ export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; 
   const got = await w.ask('/worker/carry-files', { kind: o.kind, model: o.model });
   const files = (Array.isArray(got.files) ? got.files : []).map(f => ({ name: String((f as Record<string, unknown>).name ?? ''), bytes: int((f as Record<string, unknown>).bytes) }));
   if (!files.length || files.some(f => f.bytes <= 0)) throw new Error('that PC named no files for this model.');
+  // An older PC names part 1 alone of a split model with parts missing there: nothing is copied, so a move never proves
+  // part 1 and then deletes the parts that never came.
+  const gap = o.kind === 'chat' ? splitGap(files.map(f => f.name)) : null;
+  if (gap) throw new Error(`${gap.name} is missing ${partsWords(gap.missing)} on that PC, so it was not copied: only a whole model can be moved or sent. Download it again there, or find its other parts.`);
   const where = await o.dest(files);
   if (typeof where === 'string') throw new Error(where);
   const bytes = files.reduce((n, f) => n + f.bytes, 0);
@@ -1097,7 +1242,10 @@ export async function dropPulled(got: { files: string[]; wrote: string[] }): Pro
 /** Sends one of this PC's models to a linked PC, carrying on from what it has of it. False when it was there already. */
 export async function push(w: Wire, o: { kind: CarryKind; model: string; name: string; files: FileRef[]; progress: (p: Progress) => void; signal: AbortSignal; where?: 'memory' }): Promise<boolean> {
   // where: 'memory' ("Stream on demand"): into that PC's memory folder. Only sent to a PC that says it can (src/memmodels.ts).
-  const ask = { kind: o.kind, model: o.model, name: o.name, files: o.files.map(f => ({ name: f.name, bytes: f.bytes })), ...(o.where === 'memory' ? { where: 'memory' } : {}) };
+  // Never part 1 alone of a split model (an older PC on the other side would take it).
+  const gap = o.kind === 'chat' ? splitGap(o.files.map(f => f.name)) : null;
+  if (gap) throw new Error(incompleteWhy(o.name, gap.missing, 'sent'));
+  const ask ={ kind: o.kind, model: o.model, name: o.name, files: o.files.map(f => ({ name: f.name, bytes: f.bytes })), ...(o.where === 'memory' ? { where: 'memory' } : {}) };
   const offer = await w.ask('/worker/carry-offer', ask);
   if (offer.have === true) return false;
   const at0 = Array.isArray(offer.at) ? offer.at.map(int) : [];
@@ -1352,6 +1500,8 @@ export class Transfers {
     void going.then(said => {
       job.state = 'done';
       job.said = said;
+      // A projects backup that went is said in the log too, so a gap (none since a given day) can be seen there.
+      if (job.kind === 'projects') log.info('transfer', `projects backed up to "${this.label(job.pc, job.pcName)}": ${said}`);
     }, e => {
       job.state = ac.signal.aborted ? 'stopped' : 'failed';
       job.said = ac.signal.aborted ? Transfers.stopped(job.kind, job.pcName) : (e as Error).message;

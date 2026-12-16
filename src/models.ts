@@ -26,6 +26,21 @@ export interface ModelEntry {
   missing?: number[];
   /** Held in this PC's memory folder (src/memmodels.ts): gone at power-off. */
   memory?: true;
+  /** An other folder's model: the folder it was found in. */
+  folder?: string;
+}
+
+/** The same folder, written two ways (letter case, a closing slash). */
+export const sameDir = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase();
+
+/** The folders in models-folder.txt (one a line, quotes taken off), each once. */
+export function linesOf(text: string | undefined): string[] {
+  const out: string[] = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const dir = line.trim().replace(/^"|"$/g, '');
+    if (dir && !out.some(d => sameDir(d, dir))) out.push(dir);
+  }
+  return out;
 }
 
 /** A split model with a part missing, in plain words: what is missing and that it cannot be loaded. */
@@ -114,7 +129,7 @@ export class Models {
    * slow "other folder" (a network drive) is walked once a few seconds, not on every status and search call.
    */
   cacheMs = 0;
-  private listed: { at: number; list: ModelEntry[] } | null = null;
+  private listed: { at: number; list: ModelEntry[]; dirs: Map<string, string> } | null = null;
   /** A walk in the background (one at a time), and which forget() it started after: one from before is thrown away. */
   private walking: Promise<void> | null = null;
   private forgotten = 0;
@@ -140,64 +155,110 @@ export class Models {
     this.forget();
   }
 
-  /** The folder the setting names, there or not (null: none is set). */
-  private named(): string | null {
-    let dir: string | undefined;
+  /**
+   * The folders the setting names, there or not, in the order connected ([]: none). models-folder.txt holds one a line;
+   * a file from before 2.3.9 holds one, so it reads as the first. Each folder once (letter case aside).
+   */
+  namedAll(): string[] {
+    let text: string | undefined;
     try {
-      dir = readFileSync(this.settingFile, 'utf8').split(/\r?\n/)[0].trim().replace(/^"|"$/g, '');
+      text = readFileSync(this.settingFile, 'utf8');
     } catch {
-      dir = this.envOther;
+      text = this.envOther;
     }
-    return dir || null;
+    return linesOf(text);
   }
 
-  /** named(), read without holding up the rest of TOMLIN (the background walk). */
-  private async namedAsync(): Promise<string | null> {
-    let dir: string | undefined;
+  /** namedAll(), read without holding up the rest of TOMLIN (the background walk). */
+  private async namedAllAsync(): Promise<string[]> {
+    let text: string | undefined;
     try {
-      dir = (await readFile(this.settingFile, 'utf8')).split(/\r?\n/)[0].trim().replace(/^"|"$/g, '');
+      text = await readFile(this.settingFile, 'utf8');
     } catch {
-      dir = this.envOther;
+      text = this.envOther;
     }
-    return dir || null;
+    return linesOf(text);
   }
 
   /**
-   * The other folder as it is set, when it is not there now (its drive is unplugged or came back under another
-   * letter, or the folder was moved): the page says so, where an empty list would give no reason. Else null.
+   * The first other folder that is set but not there now (its drive is unplugged or came back under another letter,
+   * or the folder was moved): the page says so, where an empty list would give no reason. Else null.
    */
   otherMissing(): string | null {
-    const dir = this.named();
-    if (!dir) return null;
-    try {
-      if (statSync(dir).isDirectory()) return null;
-    } catch {
-      // not there
-    }
-    return dir;
+    return this.othersMissing()[0] ?? null;
   }
 
-  /** The other folder, when there is one and it is a folder. */
+  /** Every other folder that is set but not there now. */
+  othersMissing(): string[] {
+    return this.namedAll().filter(dir => {
+      try {
+        return !statSync(dir).isDirectory();
+      } catch {
+        return true;
+      }
+    });
+  }
+
+  /** The other folders that are there now, in the order connected (TOMLIN's own folder is never one of them). */
+  others(): string[] {
+    const own = resolve(this.own).toLowerCase();
+    return this.namedAll().filter(dir => {
+      try {
+        return statSync(dir).isDirectory() && resolve(dir).toLowerCase() !== own;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  /** The first other folder, when there is one and it is a folder (others()[0]). */
   other(): string | null {
-    const dir = this.named();
-    if (!dir) return null;
-    try {
-      if (!statSync(dir).isDirectory()) return null;
-    } catch {
-      return null;
+    return this.others()[0] ?? null;
+  }
+
+  /** others(), asked without holding up the rest of TOMLIN (the background walk). */
+  private async othersAsync(): Promise<string[]> {
+    const own = resolve(this.own).toLowerCase();
+    const out: string[] = [];
+    for (const dir of await this.namedAllAsync()) {
+      if (resolve(dir).toLowerCase() === own) continue;
+      if (await stat(dir).then(s => s.isDirectory(), () => false)) out.push(dir);
     }
-    return resolve(dir).toLowerCase() === resolve(this.own).toLowerCase() ? null : dir;
+    return out;
   }
 
-  /** other(), asked without holding up the rest of TOMLIN (the background walk). */
-  private async otherAsync(): Promise<string | null> {
-    const dir = await this.namedAsync();
-    if (!dir) return null;
-    if (!(await stat(dir).then(s => s.isDirectory(), () => false))) return null;
-    return resolve(dir).toLowerCase() === resolve(this.own).toLowerCase() ? null : dir;
+  /** Each other folder as the page shows it: the folder, whether it is there now, and how many chat models it gave. */
+  outside(): { dir: string; missing: boolean; chat: number }[] {
+    const gone = this.othersMissing();
+    const list = this.list();
+    return this.namedAll().map(dir => ({ dir, missing: gone.includes(dir), chat: list.filter(m => m.where === 'other' && m.folder !== undefined && sameDir(m.folder, dir)).length }));
   }
 
-  /** Uses `dir` as the other folder (written to models-folder.txt), or none. */
+  /** Adds `dir` to the other folders (at the end; nothing changes when it is one already). */
+  addOther(dir: string): void {
+    const all = this.namedAll();
+    if (all.some(d => sameDir(d, dir))) return;
+    this.setOthers([...all, dir]);
+  }
+
+  /** Stops using `dir` as an other folder (the files stay where they are). */
+  removeOther(dir: string): void {
+    this.setOthers(this.namedAll().filter(d => !sameDir(d, dir)));
+  }
+
+  /** The other folders, all at once ([]: none). */
+  setOthers(dirs: string[]): void {
+    this.forget();
+    if (!dirs.length) {
+      rmSync(this.settingFile, { force: true });
+      this.envOther = undefined;
+      return;
+    }
+    // Whole or not at all: a full disk never leaves the setting empty (the other folders would be lost without a word).
+    writeAtomicSync(this.settingFile, dirs.map(d => `${d}\r\n`).join(''));
+  }
+
+  /** Uses `dir` as the only other folder (written to models-folder.txt), or none. */
   setOther(dir: string | null): void {
     this.forget();
     if (dir === null) {
@@ -221,10 +282,11 @@ export class Models {
       return [...this.listed.list];
     }
     const t0 = Date.now();
-    const all = this.walk(listModels, this.other(), () => (this.ollama ? listOllama(this.ollama) : []));
+    const dirs = new Map<string, string>();
+    const all = this.walk(listModels, this.others(), () => (this.ollama ? listOllama(this.ollama) : []), dirs);
     const took = Date.now() - t0;
     if (took >= SLOW_WALK_MS) this.slow?.(took);
-    if (this.cacheMs > 0) this.listed = { at: Date.now(), list: all };
+    if (this.cacheMs > 0) this.listed = { at: Date.now(), list: all, dirs };
     return [...all];
   }
 
@@ -236,13 +298,14 @@ export class Models {
     if (this.walking) return;
     const since = this.forgotten;
     this.walking = (async () => {
-      // Every disk read here is awaited: the settings file, the other folder, the folders, and Ollama's index.
-      const other = await this.otherAsync();
+      // Every disk read here is awaited: the settings file, the other folders, the folders, and Ollama's index.
+      const other = await this.othersAsync();
       const found = new Map<string, ModelFile[]>();
       for (const dir of this.folders(other)) found.set(dir, await listModelsAsync(dir));
       const ollama = this.ollama ? await listOllamaAsync(this.ollama) : [];
-      const all = this.walk(dir => found.get(dir) ?? [], other, () => ollama);
-      if (since === this.forgotten) this.listed = { at: Date.now(), list: all };
+      const dirs = new Map<string, string>();
+      const all = this.walk(dir => found.get(dir) ?? [], other, () => ollama, dirs);
+      if (since === this.forgotten) this.listed = { at: Date.now(), list: all, dirs };
     })()
       .catch(() => undefined)
       .finally(() => {
@@ -250,24 +313,34 @@ export class Models {
       });
   }
 
-  /** Every folder a walk reads (`other`: the other folder, as other() gives it). */
-  private folders(other: string | null): string[] {
-    return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : []), ...(other ? [other] : [])];
+  /** Every folder a walk reads (`others`: the other folders, as others() gives them). */
+  private folders(others: string[]): string[] {
+    return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : []), ...others];
   }
 
-  private walk(readAll: (dir: string) => ModelFile[], dir: string | null, ollamaModels: () => OllamaModel[]): ModelEntry[] {
+  /** `dirs`: filled with the folder each of this copy's own models was found in (its id -> the folder). */
+  private walk(readAll: (dir: string) => ModelFile[], others: string[], ollamaModels: () => OllamaModel[], dirs = new Map<string, string>()): ModelEntry[] {
     const no = this.unchecked();
     const read = no.size ? (d: string) => readAll(d).filter(m => !no.has(resolve(d, ...m.file.split('/')).toLowerCase())) : readAll;
     // A split model's part count and missing parts go with it (src/llama.ts listModels).
     const split = (m: { parts?: number; missing?: number[] }) => ({ ...(m.parts ? { parts: m.parts } : {}), ...(m.missing?.length ? { missing: m.missing } : {}) });
-    const own: ModelEntry[] = read(this.own).map(m => ({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
+    const own: ModelEntry[] = read(this.own).map(m => (dirs.set(m.file, this.own), { id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
     // An older copy's models keep the same id, so a hire given one before the new version still finds it.
     for (const dir of this.copies()) {
-      for (const m of read(dir)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) });
+      for (const m of read(dir)) if (!own.some(o => o.id === m.file)) (dirs.set(m.file, dir), own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
     }
     // A model streamed into memory: listed with the others, marked. One also on a drive is the drive's.
-    if (this.memory) for (const m of read(this.memory)) if (!own.some(o => o.id === m.file)) own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m), memory: true as const });
-    const other: ModelEntry[] = dir ? read(dir).map(m => ({ id: OTHER + m.file, file: m.file, bytes: m.bytes, where: 'other' as const, ...split(m) })) : [];
+    if (this.memory) for (const m of read(this.memory)) if (!own.some(o => o.id === m.file)) (dirs.set(m.file, this.memory), own.push({ id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m), memory: true as const }));
+    // The other folders, in the order connected: a file found in two of them is listed once, from the first. Its id
+    // stays OTHER + its file, so a hire given a model from the one other folder of before 2.3.9 still finds it.
+    const other: ModelEntry[] = [];
+    for (const dir of others) {
+      for (const m of read(dir)) {
+        if (other.some(o => o.id === OTHER + m.file)) continue;
+        dirs.set(OTHER + m.file, dir);
+        other.push({ id: OTHER + m.file, file: m.file, bytes: m.bytes, where: 'other' as const, folder: dir, ...split(m) });
+      }
+    }
     const ollama = ollamaModels().map(m => ({ id: OLLAMA + m.name, file: m.name, bytes: m.bytes, where: 'ollama' as const }));
     return [...own, ...other, ...ollama].sort((a, b) => a.bytes - b.bytes);
   }
@@ -284,9 +357,13 @@ export class Models {
     const m = this.list().find(x => x.id === id);
     if (!m) return null;
     if (id.startsWith(OTHER)) {
-      const dir = this.other();
+      const dir = m.folder ?? this.listed?.dirs.get(id) ?? this.others().find(d => existsSync(join(d, ...m.file.split('/'))));
       return dir ? join(dir, ...m.file.split('/')) : null;
     }
+    // Kept listing: the folder the walk found it in, with no look at the disk (each look waited behind a big load's
+    // reads from the same disk, on TOMLIN's thread, for every model in every linked PC's hello).
+    const found = this.listed?.dirs.get(id);
+    if (found) return join(found, ...m.file.split('/'));
     return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : [])].map(dir => join(dir, ...m.file.split('/'))).find(p => existsSync(p)) ?? null;
   }
 

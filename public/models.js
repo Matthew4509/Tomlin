@@ -630,7 +630,9 @@ function mpJobCard() {
     box.replaceChildren(el('span', { class: 'mp-done-text', text: `✓ ${j.name} is downloaded and checked. Assign this to a staff, or pick it in a chat.` }),
       app.seeAllStaff ? el('button', { class: 'btn primary', type: 'button', text: 'Edit staff', title: 'Opens All staff: press Edit beside someone, then Works on, to give them this model', onclick: () => app.seeAllStaff() }) : '');
   } else {
-    box.replaceChildren(el('span', { class: j.state === 'failed' ? 'fault-line' : 'hint', text: j.state === 'stopped' ? `${j.name}: stopped. Download it again to carry on from where it stopped.` : `${j.name}: the download failed. ${j.error}` }));
+    box.replaceChildren(el('span', { class: j.state === 'failed' ? 'fault-line' : 'hint', text: j.state === 'stopped' ? `${j.name}: stopped. Download it again to carry on from where it stopped.` : `${j.name}: the download failed. ${j.error}` }),
+      // A file of its name already here and not it: Fix now opens the card with both files (dlclash.js).
+      j.state === 'failed' && j.clash && j.id && app.fixClash ? el('button', { class: 'btn primary', type: 'button', text: 'Fix now', onclick: () => app.fixClash?.(j.id) }) : '');
   }
 }
 
@@ -1323,6 +1325,8 @@ async function mpPopularSizes() {
   mpDraw();
 }
 
+/** The Models page read again (after Fix now changed a download or a model file). */
+app.refreshModelsPage = () => void mpLoad();
 async function mpLoad() {
   const [d, m, j, l, rt, v] = await Promise.all([api('/api/downloads').catch(() => null), api('/api/models').catch(() => null), api('/api/chatmodels/get').catch(() => null), api('/api/hflist').catch(() => null), api('/api/runtimes').catch(() => null), api('/api/videomodels').catch(() => null)]);
   if (d && m) mp.data = { image: d.image, helpers: d.helpers, video: v?.models ?? [], chat: m.chat, runtimes: m.runtimes };
@@ -1367,27 +1371,16 @@ async function mpLoad() {
 
 /** Which folders besides this copy's own are used: the chosen one, and older copies of TOMLIN beside this one. */
 function mpFolderLine(folder, copies, own, missing) {
+  // The folders outside TOMLIN (and one not there now) are each in the list above (outside.js); this line has the rest.
+  void folder;
+  void missing;
   const parts = [];
-  if (folder) parts.push(`Using models from ${folder}.`);
-  // The chosen folder is not there now (a USB drive unplugged, or back under another letter): said, not an empty list.
-  if (missing) parts.push(`The models folder ${missing} is not there now, so its models are not listed. Plug its drive in, or choose the folder again.`);
   if (copies.length) parts.push(`Also using models already in ${copies.length === 1 ? 'an older copy' : `${copies.length} older copies`} of TOMLIN beside this one (${copies.join(', ')}), so they are not downloaded again.`);
   $('#mp-folder-line').textContent = parts.join(' ');
   if (own) $('#mp-own-folder').textContent = own;
-  $('#mp-folder-stop').hidden = !folder && !missing;
-  if ((folder || missing) && document.activeElement !== $('#mp-folder')) $('#mp-folder').value = folder || missing;
 }
-$('#mp-folder-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  try {
-    const r = await api('/api/models/folder', { dir: $('#mp-folder').value });
-    $('#mp-folder-line').textContent = `Using models from ${r.folder}: ${r.chat} chat model${r.chat === 1 ? '' : 's'} found there.`;
-    await mpLoad();
-    loadModels();
-  } catch (error) {
-    $('#mp-folder-line').textContent = error.message;
-  }
-});
+// Connect: the folders outside TOMLIN, the same list as Settings, Model storage (outside.js).
+app.outsideFolders?.($('#mp-outside-box'));
 // ---- Where models are kept: the folder downloads go to, the models on this PC by drive, and Move ----
 const mpWhere = { said: '', timer: 0, wasMoving: false };
 async function mpWhereLoad() {
@@ -1453,12 +1446,6 @@ $('#mp-move-go').addEventListener('click', () => {
 });
 $('#mp-move-stop').addEventListener('click', () => mpWhereAsk('/api/models/move/stop', {}));
 
-$('#mp-folder-stop').addEventListener('click', async () => {
-  await api('/api/models/folder', { dir: null }).catch(() => undefined);
-  $('#mp-folder').value = '';
-  await mpLoad();
-  loadModels();
-});
 
 app.openModels = (cat = null) => {
   if (cat) {

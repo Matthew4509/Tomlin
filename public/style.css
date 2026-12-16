@@ -262,6 +262,8 @@ button, input, select, textarea { font: inherit; }
   background: var(--field); color: var(--field-ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font-size: var(--fs-md); min-width: 0; width: 100%;
 }
 .field textarea { resize: vertical; }
+/* A tick or a choice inside a field keeps its own size (the rule above made the API page's Never expires box 255px wide). */
+.field input[type="checkbox"], .field input[type="radio"] { width: auto; flex: none; }
 /* Every box and list takes the page's colours, Night too (the browser's own grey otherwise): a rule of no weight
    (:where), so any box styled on its own keeps its look. The lists' choices and the "any" hints follow. */
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="image"], [type="submit"], [type="button"], [type="reset"]), select, textarea) {
@@ -829,6 +831,14 @@ dialog.preview-big { width: min(720px, calc(100vw - 32px)); }
 .node-role-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
 .node-role-row > .node-role { flex: 0 1 auto; }
 .node-disk { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.perm-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 16px; }
+@media (max-width: 700px) { .perm-cols { grid-template-columns: 1fr; } }
+.node-model-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.node-model-name { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.node-model-speed { min-width: 64px; font-variant-numeric: tabular-nums; }
+.node-model-cfg > summary { cursor: pointer; }
+.node-model-cfg[open] { flex: 0 0 100%; padding: 4px 0 6px 12px; }
+.node-mem-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 6px 16px; }
 /* A linked PC's memory, short: the name left, "used of total" right, the bar under them */
 .mbar-short { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; }
 .mbar-short > .mbar { grid-column: 1 / -1; }
@@ -1665,6 +1675,9 @@ dialog#calc { background: var(--panel); color: var(--ink); width: min(980px, 96v
 #pane-chat.far-chat .own-pc { display: none !important; }
 .far-head { display: flex; flex-direction: column; gap: 2px; margin: 0 0 8px; }
 .far-head[hidden] { display: none; }
+.shared-note { margin: 4px 0 8px; }
+.shared-note > summary { cursor: pointer; font-weight: 600; }
+.shared-note[hidden] { display: none; }
 /* A chat with someone on a linked PC: this PC stays on the left (named, with its meters and models), and that PC sits
    beside it: its name, the model loaded there under it, then its own meters (app.js drawPcBar). */
 .bar-pc { flex: none; display: grid; min-width: 0; max-width: 200px; padding: 1px 0 1px 10px; border-left: 3px solid var(--accent); line-height: 1.3; }
@@ -1770,7 +1783,9 @@ body.app-locked > :not(#applock) { display: none !important; }
 .addpc-tile { display: flex; flex-direction: column; gap: 8px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .addpc-tile .set-about { color: var(--ink-soft); font-size: var(--fs-xs); flex: 1; }
 .addpc-go { display: flex; justify-content: flex-start; margin-top: 4px; }
-.manage-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; max-width: var(--page-w); }
+.manage-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; max-width: var(--page-w); align-items: start; }
+/* Each tile as tall as its own words: one opened More does not stretch the others in its row. */
+.manage-none { margin: 0 0 14px; }
 @media (max-width: 1400px) { .manage-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 760px) { .manage-tiles { grid-template-columns: minmax(0, 1fr); } }
 .manage-name { font-size: var(--fs-md); }
@@ -2920,6 +2935,9 @@ dialog#hire-dlg.hs-moving #hs-random, dialog#hire-dlg.hs-moving #hs-look-btn, di
 @media (max-width: 620px) { .pc-manage-tiles { grid-template-columns: minmax(0, 1fr); } }
 /* A model's speed: the button, a line, then the figure in green. */
 .pc-speed { display: grid; justify-items: center; gap: 3px; min-width: 96px; }
+/* A speed record (src/speedrecords.ts); one measured before a change is dimmed. */
+.speed-record { margin: 0; }
+.speed-record-old { opacity: 0.75; font-style: italic; }
 .pc-speed-fig { width: 100%; padding-top: 3px; border-top: 1px solid var(--line); text-align: center; font-size: var(--fs-sm); font-weight: 600; color: var(--good); }
 /* Behind the "…": Hide at the left, Delete at the right of one line. */
 .pc-more-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; width: 100%; }
@@ -3288,6 +3306,8 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .msg .permit .permit-detail { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r-ctl); font-family: Consolas, monospace; font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .msg .permit .permit-shot { position: relative; display: inline-block; max-width: 100%; margin: 0 0 8px; border: 1px solid var(--line); line-height: 0; }
 .msg .permit .permit-shot img { max-width: 100%; height: auto; }
+/* "Waiting for your OK to read notes.txt…" (B10, chatview.js): floats at the foot of the chat while the card waits */
+.msg .permit .permit-wait { position: sticky; bottom: 8px; z-index: 1; margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--warn); border-radius: var(--r-ctl); background: var(--warn-bg); color: var(--warn); box-shadow: var(--shadow); font-size: var(--fs-sm); }
 .msg .permit .permit-mark { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 3px solid var(--accent); border-radius: 50%; box-shadow: 0 0 0 2px var(--accent-ink); pointer-events: none; }
 .msg .findings .row { align-items: baseline; }
 @media (max-width: 620px) { .tier-row { grid-template-columns: 8.5em 1fr; } .tier-row .hint { grid-column: 1 / -1; } }
@@ -3356,7 +3376,7 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .perm-switch input:indeterminate + .perm-knob { background: var(--ink-soft); }
 .perm-switch input:indeterminate + .perm-knob::after { transform: translateX(8px); }
 .share-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 12px; }
-.share-tile { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow-sm); transition: box-shadow .2s, border-color .2s; }
+.share-tile { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow-sm); transition: box-shadow .2s, border-color .2s; }
 .share-tile:hover { box-shadow: var(--shadow); }
 .share-tile:has(input[data-allow]:checked) { border-color: var(--accent); }
 .share-tile-wide { grid-column: 1 / -1; }
@@ -3402,6 +3422,9 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 /* The fieldset's own name repeats the page's: kept for a screen reader, not shown. */
 .node-allow > legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .node-at-once-box { display: grid; gap: 6px; }
+/* A clock more than 2 minutes out (src/clocksync.ts): said in the warning colour, on the node and on its card. */
+.hint.clock-warn { color: var(--warn); }
+#node-clock-tile select { justify-self: start; }
 /* Add another PC, Test network, the guest buttons: a row of buttons, folds under it. */
 .net-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 14px 0 0; }
 .net-actions > .btn, .net-add > summary { cursor: pointer; }
@@ -3612,7 +3635,7 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .chat-form .max-why { text-align: right; }
 
 /* The Cluster page: linked PCs on the left, the cluster on the right; a PC is dragged across or moved with its button. */
-.cluster-lead { max-width: var(--page-w); margin: 4px 0 12px 2px; }
+.cluster-lead { max-width: var(--page-w); margin: 4px 0 12px; padding-left: 2px; }
 #cluster-page > #cluster-body, #cluster-page > #cluster-ask { max-width: var(--page-w); }
 .cluster-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; align-items: start; }
 .cluster-zone { min-height: 220px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-sm); }
@@ -3849,6 +3872,15 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 .ms-drive.ms-over { border-style: dashed; border-color: var(--accent); }
 .ms-drive-head { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
 .ms-home { font-size: var(--fs-xs); color: var(--ink-soft); }
+/* A drive's speed beside its name, as traffic lights: bright green NVMe, green SSD, orange hard disk, red very slow. */
+.ms-speed { font-size: var(--fs-xs); font-weight: 600; }
+.ms-speed::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin: 0 4px 0 6px; background: currentColor; vertical-align: baseline; }
+.ms-speed-nvme { color: limegreen; }
+.ms-speed-ssd { color: var(--good); }
+.ms-speed-hdd { color: darkorange; }
+.ms-speed-very-slow { color: var(--bad); }
+.ms-key .ms-speed { font-weight: 400; }
+.ms-folder .ms-speed::before { margin: 0 0 0 4px; }
 .ms-drive-room { font-size: var(--fs-sm); color: var(--ink-soft); }
 .ms-models { display: grid; gap: 4px; margin-top: 4px; }
 .ms-model { display: flex; justify-content: space-between; gap: 8px; text-align: left; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font-size: var(--fs-sm); cursor: grab; }
@@ -3927,7 +3959,7 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 .ms-key-item { display: inline-flex; align-items: center; gap: 6px; }
 .ms-key-box { display: inline-block; width: 16px; height: 12px; border: 1px solid var(--line); border-radius: 3px; flex: none; }
 .ms-key-box.lit { border: 1px dashed var(--accent); background: var(--accent-soft); }
-.ms-key-box.leaving { border-style: dashed; opacity: 0.5; }
+.ms-key-box.leaving { border: 2px dashed var(--ink-soft); }
 .ms-key-box.picked { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--accent-soft); }
 .bk-left { margin: 4px 0 0 18px; }
 .ms-use { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; font-size: var(--fs-sm); }
@@ -4663,10 +4695,13 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .planner-part { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel); }
 .planner-part > h3 { margin: 0 0 6px; }
 .planner-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
-.planner-chip { display: flex; gap: 8px; align-items: flex-start; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; }
-.planner-chip-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.planner-chip { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; }
+.planner-chip-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.planner-chip-icon { width: 24px; height: 24px; }
+.planner-chip-icon svg { width: 14px; height: 14px; }
 .planner-chip-seat { font-size: var(--fs-sm); color: var(--ink-soft); }
-.planner-chip select { max-width: 100%; margin-top: 4px; }
+.planner-chip-change { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: var(--fs-sm); }
+.planner-chip-change select { flex: 1; min-width: 0; max-width: 100%; }
 .planner-stage { border-top: 1px solid var(--line); padding: 8px 0; }
 .planner-stage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .planner-stage-head h4 { margin: 0; }
@@ -4713,3 +4748,26 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .shell[data-view="api"] > #rail > #rail-setup-fold { display: block; position: static; margin: 0; padding: 0; border-top: 0; background: transparent; }
 .shell[data-view="api"] > #rail #rail-settings-sub { display: grid; padding-left: 14px; }
 @media (max-width: 760px) { .shell[data-view="api"] > #rail { display: flex; } }
+
+/* Fix now on a download stopped by a file of its name already here (dlclash.js): both files side by side. */
+.clash-table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: var(--fs-sm); }
+.clash-table th, .clash-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.clash-table thead th { color: var(--ink-soft); font-weight: 600; }
+.clash-table tbody th { white-space: nowrap; }
+
+/* Models stored outside TOMLIN (outside.js): Import models, Connect and Settings, Model storage. */
+.ms-outside { margin-top: 16px; }
+.ms-outside > summary { cursor: pointer; font-weight: 600; }
+.out-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.out-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.out-dir { font-family: var(--mono, monospace); font-size: var(--fs-sm); word-break: break-all; flex: 1 1 220px; min-width: 0; }
+.out-form { margin-top: 6px; }
+
+/* Folder in the chat box (I5): the panel under the box where a chat is given a folder of yours or a whole drive. */
+.folder-panel { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 8px; }
+.folder-panel p { margin: 0; }
+.folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.folder-row input[type="text"] { flex: 1 1 260px; min-width: 0; }
+.folder-row input.folder-drive { flex: 0 0 4em; }
+.folder-drive-box summary { cursor: pointer; }
+.folder-drive-box[open] { display: grid; gap: 8px; }

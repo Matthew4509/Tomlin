@@ -57,6 +57,8 @@ export const runtimesPost: Routes = {
     const id = String(b.id ?? '');
     const c = pageDownloads(runtimes.pins[id]) ? { id, pin: runtimes.pins[id] } : null;
     if (!c) return json(res, 400, { error: 'Only the card runners (CUDA, Vulkan) are downloaded from here; the CPU ones come with TOMLIN.' });
+    // The pinned downloads are Windows builds: on Linux the runners come with the Bootable USB stick (tools/usbnode/pins.json).
+    if (process.platform !== 'win32') return json(res, 409, { error: 'On Linux the runners come with the Bootable USB stick: mint the stick again on your admin PC (Bootable USB) to get a newer one.' });
     const why = whyHere(c.id);
     if (why) return json(res, 409, { error: why });
     if (runtimes.installedPin(c.id)) return json(res, 409, { error: `${c.pin.name} is on this PC already.` });

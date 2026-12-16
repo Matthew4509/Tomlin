@@ -47,6 +47,12 @@ const b64 = (v: unknown, max: number): Buffer | null => {
 };
 const whole = (v: unknown, lo: number, hi: number, d: number) => (v === undefined ? d : Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : null);
 
+/**
+ * The threads an app's CPU job may use on a PC with `threads` logical processors: all but one, so TOMLIN itself (its page,
+ * its links, a model's answer) keeps one: a job on every thread stalled TOMLIN for seconds at a time.
+ */
+export const appThreads = (threads: number): number => Math.max(1, Math.floor(threads) - 1);
+
 /** The job as asked, checked; `cores` caps the threads. */
 export function cleanJob(b: Record<string, unknown>, cores: number): { job: ComputeJob } | { status: number; code: string; error: string } {
   const wasm = b64(b.wasm, MAX_WASM);
@@ -57,7 +63,7 @@ export function cleanJob(b: Record<string, unknown>, cores: number): { job: Comp
   const threads = whole(b.threads, 1, 1024, cores);
   const seconds = whole(b.seconds, 1, MAX_SECONDS, 60);
   const memoryMb = whole(b.memoryMb, 16, MAX_MEMORY_MB, 256);
-  if (threads === null) return { status: 400, code: 'bad_request', error: '"threads": a whole number from 1 to 1024 (a PC runs at most as many as it has cores).' };
+  if (threads === null) return { status: 400, code: 'bad_request', error: '"threads": a whole number from 1 to 1024 (a PC runs at most one fewer than its threads, so TOMLIN keeps one).' };
   if (seconds === null) return { status: 400, code: 'bad_request', error: `"seconds": 1 to ${MAX_SECONDS}.` };
   if (memoryMb === null) return { status: 400, code: 'bad_request', error: `"memoryMb": 16 to ${MAX_MEMORY_MB}.` };
   if (b.job !== undefined && (typeof b.job !== 'string' || !JOB_ID.test(b.job))) return { status: 400, code: 'bad_request', error: '"job": 12 hex characters.' };

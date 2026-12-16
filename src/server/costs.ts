@@ -19,6 +19,7 @@ import { cpuHere, memoryNow, modelsHere } from './thispc.ts';
 import { chatList } from './panes.ts';
 import { assignedTo, staffLines } from '../assigned.ts';
 import { driveReport } from '../modelhome.ts';
+import { helloRecordFor } from '../speedrecords.ts';
 
 /** The hires who work on one PC ('here' or a linked PC's id) now, with the time each worked in the last 7 days. */
 function staffOn(key: string) {
@@ -107,7 +108,7 @@ async function pcView(id: string, quick = false): Promise<{ status: number; body
   // Quick: what it said last (nothing while it is not answering, src/jobrun/links.ts seen).
   const h = here ? null : asked ? asked[1] : jobRoutes.lastHello(r!.id);
   // Its state: the same word as the left panel (src/home.ts pcLook).
-  const look = here ? { state: 'on', text: 'This PC', activity: 'available', word: 'Available' } : pcLook({ ok: !!h, model: h?.model, image: h?.image, away: h?.away, answered, error: fault, backupsOnly: r!.backupsOnly === true });
+  const look = here ? { state: 'on', text: 'This PC', activity: 'available', word: 'Available' } : pcLook({ ok: !!h, model: h?.model, image: h?.image, away: h?.away, answered, error: fault, backupsOnly: r!.backupsOnly === true, api: !!h?.computing || !!h?.gpuComputing });
   const why = h ? update.updateWhy({ name: r!.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, VERSION, BUILD) : null;
   // Ahead of this PC (a newer version, or the same with other files): whether "Update this PC from it" can take it here.
   const pullWhy = h ? update.pullWhy({ name: r!.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can ?? [], allowGive: h.allow?.give === true }, VERSION, BUILD, process.env.TOMLIN_LOOP === '1') : null;
@@ -189,6 +190,8 @@ async function pcView(id: string, quick = false): Promise<{ status: number; body
       models: here ? modelsHere() : ((h?.models ?? r!.models ?? []) as { id: string; name: string; kind: 'chat' | 'image'; bytes: number; loaded?: boolean; busy?: boolean; hidden?: boolean; assigned?: Assigned[] }[]).map(m => ({
         id: m.id, name: shortName(m.name) || m.name, kind: m.kind === 'image' ? 'image' : 'chat', bytes: m.bytes || 0, need: m.kind === 'image' ? m.bytes || 0 : Math.round(chatNeed(m.bytes || 0)),
         loaded: !!h && !!m.loaded, busy: !!h && !!m.busy, hidden: m.hidden === true,
+        // Its speed record on that PC, as that PC's hello carries it (src/speedrecords.ts): that PC's own figure.
+        record: helloRecordFor(h?.speed?.records ?? jobRoutes.lastHello(r!.id)?.speed?.records, m.id, m.name),
         // The hires on it: this PC's (on that PC's model) and that PC's own, when it says (an older TOMLIN does not).
         staffNote: staffLines({ mine: assignedTo(staff.list(), `remote:${r!.id}:${m.id}`), theirs: m.assigned ?? null, pcName: r!.name }).note,
       })),

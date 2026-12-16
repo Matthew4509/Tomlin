@@ -1,6 +1,7 @@
 // Talking to the model: how each family of model is asked, and the streaming client for llama.cpp's server (its
 // OpenAI-style /v1/chat/completions). The plain functions are tested in test/engine.test.ts.
 import { usedFromPieces, usedFromTimings, type Used } from './meter.ts';
+import { grownRounds, type CallSeen, type Grow } from './rounds.ts';
 import { plainFault } from './plainfault.ts';
 import { runnerHeaders } from './runnerkeys.ts';
 import { withRules } from './rules.ts';
@@ -715,6 +716,11 @@ export interface Streamed {
   thoughtStopped?: ThoughtStop;
   /** The answer asked for after the stop came back empty, so `text` is the working's last part (workingInstead). */
   fromWorking?: boolean;
+  /**
+   * Words written before a round of tool calls (a first try, then a search or a file read): taken off the screen when
+   * the calls start and kept here, in order, to be folded above the answer. Never sent to the model again.
+   */
+  drafts?: string[];
   /** Seconds from the ask to the first word-piece (reading the prompt, loading, thinking); 0 when none came. */
   firstWord?: number;
   /** The longest quiet between two word-pieces, in seconds (0 when under one). */
@@ -792,6 +798,8 @@ export interface AskOpts {
   stallMs?: number;
   /** Which round of tool calls this is, 0 the first (set by streamChat). */
   round?: number;
+  /** The calls made so far, for a tool box that grows (src/rounds.ts): those of the blocks before, and of this block (set by streamChat). */
+  callsSeen?: { before: CallSeen[]; block: CallSeen[] };
   /** The timings of each round of this answer, kept as the rounds go by (set by streamChat; src/speedline.ts). */
   tally?: AnswerTally;
   /** Pictures for a model here started with its vision add-on, each on the message it came with (src/askpics.ts). */
@@ -808,11 +816,18 @@ export interface ToolBox {
   run: (name: string, args: string, signal: AbortSignal, round: number) => Promise<string>;
   /** Told as each call starts, with its name and the arguments as the model wrote them. */
   onCall?: (name: string, args: string) => void;
+  /** Told of a call written to a tool that was not offered (answered "no tool called …"), with its name. */
+  onMissing?: (name: string) => void;
   /** Whether a call by this name may run beside the others in its round (unset: one after another). */
   parallel?: (name: string) => boolean;
   /** A long answer's tool turns made smaller before the next ask (src/researchtools.ts foldToolTurns). Unset: sent whole. */
   fold?: (turns: Record<string, unknown>[]) => Record<string, unknown>[];
   rounds: number;
+  /**
+   * More rounds for an answer that is getting on (src/rounds.ts): when `rounds` are used up, `step` more while the last
+   * block read or saved a file it had not before and did not loop, never past `most`. Unset: `rounds` is the end.
+   */
+  grow?: Grow;
 }
 
 /**
@@ -1256,7 +1271,9 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     const writtenAll = [...(written?.calls ?? []), ...notOffered];
     const asked = writtenAll.length ? writtenAll : calls.filter(c => c?.name);
     if (asked.length && opts.tools && round < opts.tools.rounds && !why && !signal.aborted) {
-      // The words before the calls ("I will look that up") are not the answer: the next round writes it.
+      // The words before the calls ("I will look that up", or a first try it then checks) are not the answer: the next
+      // round writes it. They are kept as a draft, folded above the answer.
+      const draft = (writtenAll.length ? written!.before : visibleText(raw)).trim();
       onText('');
       const ids = asked.map((c, i) => c.id || `call_${round}_${i}`);
       // Arguments that are not a JSON object (cut by the length limit, or a small model's broken JSON) are sent back as
@@ -1266,7 +1283,10 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       // at once; the others run one after another, in order. The results go back in the order they were asked.
       const tools = opts.tools;
       const one = async (c: (typeof asked)[number]): Promise<string> => {
-        if (notOffered.includes(c)) return noSuchTool(c.name, toolNames(tools.defs));
+        if (notOffered.includes(c)) {
+          tools.onMissing?.(c.name);
+          return noSuchTool(c.name, toolNames(tools.defs));
+        }
         tools.onCall?.(c.name, c.args);
         try {
           return await tools.run(c.name, c.args, signal, round);
@@ -1280,8 +1300,23 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       // A side-by-side call that fails while another is awaited is caught when its turn comes (not left unhandled).
       for (const p of side) p?.catch(() => undefined);
       for (const [i, c] of asked.entries()) said.push({ role: 'tool', tool_call_id: ids[i], content: await (side[i] ?? one(c)) });
-      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : [...(opts.toolTurns ?? []), ...said], round: round + 1 });
-      return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds };
+      // A tool box that grows: the calls are kept, and when this was its last round, another block is granted while
+      // the answer is getting on (src/rounds.ts). Checked before the next ask, which is the one sent with the tools off.
+      let seen = opts.callsSeen;
+      let box = tools;
+      if (tools.grow) {
+        seen = { before: seen?.before ?? [], block: [...(seen?.block ?? []), ...asked.map(c => ({ name: c.name, args: c.args }))] };
+        if (round + 1 >= tools.rounds) {
+          const more = grownRounds(tools.rounds, tools.grow, seen.before, seen.block);
+          if (more > tools.rounds) {
+            box = { ...tools, rounds: more };
+            seen = { before: [...seen.before, ...seen.block], block: [] };
+          }
+        }
+      }
+      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : [...(opts.toolTurns ?? []), ...said], round: round + 1 });
+      const drafts = [draft, ...(next.drafts ?? [])].filter(Boolean);
+      return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds, ...(drafts.length ? { drafts } : {}) };
     }
     // Every model is asked (2 Dec 2026; before, only a model with a Think switch, or after Answer now): finalStyle tells it
     // not to reason, or to reason little. When even that comes back with no words, the working's last part is shown in

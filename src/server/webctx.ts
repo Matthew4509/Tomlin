@@ -3,7 +3,7 @@
 // setting for the model stays, and an unload and load again goes back to it.
 import type { Pane } from '../pane.ts';
 import { planWebContext, webCtxWords } from '../webctx.ts';
-import { CONTEXTS, chatList, connectChat, contextBytes, fit, runOn } from './panes.ts';
+import { CONTEXTS, chatFit, chatList, connectChat, runOn } from './panes.ts';
 import { answeringBusy } from './answering.ts';
 import { store } from './core.ts';
 
@@ -38,7 +38,7 @@ export async function widenForWeb(runner: Pane, say: (text: string) => void, sig
     current: run.ctx,
     contexts: CONTEXTS,
     trained: entry.trained,
-    fits: ctx => fit(entry.bytes + contextBytes(id, { ...run, ctx }), 'chat', run.cards).level === 'ok',
+    fits: ctx => chatFit(id, { ...run, ctx }).level === 'ok',
   });
   if (!plan.change) {
     if (plan.limit) say(plan.limit);

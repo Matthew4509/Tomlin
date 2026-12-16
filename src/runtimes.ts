@@ -383,7 +383,10 @@ export class Runtimes {
     this.forgetFiles();
     const pin = this.pins[id];
     await rm(join(this.kept, id), { recursive: true, force: true });
+    // A zip another build also downloads (the CUDA runtime two CUDA builds share) stays: it may be part way for that one.
+    const shared = new Set(Object.keys(this.pins).filter(o => o !== id).flatMap(o => (this.pins[o]?.parts ?? []).map((_, k) => this.zipOfPin(o, k).toLowerCase())));
     for (const k of pin?.parts.keys() ?? []) {
+      if (shared.has(this.zipOfPin(id, k).toLowerCase())) continue;
       await rm(this.zipOfPin(id, k), { force: true });
       await rm(`${this.zipOfPin(id, k)}.part`, { force: true });
       await rm(rangesOf(this.zipOfPin(id, k)), { force: true });

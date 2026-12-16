@@ -7,6 +7,25 @@ import type { RunOptions } from './store.ts';
 
 const GB = 2 ** 30;
 
+/** Shared card memory (Windows' "borrowed") a row may hold beyond the yardstick's before it counts toward a spill. */
+export const SPILL_GROWTH = 0.3 * GB;
+/** A row with that growth writing under this share of the best row's speed went over the card's edge. */
+export const SPILL_SLOWER = 0.7;
+
+/**
+ * A row that spilled over the card into shared memory: Windows quietly moved card memory to RAM (the driver's fallback,
+ * no out-of-memory error) and the speed fell. Its runner borrowed more than the yardstick's by over SPILL_GROWTH, and it
+ * wrote under 70% of the best row (Qwen 4 on the 3060, 14 Dec 2026: 15.7 tok/s at 23 layers' experts in RAM against
+ * 27.5 at 25). A file read whole into RAM (-lm none) is not a spill: llama.cpp's CUDA build pins the host RAM that holds
+ * the CPU-side weights, and Windows counts pinned memory as the card's shared memory (a row read whole showed 14.0 GB
+ * borrowed against 0.56 GB for the mapped yardstick, with the same card use, Dec 2026).
+ */
+export function spilledRow(row: { run: RunOptions; borrowed: number | null; write: number | null }, a: { run: RunOptions; borrowed: number | null }, best: number): boolean {
+  if (row.run.load === 'whole' && a.run.load !== 'whole') return false;
+  if (row.borrowed === null || a.borrowed === null || row.write === null) return false;
+  return row.borrowed > a.borrowed + SPILL_GROWTH && row.write < best * SPILL_SLOWER;
+}
+
 /**
  * The model the finder holds now: the one under test while its test runs, else one it has unloaded for a moment and is
  * loading again (the put back after a test, or Go with this config / Undo). A node keeps its "loaded for a linked PC"
@@ -16,6 +35,30 @@ const GB = 2 ** 30;
 export function finderHolds(job: { model: string; run: { state: string } | null } | null, reloading: ReadonlySet<string>): string | null {
   if (job && (!job.run || job.run.state === 'running')) return job.model;
   return reloading.values().next().value ?? null;
+}
+
+/**
+ * Waits after a try's runner has ended until Windows has handed its memory back: free RAM read every `stepMs`, done
+ * when it has risen less than `still` over the last `quiet` readings, or when it reaches `enough`, or after `maxMs`.
+ * Ending a runner waits only a moment (src/pane.ts), and a 150 GB one takes Windows far longer to give back: the
+ * next try's room check then saw the last one's memory as used and refused it (DeepSeek on Worker PC, 13 Dec 2026:
+ * "needs about 160.4 GB, only 144.5 GB is free" on a 224 GB PC, three setups of four not tried). The free bytes at the end.
+ */
+export async function settleFree(o: { read: () => number; sleep: (ms: number) => Promise<void>; enough?: number; stepMs?: number; quiet?: number; still?: number; maxMs?: number; stopped?: () => boolean }): Promise<number> {
+  const step = o.stepMs ?? 1000;
+  const quiet = o.quiet ?? 3;
+  const still = o.still ?? 0.5 * GB;
+  const tries = Math.ceil((o.maxMs ?? 90_000) / step);
+  const seen = [o.read()];
+  for (let i = 0; i < tries; i++) {
+    const now = seen[seen.length - 1];
+    if (o.enough !== undefined && now >= o.enough) return now;
+    if (seen.length > quiet && now - seen[seen.length - 1 - quiet] < still) return now;
+    if (o.stopped?.()) return now;
+    await o.sleep(step);
+    seen.push(o.read());
+  }
+  return seen[seen.length - 1];
 }
 
 export interface FinderDeps {
@@ -153,8 +196,35 @@ export function timingsOf(json: unknown): { text: string; write: number; read: n
   };
 }
 
+/**
+ * A start fault that may pass if the same setup is loaded again after a short wait: the runner stopped by itself or
+ * crashed, the card's driver reset ("device lost"), or the last runner's memory not yet handed back. Running out of
+ * memory, a damaged file or a kind of model the runner cannot read fails the same way again, and a load can take ten
+ * minutes, so those are not tried again. Read from the plain words src/llama.ts whyItFailed gives (and the room check's).
+ */
+export function mayPass(error: string): boolean {
+  if (/ran out of (free )?memory|out of memory|not enough memory|allocat|damaged|incomplete|newer than the runner|cannot read|not there any more|chat format|has none/i.test(error)) return false;
+  return /stopped while opening|stopped by itself|crash|device lost|device_lost|driver reset|only [\d.]+ GB is free|not yet|handed back|exited/i.test(error);
+}
+
+/** The start ran out of memory: on the card ('card'), in RAM ('ram'), or something else (null). */
+export function memoryFault(error: string): 'card' | 'ram' | null {
+  if (!/ran out of (free )?memory|out of memory|not enough memory|failed to allocate|unable to allocate|allocation of size \d+ failed/i.test(error)) return null;
+  return /graphics card|card memory|on the card|the card|vram|gpu|cuda|vulkan/i.test(error) && !/\(RAM\)/.test(error) ? 'card' : 'ram';
+}
+
+/** A start fault's first sentence, without "This model did not load:" (the row says that itself). */
+const reasonOf = (error: string) => {
+  const s = error.replace(/^This model did not load:\s*/i, '').trim();
+  const end = s.search(/\.\s/);
+  return (end > 0 ? s.slice(0, end) : s.replace(/\.$/, '')).trim();
+};
+
+/** The wait before a start that failed in a way that may pass is tried once more. */
+export const RETRY_MS = 5000;
+
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-/** How many settings differ from row a's. */
+/** How many settings differ from row a's (the yardstick's). */
 const changes = (a: RunOptions, b: RunOptions) => new Set([...Object.keys(a), ...Object.keys(b)].filter(k => k !== 'found' && JSON.stringify((a as unknown as Record<string, unknown>)[k]) !== JSON.stringify((b as unknown as Record<string, unknown>)[k]))).size;
 const trick = (r: RunOptions) => !!r.draft || r.spec === 'ngram' || r.spec === 'mtp';
 
@@ -162,9 +232,13 @@ const trick = (r: RunOptions) => !!r.draft || r.spec === 'ngram' || r.spec === '
  * Runs the rows (row a first). `plan`, when given, picks the rows again once the model is loaded as it is now (its
  * start read: what it holds on the card), in place of `rows`. `stopped` is asked between steps; `again` (Full) measures row a once more at the end;
  * `onChange` is told after each step. Never throws: a fault ends the run as failed, with the PC put back.
+ * Row a that does not load (the PC changed since it was saved: a second card Auto now spreads it over) is a failed row,
+ * not the end of the test: `rescue` adds rows made for an out-of-memory fault (src/speedfinder.ts rescueRows), and the
+ * first row that loads is the yardstick in its place.
  */
-export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: number; ramBytes: number; borrowed: number; cardFree: number | null }) => Setup[]; deps: FinderDeps; stopped?: () => boolean; again?: boolean; clock?: () => number; onChange?: (run: FinderRun) => void }): Promise<FinderRun> {
+export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: number; ramBytes: number; borrowed: number; cardFree: number | null }) => Setup[]; rescue?: (fault: 'card' | 'ram') => Setup[]; deps: FinderDeps; stopped?: () => boolean; again?: boolean; clock?: () => number; sleep?: (ms: number) => Promise<void>; onChange?: (run: FinderRun) => void }): Promise<FinderRun> {
   const clock = o.clock ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const start = clock();
   const d = o.deps;
   const blank = { why: '', write: null, read: null, copy: null, code: null, chat: null, firstWord: null, loadSeconds: null, cardBytes: null, ramBytes: null, borrowed: null, cardFree: null, accepted: null, sameWords: null, spilled: false, ramFit: 'ok' as const, slowLoad: false };
@@ -200,25 +274,70 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
     const mem = await d.memory();
     Object.assign(row, { write: median(writes), read: read.read, copy: read.write, code: code.write, chat: chat?.write ?? null, firstWord: first.firstWord, accepted: first.accepted ?? read.accepted, cardBytes: mem.cardBytes, ramBytes: mem.ramBytes, borrowed: mem.borrowed, cardFree: mem.cardFree, ramFit: d.ramFit(row.run) });
     if (row === a) aText = first.text;
-    else {
-      if (trick(row.run) && aText) row.sameWords = sameWords(aText, first.text);
-      if (a.borrowed !== null && mem.borrowed > a.borrowed + 0.3 * GB) row.spilled = true;
-    }
+    else if (trick(row.run) && aText) row.sameWords = sameWords(aText, first.text);
+    // Whether it spilled is judged once every row is measured (spilledRow: against the best row's speed).
     row.state = 'done';
   };
 
+  // Why row a (the setup saved now) did not load; '' when it did.
+  let lost = '';
   try {
     // The file read into memory once, so no row pays for reading it from disk.
-    const warm = await d.load(a.run);
-    if ('error' in warm) throw new Error(warm.error);
-    await d.ask('warm');
-    if (o.plan) {
-      const planned = o.plan(await d.memory());
-      run.rows = planned.map(s => ({ ...s, ...blank, why: '', state: 'waiting' }));
+    let warm = await d.load(a.run);
+    // A fault that may pass (the runner stopped by itself, memory not yet handed back) is tried once more after a
+    // moment; one that fails the same way every time (out of memory, a damaged file) is not, as a load can take minutes.
+    if ('error' in warm && mayPass(warm.error) && !stopped()) {
+      run.now = 'It did not load: trying once more in a moment…';
       tell();
+      await sleep(RETRY_MS);
+      if (!stopped()) warm = await d.load(a.run);
     }
-    a = run.rows[0];
+    if ('error' in warm) {
+      if (stopped()) throw new Error(warm.error);
+      // The saved setup does not load now (sized before the PC changed: a second card that Auto now spreads it over ran
+      // out of memory, Dec 2026). A failed row, not the end of the test: the other rows may load.
+      lost = reasonOf(warm.error);
+      a.state = 'failed';
+      a.why = `Your saved setup does not load now: ${lost} (have the cards or RAM changed?)`;
+      const fault = memoryFault(warm.error);
+      if (fault && o.rescue) {
+        const fresh = o.rescue(fault).filter(s => !run.rows.some(r => r.id === s.id || JSON.stringify(r.run) === JSON.stringify(s.run)));
+        run.rows.splice(1, 0, ...fresh.map(s => ({ ...s, ...blank, why: s.why, state: 'waiting' as const })));
+      }
+      tell();
+      // The next row that loads reads the file in, and is the yardstick every row is compared with in row a's place.
+      // (The rows are not picked again from what it holds: that reading is of row a loaded.)
+      let first: RowRun | undefined;
+      for (const row of run.rows.slice(1)) {
+        if (stopped() || clock() - start >= LIMIT_MS) break;
+        // A sweep step after the first, and a row that follows the sweep, wait for the sweep.
+        if ((row.sweep ?? 0) > 0 || row.follows === 'sweep') continue;
+        run.now = `Loading: ${row.name}…`;
+        tell();
+        const l = await d.load(row.run);
+        if (!('error' in l)) {
+          first = row;
+          break;
+        }
+        row.state = 'failed';
+        row.why = l.error;
+        tell();
+      }
+      if (!first) throw new Error(stopped() ? 'stopped' : `${a.why} No other setup loaded either.`);
+      await d.ask('warm');
+      a = first;
+    } else {
+      await d.ask('warm');
+      if (o.plan) {
+        const planned = o.plan(await d.memory());
+        run.rows = planned.map(s => ({ ...s, ...blank, why: '', state: 'waiting' }));
+        tell();
+      }
+      a = run.rows[0];
+    }
     for (const row of run.rows) {
+      // Row a that did not load, or a row that failed to load while the yardstick was found.
+      if (row.state === 'failed') continue;
       if (stopped()) {
         row.state = 'not tried';
         row.why = 'Stopped before this one.';
@@ -239,12 +358,16 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
         }
       }
       // A row that follows the sweep takes the best step's N (fastest that loaded), plus its own.
+      // A step that spilled over the card is not the best, however it compares. Row a at N on Auto (a sweep step with
+      // no N of its own) being the best leaves the row's own N.
       if (row.follows === 'sweep') {
-        const best = run.rows.filter(r => r.sweep !== undefined && r.state === 'done' && r.write).sort((x, y) => y.write! - x.write!)[0];
-        if (best?.run.moeCpu) row.run = { ...row.run, moeCpu: best.run.moeCpu + (row.plus ?? 0) };
+        const top = Math.max(0, ...run.rows.filter(r => r.state === 'done' && r.write).map(r => r.write!));
+        const best = run.rows.filter(r => r.sweep !== undefined && r.state === 'done' && r.write && (r === a || !spilledRow(r, a, top))).sort((x, y) => y.write! - x.write!)[0];
+        if (best?.run.place === 'layers' && best.run.moeCpu !== undefined) row.run = { ...row.run, place: 'layers', moeCpu: best.run.moeCpu + (row.plus ?? 0) };
       }
       // A row whose model stops part-way (a card driver that resets, "device lost") fails alone: the next row loads afresh.
-      // Row a is the measure every row is judged by, so its fault still ends the test; two such faults end it too, so a
+      // The yardstick (row a, or the first row that loaded in its place) is the measure every row is judged by, so its
+      // fault still ends the test; two such faults end it too, so a
       // card that keeps resetting is not asked again and again.
       if (row === a) await measure(row);
       else {
@@ -284,11 +407,14 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
   // A row is judged by the slower of its two writing speeds: the fixed prompt's, and the chat ask's, whose words are new
   // every time. The fixed prompt alone said 26 t/s for a setup whose chats wrote 10-14 (Qwen 4, Worker PC, Dec 2026).
   const honest = (r: RowRun) => (r.write !== null && r.chat !== null && r.chat > 0 && r.chat < r.write ? r.chat : r.write);
+  const top = Math.max(0, ...run.rows.filter(r => r.state === 'done' && r.write).map(r => r.write!));
+  for (const r of run.rows) if (r !== a && r.state === 'done') r.spilled = spilledRow(r, a, top);
   const results: Result[] = run.rows.map(r => ({ id: r.id, ok: r.state === 'done', write: honest(r), read: r.read, cardFree: r.cardFree, spilled: r.spilled, ramFit: r.ramFit, sameWords: r.sameWords, cache: r.run.cache, changes: changes(a.run, r.run) }));
-  const rec = recommend(results);
-  // Row a not measured (the test stopped before it): nothing to compare with, so nothing is recommended.
-  const measured = run.rows[0]?.state === 'done';
-  Object.assign(run, { best: measured ? rec.best : null, keep: measured && rec.keep, why: rec.why });
+  const rec = recommend(results, a.id);
+  // The yardstick not measured (the test stopped before it): nothing to compare with, so nothing is recommended.
+  const measured = a.state === 'done';
+  if (lost && run.rows[0]?.id === 'a') rec.why.a = 'it does not load now';
+  Object.assign(run, { best: measured ? rec.best || null : null, keep: measured && rec.keep, why: rec.why });
 
   // The check (CheckRun): the recommended setup started the way a chat starts it.
   const picked = run.rows.find(r => r.id === run.best && r.state === 'done');
@@ -349,6 +475,11 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
       c.said = stopped() ? 'Stopped during the check.' : `The check stopped: ${(e as Error).message}`;
     }
     run.state = 'done';
+  }
+  // Row a did not load: said plainly, with the best that did (never applied here: Go with this config does that).
+  if (lost && run.state === 'done') {
+    const best = run.rows.find(r => r.id === run.best && r.state === 'done');
+    run.said = `Your saved setup did not load now: ${lost}. The others were compared with the first that loaded (${a.name}). ${best ? `The best that loaded: ${best.name}. Go with this config saves it.` : 'None that loaded passed every check, so nothing is recommended.'}`;
   }
 
   run.now = 'Putting it back as it was…';

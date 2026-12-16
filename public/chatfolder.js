@@ -1,0 +1,114 @@
+// @ts-check
+// Folder for the chat on screen (I5, folder permissions from a chat): Folder in the chat box's Options gives this chat a
+// folder of yours for its file tools (Windows' picker on this PC, or a typed path), or a whole drive (offered, marked not
+// recommended), or takes it back to its own folder. The server keeps it (src/chatfolders.ts) and checks it each time.
+// A chat not made yet (L14): the folder picked is checked and held here, and goes with its first message (send in
+// chatview.js), which gives it to the chat as it is made.
+'use strict';
+{
+  const pick = /** @type {HTMLButtonElement} */ ($('#folder-pick'));
+  const panel = /** @type {HTMLElement} */ ($('#folder-panel'));
+  /** What the server said for the chat on screen. */
+  let now = { folder: '', drive: false, why: '' };
+  let said = '';
+
+  const nameOf = (/** @type {string} */ p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+  function label() {
+    pick.textContent = !now.folder ? 'Folder: its own' : now.drive ? `Folder: whole ${now.folder.slice(0, 2)}` : `Folder: ${nameOf(now.folder)}`;
+    pick.setAttribute('aria-pressed', String(!!now.folder));
+    pick.title = now.folder ? `This chat's file tools work in ${now.folder}. Click to change it.` : "This chat's file tools work in its own folder. Click to give it a folder of yours.";
+  }
+
+  /** The folder held for a chat not made yet, for its first message: { folder, drive }, or null for its own. */
+  app.newChatFolder = () => (!app.chatId && now.folder ? { folder: now.folder, drive: now.drive } : null);
+
+  async function load() {
+    now = { folder: '', drive: false, why: '' };
+    said = '';
+    if (app.chatId) {
+      try {
+        const r = await api('/api/chat/folder/get', { chatId: app.chatId });
+        now = { folder: String(r.folder ?? ''), drive: r.drive === true, why: String(r.why ?? '') };
+      } catch {
+        // the label says its own folder; the panel says what went wrong when it is opened
+      }
+    }
+    label();
+    if (!panel.hidden) draw();
+  }
+
+  async function setFolder(/** @type {string} */ folder, drive = false) {
+    try {
+      const r = await api('/api/chat/folder', { chatId: app.chatId, folder, drive });
+      now = { folder: String(r.folder ?? ''), drive: r.drive === true, why: '' };
+      said = !app.chatId
+        ? (now.folder ? `Done: this chat's file tools work in ${now.folder} from its first answer. The first file use there asks for your OK.` : 'Done: this chat works in its own folder.')
+        : now.folder ? `Done: this chat's file tools work in ${now.folder} from its next answer. The first file use there asks for your OK.` : "Done: this chat works in its own folder again.";
+    } catch (e) {
+      said = e.message;
+    }
+    label();
+    draw();
+  }
+
+  function draw() {
+    const status = el('p', { class: 'hint', role: 'status', text: said });
+    const typed = el('input', { type: 'text', maxlength: '260', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Full folder path', placeholder: 'or type a full path, such as C:\\Users\\you\\Documents\\Writing' });
+    const letter = el('input', { type: 'text', maxlength: '3', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Drive letter', placeholder: 'D:', class: 'folder-drive' });
+    panel.replaceChildren(
+      el('p', { text: now.folder ? `This chat's file tools work in ${now.folder}${now.drive ? ' (a whole drive)' : ''}.` : "This chat's file tools work in its own folder (its project's folder, or its own in the workspace)." }),
+      now.why ? el('p', { class: 'warn-line', text: now.why }) : '',
+      el('div', { class: 'row folder-row' },
+        el('button', { class: 'btn', type: 'button', text: 'Select folder…', title: "Opens Windows' folder picker on the PC TOMLIN runs on", onclick: async () => {
+          said = 'The folder picker is open on this PC (it may be behind this window).';
+          draw();
+          try {
+            const r = await api('/api/chat/folder/pick', {});
+            if (r.dir) await setFolder(r.dir, /^[a-z]:[\\/]?$/i.test(r.dir));
+            else {
+              said = 'Nothing picked: nothing was changed.';
+              draw();
+            }
+          } catch (e) {
+            said = e.message;
+            draw();
+          }
+        } }),
+        typed,
+        el('button', { class: 'btn', type: 'button', text: 'Use this folder', onclick: () => (typed.value.trim() ? setFolder(typed.value.trim()) : typed.focus()) })),
+      el('details', { class: 'folder-drive-box' },
+        el('summary', { text: 'Give it a whole drive (not recommended)' }),
+        el('p', { class: 'warn-line', text: 'Not recommended: a model in this chat could then read or change any of your files on that drive, not only one folder. Windows, Program Files and AppData stay closed to it.' }),
+        el('div', { class: 'row folder-row' }, letter,
+          el('button', { class: 'btn', type: 'button', text: 'Give the whole drive', onclick: () => {
+            const d = letter.value.trim().replace(/[\\/]+$/, '');
+            if (!/^[a-z]:?$/i.test(d)) {
+              said = 'Type a drive letter, such as D:.';
+              return draw();
+            }
+            return setFolder(`${d.slice(0, 1).toUpperCase()}:\\`, true);
+          } }))),
+      now.folder ? el('div', { class: 'row folder-row' }, el('button', { class: 'btn quiet', type: 'button', text: 'Back to its own folder', onclick: () => setFolder('') })) : '',
+      el('p', { class: 'hint', text: 'Only this chat. After a change, the first file use asks for your OK again. Nothing is copied, moved or deleted.' }),
+      status);
+  }
+
+  pick.addEventListener('click', () => {
+    panel.hidden = !panel.hidden;
+    pick.setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden) draw();
+  });
+
+  // Another chat on screen: its own folder (or the one given to it).
+  const shown = app.onChat;
+  app.onChat = chat => {
+    try {
+      shown?.(chat);
+    } finally {
+      panel.hidden = true;
+      pick.setAttribute('aria-expanded', 'false');
+      void load();
+    }
+  };
+  label();
+}

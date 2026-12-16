@@ -78,9 +78,18 @@ export function foundWords(name: string, from: string, to: string): string {
   return `Found "${name}" at its new address, ${where(to)} (it was ${where(from)}), and connected to it again. Its chats, staff and settings are as they were. To stop it moving again, give it a fixed address in your router (often called a DHCP reservation).`;
 }
 
-/** Said when no PC on the home network proved to be it. */
-export function notFoundWords(name: string, tomlins: number): string {
-  const seen = tomlins === 0 ? 'No TOMLIN PC answered on your home network' : `${tomlins} TOMLIN PC${tomlins === 1 ? '' : 's'} answered on your home network, but none of them is "${name}"`;
+/**
+ * Said when no PC on the home network proved to be it. `others` are the PCs that answered and are already linked here as
+ * another PC (by that link's name and address): they are named, never counted as strangers, so the words never read as if
+ * a PC both is and is not the one searched for (three PCs can all be called "Worker PC").
+ */
+export function notFoundWords(name: string, tomlins: number, others: readonly { name: string; url: string }[] = []): string {
+  const strangers = Math.max(0, tomlins - others.length);
+  const known = others.map(o => `${where(o.url)} is already linked here as "${o.name}"`);
+  const strangerPart = strangers === 0 ? '' : strangers === 1 ? `${known.length ? 'one other' : 'one'} TOMLIN PC answered, but it is not "${name}"` : `${strangers} ${known.length ? 'other ' : ''}TOMLIN PCs answered, but none of them is "${name}"`;
+  const parts = [...known, strangerPart].filter(Boolean);
+  const said = parts.join('; ');
+  const seen = tomlins === 0 ? 'No TOMLIN PC answered on your home network' : `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
   return `${seen}. Check that "${name}" is switched on, awake and plugged into the network, and that TOMLIN is running there, then press Find it on my network again.`;
 }
 

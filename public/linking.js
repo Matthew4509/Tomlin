@@ -443,6 +443,10 @@ app.openUpdateInstall = () => {
  */
 /** @type {{ parent: ParentNode, next: ChildNode | null } | null} */
 let updateHome = null;
+/** The linked PCs whose "Lets this PC use" list is open: it stays open while the window draws again. */
+const usesOpen = new Set();
+/** The models ("pc|model") whose Configure settings are open. */
+const cfgOpen = new Set();
 app.updateInstallInto = async host => {
   const sec = $('#node-install');
   if (!sec) return;
@@ -524,7 +528,7 @@ function drawOthers(pcs) {
     const guestEnd = p.role === 'guest' && p.passEnd ? (p.passEnd.state === 'expired' ? 'Guest: the pass ended. Ask the host for more time: press Find PCs on my network above.' : 'Guest: that PC no longer lets this one in.') : null;
     const asGuest = p.role === 'guest' ? ` (guest${p.expires ? `, until ${new Date(p.expires).toLocaleDateString()}` : ''}${p.caps ? `; answers up to ${p.caps.answer} tokens, prompts up to ${p.caps.prompt} characters` : ''})` : '';
     const inLine = p.ok && p.line && (p.line.running || p.line.waiting) ? ` Line there: ${p.line.running} running, ${p.line.waiting} waiting.` : '';
-    const state = guestEnd ?? (away ? `Logged off since ${away}: "I need to log off for now"` : p.ok ? `${p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : p.loadWord || 'Asleep: no model loaded'}${asGuest}${inLine}` : p.sameBox ? `Off: "${p.sameBox}" runs on that PC now (another system at the same address)` : p.answered ? `Not linked any more: ${p.error} Press Repair.` : p.relink ? `Not linked any more: ${p.error} Find it again above, then Link again.` : 'Off: not answering');
+    const state = guestEnd ?? (away ? `Logged off since ${away}: "I need to log off for now"` : p.ok ? `${p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : p.loadWord || 'Asleep: no model loaded'}${asGuest}${inLine}${p.sameBoxAlso?.length ? `. Probably the same PC as ${p.sameBoxAlso.map(n => `"${n}"`).join(', ')} (off: another system on it)` : ''}` : p.sameBox ? `Off: ${p.error.replace(/^"[^"]*" is off: /, '')}` : p.answered ? `Not linked any more: ${p.error} Press Repair.` : p.relink ? `Not linked any more: ${p.error} Find it again above, then Link again.` : 'Off: not answering');
     const back = away ? el('button', { class: 'btn primary', type: 'button', text: 'Start it again', 'data-key': `back:${p.id}` }) : null;
     // Off: perhaps the router gave it another address. Found on the home network over its own link (src/findagain.ts).
     const findAgain = !p.ok && !p.relink && !p.sameBox && !guestEnd ? findAgainButton(p, msg => sayHere($('#node-others-ask'), msg), () => {
@@ -577,29 +581,20 @@ function drawOthers(pcs) {
       refreshOthers();
     } }), " Don't borrow from it");
     borrow.title = 'Ticked: chat models loaded on this PC never use the card and RAM of that PC. Unticked (the usual): a model too big for this PC alone borrows them whenever that PC allows it.';
-    // Unencrypted cluster link: asked for here, and only used when that PC's owner allows it there too.
-    const plain = el('label', { class: 'node-role' }, el('input', { type: 'checkbox', checked: p.plainLink === true, disabled: p.backupsOnly === true || p.noBorrow === true, 'data-key': `plain-link:${p.id}`, onchange: async e => {
-      const on = e.target.checked;
-      if (on && !confirm(`Use an unencrypted cluster link with "${p.name}"?\n\nFaster: each step on the network took about half the time when measured (1.3 against 2.8 ms). But anything on your home network could read what goes between the PCs, or send "${p.name}"'s model runner commands of its own.\n\nOnly on a wired home network you trust. "${p.name}" must allow it too, and it applies from the next load.`)) {
-        e.target.checked = false;
-        return;
-      }
-      e.target.disabled = true;
-      const box = $('#node-others-ask');
-      try {
-        await api('/api/remotes', { action: 'plain-link', id: p.id, on });
-        sayHere(box, on ? `From the next load, the link to "${p.name}" is not encrypted${p.plainOk ? '' : ` once its owner ticks Allow unencrypted cluster links there; until then it stays sealed`}.` : `The link to "${p.name}" is encrypted again from the next load.`);
-      } catch (err) {
-        sayHere(box, `Unencrypted cluster link was not changed: ${err.message}`);
-      }
-      refreshOthers();
-    } }), ' Unencrypted cluster link');
-    plain.title = 'Ticked, and allowed on that PC too: Max mode and the cluster borrow over a link that is not encrypted. Faster on the network; anything on the home network could read or change it.';
+    // Unencrypted or encrypted is the cluster's choice, made once on the Cluster page (its Encrypted links switch), not
+    // per PC here: the card only says which the link is.
     const plainLine = !p.ok || p.plainLink !== true ? null : el('span', { class: 'hint', role: 'status', text: p.plainNow ? 'Link: NOT encrypted now (both PCs chose it).' : p.plainOk ? 'Link: unencrypted from the next load (both PCs chose it).' : `Link: sealed. "${p.name}" has not ticked Allow unencrypted cluster links.` });
     const lendLine = !p.ok || p.backupsOnly ? null : el('span', { class: 'hint', text: p.heldByCluster ? 'In the cluster, which is on: held for models too big for this PC. No staff, chats or pictures go to it until the cluster is switched off (Cluster, above).' : lends
       ? (p.noBorrow ? "Cluster: it allows this PC to borrow its card and RAM, but Don't borrow from it is ticked here." : 'Cluster: it allows this PC to borrow its card and RAM for models too big for this PC alone. Nothing to tick here.')
       : 'Cluster: not allowed there. To borrow its card and RAM, tick Allow to be used as part of a cluster on that PC (This PC, Sharing and cluster permissions).' });
-    const disk = !p.ok ? null : p.disk
+    // The disk as a bar beside its memory and card; only an older TOMLIN that does not say its disk gets a line.
+    const diskBar = (() => {
+      if (!p.ok || !p.disk || !(p.disk.total > 0)) return null;
+      const free = Math.min(p.disk.total, Math.max(0, p.disk.free)), used = p.disk.total - free;
+      const box = memLine({ text: `Backup disk: ${diskWords(p.disk)}`, segments: [{ kind: 'other', label: 'Used', bytes: used, share: used / p.disk.total }, { kind: 'free', label: 'Free', bytes: free, share: free / p.disk.total }] }, 'Disk');
+      return box;
+    })();
+    const disk = !p.ok || diskBar ? null : p.disk
       ? el('span', { class: 'node-disk', title: `Backup disk: ${diskWords(p.disk)}`, text: `Disk: ${diskUsed(p.disk)}` })
       : el('span', { class: 'node-disk hint', title: 'That PC runs an older TOMLIN: update it to see its free space here.', text: 'Disk: not reported' });
     return el('article', { class: `node-card${p.heldByCluster ? ' pc-held' : ''}` },
@@ -675,9 +670,27 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
           e.target.disabled = false;
           refreshPcs();
         } }) : el('span', { class: 'hint', text: p.allow?.off === true ? '' : `Turning it off from here is not allowed there: its owner ticks "Allow host to turn this PC off" (Network, sharing permissions).` })) : null,
-      mem ? memLine(p.memory.ram.bar, 'Memory (RAM)') : null,
-      mem && p.memory.gpu ? memLine(p.memory.gpu.bar, `Graphics card (${p.memory.gpu.name.replace(/^NVIDIA\s+(GeForce\s+)?/i, '')})`) : null,
-      el('div', { class: 'node-role-row' }, role, borrow, plain, disk),
+      // Its clock more than 2 minutes from this PC's (src/clocksync.ts): said, with what happens next, and a button
+      // when its owner chose Ask first for "clock outdate sync [auto]" (or Auto could not set it).
+      p.ok && p.clock ? el('div', { class: 'node-update' },
+        el('span', { class: 'hint clock-warn', role: 'status', text: `${p.clock.words} ${p.clock.next}` }),
+        p.clock.button ? el('button', { class: 'btn', type: 'button', text: 'Set its clock to this PC\'s time', 'data-key': `clock:${p.id}`, onclick: async e => {
+          e.target.disabled = true;
+          try {
+            const r = await api('/api/network/clock-set', { pc: p.id });
+            sayHere($('#node-others-ask'), r.said);
+          } catch (err) {
+            sayHere($('#node-others-ask'), err.message);
+          }
+          e.target.disabled = false;
+          refreshPcs();
+        } }) : null) : null,
+      // Memory, card and disk side by side (one column each, wrapping in a narrow window), not stacked.
+      mem || diskBar ? el('div', { class: 'node-mem-grid' },
+        mem ? memLine(p.memory.ram.bar, 'Memory (RAM)') : null,
+        mem && p.memory.gpu ? memLine(p.memory.gpu.bar, `Graphics card (${p.memory.gpu.name.replace(/^NVIDIA\s+(GeForce\s+)?/i, '')})`) : null,
+        diskBar) : null,
+      el('div', { class: 'node-role-row' }, role, borrow, disk),
       lendLine,
       plainLine,
       permsPart(p),
@@ -687,15 +700,29 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
       // One model a line, chat models under Standard and picture models under Images.
       p.ok && !away && !p.backupsOnly ? (!p.can?.includes('models') ? el('span', { class: 'hint', text: 'Lets this PC use: only the model it has loaded (its TOMLIN is older: update it there to share models by name).' })
         : p.models?.length ? el('div', { class: 'node-uses' },
-          el('span', { class: 'hint', text: 'Lets this PC use:' }),
+          // Folded: a PC with 70 models made the window too long to find anything below the list. Kept open across redraws.
+          el('details', { open: usesOpen.has(p.id), ontoggle: (/** @type {Event} */ e) => { if (/** @type {HTMLDetailsElement} */ (e.target).open) usesOpen.add(p.id); else usesOpen.delete(p.id); } },
+          el('summary', { class: 'hint', text: `Lets this PC use: ${p.models.length} model${p.models.length === 1 ? '' : 's'}${p.models.some(m => m.kind === 'image') ? ` (${p.models.filter(m => m.kind !== 'image').length} chat, ${p.models.filter(m => m.kind === 'image').length} pictures)` : ''}` }),
           ...[['Standard', p.models.filter(m => m.kind !== 'image')], ['Images', p.models.filter(m => m.kind === 'image')]].filter(([, list]) => list.length).map(([head, list]) => el('div', { class: 'node-uses-group' },
             el('h4', { text: head }),
             el('ul', {}, ...list.map(m => {
               const bit = m.busy ? (m.kind === 'image' ? 'busy: drawing for someone now' : 'busy: answering someone now') : m.loaded ? 'loaded' : '';
-              return el('li', {}, `${m.name}${bit ? ` (${bit})` : ''}`, m.kind !== 'image' && m.guessers?.length ? guessPick(p, m) : null,
-                m.kind !== 'image' && m.cache && p.can?.includes('cache-set') && p.allow?.tune ? cachePick(p, m) : null,
-                m.kind !== 'image' && p.can?.includes('tune') ? el('div', { class: 'guess-pick' }, app.finderButton(`remote:${p.id}:${m.id}`, { name: m.name, pcName: p.name, link: true })) : null);
-            })))),
+              if (m.kind === 'image') return el('li', {}, `${m.name}${bit ? ` (${bit})` : ''}`);
+              // One line: the name, its writing speed here ("-" until measured), Speed test, and its settings behind
+              // Configure settings (Find the fastest setup sets them itself; the picks change them by hand).
+              const settings = [
+                m.guessers?.length ? guessPick(p, m) : null,
+                m.cache && p.can?.includes('cache-set') && p.allow?.tune ? cachePick(p, m) : null,
+                p.can?.includes('tune') ? el('div', { class: 'guess-pick' }, app.finderButton(`remote:${p.id}:${m.id}`, { name: m.name, pcName: p.name, link: true })) : null,
+              ].filter(Boolean);
+              const key = `${p.id}|${m.id}`;
+              return el('li', { class: 'node-model-row' },
+                el('span', { class: 'node-model-name', text: `${m.name}${bit ? ` (${bit})` : ''}` }),
+                el('span', { class: 'node-model-speed', title: 'How fast it writes for this PC, as last measured', text: m.write > 0 ? `${m.write.toFixed(1)} t/s` : '-' }),
+                app.speedLink(`remote:${p.id}:${m.id}`, msg => sayHere($('#node-others-ask'), msg), () => refreshOthers(), 'Speed test'),
+                settings.length ? el('details', { class: 'node-model-cfg', open: cfgOpen.has(key), ontoggle: (/** @type {Event} */ e) => { if (/** @type {HTMLDetailsElement} */ (e.target).open) cfgOpen.add(key); else cfgOpen.delete(key); } },
+                  el('summary', { text: 'Configure settings' }), ...settings) : null);
+            }))))),
           p.models.some(m => m.guessers?.length) && !p.allow?.tune ? el('span', { class: 'hint', text: `To pick a Guessing model from here, "${p.name}" ticks "Allow host to test and change model run settings" there first (Network, Sharing permissions).` }) : null,
           el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Hire staff on it', 'data-key': `hire:${p.id}`, title: `Opens Hire staff with ${p.name} picked: then choose one of its models`, onclick: () => app.openHire?.({ pc: p.id }) })))
         : el('span', { class: 'hint', text: 'Lets this PC use: no models yet, as that PC has none. Send one there from Models.' })) : null,
@@ -829,7 +856,8 @@ async function refreshOthers() {
     homeUi.transfers = moving?.transfers ?? [];
     drawOthers(got.pcs);
   } catch {
-    drawOthers([]);
+    // A read that failed (this PC stalled for a moment) keeps the list it had: an empty one said "No other PCs linked yet".
+    drawOthers(homeUi.others ?? []);
   }
 }
 

@@ -48,6 +48,18 @@ export function nodeParams(base: string[], nvidia: boolean): string {
   return [...keep, 'persistence', 'persistence-media=removable-usb', 'quiet', 'loglevel=3', `live-config.hooks=${HOOK_URL}`, 'modprobe.blacklist=nouveau', 'tomlin.node=1', ...(nvidia ? ['tomlin.nvidia=1'] : [])].join(' ');
 }
 
+/**
+ * An install stick's second entry, "Install TOMLIN onto this PC's Debian" (tools/stickinstall.ts): the same live system
+ * with tomlin.install=1, which the boot hook turns into the installer's screen on tty1. No persistence (nothing of the
+ * live system is kept), no node (tomlin.node=1 is not on it), never the default: it is picked by hand.
+ */
+export const INSTALL_LABEL = "Install TOMLIN onto this PC's Debian";
+
+export function installParams(base: string[]): string {
+  const keep = base.filter(w => !DROP.test(w));
+  return [...keep, 'quiet', 'loglevel=3', `live-config.hooks=${HOOK_URL}`, 'tomlin.install=1'].join(' ');
+}
+
 /** The text with our marked block taken out. A start line with no end line after it (a file cut short) goes alone. */
 export function strip(text: string): string {
   const lines = text.split('\n');
@@ -78,12 +90,13 @@ export function grubLive(text: string): { kernel: string; words: string[]; initr
   return null;
 }
 
-export function patchGrub(text: string): string {
+/** `install`: an install stick, which gets the second entry too. */
+export function patchGrub(text: string, install = false): string {
   const clean = strip(text);
   const live = grubLive(clean);
   if (!live) throw new Error('no live entry (a linux line with boot=live) in grub.cfg');
-  const entry = (label: string, nvidia: boolean) => [`menuentry "${label}" {`, `\tlinux\t${live.kernel} ${nodeParams(live.words, nvidia)}`, `\tinitrd\t${live.initrd}`, '}'];
-  const block = [START, 'set default=0', 'set timeout=5', ...entry('TOMLIN node', false), END];
+  const entry = (label: string, params: string) => [`menuentry "${label}" {`, `\tlinux\t${live.kernel} ${params}`, `\tinitrd\t${live.initrd}`, '}'];
+  const block = [START, 'set default=0', 'set timeout=5', ...entry('TOMLIN node', nodeParams(live.words, false)), ...(install ? entry(INSTALL_LABEL, installParams(live.words)) : []), END];
   const lines = clean.split('\n');
   const at = lines.findIndex(l => /^\s*menuentry\s/.test(l));
   lines.splice(at < 0 ? lines.length : at, 0, ...block);
@@ -105,17 +118,17 @@ export function syslinuxLive(text: string): { kernel: string; words: string[]; i
   return null;
 }
 
-export function patchSyslinux(text: string): string {
+export function patchSyslinux(text: string, install = false): string {
   const clean = strip(text);
   const live = syslinuxLive(clean);
   if (!live) throw new Error('no live entry (an append line with boot=live) in the isolinux menu');
-  const entry = (name: string, label: string, nvidia: boolean, isDefault: boolean) => [
+  const entry = (name: string, label: string, params: string, isDefault: boolean) => [
     `label ${name}`, `\tmenu label ${label}`, ...(isDefault ? ['\tmenu default'] : []), `\tlinux ${live.kernel}`,
-    ...(live.initrd ? [`\tinitrd ${live.initrd}`] : []), `\tappend ${nodeParams(live.words, nvidia)}`, '',
+    ...(live.initrd ? [`\tinitrd ${live.initrd}`] : []), `\tappend ${params}`, '',
   ];
   const others = muteTimeouts(clean).split('\n').map(l => (/^\s*menu default\s*$/i.test(l) ? `${l.replace(/menu default/i, '# menu default')} ${'# (TOMLIN node is the default)'}` : l));
   // timeout is in tenths of a second: an unattended PC starts the node after 5 s (Debian's own menu waits for a key).
-  const block = [START, 'timeout 50', ...entry('tomlin-node', '^TOMLIN node', false, true), END];
+  const block = [START, 'timeout 50', ...entry('tomlin-node', '^TOMLIN node', nodeParams(live.words, false), true), ...(install ? entry('tomlin-install', `^${INSTALL_LABEL}`, installParams(live.words), false) : []), END];
   const at = others.findIndex(l => /^\s*label\s/i.test(l));
   others.splice(at < 0 ? others.length : at, 0, ...block);
   return others.join('\n');

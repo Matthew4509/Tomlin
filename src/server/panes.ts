@@ -1,14 +1,17 @@
 // The chat runners and the image pane: what is loaded, where a model goes, whether it fits, how each was started.
 import { usedFromTimings } from '../meter.ts';
-import { cardFit, pictureFactsOf, pictureFit, picturePcOf, withMeasured } from '../calc.ts';
+import { cardFit, neededBytes, pictureFactsOf, pictureFit, picturePcOf, withMeasured } from '../calc.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { stat } from 'node:fs/promises';
 import { freemem, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { programFor, type RpcProgram } from '../maxlend.ts';
 import { builtInListed, cardLabels, cardsOf, listDevices, listSdDevices, mixedIds, mixedWords, pickSdDevice, startCards, type Card } from '../devices.ts';
 import { mixedExe } from '../mixedrunner.ts';
+import { cardRetry, pinFound, pinNote, pinWords } from '../cardpin.ts';
 import { READY_ASK_MS, runnerEnv } from '../worker.ts';
 import { fileTime, oldRunnerNote, type StartedWith } from '../oldrunner.ts';
+import { ctxWarn as ctxWarnOf, gotOfProps, keptKey, type CtxWarn } from '../ctxgot.ts';
 import { log } from '../log.ts';
 import { step } from '../loopwatch.ts';
 import { memBreakdown } from '../memlog.ts';
@@ -24,10 +27,12 @@ import { Pane } from '../pane.ts';
 import * as runnersOf from '../runners.ts';
 import { readings, runnerFetch, runnerJson, streamChat } from '../engine.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
+import { holdPreload } from '../preload.ts';
 import type { Asked } from '../worker.ts';
 import { Images } from '../images.ts';
 import { TONES } from '../persona.ts';
-import { cacheBytes, modelShape, type ModelShape } from '../gguf.ts';
+import { cacheBytes, knownLookupTables, lookupTables, modelShape, tensorParts, type ModelShape } from '../gguf.ts';
+import { cardRestOf, moeSplit, moeWords, placesMoe } from '../moeplace.ts';
 import { modelCaps, visionPathFor, type Caps } from '../capabilities.ts';
 import { toolGroup } from '../toolgroups.ts';
 import { autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, hasLazyMode, lazyOffFor, pickRoomyCtx, withLendersRoomy } from '../runset.ts';
@@ -53,12 +58,15 @@ import { maxExperts } from '../jobrun/epload.ts';
 import { CONTEXT_SIZES } from '../webctx.ts';
 import { LoadSpeeds, estimateSeconds, learned, lentShare, planLoad, START_SECONDS } from '../loadeta.ts';
 import { COLD, expectFor, keepLoad, warmNow, WARM } from '../loadwarm.ts';
-import { driveKinds, driveOf, driveReadSpeeds, kindsKnown } from '../modelhome.ts';
+import { driveKinds, driveOf, driveReadSpeeds, kindsKnown, setDriveRates, setLoadingNow } from '../modelhome.ts';
 import { probeRead } from '../diskprobe.ts';
 import * as slotsLib from '../slots.ts';
+import { freeCredit } from '../memmodels.ts';
 
 /** Each drive's read speed and each lending PC's link speed, measured by the loads before (src/loadeta.ts). */
 export const loadSpeeds = LoadSpeeds.open(HOME.data);
+// Model storage shows each drive's speed, here and on the linked PCs this PC tells (src/modelhome.ts driveSpeed).
+setDriveRates(() => Object.fromEntries(Object.entries(loadSpeeds.figures().drives).map(([d, f]) => [d.toUpperCase(), f.rate])));
 
 // The chat runners (src/runners.ts): one llama-server per chat model loaded at once. A loaded model stays until it is
 // dropped or another needs its place: the next model goes beside it when it fits, else the least recently used goes.
@@ -73,15 +81,27 @@ export const seesPictures = (runner: Pane): boolean => runner.view.state === 'co
 const runnerWant = new Map<Pane, Want | undefined>();
 /** The program each runner's model was started from (src/oldrunner.ts), once it connected. */
 const runnerStart = new Map<Pane, StartedWith & { model: string }>();
+/** A loaded chat model whose runner got less context than asked (src/ctxgot.ts): said on its pane until kept or tried again. */
+const ctxWarns = new Map<Pane, CtxWarn & { model: string }>();
 export const runnerUsed = new Map<Pane, number>();
+/** Runners asked at least once (a chat message, a job step or the API) since their model loaded. Idle unload waits for
+ * this: a model loaded by Connect or Load early and never asked stays loaded. The warm-up does not count. */
+export const runnerAsked = new Set<Pane>();
 /** Whether each runner's load now is warm (its model loaded since the PC started: src/loadwarm.ts). */
 const runnerWarm = new Map<Pane, boolean>();
 function addRunner(): Pane {
   const p = new Pane('chat');
+  // A crash with automatic fallback on for the model moves it to the next runner from its next answer (src/server/faults.ts):
+  // it is not started again on the runner that just stopped.
+  p.restartWhy = model => {
+    const s = store.peek();
+    return s && runOf(s, model).fallback ? 'automatic fallback is on for it, so its next answer starts it on the next runner' : '';
+  };
   p.onChange = view => {
     sampler.watch(watchedPids());
     if (view.state === 'connected') {
       runnerUsed.set(p, Date.now());
+      runnerAsked.delete(p);
       // Kept as a cold or a warm load (src/loadwarm.ts), with when it ended, so the next estimate takes the right kind.
       const warm = runnerWarm.get(p) ?? false;
       if (view.model && view.loadSeconds) void store.saveSettings({ loadSeconds: keepLoad(`chat:${view.model}`, view.loadSeconds, warm) }).catch(e => console.error('Could not save the load time:', e));
@@ -103,6 +123,8 @@ function addRunner(): Pane {
   return p;
 }
 addRunner();
+// While a chat or picture model loads, the hello's drive reading starts no program (src/modelhome.ts setLoadingNow).
+setLoadingNow(() => runners.some(p => p.view.state === 'loading') || images.pane.view.state === 'loading');
 export const watchedPids = () => [...runners.map(p => p.worker.pid), images.pane.worker.pid].filter((p): p is number => !!p);
 /** Every runner as src/runners.ts sees it: the model, the memory it holds now, when it last answered, answering now. */
 /** A loaded model's file size, which it holds in RAM (src/runners.ts RunnerLook.file); 0 for one in the memory folder, already counted as used there. */
@@ -117,22 +139,27 @@ function runnerLooks(): runnersOf.RunnerLook[] {
   });
 }
 /**
- * A model loaded on this PC's graphics card now (for an app's GPU job, src/gpu.ts): its name, or ''. A runner counts
- * when it holds over 256 MB of the card's own memory, or when that is not known for it (no figure for its process);
- * the picture model counts when it is loaded on a card.
+ * A model loaded on this PC's graphics card now (for an app's GPU job, src/gpu.ts): its name, or ''. A runner on the
+ * card (not the CPU build) counts while it loads (its memory shows only as the weights arrive), and once loaded when it
+ * holds over 256 MB of the card's own memory or when that was not read for it. The figure was not read in the first
+ * seconds after a model started (the counters start again) and on a node nobody has open: a GPU job sent the moment an
+ * app's chat on a linked PC ended ran beside an 8B model holding 9 GB of its card (13 Dec 2026, F2). The picture model counts
+ * the same way when this PC has a card.
  */
+const onCard = (v: { state: string; pid?: number | null; device?: string | null }): boolean => {
+  if (v.device === 'cpu') return false;
+  if (v.state === 'loading') return true;
+  const use = v.pid ? sampler.latest.processes[v.pid] : undefined;
+  return !use || use.gpuRead !== true || use.gpuDedicated > 256 * 2 ** 20;
+};
 export function modelOnCard(): string {
   for (const p of runners) {
     const v = p.view;
     if (!v.model || (v.state !== 'connected' && v.state !== 'loading')) continue;
-    const use = v.pid ? sampler.latest.processes[v.pid] : undefined;
-    if (!use || use.gpuDedicated > 256 * 2 ** 20) return shortName(v.modelName ?? v.model) || v.model;
+    if (onCard(v)) return shortName(v.modelName ?? v.model) || v.model;
   }
   const img = images.pane.view;
-  if (img.model && (img.state === 'connected' || img.state === 'loading') && hardware.gpus.some(g => !g.integrated)) {
-    const use = img.pid ? sampler.latest.processes[img.pid] : undefined;
-    if (!use || use.gpuDedicated > 256 * 2 ** 20) return 'the picture model';
-  }
+  if (img.model && (img.state === 'connected' || img.state === 'loading') && hardware.gpus.some(g => !g.integrated) && onCard(img)) return 'the picture model';
   return '';
 }
 /** The runner that answers a chat with no model of its own (the manager, enhance, alt text, /v1 without a model). */
@@ -174,7 +201,7 @@ images.registry.memoMs = REGISTRY_MEMO_MS;
 }
 // The folder chosen under Models > "Models in another folder" is searched for picture-model files too.
 // So are the folders models were kept in before another was chosen (Where models are kept), until their models are moved.
-images.registry.copies = () => [...cachedCopies(), ...modelsHome.others(), ...(chatModels.other() ? [chatModels.other()!] : [])];
+images.registry.copies = () => [...cachedCopies(), ...modelsHome.others(), ...chatModels.others()];
 // Picture models streamed into this PC's memory (src/picmemory.ts): read there last; a restart empties them (no half model is left
 // looking installed); one loaded and then unloaded, or never used for a while, or in the way of another stream, is let go.
 images.registry.inMemory = name => picmemory.heldPath(chatModels.memory, name);
@@ -193,10 +220,13 @@ export const lastUsed = {
   set chat(t: number) { runnerUsed.set(main(), t); },
 };
 
+/** When the picture model last finished loading: idle unload waits until it has drawn once after that. */
+let imageLoadedAt = 0;
 images.pane.onChange = view => {
   sampler.watch(watchedPids());
   if (view.state === 'connected') {
     lastUsed.image = Date.now();
+    imageLoadedAt = lastUsed.image;
     if (view.model && view.loadSeconds) void store.saveSettings({ loadSeconds: { [`image:${view.model}`]: view.loadSeconds } }).catch(e => console.error('Could not save the load time:', e));
   }
 };
@@ -214,7 +244,8 @@ function paneStatus(pane: Pane) {
   const old = runners.includes(pane) ? oldRunnerOf(pane) : '';
   const track = v.state === 'loading' ? pane.worker.track : null;
   const load = track ? track.view(Date.now(), use ? use.ram + use.gpuDedicated : undefined, v.stage) : null;
-  return { ...v, note: [v.note, old].filter(Boolean).join(' ') || null, memory: use ? { ram: use.ram, gpu: use.gpuDedicated, borrowed: use.gpuShared } : null, idleMinutes: 0, load };
+  const cw = v.state === 'connected' ? ctxWarns.get(pane) : undefined;
+  return { ...v, ctxWarn: cw && cw.model === v.model ? cw : null, note: [v.note, old].filter(Boolean).join(' ') || null, memory: use ? { ram: use.ram, gpu: use.gpuDedicated, borrowed: use.gpuShared } : null, idleMinutes: 0, load };
 }
 
 /**
@@ -260,6 +291,9 @@ function chatPaneFor(s: Settings) {
   };
 }
 
+/** App jobs on this PC and whether its owner paused them (src/server/apps.ts sets it; read here without importing it). */
+let appsHereHook: () => unknown = () => null;
+export const setAppsHereHook = (f: () => unknown) => { appsHereHook = f; };
 async function status() {
   // Watch the worker processes from the moment they start (their memory shows while they load, too).
   sampler.watch(watchedPids());
@@ -271,6 +305,8 @@ async function status() {
     build: shortBuild(BUILD),
     hardware: sampler.latest,
     gpus: hardware.gpus,
+    // The top bar's API row: the app jobs running here, and Pause / Resume.
+    apps: appsHereHook(),
     panes: {
       // working: answering, running a job step or drawing now (the top bar asks before dropping it).
       chat: here.pane,
@@ -364,12 +400,14 @@ export const chatCardBytes = () => runners.reduce((n, p) => n + (p.view.pid ? sa
  * `lent` false: the lending PCs' memory left out (how the model fits this PC alone, for Max mode's borrowRule). `self`:
  * the chat model asked about; when it is loaded, its own memory counts as free (not the least recently used model's).
  */
-export function fit(bytes: number, pane: 'chat' | 'image', cardIds?: string[], lent = true, self?: string) {
+export function fit(bytes: number, pane: 'chat' | 'image', cardIds?: string[], lent = true, self?: string, inRam = 0) {
   // Chat: what the model that would be swapped out frees (the least recently used one not answering), or `self`'s own.
   const out = pane === 'chat' ? swapOutFor(runnerLooks(), self) ?? null : null;
   const own = pane === 'chat' ? out?.ram ?? 0 : panes[pane].view.pid ? sampler.latest.processes[panes[pane].view.pid!]?.ram ?? 0 : 0;
+  // `inRam`: its file already held in the memory folder, free for it as in placeFacts (src/memmodels.ts freeCredit).
+  const credit = freeCredit(own, inRam, !!out && !!self && out.model === self);
   // Max mode: the memory the lending PCs add counts here as it does in chatPlace (the list showed "no" for a model that loads).
-  const free = freemem() + own + (pane === 'chat' && lent ? maxLent() : 0);
+  const free = freemem() + credit + (pane === 'chat' && lent ? maxLent() : 0);
   // A chat model on a card of its own needs RAM only for what does not fit on the card (PLAN F8): the cards' memory,
   // less llama.cpp's margin of 1 GB on each, less what the other loaded models already hold there. An estimate:
   // other programs on the card are not counted, and llama.cpp's own fit reads the real free memory when it loads.
@@ -384,6 +422,21 @@ export function fit(bytes: number, pane: 'chat' | 'image', cardIds?: string[], l
   return { level: 'no' as const, need, free, otherOn, card };
 }
 
+/** The bytes of chat model `id`'s file already held in the memory folder (0 for a model on a drive). */
+export const heldInRam = (id: string): number => {
+  const e = chatModels.list().find(m => m.id === id);
+  return e?.memory ? e.bytes : 0;
+};
+
+/**
+ * How chat model `id` with `run` (its context, cards) fits this PC: its file and context cache, with a file streamed
+ * into the memory folder counted as already in RAM (a stick refused 128k for a 19.8 GiB model it held in memory).
+ */
+export function chatFit(id: string, run: RunOptions, lent = true) {
+  const bytes = chatModels.list().find(m => m.id === id)?.bytes ?? 0;
+  return fit(fitBytes(id, bytes) + contextBytes(id, run), 'chat', run.cards, lent, id, heldInRam(id));
+}
+
 // ---- Max mode, the chat's switch (src/maxmode.ts) ----
 
 /** How chat model `id` fits this PC by itself, the lending PCs not counted (Max mode and Cluster both read it). */
@@ -391,8 +444,8 @@ function aloneOf(id: string, run: RunOptions, asked: Asked): AloneFacts | null {
   const entry = chatModels.list().find(m => m.id === id);
   if (!entry) return null;
   // Its own memory counts back when it is loaded: two chat models loaded, the one just answered still fits alone.
-  const here = fit(0, 'chat', run.cards, false, id);
-  return { need: chatNeed(entry.bytes + draftBytes(run), contextBytes(id, run)), card: asked === 'cpu' ? 0 : here.card, ram: here.free, moe: (shapes.get(id)?.experts ?? 0) > 0 };
+  const here = fit(0, 'chat', run.cards, false, id, heldInRam(id));
+  return { need: chatNeed(fitBytes(id, entry.bytes) + draftBytes(run), contextBytes(id, run)), card: asked === 'cpu' ? 0 : here.card, ram: here.free, moe: (shapes.get(id)?.experts ?? 0) > 0 };
 }
 
 /** Whether chat model `id` fits this PC alone (Max mode's model) or not (Cluster's); null when it is not here. */
@@ -522,7 +575,7 @@ export function roomyCtx(id: string, withLenders = false): number {
   const shape = shapes.get(id);
   if (!m || !shape) return DEFAULT_RUN.ctx;
   return pickRoomyCtx(shape.trainedContext || 0, n => {
-    const f = fit(m.bytes + cacheBytes(shape, n, DEFAULT_RUN.cache), 'chat', undefined, withLenders, id);
+    const f = fit(m.bytes + cacheBytes(shape, n, DEFAULT_RUN.cache), 'chat', undefined, withLenders, id, heldInRam(id));
     return f.level === 'ok' && f.need + 4 * GB <= f.free;
   });
 }
@@ -535,7 +588,7 @@ export function roomyWithLenders(run: RunOptions, id: string, saved: unknown, le
   const m = chatModels.list().find(x => x.id === id);
   const shape = shapes.get(id);
   if (!m || !shape) return run;
-  const fitsAlone = () => fit(m.bytes + cacheBytes(shape, DEFAULT_RUN.ctx, DEFAULT_RUN.cache), 'chat', undefined, false, id).level === 'ok';
+  const fitsAlone = () => fit(m.bytes + cacheBytes(shape, DEFAULT_RUN.ctx, DEFAULT_RUN.cache), 'chat', undefined, false, id, heldInRam(id)).level === 'ok';
   return withLendersRoomy(run, saved, { lentBytes, fitsAlone, roomy: () => roomyCtx(id, true) });
 }
 export const runOf = (s: Settings, id: string): RunOptions => {
@@ -592,7 +645,7 @@ export function chatList() {
     // What each context size costs in memory, for the settings hint (only sizes the model was trained for, and 8k).
     const cost = shape ? Object.fromEntries((['f16', 'q8_0', 'q4_0'] as const).map(c => [c, Object.fromEntries(CONTEXTS.filter(n => n <= Math.max(8192, shape.trainedContext || 8192)).map(n => [n, Math.round(cacheBytes(shape, n, c))]))])) : null;
     // A split model by its plain name (not "...-00001-of-00004"); `incomplete`: why one with a part missing cannot load.
-    return { id: m.id, name: plainModelName(m.file), incomplete: incompleteWords(plainModelName(m.file), m), bytes: m.bytes, where: m.where, ...(m.memory ? { memory: true as const } : {}), fit: fit(m.bytes + contextBytes(m.id, run) + draftBytes(run), 'chat', run.cards), fitsAlone: (f => (f ? fitsOnePc(f) : null))(aloneOf(m.id, run, s?.chat.asked ?? 'auto')), run, ctxNote: contextNote(m.id, run, s?.chat.asked ?? 'auto'), trained: shape?.trainedContext ?? null, moe: (shape?.experts ?? 0) > 0, caps: capsOf.get(m.id) ?? null, toolGroup: toolGroupOf(m.id), mtp: (shape?.mtp ?? 0) > 0, guessers: guessersFor(listed().find(x => x.id === m.id) ?? { id: m.id, name: '', bytes: m.bytes }, listed()), places: placesHere(m.id), cost, reading: readSpeedsNow()[m.id] ?? null, foldWait: cleanFoldWait(s?.foldWait?.[m.id]) };
+    return { id: m.id, name: plainModelName(m.file), incomplete: incompleteWords(plainModelName(m.file), m), bytes: m.bytes, where: m.where, ...(m.memory ? { memory: true as const } : {}), fit: fit(fitBytes(m.id, m.bytes) + contextBytes(m.id, run) + draftBytes(run), 'chat', run.cards), fitsAlone: (f => (f ? fitsOnePc(f) : null))(aloneOf(m.id, run, s?.chat.asked ?? 'auto')), run, ctxNote: contextNote(m.id, run, s?.chat.asked ?? 'auto'), trained: shape?.trainedContext ?? null, moe: (shape?.experts ?? 0) > 0, caps: capsOf.get(m.id) ?? null, toolGroup: toolGroupOf(m.id), mtp: (shape?.mtp ?? 0) > 0, guessers: guessersFor(listed().find(x => x.id === m.id) ?? { id: m.id, name: '', bytes: m.bytes }, listed()), places: placesHere(m.id), cost, reading: readSpeedsNow()[m.id] ?? null, foldWait: cleanFoldWait(s?.foldWait?.[m.id]) };
   });
 }
 
@@ -786,11 +839,13 @@ function placeFacts(id: string): { name: string; need: number; free: number; for
   // A model streamed into the memory folder (src/memmodels.ts) is in RAM already, and counts as used there: its file is
   // read from that memory where it is, not loaded a second time, so its size is free for it (a node counted it twice).
   const inRam = entry.memory ? entry.bytes : 0;
-  return { name: shortName(entry.file.split('/').pop()!.replace(/\.gguf$/i, '')), need: chatNeed(entry.bytes + draftBytes(run), contextBytes(id, run)), free: freemem() + maxLent() + inRam, force: saved.force === true };
+  return { name: shortName(entry.file.split('/').pop()!.replace(/\.gguf$/i, '')), need: chatNeed(fitBytes(id, entry.bytes) + draftBytes(run), contextBytes(id, run)), free: freemem() + maxLent() + inRam, force: saved.force === true };
 }
 
 /** The memory a chat model is expected to need: its file and context cache, a tenth more, and 0.8 GB for the runner. */
 const chatNeed = (file: number, cache: number) => (file + cache) * 1.1 + 0.8 * GB;
+/** The file bytes chat model `id`'s fit counts: a lookup table stays on the disk, read as needed (src/calc.ts neededBytes). */
+const fitBytes = (id: string, bytes: number) => neededBytes(bytes, knownLookupTables(chatModels.path(id)));
 
 /**
  * Starts loading a chat model in the runner chatPlace picks (returns at once; the runner's state shows progress).
@@ -857,11 +912,16 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   if (picked.why) log.info('chat', `${name} at ${run.ctx.toLocaleString('en-GB')}: ${picked.why}.`);
   // Room on the graphics card: idle models holding part of it are let go first, so this one is not squeezed onto the
   // processor beside them (src/runners.ts cardRoomFor). RAM room is placement's (chatPlace) as before.
+  // The runners whose card memory comes back for this load (let go here, or the one it replaces): src/moeplace.ts counts it as free.
+  const gone: number[] = runner.view.pid && runner.view.model !== id ? [runner.view.pid] : [];
   if (asked !== 'cpu') {
     const letGo = runnersOf.cardRoomFor(entry.bytes + contextBytes(id, run), cardMem().total, runnerLooks(), at.index);
     if (letGo.length) {
       const names = runnersOf.namesOf(letGo.map(i => runnerLooks()[i]));
-      for (const i of letGo) await runners[i].disconnect();
+      for (const i of letGo) {
+        if (runners[i].view.pid) gone.push(runners[i].view.pid!);
+        await runners[i].disconnect();
+      }
       // The memory goes back to the card a moment after a runner ends.
       await new Promise(r => setTimeout(r, 1500));
       log.info('chat', `Let go of ${names} (loaded, not answering) so ${name} gets the graphics card's room.`);
@@ -888,7 +948,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
       const cuda = pinForNeed(runtimes.pins, need, ['cuda'], safePins, id => runtimes.installedPin(id));
       if ('install' in cuda) pick = cuda;
     }
-    if (!('pin' in pick)) return { error: needWords(name, need, pick, runtimes.pins) };
+    if (!('pin' in pick)) return { error: needWords(name, need, pick, runtimes.pins, process.platform !== 'win32') };
     held = pick.pin;
     log.info('chat', `${name} needs llama.cpp ${need} or newer: it starts on ${runtimes.pins[held].name}.`);
   }
@@ -934,7 +994,12 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // The start limit follows the file size (src/loadlimit.ts); a model sent to lending PCs gets the slower rate.
   timeLimit = startSeconds(entry.bytes, !!max?.endpoints.length);
   // A laptop's built-in chip beside its card: Vulkan would spread the layers over both, so the cards are named.
-  const cards = startCards(run.cards, await readCards(), builtInHere);
+  const cardsHere = await readCards();
+  // A saved setup found on one card, with more cards here now: it runs on that card alone (src/cardpin.ts).
+  const pinned = asked === 'cpu' ? null : pinFound(run, cardsHere, { trying: !!tryRun, lent: !!max?.endpoints.length });
+  if (pinned) log.info('chat', pinWords(name, run.found!.card, cardsHere));
+  let cardNote = pinned ? pinNote(pinned, cardsHere) : '';
+  const cards = pinned ? pinned.ids : startCards(run.cards, cardsHere, builtInHere);
   // The model's vision add-on beside it (an mmproj file): started with it, it can look at pictures sent in a chat.
   const mmproj = visionPathFor(path);
   let started: ChatRun = { ...run, cards, draft: draftPath ?? undefined, moe: (shapes.get(id)?.experts ?? 0) > 0, ...(max?.endpoints.length ? { rpc: max.endpoints } : {}), ...(mmproj ? { mmproj } : {}) };
@@ -947,7 +1012,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const cudaPin = devices.includes('cuda') ? chatExe('cuda', held, run, want).id : '';
   // An NVIDIA card and another card (AMD, Intel Arc): one start over both, each card through its faster engine
   // (src/devices.ts mixedIds, src/mixedrunner.ts). Not with lenders, whose layers Max mode places itself.
-  const mixIds = devices.includes('cuda') && !max?.endpoints.length ? mixedIds(await readCards(), run.cards) : [];
+  const mixIds = devices.includes('cuda') && !max?.endpoints.length ? mixedIds(cardsHere, pinned ? pinned.ids : run.cards) : [];
   const vulkanExe = mixIds.length ? runtimes.exe('llama', 'vulkan') : null;
   const cudaExe = vulkanExe ? chatExe('cuda', held, run, want).exe : '';
   const mixed = vulkanExe ? await mixedExe({ cudaExe, cudaBuild: runtimes.buildOfExe(cudaExe), vulkanExe, vulkanBuild: runtimes.buildOfExe(vulkanExe) }) : null;
@@ -1005,6 +1070,48 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // The lending notes are shared by both ways of borrowing: a load the chat's Max switch did not ask for is Cluster's
   // borrowing (by itself), so its notes say "Cluster:", never "Max mode:".
   const lendWords = (n: string) => (maxPath || !n || n === maxWords ? n : n.replace(/^Max mode: /, 'Cluster: '));
+  // A mixture-of-experts model on Auto on one graphics card: TOMLIN works out how many layers' experts stay in RAM from
+  // the card's free memory and the model's sizes (src/moeplace.ts), not llama.cpp's own fit (measured faster to write and
+  // read, Dec 2026). Not for a setup the speed finder saved (found), llama.cpp's fit asked with a margin, the CPU, lenders,
+  // expert parallel, a start over two cards or more, or an NVIDIA card with another card in one runner.
+  const moeCard = (device: Device, ids: string[] | undefined): Card | null => {
+    const prefix = device === 'cuda' ? 'CUDA' : device === 'vulkan' ? 'Vulkan' : '';
+    const mine = prefix ? cardsHere.filter(c => c.ids.some(i => i.startsWith(prefix) && (!ids?.length || ids.includes(i)))) : [];
+    return mine.length === 1 ? mine[0] : null;
+  };
+  const moeHere = (device: Device | undefined, r: ChatRun & { found?: unknown }) => asked !== 'cpu' && !!device && placesMoe(r, { moe: !!r.moe, device, card: cardFor(device), cards: moeCard(device, r.cards) ? 1 : 0, experts: !!ep, mixed: mixIds.length > 0 });
+  const moeParts = moeHere(cardDevice, { ...started, found: run.found }) ? await tensorParts(path) : null;
+  const moeExtra = moeParts && mmproj ? await stat(mmproj).then(x => x.size, () => 0) : 0;
+  /** The card's free memory now, with the runners let go for this load counted free; null when the reading is not of this card. */
+  const freeOn = (card: Card): number | null => {
+    const g = sampler.latest.gpu;
+    if (!g || g.shared || !g.total) return null;
+    const a = nameKey(g.name);
+    const b = nameKey(card.label);
+    if (!a || !b || !(a.includes(b) || b.includes(a))) return null;
+    const back = gone.reduce((n, pid) => n + (sampler.latest.processes[pid]?.gpuDedicated ?? 0), 0);
+    return Math.max(0, g.total - g.used + back);
+  };
+  const moeSaid = new Set<string>();
+  let moeNote = '';
+  const moeFor = (device: Device, r: ChatRun): ChatRun => {
+    if (!moeParts || !moeHere(device, { ...r, found: run.found })) return r;
+    const card = moeCard(device, r.cards);
+    const free = card ? freeOn(card) : null;
+    if (!card || free === null) return r;
+    const layers = moeParts.layerRest.length;
+    const slots = r.slots && r.slots > 1 ? r.slots : 1;
+    const draftHere = r.draft && r.draftOn !== 'ram' && (!r.draftCard?.length || r.draftCard.some(i => card.ids.includes(i)));
+    const fit = moeSplit({ layers, expertLayer: moeParts.expertLayer, cardRest: cardRestOf(moeParts) }, { cardFree: free, cache: r.kvRam ? 0 : contextBytes(id, { ...run, ctx: r.ctx * slots }), ubatch: r.batch && r.batch > 0 ? r.batch : r.smallBatch ? 512 : 2048, extra: (draftHere ? draftBytes(run) + 0.3 * GB : 0) + (r.mmproj ? moeExtra : 0) });
+    if (!fit) return r;
+    const key = `${device}|${card.label}|${fit.n}`;
+    if (!moeSaid.has(key)) {
+      moeSaid.add(key);
+      log.info('chat', moeWords(name, fit.n, layers, card.label, fit.left));
+    }
+    moeNote = `Auto: the experts of the first ${fit.n} of ${layers} layers in RAM, the rest on the ${card.label} (worked out from its sizes).`;
+    return { ...r, place: 'layers', moeCpu: fit.n };
+  };
   const notes = [
     asked !== 'cpu' && run.runner && !held ? `This model is set to the ${runnerWords[run.runner as RunnerName] ?? runtimes.pins[pinOfRunner(run.runner)]?.name ?? run.runner} runner, which is not installed here or has no code for ${run.cards?.length ? 'the cards it is held to' : 'this PC\'s cards'}: Auto picked the runner instead.` : '',
     asked !== 'cpu' ? missingCardRunner('llama', hardware.gpus, d => runtimes.installed('llama', d)) : '',
@@ -1015,7 +1122,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     run.ctx !== DEFAULT_RUN.ctx || run.cache !== 'f16' ? `Context ${run.ctx.toLocaleString()} tokens${run.cache !== 'f16' ? `, ${run.cache} cache` : ''}.` : '',
     run.kvRam && asked !== 'cpu' ? 'Context cache in RAM: the graphics card keeps its room for the model.' : '',
     tryRun || max?.endpoints.length ? '' : contextNote(id, saved, asked),
-    asked === 'cpu' ? '' : run.place === 'ram' ? 'Expert weights in RAM, the rest on the graphics card.' : run.place === 'layers' ? `The experts of the first ${run.moeCpu} layers in RAM, the rest on the graphics card.` : run.place === 'card' ? 'Every layer on the graphics chip.' : chatCards().length ? `Auto: llama.cpp fills ${chatCards().length > 1 ? `the ${chatCards().length} graphics cards` : 'the graphics card'} and puts what does not fit in RAM.` : '',
+    asked === 'cpu' ? '' : run.place === 'ram' ? 'Expert weights in RAM, the rest on the graphics card.' : run.place === 'layers' ? `The experts of the first ${run.moeCpu} layers in RAM, the rest on the graphics card.` : run.place === 'card' ? 'Every layer on the graphics chip.' : moeParts ? '' : chatCards().length ? `Auto: llama.cpp fills ${chatCards().length > 1 ? `the ${chatCards().length} graphics cards` : 'the graphics card'} and puts what does not fit in RAM.` : '',
     beside.length ? `Loaded beside ${runnersOf.namesOf(beside)}.` : '',
     draftName ? `Guessing model: ${draftName} (it guesses the next few words, this model checks them; the answer is this model's own).` : '',
     max?.lent.length ? `Max mode: borrowing the ${shareAll() ? 'card, RAM and cores' : 'card memory'} of ${max.lent.map(n => `"${n}"`).join(' and ')}.` : '',
@@ -1063,7 +1170,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   if (wantSlots > 1) {
     const exe = devices[0] ? chatExe(devices[0] as Device, held, run, want).exe : '';
     const support = exe ? slotsLib.parallelSupport(await slotsLib.runnerHelp(exe)) : { parallel: false, split: false };
-    const plan = slotsLib.slotPlan({ want: wantSlots, support, need: n => chatNeed(entry.bytes + draftBytes(run), contextBytes(id, { ...run, ctx: run.ctx * n })), free: freemem() + maxLent(), plain: !ep && !placed && !started.rpc?.length && !started.maxPlace });
+    const plan = slotsLib.slotPlan({ want: wantSlots, support, need: n => chatNeed(fitBytes(id, entry.bytes) + draftBytes(run), contextBytes(id, { ...run, ctx: run.ctx * n })), free: freemem() + maxLent(), plain: !ep && !placed && !started.rpc?.length && !started.maxPlace });
     started = { ...started, ...(plan.n > 1 ? { slots: plan.n, slotSplit: support.split } : {}) };
     runnerSlots.set(runner, plan.n);
     if (plan.note) slotNotes.set(id, plan.note);
@@ -1087,13 +1194,29 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   for (const device of devices as Device[]) lazyOff.set(device, lazyOffFor(run, { bytes: entry.bytes, ramFree, lazySwitch: hasLazyMode(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)) }));
   if ([...lazyOff.values()].some(Boolean)) log.info('chat', `${name}: no part of it is left on the disk to be read while it answers${run.load ? '' : ' (this PC has the RAM for the whole file)'}.`);
   else if (run.load === 'lazy') log.info('chat', `${name}: lazy mode left on, as set in its gear (parts of the file are read from the disk as answers need them).`);
-  const inMemory = (device: Device, r0: ChatRun): ChatRun => { const r = lazyOff.get(device) ? { ...r0, lazyOff: true } : r0; return entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r; };
-  const ubFor = (device: Device, r0: ChatRun): ChatRun => { const r = inMemory(device, r0); return (runnerSees.set(runner, !!r.mmproj), runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r); };
+  // A lookup table (src/gguf.ts isLookupTable) always stays in RAM, never on a card (llama.ts tableOverrides). With lazy
+  // mode on it stays on the disk, read a few rows a word; off (room for the whole file), it is read into RAM.
+  const tables = await lookupTables(path);
+  const tableBytes = tables.reduce((n, t) => n + t.bytes, 0);
+  const tableLazy = tables.length > 0 && ![...lazyOff.values()].some(Boolean);
+  if (tables.length) log.info('chat', `${name}: its ${gbText(tableBytes)} lookup table (${tables.map(t => t.name).join(', ')}) is kept in RAM, off the graphics cards; ${tableLazy ? 'lazy mode is not turned off, so it stays on the disk and the rows each word needs are read as needed' : 'it is read into RAM at the start (lazy mode off)'}.`);
+  const inMemory = (device: Device, r0: ChatRun): ChatRun => { const r1 = tables.length ? { ...r0, ramTables: tables.map(t => t.name) } : r0; const r = lazyOff.get(device) ? { ...r1, lazyOff: true } : r1; return entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r; };
+  const ubFor = (device: Device, r0: ChatRun): ChatRun => { const r = inMemory(device, r0); return (runnerSees.set(runner, !!r.mmproj), moeFor(device, runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r)); };
   // The mixed runner (above) for a CUDA start, unless expert parallel runs its own program.
   const mixHere = (device: Device) => !ep && device === 'cuda' && !!mixExe;
   if (mixExe && !ep) log.info('chat', `${name}: started over ${mixedWords(cardList, run.cards)}, in one runner.`);
   step(`a chat model's start: starting the runner (${name})`);
   const build = (device: Device) => ({ ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : mixHere(device) ? { ...chatExe(device, held, run, want), exe: mixExe! } : chatExe(device, held, run, want)), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, mixHere(device) ? { ...ubFor(device, started), mixedCards: mixIds } : ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit });
+  // A card that ran out of memory on Auto cards: started once more on the biggest card alone; held to its found card:
+  // once more on every card (src/cardpin.ts). Asked once per device by the pane, so never more than one more start.
+  const cardsAgain = (device: Device, tail: string) => {
+    const again = cardRetry({ model: name, device, tail, chosen: run.cards, pinned, cards: cardsHere, lent: !!started.rpc?.length, trying: !!tryRun, moeCpu: started.place === 'layers' ? started.moeCpu : undefined });
+    if (!again) return null;
+    log.info('chat', again.log);
+    cardNote = again.note;
+    const on: ChatRun = { ...started, cards: again.cards.flatMap(c => c.ids), ...(again.moeCpu ? { moeCpu: again.moeCpu } : {}) };
+    return { ...chatExe(device, held, run, want), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, ubFor(device, on), cardFor(device), key), ready, device, timeoutSeconds: timeLimit };
+  };
   const loading = runner.connect({
     model: id,
     modelName: name,
@@ -1108,7 +1231,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     build,
     // A start that failed with the expert placement (or expert parallel) is tried again on the stock runner with llama.cpp's own layer split.
     // One that would not open the vision add-on is started again without it: the model loads, and cannot look at pictures.
-    retry: (device, tail) => (started.mmproj && VISION_FAULT.test(tail) && !TEMPLATE_FAULT.test(tail) ? (log.info('chat', `${name}: it would not start with its vision add-on (${started.mmproj.split(/[\\/]/).pop()}), so it is started again without it.`), started = { ...started, mmproj: undefined }, build(device)) : (ep ? (log.info('max', `${name}: the expert parallel start failed, so ${maxPath ? 'it is started again on this PC alone (Max mode never uses the layer split)' : 'llama.cpp\'s own layer split is tried'}. The runner's last words: ${tail.replace(/\s+/g, ' ').trim().slice(-1500) || '(none)'}`), epFailed(tail)) : undefined, TEMPLATE_FAULT.test(tail) ? { ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port, key) => chatArgs(path, port, device, threads, true, ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : started.maxPlace ? { ...chatExe(device, held, run, want), args: (port, key) => chatArgs(path, port, device, threads, false, ubFor(device, (maxPath ? maxAlone(runner, name) : log.info('max', `${name}: the start with the layers dealt by room failed, so it is started again on this PC alone (llama.cpp's own fit ignores the lenders' RAM limits).`), { ...started, maxPlace: undefined, env: undefined, batch: undefined, rpc: undefined })), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : null)),
+    retry: (device, tail) => (started.mmproj && VISION_FAULT.test(tail) && !TEMPLATE_FAULT.test(tail) ? (log.info('chat', `${name}: it would not start with its vision add-on (${started.mmproj.split(/[\\/]/).pop()}), so it is started again without it.`), started = { ...started, mmproj: undefined }, build(device)) : (ep ? (log.info('max', `${name}: the expert parallel start failed, so ${maxPath ? 'it is started again on this PC alone (Max mode never uses the layer split)' : 'llama.cpp\'s own layer split is tried'}. The runner's last words: ${tail.replace(/\s+/g, ' ').trim().slice(-1500) || '(none)'}`), epFailed(tail)) : undefined, TEMPLATE_FAULT.test(tail) ? { ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port, key) => chatArgs(path, port, device, threads, true, ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : started.maxPlace ? { ...chatExe(device, held, run, want), args: (port, key) => chatArgs(path, port, device, threads, false, ubFor(device, (maxPath ? maxAlone(runner, name) : log.info('max', `${name}: the start with the layers dealt by room failed, so it is started again on this PC alone (llama.cpp's own fit ignores the lenders' RAM limits).`), { ...started, maxPlace: undefined, env: undefined, batch: undefined, rpc: undefined })), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : cardsAgain(device, tail))),
     why: tail => whyItFailed(tail, entry.file),
     fileFault,
     // A card start that put the model on the CPU counts as failed (Max mode's lent cards aside): the next device is
@@ -1121,6 +1244,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
       return why;
     },
     note: notes.join(' ') || undefined,
+    noteLater: () => [cardNote, moeNote].filter(Boolean).join(' ') || undefined,
   });
   // The program each device starts from (the same choice build makes), kept once it connects: a runner installed,
   // updated or picked for this model later is then said to be newer than the one it runs on (src/oldrunner.ts).
@@ -1132,6 +1256,20 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     const got = v.state === 'connected' && v.model === id && v.device ? startsOn.get(v.device) : undefined;
     if (got) runnerStart.set(runner, got);
   }).catch(() => undefined);
+  // The context it really got (/props), beside the one asked: a smaller one is said on the pane (not for a speed test's try).
+  ctxWarns.delete(runner);
+  if (!tryRun) void loading.then(async v => {
+    const base = runner.worker.base;
+    if (v.state !== 'connected' || v.model !== id || !base) return;
+    const r = await runnerFetch(`${base}/props`, { headers: runnerHeaders(base), signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return;
+    const gotCtx = gotOfProps(await r.json());
+    const w = gotCtx ? ctxWarnOf(run.ctx, gotCtx, shapes.get(id)?.trainedContext ?? 0) : null;
+    if (!w) return;
+    log.info('chat', `${name}: ${w.words}`);
+    if (store.peek()?.ctxKept?.[id] === keptKey(w)) return;
+    if (runner.view.state === 'connected' && runner.view.model === id) ctxWarns.set(runner, { ...w, model: id });
+  }).catch(() => undefined);
   // What it holds once loaded, beside what was expected, goes in the log: a fit refusal that looked wrong (a model
   // refused, then loaded once memory was freed) can be checked against the real figure.
   void loading.then(async () => {
@@ -1140,7 +1278,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     const use = runner.view.pid && runner.view.model === id ? sampler.latest.processes[runner.view.pid] : undefined;
     if (!use) return;
     const cache = contextBytes(id, run);
-    log.info('fit', `${name}: expected ${gbText(chatNeed(entry.bytes, cache))} (file ${gbText(entry.bytes)}, context cache ${gbText(cache)} for ${run.ctx.toLocaleString()} tokens); holds ${gbText(use.ram + use.gpuDedicated)} once loaded (${gbText(use.ram)} in RAM, ${gbText(use.gpuDedicated)} on a graphics card).`);
+    log.info('fit', `${name}: expected ${gbText(chatNeed(tableLazy ? neededBytes(entry.bytes, tables) : entry.bytes, cache))} (file ${gbText(entry.bytes)}, ${tables.length ? `of it ${gbText(tableBytes)} a lookup table ${tableLazy ? 'read as needed' : 'read into RAM'}, ` : ''}context cache ${gbText(cache)} for ${run.ctx.toLocaleString()} tokens); holds ${gbText(use.ram + use.gpuDedicated)} once loaded (${gbText(use.ram)} in RAM, ${gbText(use.gpuDedicated)} on a graphics card).`);
     // On Linux (a stick): the memory in use with it loaded, by what holds it (src/memlog.ts); nothing on Windows.
     const mem = await memBreakdown();
     if (mem) log.info('memory', mem);
@@ -1256,6 +1394,7 @@ export async function openAiChat(req: IncomingMessage, res: ServerResponse): Pro
   const runner = (typeof b.model === 'string' ? runners.find(p => p.view.state === 'connected' && p.view.model === b.model) : undefined) ?? main();
   if (runner.view.state !== 'connected' || !runner.worker.base) return apiError(res, 409, 'TOMLIN\'s chat pane is not connected. Connect a model in TOMLIN (or POST /api/models/{id}/load) first; nothing loads by itself.', 'model_not_loaded');
   runnerUsed.set(runner, Date.now());
+  runnerAsked.add(runner);
   // Counted as answering on its runner (idle unload and placing a new model leave it alone), and ended when the
   // program stops asking.
   const ac = new AbortController();
@@ -1283,7 +1422,7 @@ export async function openAiChat(req: IncomingMessage, res: ServerResponse): Pro
   }
 }
 
-// ---- Idle unload (off unless set) ----
+// ---- Idle unload: off unless the owner picks a time (models stay loaded by default), and only after one ask ----
 
 setInterval(async () => {
   const s = await store.settings();
@@ -1292,8 +1431,12 @@ setInterval(async () => {
     const minutes = s[name].idleMinutes;
     const busy = name === 'chat' ? answeringBusy(pane) : images.busy();
     const used = name === 'chat' ? runnerUsed.get(pane) ?? 0 : lastUsed.image;
-    if (minutes > 0 && pane.view.state === 'connected' && !busy && Date.now() - Math.max(used, images.lastUsedAt(name)) > minutes * 60_000) {
+    // Only after it was asked once since it loaded (a chat message, a job step, the API; a picture drawn).
+    const asked = name === 'chat' ? runnerAsked.has(pane) : images.lastUsedAt('image') > imageLoadedAt;
+    if (minutes > 0 && asked && pane.view.state === 'connected' && !busy && Date.now() - Math.max(used, images.lastUsedAt(name)) > minutes * 60_000) {
       console.log(`Unloading the ${name} model after ${minutes} idle minutes.`);
+      // Not loaded early again straight after: it waits for the next chat (src/preload.ts).
+      if (name === 'chat') holdPreload();
       await pane.disconnect();
     }
   }
@@ -1315,7 +1458,7 @@ export async function loadModel(load: RegExpExecArray, req: IncomingMessage, res
     if (!held) return json(res, 409, { error: `${id} is not loaded.` });
     // Unloaded, it stays unloaded: a picture being drawn is cancelled without loading the model again.
     if (pane === 'image') await images.cancel(undefined, { restart: false });
-    else stopOn(held);
+    else (stopOn(held), holdPreload());
     return json(res, 200, await held.disconnect());
   }
   if (held?.busy() || (pane === 'image' && panes.image.busy())) return json(res, 409, { error: `The ${pane} pane is busy (${(held ?? panes.image).view.state}). Wait a moment.` });
@@ -1353,7 +1496,7 @@ export async function loadModel(load: RegExpExecArray, req: IncomingMessage, res
 /** POST /api/panes/<chat|image>/unload. */
 export async function unloadPane(paneOff: RegExpExecArray, res: ServerResponse): Promise<void> {
   if (paneOff[1] === 'image') await images.cancel(undefined, { restart: false });
-  if (paneOff[1] === 'chat') stopOn(main());
+  if (paneOff[1] === 'chat') (stopOn(main()), holdPreload());
   return json(res, 200, await panes[paneOff[1] as 'chat' | 'image'].disconnect());
 }
 
@@ -1366,7 +1509,7 @@ export const panesGet: Routes = {
     await loadShapes();
     const cards = cardMem();
     const tookHere = await images.gallery.secondsHere().catch(() => new Map<string, number>());
-    return json(res, 200, { cards, cardList: cardsNow(), cardMix: mixedWords(cardList), chat: chatList().map(m => ({ ...m, hidden: hidden.has(m.id), card: cardFit(m.bytes, cards) })), image: images.list().map(m => ({ ...m, hidden: hidden.has(m.id), cardFit: withMeasured(((f) => (f ? pictureFit(f, picturePcOf(hardware)) : null))(pictureFactsOf(images.registry.get(m.id), m.bytes)), tookHere.get(m.id)) })), runtimes: runtimeList(), folder: chatModels.other(), folderMissing: chatModels.otherMissing(), ownFolder: chatModels.own, copies: cachedCopies(), hardware, settings: publicSettings(await store.settings()), who: whoList(), tones: TONES.map(({ id, name }) => ({ id, name })), contexts: CONTEXTS });
+    return json(res, 200, { cards, cardList: cardsNow(), cardMix: mixedWords(cardList), chat: chatList().map(m => ({ ...m, hidden: hidden.has(m.id), card: cardFit(m.bytes, cards) })), image: images.list().map(m => ({ ...m, hidden: hidden.has(m.id), cardFit: withMeasured(((f) => (f ? pictureFit(f, picturePcOf(hardware)) : null))(pictureFactsOf(images.registry.get(m.id), m.bytes)), tookHere.get(m.id)) })), runtimes: runtimeList(), folder: chatModels.other(), folderMissing: chatModels.otherMissing(), folders: chatModels.outside(), ownFolder: chatModels.own, copies: cachedCopies(), hardware, settings: publicSettings(await store.settings()), who: whoList(), tones: TONES.map(({ id, name }) => ({ id, name })), contexts: CONTEXTS });
   },
   '/api/place/try': async ({ res }) => json(res, 200, { job: tryView() }),
   '/v1/models': async ({ res }) => json(res, 200, { object: 'list', data: [chat, images.pane].filter(x => x.view.state === 'connected').map(x => ({ id: x.view.model, object: 'model', owned_by: 'tomlin' })) }),
@@ -1374,6 +1517,21 @@ export const panesGet: Routes = {
 
 /** POST requests answered here, by path (the body is read already). */
 export const panesPost: Routes = {
+  // The smaller-context warning on a loaded chat model: Keep it (not said again for that model and size) or Try again.
+  '/api/ctx-warn': async ({ res, b }) => {
+    const model = String(b.model ?? '');
+    const hit = [...ctxWarns].find(([p, w]) => w.model === model && p.view.model === model);
+    if (!hit) return json(res, 404, { error: 'That warning is no longer shown.' });
+    const [runner, w] = hit;
+    ctxWarns.delete(runner);
+    if (b.action === 'keep') {
+      await store.saveSettings({ ctxKept: { [model]: keptKey(w) } });
+      return json(res, 200, { ok: true });
+    }
+    if (b.action !== 'retry') return json(res, 400, { error: 'Keep it or Try again only.' });
+    const r = await connectChat(model, runner.view.asked, runner.view.threads, runner === main());
+    return json(res, 'error' in r ? 409 : 200, 'error' in r ? r : { ok: true });
+  },
   '/api/place/try': async ({ res, b }) => {
     if (b.stop === true) {
       tryStopped = true;

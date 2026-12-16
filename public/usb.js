@@ -31,18 +31,20 @@ async function usbLoad() {
   } catch (e) {
     usbUi.said = e.message;
   }
+  // The next look is set before drawing, so a fault while drawing never leaves the page stuck on "working…".
+  clearTimeout(usbUi.timer);
+  // While a download or Mint runs, its lines are asked for every second; the drive list every 5 s while the page is open.
+  const going = Object.values(usbUi.view?.tasks ?? {}).some(t => t && !t.done);
+  if (homeUi.view === 'usb') usbUi.timer = setTimeout(usbLoad, going ? 1000 : 5000);
   usbDraw();
-  // A Mint this page watched run has finished well: said in a pop-up once, then the page as it is.
-  const mint = usbUi.view?.tasks?.mint;
+  // A Mint this page watched run has finished well: said in a pop-up once, then the page as it is. Mint runs in the
+  // server's "stick" lane (src/server/usb.ts), shared with taking TOMLIN off a stick.
+  const mint = usbUi.view?.tasks?.stick?.kind === 'mint' ? usbUi.view.tasks.stick : null;
   if (mint && !mint.done) usbUi.minting = true;
   else if (usbUi.minting && mint?.done) {
     usbUi.minting = false;
     if (!mint.error) alert('Usb has been updated\nit is now ready to be used');
   }
-  clearTimeout(usbUi.timer);
-  // While a download or Mint runs, its lines are asked for every second; the drive list every 5 s while the page is open.
-  const going = Object.values(usbUi.view?.tasks ?? {}).some(t => t && !t.done);
-  if (homeUi.view === 'usb') usbUi.timer = setTimeout(usbLoad, going ? 1000 : 5000);
 }
 
 /** The admin key: made once here, and never shown or written to a stick. */
@@ -215,7 +217,7 @@ function usbDraw() {
       el('li', {}, 'An NVIDIA card is found by itself at each start: the first start with a network cable builds its driver in the background (10 to 20 minutes, Secure Boot off) and keeps a copy on the stick, so later starts load it in seconds with no network. Until then the card is not used and the PC lends its processor and memory.'),
       el('li', {}, 'Here: Add another PC finds it on your network. A PC started from a stick minted here says "Made with your admin key": press Add.'),
       // An install stick is used differently (src/usbmint.ts INSTALL_WORDS): said here too, not only in Mint's lines.
-      el('li', {}, 'An install stick (Also an install stick ticked) also puts TOMLIN on a PC that already has Debian: start that PC from its own drive, not the stick, and start the installer by hand. The steps are in Help, Bootable USB, "Installing on a PC that has Debian", and on the stick in tomlin\\INSTALL-ON-DEBIAN.txt.')),
+      el('li', {}, 'An install stick (Also an install stick ticked) also puts TOMLIN on a PC that already has Debian: start that PC from its own drive and start the installer by hand, or start it from the stick and pick "Install TOMLIN onto this PC\'s Debian" in its boot menu. The steps are in Help, Bootable USB, "Installing on a PC that has Debian", and on the stick in tomlin\\INSTALL-ON-DEBIAN.txt.')),
     el('div', { class: 'usb-row' }, el('button', { class: 'btn primary', type: 'button', text: 'Add another PC', title: 'Opens Add another PC and scans your network', onclick: () => { app.openAddPc?.(); $('#node-scan')?.click(); } })),
     // What a minted stick takes later, and what it never does by itself: said before it is minted.
     el('h4', { text: 'Updates later' }),

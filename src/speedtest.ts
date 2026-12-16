@@ -17,6 +17,7 @@ import { cpus } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { QuantFamily } from './gguf.ts';
+import { cleanHelloRecords, type HelloRecord } from './speedrecords.ts';
 import { log } from './log.ts';
 
 const GB = 2 ** 30;
@@ -46,10 +47,14 @@ export interface Figures {
   cardName: string;
 }
 
-/** What a hello carries to a borrower (src/jobrun/node.ts): model work per kind (bytes a second). */
+/**
+ * What a hello carries to a borrower (src/jobrun/node.ts): model work per kind (bytes a second), and the PC's speed
+ * records per model (src/speedrecords.ts), for its window on the PC that reads the hello.
+ */
 export interface HelloSpeed {
   at: string;
   kinds: Partial<Record<QuantFamily, KindSpeed>>;
+  records?: HelloRecord[];
 }
 
 const sane = (n: unknown): number => {
@@ -68,16 +73,29 @@ export function cleanSpeed(x: unknown): HelloSpeed | null {
     const ram = sane(v?.ram);
     if (ram) kinds[k] = { ram, card: sane(v?.card) };
   }
-  if (!Object.keys(kinds).length) return null;
-  return { at: typeof o.at === 'string' ? o.at.slice(0, 40) : '', kinds };
+  const records = cleanHelloRecords(o.records);
+  if (!Object.keys(kinds).length && !records) return null;
+  return { at: typeof o.at === 'string' ? o.at.slice(0, 40) : '', kinds, ...(records ? { records } : {}) };
 }
+
+/** This PC's speed records for its hello (set by the server: src/server/speedrecs.ts); unset: none sent. */
+let helloRecords: (() => HelloRecord[]) | null = null;
+export const sendRecords = (fn: (() => HelloRecord[]) | null): void => {
+  helloRecords = fn;
+};
 
 /** What a hello sends: model work per kind, without the names of this PC's parts or models. */
 export function forHello(f: Figures | null): HelloSpeed | null {
-  if (!f) return null;
   const kinds: HelloSpeed['kinds'] = {};
-  for (const [k, v] of Object.entries(f.kinds ?? {}) as [QuantFamily, KindSpeed][]) if (v.ram > 0) kinds[k] = { card: v.card, ram: v.ram };
-  return Object.keys(kinds).length ? { at: f.at, kinds } : null;
+  for (const [k, v] of Object.entries(f?.kinds ?? {}) as [QuantFamily, KindSpeed][]) if (v.ram > 0) kinds[k] = { card: v.card, ram: v.ram };
+  let records: HelloRecord[] = [];
+  try {
+    records = helloRecords?.() ?? [];
+  } catch {
+    // Records that cannot be read now are left out of this hello.
+  }
+  if (!Object.keys(kinds).length && !records.length) return null;
+  return { at: f && Object.keys(kinds).length ? f.at : '', kinds, ...(records.length ? { records } : {}) };
 }
 
 /** The figures for a model of kind `kind`: null when this PC has none for it (the split goes by room). */

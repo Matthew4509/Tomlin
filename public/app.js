@@ -458,16 +458,44 @@ function drawActive(s) {
   const rows = [];
   if (llm.length) rows.push(el('div', { class: 'active-row' }, el('span', { class: 'active-k', text: 'Chat' }), ...llm.map(v => chip(v, 'Chat model'))));
   if (pics.length) rows.push(el('div', { class: 'active-row' }, el('span', { class: 'active-k', text: 'Images' }), ...pics.map(v => chip(v, 'Picture model'))));
+  // API: the app jobs running on this PC (src/server/apps.ts appsHere), with Pause; once paused, Resume. Static words, so
+  // the row is not drawn again every second and a press is never lost to a redraw.
+  const apps = s.apps;
+  if (apps && (apps.jobs.length || apps.paused)) {
+    const names = [...new Set(apps.jobs.map(j => j.app))];
+    const what = j => (j.kind === 'wgsl' ? 'GPU' : `CPU, ${j.threads} thread${j.threads === 1 ? '' : 's'}`);
+    const chips = apps.paused
+      ? [el('span', { class: 'chip state-loading', title: 'App jobs on this PC are paused: new ones are refused ("paused"), and one running is stopped a minute after Pause. Linked PCs are not touched.' },
+        el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { class: 'chip-model', text: 'Paused' }),
+        el('span', { class: 'chip-size', text: apps.jobs.length ? ` · ${names.join(', ')} stops within a minute` : ' · new app jobs refused' }),
+        el('button', { class: 'chip-drop chip-api', type: 'button', text: 'Resume', 'data-on': '', title: 'Let apps run jobs on this PC again' }))]
+      : apps.jobs.map(j => el('span', { class: 'chip state-connected working', title: `${j.app} is running a job on this PC (${what(j)}). Pause refuses its next jobs here and gives this one a minute to finish.` },
+        el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { class: 'chip-model', text: j.app }), el('span', { class: 'chip-size', text: ` · ${what(j)}` }),
+        el('button', { class: 'chip-drop chip-api', type: 'button', text: 'Pause', 'data-on': '1', title: `Pause app jobs on this PC: ${j.app}'s job gets a minute to finish, then stops`, 'aria-label': `Pause ${j.app} on this PC` })));
+    rows.push(el('div', { class: 'active-row' }, el('span', { class: 'active-k', text: 'API' }), ...chips));
+  }
   // Nothing loaded: nothing said (the top bar shows a model only while one is loaded).
   const box = $('#loaded');
   // Asked every second: drawn again only when it changes, so a press on Drop is never lost to a redraw.
   if (box.innerHTML !== rows.map(r => r.outerHTML).join('')) box.replaceChildren(...rows);
-  box.dataset.count = String(llm.length + pics.length);
+  box.dataset.count = String(llm.length + pics.length + (apps && (apps.jobs.length || apps.paused) ? 1 : 0));
 }
 
 // Drop: one model, from the top bar. In use right now, it asks first.
+// API Pause / Resume: app jobs on this PC only (src/server/apps.ts pauseHere).
 $('#loaded').addEventListener('click', async e => {
-  const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest?.('.chip-drop'));
+  const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest?.('.chip-api'));
+  if (!b) return;
+  b.disabled = true;
+  try {
+    await api('/api/apps', { action: 'pause-here', on: b.dataset.on === '1' });
+  } catch (err) {
+    b.disabled = false;
+    b.title = `Not changed: ${err.message}`;
+  }
+});
+$('#loaded').addEventListener('click', async e => {
+  const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest?.('.chip-drop:not(.chip-api)'));
   if (!b) return;
   const { name, model } = /** @type {{ name: string, model: string }} */ (b.dataset);
   if (b.dataset.working && !(await askHere(barBox(), `Are you sure? ${name} is in progress right now. Dropping it mid-task could cause issues.`, `Drop ${name}`, 'Keep it loaded'))) return;
@@ -511,6 +539,7 @@ function paneEls(name) {
     threads: $('.threads', root),
     threadsHint: $('.threads-hint', root),
     idle: $('.idle', root),
+    preload: /** @type {HTMLInputElement | null} */ ($('.preload', root)),
     fitNote: $('.fit-note', root),
     progress: $('.progress', root),
     info: $('.conn-info', root),
@@ -563,12 +592,33 @@ function drawPane(name, v) {
     if (name === 'chat') p.state.title = line;
     else p.info.append(el('span', { class: 'ok', text: line }));
     if (v.note) p.info.append(el('div', { text: v.note }));
+    if (name === 'chat' && v.ctxWarn) p.info.append(ctxWarnBox(v.model, v.ctxWarn));
   } else if (name === 'chat') {
     p.state.removeAttribute('title');
   }
   // After Disconnect nothing is said, unless the model's program did not end (its memory may still be in use).
   if (v.state === 'disconnected' && v.lastUnload && !v.lastUnload.gone) p.info.append(el('span', { text: 'The model may still be running after Disconnect: its memory may not be free yet.' }));
   showFault(p.fault, v.state === 'failed' ? v.error : null, v.detail, v.state === 'failed' ? v.note : null);
+}
+
+/** A loaded chat model that got less context than asked (src/ctxgot.ts): the reason, Keep it and Try again. */
+function ctxWarnBox(model, w) {
+  const said = el('span', { class: 'hint' });
+  const press = action => async () => {
+    keep.disabled = again.disabled = true;
+    said.textContent = action === 'retry' ? 'Loading it again…' : '';
+    try {
+      await api('/api/ctx-warn', { model, action });
+      poll();
+    } catch (e) {
+      said.textContent = e.message;
+      keep.disabled = again.disabled = false;
+    }
+  };
+  const kText = n => (n % 1024 === 0 ? `${n / 1024}k` : n.toLocaleString('en-GB'));
+  const keep = el('button', { class: 'btn', type: 'button', text: 'Keep it', onclick: press('keep') });
+  const again = el('button', { class: 'btn', type: 'button', text: `Try again at ${kText(w.asked)}`, title: w.retryTip, onclick: press('retry') });
+  return el('div', { class: 'ctx-warn', role: 'status' }, el('div', { text: w.words }), el('div', { class: 'usb-row' }, keep, again, said));
 }
 
 function threadsHint(name) {
@@ -623,7 +673,8 @@ async function loadModels() {
     const tick = hiddenTick(`show-hidden-${name}`, list.some(m => m.hidden));
     if (!tick.isConnected) (p.model.closest('label') ?? p.model).after(tick);
     for (const m of visibleModels(list, keep)) {
-      p.model.append(el('option', { value: m.id, text: `${m.name} · ${gb(m.bytes)}${modelTag(m, name)}`, disabled: m.installed === false }));
+      // A chat model's tool mark in words (toolMarks), so the tools notice's Pick a model shows which can use tools.
+      p.model.append(el('option', { value: m.id, text: `${m.name} · ${gb(m.bytes)}${name === 'chat' ? ` · ${toolGroupOf(m).label}` : ''}${modelTag(m, name)}`, disabled: m.installed === false }));
     }
     // Never a blank list: nothing on the PC, or only models that are hidden or not downloaded, is said in the list itself.
     if (![...p.model.options].some(o => o.value && !o.disabled)) {
@@ -635,7 +686,11 @@ async function loadModels() {
     const st = app.models.settings[name];
     p.device.value = st.asked;
     p.threads.value = String(st.threads);
-    p.idle.value = String(st.idleMinutes);
+    // A time set before the list (any minutes up to 2.3.2) is kept and shown as it is.
+    const idle = String(st.idleMinutes);
+    if (![...p.idle.options].some(o => o.value === idle)) p.idle.append(el('option', { value: idle, text: `${idle} minutes` }));
+    p.idle.value = idle;
+    if (p.preload) p.preload.checked = st.preload !== false;
     drawFit(name);
   }
   drawContext();
@@ -695,6 +750,7 @@ function drawContext() {
   size.replaceChildren(...sizes.map(n => el('option', { value: String(n), text: `${tokensText(n)} tokens${n === 8192 ? ' (default)' : ''}${m.trained && n > m.trained ? ' (over its training)' : ''}${ps ? ` · ${readTime(n, ps)} to read` : ''}` })));
   size.value = String(m.run.ctx);
   cache.value = m.run.cache;
+  drawShared(m);
   // The context cache in RAM: only where there is a graphics card to free.
   $('#ctx-kvram').checked = m.run.kvRam === true;
   // (cards: from the hardware list, known at once; cardList fills only after the runners are asked.)
@@ -879,7 +935,7 @@ async function saveFar(f) {
   }
 }
 
-// ---- The gear says what it saved; a setting used when a model loads offers Reconnect while one is loaded ----
+// ---- The gear says what it saved; a setting used when a model loads offers Reload now while one is loaded, naming the hires who share it ----
 function gearSaid(name, text) {
   const box = panes[name].gearSaid;
   clearTimeout(box.timer);
@@ -887,12 +943,51 @@ function gearSaid(name, text) {
 }
 function gearSaved(name, onConnect) {
   const loaded = app.status?.panes[name]?.state === 'connected';
-  gearSaid(name, onConnect && loaded ? 'Saved. The loaded model uses it from its next Connect: ' : 'Saved.');
+  gearSaid(name, onConnect && loaded ? 'Saved. The loaded model uses it after a reload: ' : 'Saved.');
   const box = panes[name].gearSaid;
-  if (onConnect && loaded) box.append(el('button', { class: 'link', type: 'button', text: 'Reconnect now', onclick: () => reconnect(name) }));
-  else box.timer = setTimeout(() => box.replaceChildren(), 5000);
+  if (!(onConnect && loaded)) {
+    box.timer = setTimeout(() => box.replaceChildren(), 5000);
+    return;
+  }
+  const button = el('button', { class: 'link', type: 'button', text: 'Reload now', onclick: () => reconnect(name) });
+  box.append(button);
+  // The chat model is shared by every hire given it on this PC: the reload interrupts them, and the settings are theirs too.
+  if (name !== 'chat') return;
+  const id = panes.chat.model.value;
+  sharers(id).then(s => {
+    const others = s.names.filter(n => n !== app.chatPerson?.name);
+    if (!others.length || !box.contains(button) || panes.chat.model.value !== id) return;
+    box.replaceChildren(`Saved. This interrupts ${andList(others)}, who ${others.length > 1 ? 'are' : 'is'} using the current model on ${s.pc}. Reload and changing the settings will impact their settings, as this is shared. `, button);
+  }).catch(() => {});
 }
 app.gearSaved = gearSaved;
+
+/** "A", "A and B", "A, B and C". */
+const andList = names => (names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+/** The model a hire runs on now on this PC (src/staff.ts nowModel): the model a paired PC switched them to, else their own. */
+const hireModelHere = m => {
+  const list = [m.model, ...(m.group ?? [])].filter(x => typeof x === 'string' && x && !x.startsWith('remote:'));
+  return m.active && list.includes(m.active) ? m.active : m.model && !String(m.model).startsWith('remote:') ? m.model : null;
+};
+const shared = { at: 0, data: /** @type {any} */ (null) };
+/** This PC's name and the hires who run on the model here, from /api/staff (read again after 15 seconds). */
+async function sharers(id) {
+  if (!shared.data || Date.now() - shared.at > 15000) {
+    // known=1: linked PCs as they said last, so this never waits on them.
+    const [d, node] = await Promise.all([api('/api/staff?known=1'), api('/api/nodes').catch(() => null)]);
+    shared.data = { staff: d?.staff ?? [], pc: String(node?.name ?? '').trim() || 'this PC' };
+    shared.at = Date.now();
+  }
+  const d = shared.data;
+  return { pc: d.pc, names: d.staff.filter(m => hireModelHere(m) === id).map(m => m.name) };
+}
+/** The folded note at the top of this PC's model settings: they are for this model on this PC, shared by everyone on it. */
+function drawShared(m) {
+  const words = $('#ctx-shared-words');
+  const say = pc => { words.textContent = `These settings are for ${m.name} on ${pc}. Every staff member and chat that uses this model here gets them.`; };
+  say('this PC');
+  sharers(m.id).then(s => { if (panes.chat.model.value === m.id) say(s.pc); }).catch(() => {});
+}
 /**
  * Loads a model (Connect). On a node, when that would push out a model a linked PC is using, "Using this can impact
  * connected users" is asked first; Cancel leaves everything as it was.
@@ -910,7 +1005,7 @@ async function loadModel(id, body) {
 
 /**
  * Under Connect's "no chat model is on this PC" line: what the network has. The chat's hire with a model that is gone
- * here (Hazel, "model was deleted"), when a linked PC has the same file: Use it on that PC (they answer there; it loads
+ * here (their model was deleted), when a linked PC has the same file: Use it on that PC (they answer there; it loads
  * now, and the bar shows how far). Else, for a hire: Choose a model on another PC (Edit staff, at their model). Always:
  * Open Models, to download one here.
  * @param {HTMLElement} box
@@ -980,7 +1075,7 @@ async function offerElsewhere(box) {
 
 /**
  * The chat on screen changed, or answers on a linked PC: what Connect said under it goes, so "No chat model
- * is on this PC yet" from Hazel's chat is not left in Coding Test Q4's, whose model runs on Worker PC.
+ * is on this PC yet" from one hire's chat is not left in another's whose model runs on a linked PC.
  * @param {string} chatId @param {boolean} far
  */
 app.chatShown = (chatId, far) => {
@@ -994,7 +1089,7 @@ app.chatShown = (chatId, far) => {
 async function reconnect(name) {
   const p = panes[name];
   const id = p.model.value;
-  gearSaid(name, 'Reconnecting: unloading first…');
+  gearSaid(name, 'Reloading: unloading first…');
   try {
     await api(`/api/panes/${name}/unload`, {});
     for (let i = 0; i < 240 && app.status?.panes[name]?.state !== 'disconnected'; i++) {
@@ -1004,7 +1099,7 @@ async function reconnect(name) {
     await loadModel(id, { device: p.device.value, threads: Number(p.threads.value) || 0 });
     gearSaid(name, 'Loading again with the new settings (the bar above shows how far).');
   } catch (err) {
-    gearSaid(name, `Reconnect stopped: ${err.message}`);
+    gearSaid(name, `Reload stopped: ${err.message}`);
   }
   poll();
 }
@@ -1250,6 +1345,7 @@ for (const name of ['chat', 'image']) {
   p.device.addEventListener('change', () => save({ asked: p.device.value }, true));
   p.threads.addEventListener('change', () => save({ threads: Number(p.threads.value) || 0 }, true));
   p.idle.addEventListener('change', () => save({ idleMinutes: Number(p.idle.value) || 0 }, false));
+  p.preload?.addEventListener('change', () => save({ preload: p.preload.checked }, false));
   // One pane at a time (a chat, or an artist's pictures): nothing sits beside it, so nothing folds. Older code still
   // asks a pane to open; a pane left folded by an older version opens again.
   p.root.classList.remove('folded');
@@ -1818,6 +1914,18 @@ function thoughtFold(text, seconds, done, into = null) {
   return fold;
 }
 
+/**
+ * Words the model wrote before it went to check something (a web search, a file), folded above the answer: "Before it
+ * checked: first draft". Kept to read; never sent to a model. `into`: the fold already on screen, so an opened fold stays open.
+ * @param {string[]} drafts @param {HTMLElement | null} [into]
+ */
+function draftsFold(drafts, into = null) {
+  const fold = into ?? el('details', { class: 'thought drafts' }, el('summary'), el('div', { class: 'thought-text' }));
+  /** @type {HTMLElement} */ (fold.querySelector('summary')).textContent = drafts.length === 1 ? 'Before it checked: first draft' : `Before it checked: ${drafts.length} drafts`;
+  /** @type {HTMLElement} */ (fold.querySelector('.thought-text')).textContent = drafts.join('\n\n---\n\n');
+  return fold;
+}
+
 /** Quick or Think for the chat on screen (the pick in the chat box); kept on the chat by the server. */
 const thinkPick = $('#think-pick');
 const thinkOn = () => /** @type {HTMLElement} */ (thinkPick.querySelector('[data-think="think"]')).getAttribute('aria-pressed') === 'true';
@@ -2041,10 +2149,19 @@ app.permissionsPage = () => {
     return app.setRow({ icon, name: k.name, about: k.what[0].toUpperCase() + k.what.slice(1) + still, side: pick });
   };
   const tiers = app.tierRows(save);
+  // How long a question on a card waits (src/permitwait.ts PERMIT_WAITS; 0 is Wait for me): then the answer carries on.
+  const wait = el('select', { 'aria-label': 'Wait for your OK' });
+  for (const [ms, words] of [[60000, '1 minute'], [120000, '2 minutes'], [300000, '5 minutes'], [600000, '10 minutes'], [0, 'Wait for me']]) wait.append(el('option', { value: String(ms), text: words }));
+  wait.value = String(perms().permitWait ?? 120000);
+  wait.addEventListener('change', async () => {
+    const p = await save({ permitWait: Number(wait.value) });
+    if (p) wait.value = String(p.permitWait);
+  });
   return [
     el('p', { class: 'set-lead', text: 'What a chat\'s model may do on its own. Ask first: it asks in the chat the first time in each answer. Pages on this PC or your home network are never opened, and files outside the chat\'s folder are never touched, whatever is chosen here.' }),
     app.setPart('Files and web', app.setCard(askRow('files', 'file'), askRow('web', 'web'), ...app.webSearchRows(),
       app.setRow({ icon: 'pause', name: 'Pause between pages', about: '1 to 5 seconds on the same site, so the site does not ban this PC', side: app.setSwitch(perms().webDelay !== false, 'Pause between pages', on => save({ webDelay: on })) }))),
+    app.setPart('Waiting for you', app.setCard(app.setRow({ icon: 'timer', name: 'Wait for your OK', about: 'How long a question in a chat waits for you before the answer carries on without that step. The question stays open: allow it later and a follow-up answer does it. Wait for me: the answer waits as long as it takes', side: wait }))),
     app.setPart('Screen', tiers.screen),
     app.setPart('Coding', tiers.coding),
     app.setPart('Research', tiers.research),
@@ -2245,7 +2362,7 @@ function drawChat(lines, chat) {
   if (chat?.opening) log.append(openingNote(chat.opening));
   // Nobody to talk to (the host is off for now and nobody who chats is hired yet): says where to hire someone (home.js).
   if (!lines.length) log.append(el('p', { class: 'empty', text: !chat && app.nobodyToTalkTo ? NOBODY_YET : EMPTY_CHAT }));
-  for (const l of lines) log.append(el('div', { class: `msg ${l.failed ? 'system' : l.role}${l.refused ? ' refused' : ''}${l.recalled ? ' recalled' : ''}` }, l.role === 'user' && !l.picture && l.content ? copyButton(l.content) : null, l.thought?.text ? thoughtFold(l.thought.text, l.thought.seconds, true) : null, l.attached && chat?.id ? sentPic(sentPicUrl(chat.id, l.attached.file)) : null, l.picture ? pictureBubble(l.picture, l.content) : l.clip ? clipBubble(l.clip, l.clip.prompt) : l.role === 'assistant' ? formatted(l.content) : l.content, l.picture ? (l.ran ? speedLine({ ran: `drawn ${l.ran}` }) : null) : l.clip ? (l.ran ? speedLine({ ran: `made ${l.ran}` }) : null) : l.failed ? null : speedLine(l), l.savePoint && chat?.id ? whatChanged(chat.id, l.savePoint) : null, sentLine(l), l.picture || l.clip || l.refused || l.failed || l.ran === 'written by the app, no model' ? null : msgActs(l.content, l.role === 'assistant', chat?.who)));
+  for (const l of lines) log.append(el('div', { class: `msg ${l.failed ? 'system' : l.role}${l.refused ? ' refused' : ''}${l.recalled ? ' recalled' : ''}` }, l.role === 'user' && !l.picture && l.content ? copyButton(l.content) : null, l.thought?.text ? thoughtFold(l.thought.text, l.thought.seconds, true) : null, l.drafts?.length ? draftsFold(l.drafts) : null, l.attached && chat?.id ? sentPic(sentPicUrl(chat.id, l.attached.file)) : null, l.picture ? pictureBubble(l.picture, l.content) : l.clip ? clipBubble(l.clip, l.clip.prompt) : l.role === 'assistant' ? formatted(l.content) : l.content, l.picture ? (l.ran ? speedLine({ ran: `drawn ${l.ran}` }) : null) : l.clip ? (l.ran ? speedLine({ ran: `made ${l.ran}` }) : null) : l.failed ? null : speedLine(l), l.savePoint && chat?.id ? whatChanged(chat.id, l.savePoint) : null, sentLine(l), l.picture || l.clip || l.refused || l.failed || l.ran === 'written by the app, no model' ? null : msgActs(l.content, l.role === 'assistant', chat?.who)));
   // An answer a linked PC is still writing (the connection was lost part-way): Reconnect under it.
   lines.forEach((l, i) => { if (l.waiting) log.children[i + (chat?.opening ? 1 : 0)]?.append(reconnectLine(l.waiting)); });
   watchOwed(lines.some(l => l.waiting) ? chat?.id ?? '' : '');

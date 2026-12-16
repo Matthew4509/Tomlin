@@ -421,11 +421,15 @@ static class TomlinTray
         else File.Move(tmp, file);
     }
 
-    /** A new copy that has answered: true once it leaves .started-ok (fully up), false if it ends first (up to 10 minutes). */
+    /**
+     * A new copy that has answered: true once it leaves .started-ok (fully up), false if it ends first. No time limit: its
+     * first start backs the whole home up, which can take longer than any fixed wait, and giving up would leave the way
+     * back armed while the new copy runs (its later end would then be taken for a start that failed).
+     */
     static bool StartedWhole(Process proc)
     {
         string ok = Path.Combine(copyDir, ".started-ok");
-        for (int i = 0; i < 1200; i++)
+        while (true)
         {
             if (child != proc || proc.HasExited) return false;
             if (File.Exists(ok))
@@ -435,7 +439,6 @@ static class TomlinTray
             }
             Thread.Sleep(500);
         }
-        return false;
     }
 
     /** True once the copy answers on its port; false if it ended first. `slow` is called once after 90 seconds. */

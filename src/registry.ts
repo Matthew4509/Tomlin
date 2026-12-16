@@ -8,6 +8,16 @@ import { fetchChecked, hfUrl } from './download.ts';
 import { partHave, partHaveAsync } from './dlranges.ts';
 import { SPARE } from './modelhome.ts';
 
+/**
+ * A picture model's download fault in words: TOMLIN's own faults are already words; a raw one from Node or the network
+ * ("fetch failed", "ECONNRESET", "terminated") is said as a lost connection, with what to do.
+ */
+export function plainDownloadFault(error: unknown): string {
+  const msg = String((error as Error)?.message ?? error ?? '');
+  if (/^[A-Z][^]*[.)]$/.test(msg) && !/^(TypeError|Error|SyntaxError|RangeError)\b|\bE[A-Z]{3,}\b|fetch failed|terminated|Unexpected token/.test(msg)) return msg;
+  return `The download stopped: the connection was lost or refused (${msg.slice(0, 80) || 'no reason given'}). Check this PC's internet connection, then press Download to carry on from where it stopped.`;
+}
+
 export interface RegistryFile {
   /** voice: one of the voice model's voices (src/voice.ts), `name` its id. */
   role: 'model' | 'diffusion' | 'llm' | 'llm_vision' | 'clip_l' | 't5xxl' | 'vae' | 'taesd' | 'lora' | 'onnx' | 'upscaler' | 'textenc' | 'voice';
@@ -243,7 +253,7 @@ export class Registry {
         }
         state.done = true;
       } catch (error) {
-        state.error = ac.signal.aborted ? 'Stopped. Press Download to carry on from where it stopped.' : (error as Error).message;
+        state.error = ac.signal.aborted ? 'Stopped. Press Download to carry on from where it stopped.' : plainDownloadFault(error);
       } finally {
         this.busy--;
         // Its files are whole now (or part-way): read again at their next use.

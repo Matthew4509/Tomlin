@@ -610,12 +610,19 @@ function drawNodeAllow(sh) {
   if (!homeUi.nodeSaving) {
     for (const t of /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#node-allow [data-allow]'))) t.checked = a[/** @type {string} */ (t.dataset.allow)] === true;
     const all = $('#node-allow-all');
-    all.checked = a.pull && a.backup && a.update && a.tune && a.receive && a.give && a.lend;
+    // On a USB stick backups are always off (src/carry.ts ownAllow): Allow all does not wait for them there.
+    const backupOk = a.backup || sh.usbNode === true;
+    all.checked = a.pull && backupOk && a.update && a.tune && a.receive && a.give && a.lend;
     all.indeterminate = !all.checked && (a.pull || a.backup || a.update || a.tune || a.receive || a.give || a.lend);
     if (sh.lend) lendIdleShown(sh.lend.idle);
     $('#node-plain-links').checked = sh.plainLinks === true;
   }
+  // A USB stick never keeps backups (src/carry.ts ownAllow): its tick is greyed and its tip says why.
+  const stickTick = /** @type {HTMLInputElement} */ ($('#allow-backup'));
+  stickTick.disabled = sh.usbNode === true;
+  $('#allow-backup-tip').textContent = sh.usbNode === true ? 'Off on a USB stick: a stick never keeps backups (too little room, and nothing kept over a power-off). Tick it on a PC instead.' : 'This is a local git, that backs up host\'s projects to this node.';
   gpuAgreeLine(sh, a);
+  clockShown(sh);
   // Lending (Cluster or Max mode): whom this PC lends its card memory to now, or how the last loan ended.
   const lend = sh.lend;
   const at = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -735,6 +742,35 @@ $('#allow-gpu-agree-go').addEventListener('click', async e => {
 $('#allow-gpu-agree-later').addEventListener('click', () => {
   store('gpu-agree-later', '1');
   $('#allow-gpu-agree').hidden = true;
+});
+// "clock outdate sync [auto]" (src/clocksync.ts): Auto, Ask first or Only warn; what the admin PC's hello showed of the
+// gap between the two clocks; and on Windows, until it is done, "Set up clock sync" (one Windows prompt, once).
+function clockShown(sh) {
+  const c = sh.clock;
+  $('#node-clock-tile').hidden = !c;
+  if (!c) return;
+  if (!homeUi.nodeSaving) /** @type {HTMLSelectElement} */ ($('#node-clock-sync')).value = c.mode ?? 'auto';
+  $('#node-clock-line').hidden = !c.warning;
+  $('#node-clock-line').textContent = c.warning ?? '';
+  const how = c.mode === 'warn' ? ''
+    : c.can ? ''
+      : c.os === 'windows' ? 'Windows asks for an administrator once before TOMLIN may set this PC\'s clock: press Set up clock sync. Until then the clock is only warned about.'
+        : c.os === 'linux' ? 'This Debian has no rule letting TOMLIN set the clock (a stick minted before it): mint the stick again, or install TOMLIN again. Until then the clock is only warned about.'
+          : 'TOMLIN cannot set the clock on this system: it is only warned about.';
+  $('#node-clock-how').hidden = !how;
+  $('#node-clock-how').textContent = how;
+  $('#node-clock-setup').hidden = !(c.os === 'windows' && !c.can && c.mode !== 'warn');
+  $('#node-clock-said').hidden = !c.setupSaid;
+  $('#node-clock-said').textContent = c.setupSaid ?? '';
+}
+$('#node-clock-sync').addEventListener('change', e => nodeShare({ clockSync: /** @type {HTMLSelectElement} */ (e.target).value }));
+$('#node-clock-setup').addEventListener('click', async e => {
+  const go = /** @type {HTMLButtonElement} */ (e.target);
+  go.disabled = true;
+  $('#node-clock-said').hidden = false;
+  $('#node-clock-said').textContent = 'Windows asks whether TOMLIN may make its clock task: answer Yes there.';
+  await nodeShare({ clockSetup: true });
+  go.disabled = false;
 });
 $('#node-allow-all').addEventListener('change', e => {
   const on = /** @type {HTMLInputElement} */ (e.target).checked;
@@ -1057,19 +1093,20 @@ function gpuLine(p) {
 
 function permsPart(p) {
   if (!p.ok || !p.can?.includes('perm-set')) return null;
-  const fold = el('details', { class: 'net-more node-perms' }, el('summary', { text: `Permissions on "${p.name}"` }));
+  const fold = el('details', { class: 'net-more node-perms' }, el('summary', { text: `Permissions on "${p.name}": cluster, updates, backups, models, apps` }));
+  // Its graphics card line goes last, beside Run GPU compute for apps: first, it read as if the whole fold were about GPU compute.
   const gl = gpuLine(p);
-  if (gl) fold.append(gl);
   fold.open = permOpen.has(p.id);
   fold.addEventListener('toggle', () => (fold.open ? permOpen.add(p.id) : permOpen.delete(p.id)));
   if (p.allow?.tune !== true) {
     fold.append(el('p', { class: 'hint', text: `To change these from here, "${p.name}" ticks "Allow host to test and change model run settings" there first (Network, Sharing permissions). That one switch is only ever changed at that PC.` }));
+    if (gl) fold.append(gl);
     return fold;
   }
   const said = el('p', { class: 'hint', role: 'status' });
   const now = k => (k === 'plainLinks' ? p.plainOk === true : p.allow?.[k] === true);
   fold.append(el('p', { class: 'hint', text: 'Each change needs that PC\'s own PIN (none is asked when that PC holds this PC\'s admin key), and is said on that PC\'s screen and in its log.' }),
-    ...PERM_TICKS.filter(([k]) => (k !== 'compute' || p.can?.includes('compute')) && (k !== 'gpu' || p.can?.includes('gpu-compute'))).map(([k, words]) => el('label', { class: 'node-role' }, el('input', { type: 'checkbox', checked: now(k), 'data-key': `perm:${p.id}:${k}`, onchange: async e => {
+    el('div', { class: 'perm-cols' }, ...PERM_TICKS.filter(([k]) => (k !== 'compute' || p.can?.includes('compute')) && (k !== 'gpu' || p.can?.includes('gpu-compute'))).map(([k, words]) => el('label', { class: 'node-role', ...(k === 'backup' && p.usb ? { title: `"${p.name}" runs from a USB stick, and a stick never keeps backups.` } : {}) }, el('input', { type: 'checkbox', checked: now(k) && !(k === 'backup' && p.usb), disabled: k === 'backup' && p.usb === true, 'data-key': `perm:${p.id}:${k}`, onchange: async e => {
       const on = /** @type {HTMLInputElement} */ (e.target).checked;
       if (k === 'plainLinks' && on && !confirm(`Allow unencrypted cluster links on "${p.name}"?\n\nA PC that asks for it borrows "${p.name}"'s card and RAM over a link that is not encrypted. Anything on your home network could then read it, or send its model runner commands of its own.\n\nOnly on a wired home network you trust.`)) {
         /** @type {HTMLInputElement} */ (e.target).checked = false;
@@ -1086,7 +1123,8 @@ function permsPart(p) {
       }
       e.target.disabled = false;
       refreshOthers();
-    } }), ` ${words}`)), said);
+    } }), ` ${words}`))), said);
+  if (gl) fold.append(gl);
   return fold;
 }
 

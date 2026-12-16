@@ -402,7 +402,6 @@ function drawUpd(t, shown) {
     : shown === 2 && t.wait ? (pull ? `This PC is busy (${t.wait}): the new version starts when that is done.` : `${pc} is busy (${t.wait}): the new version starts there when that is done.`) : '';
   const over = failed || (t.state === 'done' && shown >= UPD_STEPS.length);
   $('#upd-keep').hidden = over;
-  $('#upd-stop').hidden = over || shown >= 2;
 }
 
 function updBar(frac) {
@@ -440,11 +439,6 @@ app.openUpdate = transfer => {
     waitForRestart(before);
   };
   if (t.kind === 'pull') void fetch('/api/keep', { cache: 'no-store' }).then(r => r.json()).then(k => void (before = k.startedAt ?? null), () => undefined);
-  $('#upd-stop').onclick = async () => {
-    $('#upd-stop').disabled = true;
-    await api('/api/network/stop', { id: t.id }).catch(() => undefined);
-    $('#upd-stop').disabled = false;
-  };
   $('#upd-x').onclick = () => updDlg.close();
   drawUpd(t, shown);
   if (!updDlg.open) updDlg.showModal();

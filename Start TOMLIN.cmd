@@ -58,5 +58,5 @@ cd /d "%TOMLIN_NEXT%"
 rem The new copy runs on its own Node.js when it has one (the PATH above named the first copy's).
 if exist "%CD%\runtime\node\node.exe" set "PATH=%CD%\runtime\node;%PATH%"
 set TOMLIN_OPEN=
-echo TOMLIN was updated. Starting the new version in %CD% ...
+echo TOMLIN was updated. Starting the new version in "%CD%" ...
 goto run

@@ -3,7 +3,7 @@
 // "Advanced / job planner" window (project.js) and the Jobs window (jobs.js). Left: the projects, newest first, and New
 // project. Right, for the project picked:
 //   1. Header: its name, its folder, Open folder, the project page.
-//   2. Proposed staff: one chip per seat (project manager, coder, writer, artist, site check) with its PC and model.
+//   2. Proposed staff: one chip per seat (project manager, coder, writer, artist, final review) with its PC and model.
 //   3. Stages: the plan's steps in five stage cards (public/lib/plannerstages.js), each item one line that opens to its
 //      brief, with Edit, Remove and Add an item while it has not run.
 //   4. Lanes: one row per PC with a hire in this plan, the steps in run order, each block's state.
@@ -19,7 +19,7 @@
     { key: 'coder', name: 'Coder', none: true, hint: 'The code: page shells, the stylesheet, putting the articles and images in.' },
     { key: 'writer', name: 'Writer', none: true, hint: 'The articles and other text.' },
     { key: 'artist', name: 'Artist', none: false, hint: 'The pictures.' },
-    { key: 'audit', name: 'Site check', none: true, hint: 'Reads the finished work and writes the report.' },
+    { key: 'audit', name: 'Final review', none: true, hint: 'Reads the finished work and writes the report.' },
   ];
   const STATE_WORDS = { todo: 'To do', done: 'Done', skipped: 'Skipped', running: 'Running now', waiting: 'Waiting for you' };
   const ROLE_CHOICES = [['coder', 'Coder'], ['writer', 'Writer'], ['artist', 'Artist (picture)'], ['designer', 'Designer (icon, logo)']];
@@ -126,7 +126,7 @@
       if (q) pl.queue = q.items ?? [];
       if (was || queued().length) {
         // Running: the plan's step states move on; read it again. An item being edited, or a box or picker in use on
-        // the page (the site check's words, a seat), is left alone: a redraw would throw away what is being typed.
+        // the page (the final review's words, a seat), is left alone: a redraw would throw away what is being typed.
         const busy = document.activeElement?.closest('#planner-main') && document.activeElement.matches('input, textarea, select');
         if (pl.editing < 0 && !pl.adding && !busy) {
           await loadAll().catch(() => undefined);
@@ -205,15 +205,15 @@
 
   // ---- 2. Proposed staff ----
 
-  /** The hires who can take a seat: chat hires for the project manager, coder, writer and site check; drawers for the artist. */
+  /** The hires who can take a seat: chat hires for the project manager, coder, writer and final review; drawers for the artist. */
   const candidates = seat => (seat === 'artist' ? pl.staff.filter(m => m.draws) : pl.staff.filter(m => !m.draws && (pl.setup?.staff ?? []).some(x => x.id === m.id)));
 
   /** A picker of the hires who can take `seat`, grouped by PC; `value` the seat's value now. */
   function seatPicker(seat, value, onPick) {
-    const def = seat.key === 'pm' ? 'Default: the strongest worker' : seat.key === 'audit' ? 'Default: the strongest worker' : seat.key === 'artist' ? 'Default: the first artist on the staff' : `Default: the ${seat.name.toLowerCase()} on the staff, else the project manager`;
+    const def = seat.key === 'pm' ? 'Default: the project manager on the staff, else the strongest worker' : seat.key === 'audit' ? 'Default: the project manager (the planner), else the strongest worker' : seat.key === 'artist' ? 'Default: the first artist on the staff' : `Default: the ${seat.name.toLowerCase()} on the staff, else the project manager`;
     const sel = el('select', { 'aria-label': seat.name, onchange: () => onPick(sel.value) },
       el('option', { value: seat.key === 'pm' ? '' : 'default', text: def }),
-      seat.none ? el('option', { value: 'none', text: seat.key === 'audit' ? 'Nobody: no site check' : 'Not assigned: the project manager does it' }) : '');
+      seat.none ? el('option', { value: 'none', text: seat.key === 'audit' ? 'Nobody: no final review' : 'Not assigned: the project manager does it' }) : '');
     /** @type {Map<string, any[]>} */
     const byPc = new Map();
     for (const m of candidates(seat.key)) {
@@ -247,16 +247,19 @@
     const words = pl.view?.doers?.[seat.key];
     const nobody = seat.key === 'audit' && team?.audit === 'none';
     const noArtist = seat.key === 'artist' && !who;
-    const line = who ? (who.model ? `${pcWords(who.model)} · ${modelWords(who.model)}` : 'No model chosen') : nobody ? 'Nobody checks this project' : noArtist ? 'Hire an artist for the pictures' : words ? '' : 'Picked when it runs';
+    const line = who ? (who.model ? `${pcWords(who.model)} · ${modelWords(who.model)}` : 'No model chosen') : nobody ? 'Nobody reviews this project' : noArtist ? 'Hire an artist for the pictures' : words ? '' : 'Picked when it runs';
+    // One line: the role's icon, the role and who has it; under it the PC and model, then Change and the picker.
+    const sel = seatPicker(seat, seat.key === 'pm' ? team?.pm ?? '' : team?.[seat.key] ?? 'default', onPick);
+    sel.setAttribute('aria-label', `Change ${seat.name.toLowerCase()}`);
     return el('div', { class: 'planner-chip' },
-      app.avatar ? app.avatar(who ? `staff:${who.id}` : 'manager', who ? who.name.slice(0, 2).toUpperCase() : '?') : '',
-      el('div', { class: 'planner-chip-text' },
+      el('div', { class: 'planner-chip-head' },
+        typeof roleIcon === 'function' ? el('span', { class: 'role-icon planner-chip-icon', 'aria-hidden': 'true' }, roleIcon(seat.key)) : '',
         el('span', { class: 'planner-chip-seat', text: seat.name }),
-        el('strong', { text: who ? who.name : nobody ? 'Nobody' : noArtist ? 'Nobody draws' : 'The strongest worker' }),
-        line ? el('span', { class: 'hint', text: line }) : '',
-        seat.key === 'artist' && artistWarning(who) ? el('span', { class: 'hint planner-warn', role: 'note', text: artistWarning(who) }) : '',
-        words && !who ? el('span', { class: 'hint', text: words }) : '',
-        seatPicker(seat, seat.key === 'pm' ? team?.pm ?? '' : team?.[seat.key] ?? 'default', onPick)));
+        el('strong', { text: who ? who.name : nobody ? 'Nobody' : noArtist ? 'Nobody draws' : 'The strongest worker' })),
+      line ? el('span', { class: 'hint', text: line }) : '',
+      seat.key === 'artist' && artistWarning(who) ? el('span', { class: 'hint planner-warn', role: 'note', text: artistWarning(who) }) : '',
+      words && !who ? el('span', { class: 'hint', text: words }) : '',
+      el('label', { class: 'planner-chip-change' }, el('span', { text: 'Change' }), sel));
   }
 
   function staffBlock() {
@@ -290,7 +293,7 @@
       el('h3', { id: 'planner-stages-title', text: 'Stages' }),
       el('p', { class: 'hint', text: `${steps.length} item${steps.length === 1 ? '' : 's'} in the plan, run in the order shown by their numbers. ${pl.view.swaps ? `About ${pl.view.swaps} model swap${pl.view.swaps === 1 ? '' : 's'} (${Math.round(pl.view.swapSeconds / 60) || '<1'} min of loading).` : ''}` }),
       ...(pl.view.scopeChecks?.length ? [el('ul', { class: 'planner-checks' }, ...pl.view.scopeChecks.map(t => el('li', { text: t })))] : []),
-      ...PLANNER_STAGES.map(stage => stage.n === 5 ? siteCheckCard(stage) : stageCard(stage, steps, st, live)));
+      ...stageOrder(st).map(stage => stage.n === 5 ? siteCheckCard(stage) : stageCard(stage, steps, st, live)));
   }
 
   /** The step running now and the step waiting for him, as the queue and the plan say. */
@@ -435,23 +438,23 @@
     await saveSteps(list, `Item ${i + 1} removed.`);
   }
 
-  /** Stage 5: the site check (the end-of-job report, written by the site check seat) and the project's own tests. */
+  /** Stage 5: the final review (the end-of-job report, written by the final review seat) and the project's own tests. */
   function siteCheckCard(stage) {
     const job = pl.view.job;
     const all = job.steps.length && job.steps.every(s => s.status !== 'todo');
     const who = doerOf(pl.view.team, 'audit', pl.staff);
-    const expect = el('textarea', { rows: '2', maxlength: '300', 'aria-label': 'What the site check should hold the work to', placeholder: 'e.g. every article page opens, the images show, no broken links' });
+    const expect = el('textarea', { rows: '2', maxlength: '300', 'aria-label': 'What the final review should hold the work to', placeholder: 'e.g. every article page opens, the images show, no broken links' });
     expect.value = pl.view.team?.expect ?? '';
     expect.addEventListener('change', async () => {
       try {
         pl.view = { ...pl.view, ...(await api('/api/jobs/change', { id: pl.id, action: 'team', team: { ...pl.view.team, expect: expect.value } })) };
-        say('Saved what the site check holds the work to.');
+        say('Saved what the final review holds the work to.');
       } catch (e) {
         say(e.message, true);
       }
     });
     const out = el('div', { class: 'planner-report' });
-    const go = el('button', { class: 'btn', type: 'button', text: 'Write the site check report', disabled: !all || locked(), title: all ? 'The site check reads the plan, each item and every check, then writes what was built and what to do next (review.md)' : 'When every item is done', onclick: async () => {
+    const go = el('button', { class: 'btn', type: 'button', text: 'Write the final review', disabled: !all || locked(), title: all ? 'The final review reads the plan, each item and every check, then writes what was built and what to do next (review.md)' : 'When every item is done', onclick: async () => {
       go.disabled = true;
       out.replaceChildren(el('pre', { class: 'team-answer', text: 'Writing the report…' }));
       try {
@@ -484,7 +487,7 @@
       el('div', { class: 'planner-stage-head' },
         el('h4', { text: `5 ${stage.name}` }),
         el('span', { class: 'hint', text: [who ? `${who.name}, ${pcWords(who.model)}` : pl.view.team?.audit === 'none' ? 'Nobody (set under Proposed staff)' : 'The strongest worker', all ? 'Ready' : stage.waits].join(' · ') })),
-      el('label', { class: 'field' }, el('span', { text: 'What the site check holds the work to' }), expect),
+      el('label', { class: 'field' }, el('span', { text: 'What the final review holds the work to' }), expect),
       el('div', { class: 'team-actions' }, go),
       out,
       tests.length ? el('div', { class: 'team-pick' }, el('label', { class: 'field' }, el('span', { text: 'Tests in the project folder' }), pickTest), el('div', { class: 'team-actions' }, runTests)) : '',

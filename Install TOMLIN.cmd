@@ -45,7 +45,7 @@ call npm install --omit=dev --include=optional --no-audit --no-fund || goto part
 if not defined SM_NEED_RUN goto parts_check
 echo.
 echo  Downloading the CPU model runners...
-"%SM_NODE%" tools\fetch.ts llama-cpu sd-cpu || goto parts_failed
+"%SM_NODE%" tools\fetch.ts llama-cpu llama-cpu2 sd-cpu || goto parts_failed
 :parts_check
 if not exist "node_modules\@img\sharp-win32-x64\lib" goto parts_failed
 if not exist "runtime\llama-cpu\llama-server.exe" goto parts_failed

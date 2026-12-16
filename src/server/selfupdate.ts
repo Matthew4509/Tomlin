@@ -155,7 +155,6 @@ async function fetchRelease(l: Latest): Promise<void> {
     git = { ...git, state: 'checking' };
     // A download is never opened without the release signature (a hand-picked zip may be, after a warning).
     const c = zipCheck(sig, l.version, sha);
-    if (c.code === 'newkey') return fail(`TOMLIN ${l.version} on GitHub is signed with a key this TOMLIN does not know, so it was not opened. If TOMLIN's maker changed keys, install this one version by hand once: download tomlin-${l.version}.zip and its .sig from the releases page, then Update via zip with both (Install anyway). Check online takes the ones after it.`);
     if (c.code) return fail(`TOMLIN ${l.version} was downloaded but not opened: ${c.why}.`);
     git = { ...git, state: 'opening' };
     const opened = await openZip('git', () => c);
@@ -266,13 +265,15 @@ export const selfUpdatePost: Routes = {
     if (!restarts()) return json(res, 409, { error: notRestarting });
     if (busy) return json(res, 409, { error: 'An update is being opened or tested already. Wait for it, then try again.' });
     // Not signed: never a download; a hand-picked zip only with Install anyway, and with an app lock set only with its PIN.
-    const refused = await installRefusal({ code: ready.check.code, source: ready.source, anyway: b.anyway, lockOn: appLockOn(), pin: b.appPin, pinCheck: appPinCheck });
+    // The PIN is for this very zip: one picked while the PIN was checked is never the one installed.
+    const was = ready;
+    const refused = await installRefusal({ code: was.check.code, source: was.source, anyway: b.anyway, lockOn: appLockOn(), pin: b.appPin, pinCheck: appPinCheck });
     if (refused) return json(res, refused.status, refused);
-    if (!ready) return json(res, 409, { error: 'That zip is no longer waiting here (TOMLIN started again, or another was picked). Upload it again.' });
+    if (ready !== was) return json(res, 409, { error: 'That zip is no longer waiting here (another was picked meanwhile). Nothing was changed. Upload it again.' });
     const serving = jobRoutes.servingNow();
     if (serving.length) return json(res, 409, { error: 'A linked PC is using this one now (an answer or a picture). Wait for it to finish, then press Update now again.' });
     if (backupRunning()) return json(res, 409, { error: backupRunning() });
-    const { dir, version } = ready;
+    const { dir, version } = was;
     // Started once as a test before anything changes: a copy that does not come up never takes over.
     busy = true;
     const failed = await testStart(dir, version).catch(e => `it could not be started (${(e as Error).message})`).finally(() => { busy = false; });
@@ -281,7 +282,7 @@ export const selfUpdatePost: Routes = {
       await rm(STAGING, { recursive: true, force: true }).catch(() => undefined);
       return json(res, 422, { error: `TOMLIN ${version} was not installed: started once as a test, ${failed}. Nothing was changed, and this copy goes on as it is. Download the zip again, or tell TOMLIN's maker.` });
     }
-    if (ready?.dir !== dir) return json(res, 409, { error: 'That zip is no longer waiting here (another was picked while it was tested). Upload it again.' });
+    if (ready !== was) return json(res, 409, { error: 'That zip is no longer waiting here (another was picked while it was tested). Upload it again.' });
     git = null;
     for (const d of ['models/chat', 'models/image/loras']) await mkdir(join(dir, ...d.split('/')), { recursive: true });
     const final = await update.newFolder(PARENT, version);

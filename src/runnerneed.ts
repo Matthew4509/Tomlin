@@ -64,18 +64,31 @@ export type NeedPick = { pin: string } | { install: string } | { none: true };
 
 /**
  * The chat runner for a model that needs `need` or newer: of this PC's runners for `devices` (best device first, each
- * device's own order), the first installed one that new; else the first one that new to install; else none.
+ * device's own order), the first installed card runner that new; else the first card runner that new to install; else
+ * the CPU runner that new (b12977, beside the older b11284 one), installed or to install; else none. The CPU runner comes
+ * last so a PC with a card is told to install the card's runner, not put on the much slower processor; with no card, Run
+ * on: CPU, or only a chip built into the processor, it is the one that reads the model.
  */
 export function pinForNeed(pins: Record<string, RuntimePin>, need: string, devices: Device[], order: (d: Device) => string[], installed: (id: string) => boolean): NeedPick {
   const newEnough = devices.flatMap(d => order(d)).filter(id => pins[id]?.engine === 'llama' && buildNo(buildOf(pins[id].name)) >= buildNo(need));
-  const have = newEnough.find(installed);
+  const card = newEnough.filter(id => pins[id].device !== 'cpu');
+  const cpu = newEnough.filter(id => pins[id].device === 'cpu');
+  const have = card.find(installed);
   if (have) return { pin: have };
-  return newEnough.length ? { install: newEnough[0] } : { none: true };
+  if (card.length) return { install: card[0] };
+  const cpuHave = cpu.find(installed);
+  if (cpuHave) return { pin: cpuHave };
+  return cpu.length ? { install: cpu[0] } : { none: true };
 }
 
 /** Why a model that needs a newer runner was not started, in plain words ('' when it can start). */
-export function needWords(model: string, need: string, pick: NeedPick, pins: Record<string, RuntimePin>): string {
+export function needWords(model: string, need: string, pick: NeedPick, pins: Record<string, RuntimePin>, linux = false): string {
   if ('pin' in pick) return '';
+  // On Linux (a Bootable USB stick, or a PC TOMLIN was installed on from one) the runners come with the stick, never
+  // from Model runners (those are Windows builds).
+  if ('install' in pick && linux) return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and this PC's stick does not carry that runner yet. Mint the stick again on your admin PC (Bootable USB) so it carries "${pins[pick.install].name}", start this PC from it, then load the model again.`;
+  // The CPU runners come with TOMLIN (tools/pack.ts), never from Model runners: a copy without the newer one is mended.
+  if ('install' in pick && pins[pick.install]?.device === 'cpu') return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and this copy of TOMLIN lacks the "${pins[pick.install].name}" runner, which comes with TOMLIN. Close TOMLIN, run  npm run fetch -- ${pick.install}  in its folder (or update TOMLIN), start it again, then load the model again.`;
   if ('install' in pick) return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and that runner is not installed on this PC. Install "${pins[pick.install].name}" under Models, Model runners, then load it again.`;
-  return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and none of this PC's runners is that new (the newer runner is for NVIDIA cards only). Pick another model.`;
+  return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and none of this PC's runners is that new. Pick another model.`;
 }

@@ -1,7 +1,7 @@
 // Copies between linked PCs (src/carry.ts), this PC's side: models both ways, restore points, and updates pushed.
 import { createHash } from 'node:crypto';
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import * as git from '../gitstore.ts';
 import * as share from '../share.ts';
 import * as link from '../link.ts';
@@ -25,6 +25,8 @@ import { cleanBackupName, NUDGE_CHECKS } from '../owner.ts';
 import type { Remote } from '../store.ts';
 import { d, sleep } from './shared.ts';
 import { asksTo, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
+import { computeNow } from '../compute.ts';
+import { gpuNow } from '../gpu.ts';
 import * as ub from '../updatebusy.ts';
 import { keyIdHeld, keyUsable, ownPinTaken, pinTyped } from './hostpins.ts';
 import { pullHere } from './node.ts';
@@ -380,7 +382,8 @@ async function copyPlan(b: Record<string, unknown>): Promise<Plan> {
         d.carry.onInstalled();
         throw new Error(`The copy here did not check out against the file on "${r.name}" (${bad}), so nothing was deleted there. ${dropped ? 'The copy here was deleted: try again.' : 'Delete the copy here, then try again.'}`);
       }
-      const gone = await removeModelOn({ pc: r.id, kind, id: model, ...(typeof b.nodePin === 'string' ? { nodePin: b.nodePin } : {}) });
+      // Only the files copied and checked go there (an older PC there ignores the list: the copy here was whole, see pull).
+      const gone = await removeModelOn({ pc: r.id, kind, id: model, files: got.files.map(f => basename(f)), ...(typeof b.nodePin === 'string' ? { nodePin: b.nodePin } : {}) });
       if (gone.status !== 200) return `${shared!.name} is on this PC now, copied and checked, but it stays on "${r.name}": ${String((gone.body as { error?: unknown }).error ?? 'it could not be deleted there')} Select it there on Model storage and press Delete when you are ready.`;
       return `${shared!.name} is on this PC now, checked against its file, and deleted from "${r.name}" (${GBs(shared!.bytes)} freed there).`;
     }
@@ -407,6 +410,9 @@ export function destFor(kind: 'chat' | 'image', model: string, from: string) {
     if (names.some(n => !n)) return `"${from}" named a file that is not a model file, so nothing was copied.`;
     // There only when every part is whole: a split model cut off part way is carried on with.
     if ((await Promise.all(names.map((n, k) => carry.sizeOf(join(d.carry.chatDir, n!))))).every((n, k) => n === files[k].bytes)) return 'it is on this PC already (Models).';
+    // Another model here under the same file name (another size): kept, never replaced by the copy.
+    const other = await carry.otherModelAt(names.map((n, k) => ({ path: join(d.carry.chatDir, n!), bytes: files[k].bytes })));
+    if (other) return carry.otherModelWords(other, 'this PC');
     const room = carry.roomWhy(need, await carry.freeBytes(d.carry.chatDir), 'this PC');
     return room ?? names.map(n => join(d.carry.chatDir, n!));
   };
@@ -424,6 +430,9 @@ async function sendPlan(b: Record<string, unknown>): Promise<Plan> {
   const pc = (await netPcs()).find(x => x.id === r.id)!;
   const why = kind === 'video' ? carry.sendVideoWhy(pc) : carry.sendWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
+  // A split chat model goes whole only, never part 1 alone.
+  const gap = kind === 'chat' ? d.carry.chatMissing?.(model) ?? null : null;
+  if (gap) return { status: 409, body: { error: carry.incompleteWhy(gap.name, gap.missing, 'sent') } };
   // A video model goes whole only: every file of it, once all of them are downloaded here.
   const files = kind === 'video' ? d.carry.videoFiles(model) : kind === 'image' ? d.carry.pictureFiles(model) : d.carry.chatFiles(model);
   if (!files?.length) return { status: 404, body: { error: kind === 'video' ? 'That video model is not all downloaded on this PC (Models), so nothing was sent.' : 'That model is not on this PC any more (or it is an Ollama model, which cannot be sent).' } };
@@ -737,6 +746,8 @@ async function movePlan(b: Record<string, unknown>): Promise<Plan> {
   const pc = (await netPcs()).find(x => x.id === r.id)!;
   const why = carry.moveWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
+  const gap = kind === 'chat' ? d.carry.chatMissing?.(model) ?? null : null;
+  if (gap) return { status: 409, body: { error: carry.incompleteWhy(gap.name, gap.missing, 'moved') } };
   const files = kind === 'image' ? d.carry.pictureFiles(model) : d.carry.chatFiles(model);
   if (!files?.length) return { status: 404, body: { error: 'That model is not on this PC any more (or it is an Ollama model, which cannot be moved).' } };
   // Refused now, before gigabytes are copied for a model that could not be removed here at the end.
@@ -752,7 +763,8 @@ async function movePlan(b: Record<string, unknown>): Promise<Plan> {
     progress({ stage: 'check', done: 0, bytes: total });
     const bad = await carry.verifySent(w, { kind, model, name, files, progress, signal });
     if (bad) throw new Error(`The copy on "${r.name}" is not the same as this PC's file (${bad}), so nothing was removed from this PC. Delete that copy on "${r.name}" (its Models list), then move it again.`);
-    const gone = await d.removeModel!(kind, model);
+    // Only the files sent and checked go here: when any other file of the model is here, none do.
+    const gone = await d.removeModel!(kind, model, files.map(f => f.name));
     if (gone.status !== 200) return `${name} is on "${r.name}" now, copied and checked, but it stays on this PC: ${String(gone.body.error ?? 'it could not be removed')} Delete it here when you are ready.`;
     return `${name} is on "${r.name}" now, checked byte for byte, and removed from this PC (${GBs(total)} freed).`;
   } };
@@ -899,6 +911,27 @@ export async function freeStreamLeft(ref: string | null | undefined, stillUsed: 
 }
 
 /**
+ * A hire moved off (or let go from) a model on a linked PC that no hire here uses now: that PC is asked to let it go if
+ * it loaded it only for this PC and it is idle (src/jobrun/node.ts letGoHere). A worker nobody sits at keeps a model
+ * loaded for linked PCs until it is told, so it held the memory until a restart. An older PC without the door, or one
+ * that is off, is left as it is. Gives back what was said, or ''.
+ */
+export async function letGoOn(ref: string | null | undefined, kind: 'chat' | 'image', stillUsed: (ref: string) => boolean): Promise<string> {
+  const b = brains.parseRef(ref ?? '');
+  if (b.kind !== 'remote' || !b.model || stillUsed(ref!)) return '';
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  if (!r) return '';
+  try {
+    const a = await wireFor(r).ask('/worker/let-go', { kind, model: b.model });
+    const said = a.letGo === true ? String(a.said ?? '') : '';
+    if (said) console.log(said);
+    return said;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Deletes a model from a linked PC's disk (kind and id only; that PC checks the id against its own models and its
  * owner's "Accept models from linked PCs" tick, and refuses a hidden, loaded or Ollama model in its own words).
  */
@@ -910,7 +943,9 @@ export async function removeModelOn(b: Record<string, unknown>) {
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   try {
     const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
-    const a = await wireFor(r).ask('/worker/model-remove', { kind: b.kind === 'image' ? 'image' : 'chat', id: String(b.id ?? ''), ...sent });
+    // `files`: the end of a move, the file names it copied and checked: that PC deletes only those, and none when it holds more.
+    const proved = Array.isArray(b.files) ? { files: b.files.filter((x): x is string => typeof x === 'string') } : {};
+    const a = await wireFor(r).ask('/worker/model-remove', { kind: b.kind === 'image' ? 'image' : 'chat', id: String(b.id ?? ''), ...proved, ...sent });
     await ownPinTaken(sent, r);
     // That PC says "this PC" of itself: here it is named (1 Dec: a stick's delete read as one on the admin PC).
     return { status: 200, body: { said: String(a.said ?? `Deleted from "${r.name}".`).replace(/\bfrom this PC\b/, `from "${r.name}"`) } };
@@ -967,6 +1002,7 @@ export async function powerOffOn(b: Record<string, unknown>) {
     const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
     const a = await wireFor(r).ask('/worker/power-off', b.anyway === true ? { ...sent, anyway: true } : sent);
     await ownPinTaken(sent, r);
+    log.info('power', `"${r.name}" was asked from here to turn off${b.anyway === true ? ' (Shut down anyway)' : ''}: it said yes.`);
     return { status: 200, body: { said: String(a.said ?? `"${r.name}" is turning off.`) } };
   } catch (e) {
     const { status, said, data } = e as { status?: number; said?: string; data?: Record<string, unknown> };
@@ -1118,7 +1154,9 @@ export async function ctxSetOn(b: Record<string, unknown>) {
   if (!pc.can.includes('ctx-exact')) return { status: 409, body: { error: `"${pc.name}" runs an older TOMLIN that cannot change its context from here: update it there first.` } };
   try {
     const a = await wireFor(r).ask('/worker/ctx-set', { model: String(b.model ?? ''), ctx: Number(b.ctx), exact: true });
-    return { status: 200, body: { said: String(a.said ?? 'Saved there.'), ctx: Number(a.ctx) || 0, changed: a.changed === true, letGo: a.letGo === true } };
+    // `was`: the context before, when that PC changed it (2.2.x on sends it).
+    const was = Number(a.was);
+    return { status: 200, body: { said: String(a.said ?? 'Saved there.'), ctx: Number(a.ctx) || 0, changed: a.changed === true, letGo: a.letGo === true, ...(Number.isFinite(was) && was > 0 ? { was } : {}) } };
   } catch (e) {
     const { status, said } = e as { status?: number; said?: string };
     if (status === 403 && said) return { status: 403, body: { error: said } };
@@ -1859,6 +1897,8 @@ export function startProjectBackups(): void {
       // here; with none that keeps backups, the workspace is not read at all (it was walked every 10 minutes for nothing).
       const keeping = (await netPcs(true)).filter(pc => !carry.projectsWhy(pc));
       if (!keeping.length) return;
+      // This PC busy with an app's compute job: no backup this round (it would slow that job); the next round tries again.
+      if (carry.backupBusyWhy({ computing: computeNow(), gpuComputing: gpuNow() }, 'this PC')) return;
       const set = await backupSet();
       // A ticked project whose folder is not there: no backup this round (it would be recorded as emptied); tried again next time.
       if (set.missing.length) return;
@@ -1872,6 +1912,8 @@ export function startProjectBackups(): void {
       for (const pc of pcs) {
         if (done[pc.id]?.sig === sig) continue;
         if (Date.now() - (done[pc.id]?.at ?? 0) < every - 60_000) continue;
+        // That PC busy (an app's job, a model loading): it waits for a later round.
+        if (carry.backupBusyWhy(lastHello(pc.id) as Parameters<typeof carry.backupBusyWhy>[0], pc.name)) continue;
         const r = (await d.store.settings()).remotes.find(x => x.id === pc.id);
         if (!r) continue;
         const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: r.name }, (progress, signal) => sendProjects(r, progress, signal));

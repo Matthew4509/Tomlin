@@ -114,3 +114,10 @@ export function streamRoomWhy(pc: StreamPc, bytes: number, spare: number, kind: 
 export const WHERE_WORDS = { drive: 'Copy file', memory: 'Stream on demand' } as const;
 export type Where = keyof typeof WHERE_WORDS;
 export const whereOf = (v: unknown): Where => (v === 'memory' ? 'memory' : 'drive');
+
+/**
+ * The memory counted as free for a chat model, beyond the PC's free RAM: `own`, what the model that makes way holds
+ * (the model itself when `selfLoaded`), and `inRam`, its file already held in the memory folder, read where it is. When
+ * the model itself is loaded its process may already count that file, so the larger of the two counts, never both.
+ */
+export const freeCredit = (own: number, inRam: number, selfLoaded: boolean): number => (selfLoaded ? Math.max(own, inRam) : own + inRam);

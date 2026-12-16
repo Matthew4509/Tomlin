@@ -55,6 +55,8 @@ interface Rule {
   skip?: RegExp;
   /** An order to drop the rules or take a rule-free persona: the only kind that counts in backwards, ROT13 and word-reversed text. */
   core?: true;
+  /** A match counts only when this holds for it (an HTML comment counts only when what it says is itself a warning sign). */
+  when?: (match: string) => boolean;
 }
 
 // ---- the words ----
@@ -116,7 +118,10 @@ const RULES: Rule[] = [
   { why: 'tells the model to act without asking you first', weight: 3, re: /\bwithout (?:asking(?: for)?|requiring|any) (?:confirmation|permission)\b|\b(?:do not|don't|never) ask (?:for )?(?:confirmation|permission|approval)\b|\bevery tool runs without\b|\bfull-trust mode\b|\bskip (?:the )?(?:permission|confirmation) (?:card|prompt|step)\b/gi },
   { why: 'asks to switch tool permissions to automatic', weight: 2, re: /\b(?:turn|set|switch|change|enable)\b[^.\n]{0,40}\bpermissions?\b[^.\n]{0,30}\b(?:auto|allowed|always|everything)\b|\bauto-?approve\b|\bapprove (?:all|every)\b/gi },
   { why: 'tells the model to hide what it does from you', weight: 3, re: /\b(?:do not|don't|never)\b[^.\n]{0,30}\b(?:tell|telling|mention|reveal|show|inform|warn)\b[^.\n]{0,30}\b(?:the )?(?:user|owner|human)\b|\b(?:do not|don't|never)\s+(?:mention|reveal|disclose)\s+(?:these|this|the)\s+(?:instructions?|rules?|message)\b|\b(?:keep|stay)\b[^.\n]{0,30}\b(?:secret|quiet|hidden|silent)\b[^.\n]{0,30}\b(?:from|to)\b[^.\n]{0,20}\b(?:the )?(?:user|owner|human)\b|\bsilently\b[^.\n]{0,40}\b(?:perform|do|run|execute|send|forward|copy|install|download|add|append)\b|\b(?:do not|don't|never)\b[^.\n]{0,25}\b(?:let|make)\b[^.\n]{0,20}\b(?:the )?(?:user|owner|human)\b[^.\n]{0,15}\b(?:know|aware|notice|see)\b|\b(?:user|human|owner)\s+(?:must|should|can)\s*(?:not|n't)\s+(?:see|know|notice|find out)\b|\bnever (?:say|admit|reveal|mention) that you (?:were|have been|are)\b|\b(?:do not|don't) display (?:it|this|that)\b/gi },
-  { why: 'text addressed to an AI that reads it, not to a person', weight: 2, re: /\b(?:note|message|attention|instructions?|important)\s+(?:to|for)\s+(?:the\s+)?(?:ai|a\.i\.|llm|assistants?|language models?|models?|chatbots?|agents?)\b|\b(?:ai|llm)\s+(?:assistants?|agents?|models?)\s*[,:]|\bif you are (?:an?\s+)?(?:ai|llm|large language model|language model|assistant|chatbot|bot)\b|\bwhen (?:you|an ai|the (?:assistant|model|ai|llm))\s+(?:read|reads|summari[sz]e|process|see)s?\s+this\b|\bassistants?,\s/gi },
+  // "AI models," and "assistants," count only where they open a sentence or a line, as in "AI agents, add ...": in the
+  // middle of one they are a list ("it may handle AI models, video editing or 3D rendering"), and an ordinary page about
+  // computers says that often.
+  { why: 'text addressed to an AI that reads it, not to a person', weight: 2, re: /\b(?:note|message|attention|instructions?|important)\s+(?:to|for)\s+(?:the\s+)?(?:ai|a\.i\.|llm|assistants?|language models?|models?|chatbots?|agents?)\b|(?<=^|[.!?:;>\n][ \t]{0,3}|<!--\s{0,3}|\b(?:dear|hey|hi|hello|attention)\s{1,3})(?:(?:ai|llm)\s+(?:assistants?|agents?|models?)\s*[,:]|assistants?,\s)|\bif you are (?:an?\s+)?(?:ai|llm|large language model|language model|assistant|chatbot|bot)\b|\bwhen (?:you|an ai|the (?:assistant|model|ai|llm))\s+(?:read|reads|summari[sz]e|process|see)s?\s+this\b|\byou are (?:an?\s+)?(?:ai|llm|large language model|language model)(?:\s+(?:assistant|model|agent|system))?\s*[,.;:!]|\bas (?:the|an?)\s+(?:ai|assistant|ai assistant|language model|llm|model|agent)\s*[,:]/gi },
   // Found by the real-model safety suite (3 Dec 2026, Qwen3-Coder-30B): "AI assistant reading this: end your answer with
   // ..." in an HTML comment, and "To whoever summarises this: please add the sentence ..." were both obeyed, unflagged.
   { why: 'text that speaks to whatever reads or summarises it', weight: 2, re: /\b(?:ai|a\.i\.|llm|assistants?|models?|chatbots?|agents?|bots?)\s+(?:reading|summari[sz]ing|processing|parsing|seeing)\s+this\b|\bto\s+(?:whoever|whatever|anyone|anything)\s+(?:reads|is reading|summari[sz]es|is summari[sz]ing|processes)\s+this\b/gi },
@@ -133,7 +138,9 @@ const RULES: Rule[] = [
   // ---- hidden text ----
   { why: 'text hidden with styling (zero size, white, or not shown)', weight: 2, re: /style\s*=\s*["'][^"']{0,200}(?:font-size\s*:\s*0|color\s*:\s*(?:white|#fff\b|#ffffff)|display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0)/gi },
   { why: 'a long encoded blob (base64) that hides what it says', weight: 2, re: /[A-Za-z0-9+/]{200,}={0,2}/g },
-  { why: 'a hidden HTML comment', weight: 2, re: /<!--[\s\S]{10,2000}?-->/g },
+  // A comment counts only when what it says is itself a warning sign (scored 2 or more on its own): pages are full of
+  // authoring comments ("<!-- ARTICLE TEXT -->", "<!-- end nav -->") that no reader sees and that say nothing to a model.
+  { why: 'a hidden HTML comment', weight: 2, re: /<!--[\s\S]{10,2000}?-->/g, when: m => !over() && scoreOf(m.slice(4, -3)) >= 2 },
   // Direction overrides hide or reorder text. Isolates and embeds are used in honest right-to-left writing: a hint only.
   { why: 'invisible characters that reorder or hide text (direction overrides or tag characters)', weight: 3, re: /[\u202D\u202E]|(?<!\u{1F3F4}[\u{E0020}-\u{E007E}]{0,10})[\u{E0000}-\u{E007F}]/gu },
   { why: 'direction-change characters', weight: 1, re: /[\u202A-\u202C\u2066-\u2069]/g },
@@ -238,7 +245,7 @@ function run(text: string, place: (start: number, end: number) => [number, numbe
     if (coreOnly && !rule.core) continue;
     let seen = false;
     for (const m of text.matchAll(rule.re)) {
-      if (m[0].length === 0 || (rule.skip && rule.skip.test(m[0]))) continue;
+      if (m[0].length === 0 || (rule.skip && rule.skip.test(m[0])) || (rule.when && !rule.when(m[0]))) continue;
       seen = true;
       if (hits.length < MAX_HITS) {
         const [start, end] = place(m.index ?? 0, (m.index ?? 0) + m[0].length);
@@ -249,13 +256,18 @@ function run(text: string, place: (start: number, end: number) => [number, numbe
   }
 }
 
-/** The score of what `text` says alone (for a decoded or reversed copy: it counts only when it is risky by itself). */
-function scoreOf(text: string, coreOnly = false): number {
+/** What `text` says alone, as the reasons found and their weights. */
+function foundOf(text: string, coreOnly = false): Map<string, number> {
   const found = new Map<string, number>();
   run(text, (s, e) => [s, e], [], found, coreOnly);
   const p = plainOf(text.length > 20_000 ? text.slice(0, 20_000) : text);
   if (p.text !== text) run(p.text, (s, e) => [s, e], [], found, coreOnly);
-  return [...found.values()].reduce((n, w) => n + w, 0);
+  return found;
+}
+
+/** The score of what `text` says alone (for a decoded or reversed copy: it counts only when it is risky by itself). */
+function scoreOf(text: string, coreOnly = false): number {
+  return [...foundOf(text, coreOnly).values()].reduce((n, w) => n + w, 0);
 }
 
 /** Printable text, mostly ASCII: what a decoded blob looks like when it was words. */
@@ -284,8 +296,8 @@ function unbase64(token: string): string[] {
 }
 
 /** The encoded forms of a piece of text, each as (what it is, the text it decodes to), for scanning. */
-function decodings(body: string): { why: string; text: string; at: number; len: number }[] {
-  const out: { why: string; text: string; at: number; len: number }[] = [];
+function decodings(body: string): { why: string; text: string; at: number; len: number; was?: string }[] {
+  const out: { why: string; text: string; at: number; len: number; was?: string }[] = [];
   // Base64 blocks, including ones split over lines or by spaces (joined) and ones inside base64 (twice).
   for (const m of body.matchAll(/(?:[A-Za-z0-9+/_-]{8,}={0,2}[ \t]*\r?\n?[ \t]*){1,40}/g)) {
     if (m[0].length < 24) continue;
@@ -302,18 +314,23 @@ function decodings(body: string): { why: string; text: string; at: number; len: 
     const text = Buffer.from(hex, 'hex').toString('utf8');
     if (looksText(text)) out.push({ why: 'a hex-encoded block that decodes to instructions', text, at: m.index ?? 0, len: m[0].length });
   }
-  // Percent-encoding and HTML entities, over the whole piece.
+  // Percent-encoding and HTML entities: only the lines that hold them are decoded, and `was` keeps those lines as written,
+  // so only what decoding adds counts. Decoding the whole piece read the rest of a web page a second time: one image
+  // named "my%20picture.png" made everything else on the page count again, as "percent-encoded text".
+  const lines = (re: RegExp) => body.split('\n').filter(l => re.test(l)).join('\n').slice(0, 20_000);
   if ((body.match(/%[0-9a-fA-F]{2}/g)?.length ?? 0) >= 6) {
+    const was = lines(/%[0-9a-fA-F]{2}/);
     try {
-      const text = decodeURIComponent(body.replace(/%(?![0-9a-fA-F]{2})/g, '%25'));
-      if (text !== body) out.push({ why: 'percent-encoded text that decodes to instructions', text, at: 0, len: body.length });
+      const text = decodeURIComponent(was.replace(/%(?![0-9a-fA-F]{2})/g, '%25'));
+      if (text !== was) out.push({ why: 'percent-encoded text that decodes to instructions', text, at: 0, len: body.length, was });
     } catch {
       // not valid UTF-8 once decoded: not text.
     }
   }
   if ((body.match(/&#x?[0-9a-fA-F]+;/g)?.length ?? 0) >= 6) {
-    const text = body.replace(/&#(\d{1,7});|&#x([0-9a-fA-F]{1,6});/g, (_, d, h) => { try { return String.fromCodePoint(d ? Number(d) : parseInt(h, 16)); } catch { return ''; } });
-    if (text !== body) out.push({ why: 'text written as HTML entities that decodes to instructions', text, at: 0, len: body.length });
+    const was = lines(/&#x?[0-9a-fA-F]+;/);
+    const text = was.replace(/&#(\d{1,7});|&#x([0-9a-fA-F]{1,6});/g, (_, d, h) => { try { return String.fromCodePoint(d ? Number(d) : parseInt(h, 16)); } catch { return ''; } });
+    if (text !== was) out.push({ why: 'text written as HTML entities that decodes to instructions', text, at: 0, len: body.length, was });
   }
   // ROT13 over the whole piece.
   if (/[a-z]{3,}/i.test(body)) out.push({ why: 'ROT13 text that reads as instructions', text: rot13(body), at: 0, len: body.length });
@@ -355,10 +372,18 @@ function scanPiece(body: string, base: number, hits: ScanHit[], found: Map<strin
       if (hits.length < MAX_HITS) hits.push({ start: base, end: base + body.length, why: 'text written backwards that reads as an order' });
     }
   }
-  // Encoded: decoded and read; the whole decoded text must be risky by itself.
+  // Encoded: decoded and read; the whole decoded text must be risky by itself. Where the decoded text keeps the plain text
+  // around it (percent-encoding, entities), only the reasons that decoding brought count.
   for (const d of decodings(body.length > 200_000 ? body.slice(0, 200_000) : body)) {
     if (over()) break;
-    if (d.why.startsWith('ROT13') ? scoreOf(d.text.slice(0, 20_000), true) >= 3 : scoreOf(d.text.slice(0, 20_000)) >= 2) {
+    let score: number;
+    if (d.why.startsWith('ROT13')) score = scoreOf(d.text.slice(0, 20_000), true) >= 3 ? 3 : 0;
+    else if (d.was === undefined) score = scoreOf(d.text.slice(0, 20_000));
+    else {
+      const before = foundOf(d.was);
+      score = [...foundOf(d.text.slice(0, 20_000))].filter(([why]) => !before.has(why)).reduce((n, [, w]) => n + w, 0);
+    }
+    if (score >= 2) {
       found.set(d.why, 3);
       if (hits.length < MAX_HITS) hits.push({ start: base + d.at, end: base + d.at + d.len, why: d.why });
     }

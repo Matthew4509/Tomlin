@@ -7,6 +7,12 @@ const ITS_OWN = [/^waited \d+ minutes in the line there\b/, /\bis a newer kind o
 /** The words of src/engine.ts ContextFull: llama.cpp counted more word-pieces than the model's context holds. */
 const CONTEXT_FULL = /the chat came to [\d,]+ word-pieces, more than the [\d,]+ this model's context holds/;
 
+/**
+ * A linked PC that never answered (its connection was lost before a word came, and it did not come back): said as an
+ * error, never ended as an empty answer.
+ */
+export const noAnswerWords = (pc: string): string => `"${pc}" did not answer: it may be busy loading a model from a slow drive, or off the network. Nothing was written.`;
+
 /** A paired PC's fault in plain words: which PC, what went wrong, and what to do. Messages that already say so pass through. */
 export function awayFault(pc: string, error: unknown): string {
   const said = (error as Error).message;

@@ -133,6 +133,8 @@ export const gpuHooks: {
   compiler?: CompilerPlaces;
   /** A line for the log (INFO). */
   said?: (line: string) => void;
+  /** Starts the child in place of fork (tests give a stand-in that sends its events in a set order). */
+  start?: () => ChildProcess;
 } = { worker: fileURLToPath(new URL('./gpuworker.ts', import.meta.url)) };
 
 /** Dawn's backend for this system: D3D12 on Windows (its Vulkan did not load on a Windows test PC, 11 Dec 2026), Vulkan on Linux. */
@@ -141,6 +143,7 @@ export const backendHere = (): 'd3d12' | 'vulkan' => (process.platform === 'win3
 type ChildMsg = { type: 'adapter'; probe: GpuProbe } | { type: 'compiled' } | { type: 'dispatch'; ms: number } | { type: 'done'; outputs: string[]; dispatches: number; longest: number } | { type: 'error'; code: string; error: string };
 
 function startChild(): ChildProcess {
+  if (gpuHooks.start) return gpuHooks.start();
   // Its own Node, with nothing of TOMLIN's flags; its errors kept for the reason given.
   return fork(gpuHooks.worker, [], { execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'], env: { ...process.env, TOMLIN_GPU_BACKEND: backendHere() }, serialization: 'advanced' });
 }
@@ -187,7 +190,8 @@ export function probeGpu(timeoutMs = START_MS): Promise<GpuProbe> {
       else if (m.type === 'error') end({ ok: false, reason: m.error, backend: backendHere(), at: at() });
     });
     child.on('error', e => end({ ok: false, reason: `the GPU worker failed (${e.message.slice(0, 200)})`, at: at() }));
-    child.on('exit', (code, sig) => end({ ok: false, reason: `the GPU worker ended (${sig ?? `code ${code}`})${tail(err) ? `: ${tail(err)}` : ''}`, backend: backendHere(), at: at() }));
+    // 'close', not 'exit': 'exit' can come before the worker's last message has been read (see runGpuJob).
+    child.on('close', (code, sig) => end({ ok: false, reason: `the GPU worker ended (${sig ?? `code ${code}`})${tail(err) ? `: ${tail(err)}` : ''}`, backend: backendHere(), at: at() }));
     try {
       child.send({ type: 'probe' });
     } catch (e) {
@@ -333,7 +337,10 @@ export async function runGpuJob(job: GpuJob, signal?: AbortSignal, owner = ''): 
         }
       });
       child.on('error', e => fail(503, 'no_gpu', `The GPU worker failed (${e.message.slice(0, 200)}).`));
-      child.on('exit', (code, sig) => fail(503, 'no_gpu', `The GPU worker ended before the job did (${sig ?? `code ${code}`})${tail(err) ? `: ${tail(err)}` : ''}.`));
+      // 'close', not 'exit': the worker sends "done" and ends at once, and its 'exit' can come before that message (and
+      // its last error lines) has been read from the pipe; 'close' comes after the message channel and stderr are drained.
+      // On 'exit' a whole job was lost as "ended before the job did (code 0)" (2 in 474 jobs, stress run 13-14 Dec).
+      child.on('close', (code, sig) => fail(503, 'no_gpu', `The GPU worker ended before the job did (${sig ?? `code ${code}`})${tail(err) ? `: ${tail(err)}` : ''}.`));
       try {
         child.send({ type: 'job', job: { wgsl: job.wgsl, entry: job.entry, workgroups: job.workgroups, buffers: job.buffers.map(x => ({ binding: x.binding, type: x.type, size: x.size, data: x.data ? new Uint8Array(x.data) : null, out: x.out })) } });
       } catch (e) {

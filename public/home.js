@@ -75,7 +75,8 @@ function setView(view) {
   if (view === 'home') $('#home').scrollTop = 0;
   // The Settings menu stays in the left panel on every page it opens, with this page marked (style.css).
   for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-setup]'))) {
-    if (b.dataset.setup === view) b.setAttribute('aria-current', 'page');
+    // Guest passes opens the guests page: its button is marked there too.
+    if ((b.dataset.setup === 'guestpass' ? 'guests' : b.dataset.setup) === view) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
   drawRail();
@@ -729,7 +730,8 @@ function drawRail() {
     // In the cluster while it is on: held for big models, greyed out, no staff go there (the Cluster card has the switch).
     const held = p.heldByCluster === true;
     // Just shut down or updated from here: says so with a turning wheel until it shows (pcDidWord).
-    const did = pcDidWord(p);
+    // An update going there now: the card's word is Updating, ahead of Asleep and the rest.
+    const did = (p.updating ? 'Updating' : '') || pcDidWord(p);
     // The word its card shows under its name (Available, Asleep, Offline...), for the person page of someone on it.
     const word = did || (held && p.activity !== 'offline' ? 'In the cluster' : p.word ?? (asleep ? 'Asleep' : ACTIVITY_WORD[p.activity] ?? ''));
     desks.push({ id: p.id, name: at ? `${name} (${at})` : name, pc: name, word, activity: asleep ? 'asleep' : p.activity, backupsOnly: p.backupsOnly, held, row: staffRow({
@@ -909,7 +911,9 @@ function drawCluster(pcs, cl) {
       sayHere(ask, `"${asked.name}" was not added: ${offReason(asked)}.`);
       return;
     }
-    await changeCluster({ members: into ? [...have, id] : have.filter(x => x !== id) }, ask);
+    const done = await changeCluster({ members: into ? [...have, id] : have.filter(x => x !== id) }, ask);
+    // The cluster's link choice is made once for all its PCs: one added to a cluster whose links are unencrypted takes it too.
+    if (done && into && members.length && members.every(p => p.plainLink === true)) await api('/api/remotes', { action: 'plain-link', id, on: true }).catch(e => sayHere(ask, `"${asked?.name ?? id}" stays encrypted: ${e.message}`));
   };
   const on = el('label', { class: 'set-sw' }, el('input', { type: 'checkbox', role: 'switch', checked: cl.on === true, disabled: !cl.members.length, 'data-key': 'cluster-on', 'aria-label': 'Cluster on', onchange: async e => {
     const want = e.target.checked;

@@ -11,7 +11,7 @@ const JOB_ROLES = [['coder', 'Coder'], ['writer', 'Writer'], ['artist', 'Artist 
 const PICTURE_ROLES = new Set(['artist', 'designer']);
 const STATUS_TEXT = { todo: 'to do', done: 'done', skipped: 'skipped' };
 /** The roles of a job's team, each with its three choices: assigned, not assigned, default. */
-const ROLE_SEATS = [['coder', 'Coder'], ['writer', 'Writer'], ['audit', 'Auditing']];
+const ROLE_SEATS = [['coder', 'Coder'], ['writer', 'Writer'], ['audit', 'Final review']];
 
 function jobFault(message, data) {
   const f = $('#jobs-fault');
@@ -336,7 +336,7 @@ async function saveTeam(change) {
 function drawTeam(view) {
   const staff = jobUi.setup?.staff ?? [];
   const team = view.team;
-  staffPick($('#job-pm'), 'job-pm', team.pm, staff, { value: '', label: 'Default', title: 'The strongest worker available' }, v => saveTeam({ pm: v }));
+  staffPick($('#job-pm'), 'job-pm', team.pm, staff, { value: '', label: 'Default', title: 'The project manager on the staff, else the strongest worker available' }, v => saveTeam({ pm: v }));
   $('#job-pm-line').textContent = `Plans it: ${view.doers?.pm ?? ''}${staff.length ? '' : ' Hire staff (Settings, Hire staff) to pick who leads it.'}`;
   const rows = ROLE_SEATS.map(([seat, label]) => {
     const now = team[seat];

@@ -390,6 +390,11 @@ async function uninstall() {
   const home = resolveHome().home;
   say('Remove TOMLIN');
   say('====================');
+  // Checked again before anything is removed: an install folder that is the data home, or holds it, is never deleted whole.
+  if (inst.holdsHome(P.root, home)) {
+    say(`${P.root} also holds your chats, models and backups (${home}), so it is not deleted. Nothing was changed: move your data elsewhere first, or delete only the TOMLIN program files there yourself.`);
+    return 1;
+  }
   // --yes answers this one too (a script removing it); deleting the data always needs DELETE typed by hand, below.
   if (!(await ask(`Remove TOMLIN${was ? ` ${was.version}` : ''} from this PC (${P.root})?`, YES))) {
     say('Nothing was changed.');

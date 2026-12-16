@@ -440,8 +440,8 @@ function finderResults(run, undo) {
     }
   } }) : null;
   finderFrame(
-    el('p', { role: 'status', text: run.state === 'stopped' ? 'Stopped: the rows done so far are below, and the model was put back as it was.' : run.state === 'failed' ? 'The test stopped part way. The model was put back as it was.' : run.keep ? 'Keep what you have: nothing tried was clearly faster.' : `Done. Recommended: ${run.rows.find(r => r.id === run.best)?.name || 'the one marked below'}. It is selected below.` }),
-    run.best || run.rows[0]?.state === 'done' ? null : el('p', { class: 'hint', text: 'Nothing is recommended: what it has now was not measured, so there is nothing to compare with.' }),
+    el('p', { role: 'status', text: run.state === 'stopped' ? 'Stopped: the rows done so far are below, and the model was put back as it was.' : run.state === 'failed' ? 'The test stopped part way. The model was put back as it was.' : run.keep ? 'Keep what you have: nothing tried was clearly faster.' : !run.best ? 'Done. Nothing passed every check, so nothing is recommended: the reasons are on each row below.' : `Done. Recommended: ${run.rows.find(r => r.id === run.best)?.name || 'the one marked below'}. It is selected below.` }),
+    run.best || run.rows[0]?.state === 'done' ? null : el('p', { class: 'hint', text: run.rows[0]?.state === 'failed' ? (run.said || 'Your saved setup did not load now, and no other setup passed every check.') : 'Nothing is recommended: what it has now was not measured, so there is nothing to compare with.' }),
     run.drift ? el('p', { class: 'hint fault-line', text: 'The PC\'s speed changed during the test (something else was running?): the figures are less certain.' }) : null,
     // The check (src/finderrun.ts CheckRun): the recommended setup started again the way a chat starts it.
     run.check?.said ? el('p', { class: `hint${run.check.verdict === 'short' ? ' fault-line' : ''}`, text: run.check.said }) : null,

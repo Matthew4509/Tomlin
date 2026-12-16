@@ -193,6 +193,9 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
   let prevProblems: string[] = [];
   let tries = 0;
   const planned = step.files;
+  // New files the last try left out (all else passed): the retry asks for only them, and keeps what came back before.
+  let missing: string[] = [];
+  let carry: jobs.Result['files'] = [];
   for (let attempt = 0; attempt < jobs.STEP_TRIES; attempt++) {
     tries = attempt + 1;
     if (attempt) send('stage', { text: `Check failed: ${problems[0]} Asking the ${role} to fix it (try ${attempt + 1} of ${jobs.STEP_TRIES}).` });
@@ -217,6 +220,8 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
       if ('problems' in r) editProblems.push(...r.problems);
       else parsed.files.push({ path: f, text: r.text });
     }
+    // Files kept from the try before, which only left out new files: this try was asked for just those.
+    for (const f of carry) if (!parsed.files.some(x => x.path === f.path)) parsed.files.push(f);
     checks = await syntaxCheck(parsed.files);
     problems = [...editProblems, ...checks.filter(c => !c.ok).map(c => `${c.path} (${c.tool}): ${c.message.split('\n').slice(0, 3).join(' ')}`)];
     // A long file sent back as a fragment would lose the rest if saved.
@@ -235,6 +240,9 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
     // An answer stopped by its length limit may end part way through a file that still passes the checks.
     if (brain.cut) problems.push('The answer was cut off at its length limit, so a file may be unfinished. Send the files again, shorter: change only what the step needs.');
     if (step.files.length && !parsed.files.length && !editProblems.length) problems.push(edit.length ? `No change came back: give EDIT blocks for ${edit[0]} in the "=== EDIT: ${edit[0]} ===" form.` : `No file came back in the "=== FILE: ${step.files[0]} ===" form.`);
+    // Some files came back but a planned new one did not: not done, never passed quietly (fault L1).
+    missing = planned.length && parsed.files.length ? jobs.missingNew(step.files, texts, parsed.files) : [];
+    if (missing.length) problems.push(jobs.missingWords(missing));
     // A small model often sends the files back as they were and says it fixed them.
     if (parsed.files.length && parsed.files.every(f => texts[f.path] != null && texts[f.path]!.replace(/\s+$/, '') === f.text.replace(/\s+$/, ''))) problems.push('The answer changed nothing: every file came back exactly as it was.');
     if (!problems.length) break;
@@ -246,7 +254,8 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
       break;
     }
     if (brain.cut && jobs.contextAdvice(brain.ctx)) send('stage', { text: jobs.contextAdvice(brain.ctx) });
-    user = `${first}\n\n${jobs.fixMessage(problems, step.files, edit)}`;
+    carry = missing.length && problems.length === 1 ? [...parsed.files] : [];
+    user = `${first}\n\n${jobs.fixMessage(problems, step.files, edit, missing)}`;
   }
   // The files a step with none planned ended up with go on the plan, so saving it (now or by hand later) may write them.
   if (!planned.length && step.files.length) await saveJob(job);
@@ -331,7 +340,7 @@ export async function acceptStep(job: Job, i: number, files: { path?: unknown; t
 export async function reviewStep(job: Job, i: number, files: { path: string; text: string }[], findings: string[], send: Send, signal: AbortSignal): Promise<{ ok: boolean | null; problems: string[]; text: string } | { error: string }> {
   let brain: Brain;
   try {
-    brain = (await seatBrain(teamOf(job), 'audit', 'the auditor', text => send('stage', { text }), signal)).brain;
+    brain = (await seatBrain(teamOf(job), 'audit', 'the final reviewer', text => send('stage', { text }), signal)).brain;
   } catch (e) {
     return { error: (e as Error).message };
   }

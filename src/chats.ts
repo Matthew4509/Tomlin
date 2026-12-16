@@ -168,6 +168,8 @@ export function recentEntries(list: Array<Pick<ChatInfo, 'id' | 'updated' | 'pro
 }
 
 const PINNED_PROJECTS = 'chats/pinned-projects.json';
+/** The folders of chats deleted since: their files stay on the disk, so no new chat is given one of them. */
+const USED_FOLDERS = 'chats/used-folders.json';
 const PROJECT_ID = /^[A-Za-z0-9][\w.-]{0,99}$/;
 
 /**
@@ -413,10 +415,27 @@ export class Chats {
     const c = list.find(x => x.id === id);
     if (!c) return null;
     if (!c.folder || !/^chats\/\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$/.test(c.folder)) {
-      c.folder = chatFolder(c.created, list.map(x => x.folder ?? ''));
+      c.folder = chatFolder(c.created, [...list.map(x => x.folder ?? ''), ...(await this.usedFolders())]);
       await this.write();
     }
     return c.folder;
+  }
+
+  private async usedFolders(): Promise<string[]> {
+    const got = await this.store.readJson<unknown>(USED_FOLDERS, []);
+    return Array.isArray(got) ? got.filter((x): x is string => typeof x === 'string') : [];
+  }
+
+  /** Saving the used folders one at a time, so two chats deleted at once both stay on it. */
+  private keeping: Promise<void> = Promise.resolve();
+
+  private keepFolder(folder: string): Promise<void> {
+    const run = this.keeping.then(async () => {
+      const used = await this.usedFolders();
+      if (!used.includes(folder)) await this.store.writeJson(USED_FOLDERS, [...used, folder]);
+    });
+    this.keeping = run.catch(() => undefined);
+    return run;
   }
 
   async setProject(id: string, project: string): Promise<ChatInfo | null> {
@@ -432,8 +451,9 @@ export class Chats {
     const list = await this.index();
     const i = list.findIndex(c => c.id === id);
     if (i < 0) return false;
-    list.splice(i, 1);
+    const [gone] = list.splice(i, 1);
     await this.write();
+    if (gone.folder) await this.keepFolder(gone.folder);
     // In the file's turn: a save of it still being written finishes first, then the file goes (it never comes back).
     await removeAtomic(join(this.store.dir, this.file(id)));
     return true;

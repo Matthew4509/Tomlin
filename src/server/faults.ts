@@ -33,12 +33,12 @@ export const thisPc = (): string => (shareState.name && shareState.name !== 'Wor
 /** Why this PC should not try runner `id` ('' when it can). */
 const whyNot = (id: string): string => pinWhy(runtimes.pins[id], hardware.gpus, hardware.nvidiaDriver ?? null, thisPc(), Object.values(runtimes.pins)) || unsafeWhy(id, thisPc());
 
-/** This PC's chat runners as things to try: only card runners when it has a card, and the CPU one. */
+/** This PC's chat runners as things to try: only card runners when it has a card, and the CPU ones (one missing from this copy is never offered). */
 export function pinsHere(): Omit<TryOption, 'kind'>[] {
   const hasCard = hardware.gpus.some(g => !g.integrated);
   return Object.entries(runtimes.pins)
     .filter(([, p]) => p.engine === 'llama' && (p.device === 'cpu' || hasCard))
-    .map(([id, p]) => ({ pin: id, name: p.name, device: p.device, build: runtimes.buildOfPin(id), installed: runtimes.installedPin(id), bytes: runtimes.bytesPin(id), why: p.device === 'cpu' ? '' : whyNot(id) }));
+    .map(([id, p]) => ({ pin: id, name: p.name, device: p.device, build: runtimes.buildOfPin(id), installed: runtimes.installedPin(id), bytes: runtimes.bytesPin(id), why: p.device === 'cpu' ? (runtimes.installedPin(id) ? '' : 'it comes with TOMLIN (never downloaded here), and this copy lacks it') : whyNot(id) }));
 }
 
 /**

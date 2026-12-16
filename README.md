@@ -101,7 +101,8 @@ From a fresh install with made-up staff; the pictures are the samples further do
   more memory than Windows (about 7 GB before any model on a 24 GB PC, against 3 to 4 GB) with no disk to fall back on,
   so leave room for a model's context.
 - **Max mode** borrows the graphics cards of linked PCs that are idle, and stops once it measures slower than your PC
-  alone.
+  alone. It adds room, not speed. Every PC needs the same llama.cpp build, and a Max load takes 3 to 16 minutes because
+  the model's weights cross the network.
 - **Cluster mode** runs a model too big for any one PC across several. It is for room, not speed: see
   [Speed](#speed-what-we-measured).
 - **Guest passes** let someone else's PC use only the models you name, for 1 day, 1 week or with no limit.
@@ -347,7 +348,8 @@ their updates pushed over the network (Settings, Manage updates, Update all link
 - **A model will not load:** Connect says why. Most often it is the Visual C++ Runtime or too little free memory; the
   Models page shows what each model needs.
 - **A linked PC will not answer:** check it is on, on the same network, and has the firewall rule (Network, "Can other PCs
-  reach this one?"). A runner build that differs between PCs stops Max mode and the cluster; Network names the PC.
+  reach this one?"). A runner build that differs between PCs crashes Max mode and the cluster, so TOMLIN stops it and Network names the PC.
+  Each PC reports the builds it can lend with when it links (`runner.rpc`). Update TOMLIN on every PC to the same version.
 - **Slow:** a model much bigger than your memory runs, but slowly. See [Speed](#speed-what-we-measured).
 - **More:** the **Help** in the app has a page for each part, and a Troubleshooting page of its own.
 

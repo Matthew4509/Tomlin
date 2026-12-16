@@ -23,6 +23,7 @@ import { jobRoutes } from './jobs.ts';
 import { moveChatFiles, projectFolder, saveToOf } from './places.ts';
 import { bridgePictures } from './bridge.ts';
 import { Previews } from '../previews.ts';
+import * as chatFolders from '../chatfolders.ts';
 
 export const whoList = () => [...WHO.map(({ id, name, hint }) => ({ id, name, hint })), ...staff.list().filter(m => !roleOf(m.role).kind).map(m => ({ id: 'staff:' + m.id, name: m.name + ' (' + roleOf(m.role).name + ', ' + levelOfHire(m).name + ')', hint: roleOf(m.role).hint, staff: true }))];
 export const whoId = (v: unknown) => staffId(v) ?? whoOf(v).id;
@@ -244,6 +245,8 @@ async function dropChat(c: ChatInfo, pictures: boolean) {
   for (const gone of chatGone) await Promise.resolve(gone(c.id)).catch(error => console.warn(`Work for a deleted chat could not be stopped: ${(error as Error).message}`));
   // An answer or picture still running for it saves nothing after this, so its file is never written again.
   store.chatEmptied(chats.file(c.id));
+  // A folder given to it (Folder in the chat box) is forgotten with it; the folder itself is never touched.
+  await chatFolders.set(c.id, '');
   if ((await store.settings()).chatId === c.id) await store.saveSettings({ chatId: '' });
   const n = await images.gallery.forgetChat(c.id, pictures);
   await chats.remove(c.id);

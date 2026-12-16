@@ -106,5 +106,7 @@ export async function pair(req: IncomingMessage, res: ServerResponse, ip: string
   if (oldKeys && n.box) await n.box.reseal(keep, lockOf(oldKeys), lockOf(got.keys)).catch(() => 0);
   log.info('link', `"${name}" linked to this PC${pass ? ` with the guest pass "${pass.label}"` : byAdminKey ? ' with its admin key' : ''}.${dropped ? ` The oldest link, "${dropped}", was removed.` : ''}`);
   d.onLinked?.(name, dropped, pass?.label);
-  return workerJson(res, 200, got.answer);
+  // The host keeps its card for this PC (its staff, its jobs) only when this PC proves it held that link.
+  const took = oldKeys ? { took: link.tookOverProof(oldKeys, String((got.answer as { pub?: unknown }).pub ?? '')) } : {};
+  return workerJson(res, 200, { ...(got.answer as object), ...took });
 }

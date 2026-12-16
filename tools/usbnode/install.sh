@@ -19,6 +19,13 @@ MEDIUM=/opt/tomlin-medium
 STATE=/var/lib/tomlin-node
 UNIT=/etc/systemd/system/tomlin-node-installed.service
 say() { printf '%s\n' "$*"; }
+# Run by the stick's "Install TOMLIN onto this PC's Debian" entry (tools/stickinstall.ts) inside this Debian by chroot:
+# the PC is running the stick's Linux, not this one, so the service is enabled for the next boot and not started here,
+# and the PC's name is this Debian's own (hostname would say the stick's).
+CHROOT=${TOMLIN_INSTALL_CHROOT:-}
+PC_NAME=$(hostname)
+[ "$CHROOT" = 1 ] && PC_NAME=$(head -n1 /etc/hostname 2>/dev/null | tr -d ' \r' || true)
+[ -n "$PC_NAME" ] || PC_NAME=$(hostname)
 
 # First, before anything else: what TOMLIN does and does not do to the drive.
 say "TOMLIN never formats or partitions a drive. Installing Debian is yours to do, and it can wipe the drive it goes on: back up first."
@@ -55,7 +62,7 @@ fi
 
 # This PC's own identity, once (kept when run again): made here, vouched for by the stick.
 if [ ! -f "$STATE/tomlin-node.json" ]; then
-  "$NODE_DIR/bin/node" "$MEDIUM/app/tools/installnode.ts" "$STICK_TOMLIN/tomlin-node.json" "$STATE/tomlin-node.json" "$(hostname)"
+  "$NODE_DIR/bin/node" "$MEDIUM/app/tools/installnode.ts" "$STICK_TOMLIN/tomlin-node.json" "$STATE/tomlin-node.json" "$PC_NAME"
 fi
 chmod 0600 "$STATE/tomlin-node.json"
 # The start script reads the node's config from its medium: this PC's own, never the stick's.
@@ -76,6 +83,13 @@ sed -e 's#^ConditionKernelCommandLine=.*#\# Installed on this PC: no boot entry 
     "$MEDIUM/stick/tomlin-node.service" > "$UNIT"
 # The medium for the start script, as an Environment line in [Service] (after the others).
 sed -i "s#^Environment=TOMLIN_STATE=#Environment=TOMLIN_MEDIUM=$MEDIUM\nEnvironment=TOMLIN_STATE=#" "$UNIT"
+if [ "$CHROOT" = 1 ]; then
+  # What "systemctl enable" makes, made by hand: systemd is not running inside a chroot.
+  mkdir -p /etc/systemd/system/multi-user.target.wants
+  ln -sf "$UNIT" /etc/systemd/system/multi-user.target.wants/tomlin-node-installed.service
+  say "TOMLIN is copied onto this PC's Debian. Its service starts at the PC's next start from its own drive."
+  exit 0
+fi
 systemctl daemon-reload
 systemctl enable tomlin-node-installed.service >/dev/null 2>&1
 

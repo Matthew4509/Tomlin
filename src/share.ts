@@ -237,6 +237,8 @@ export interface ShareState {
   gpuCompilerAgreed?: string;
   /** Max mode: minutes with nobody using this PC before it lends its card memory (src/maxlend.ts; 5 unless changed). */
   lendIdle?: number;
+  /** "clock outdate sync [auto]" (src/clocksync.ts): whether a host may set this PC's clock to its own; Auto unless changed. */
+  clockSync?: 'auto' | 'ask' | 'warn';
   /** Minutes a model loaded for a linked PC may sit unused while someone uses this PC before it is freed; 0 never (src/nodestaff.ts unusedRule; 10 unless changed). */
   freeUnused?: number;
   /**
@@ -256,8 +258,9 @@ export interface ShareState {
   usbNode?: boolean;
   /**
    * When this PC's owner, at this PC, refused an app lock for the node and acknowledged the risks: the node then runs
-   * with no PIN. Linked PCs still cannot update it, turn it off, delete its models or change its permissions (src/hostpin.ts
-   * pinGate asks for a lock). A PIN set later is asked for every change again. Never set from another PC.
+   * with no PIN. A PC linked as admin (with the setup code) still holds the admin key it took with nothing typed
+   * (src/hostpin.ts hostPinDoor), and that key opens update, turn off, delete models and permissions here; a guest's
+   * link never does. A PIN set later is asked for every change again. Never set from another PC.
    */
   noPin?: string;
   /** The last PC that linked here: shown on the Network page with the new setup code; `dropped`: the oldest link it pushed out (10 at most). */

@@ -8,6 +8,7 @@ import { guessersFor, LOAD_SPARE, type Listed } from './runset.ts';
 import { RUNNER_NAMES, type RunnerName } from './runtimes.ts';
 import type { RunOptions } from './store.ts';
 import { gbText } from './bytes.ts';
+import { moeSplit } from './moeplace.ts';
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;
@@ -22,6 +23,8 @@ export interface PcFacts {
   cards: { name: string; total: number; free: number; ids?: string[]; runners?: RunnerName[] }[];
   /** Physical cores. */
   cores: number;
+  /** Logical processors (threads the processor runs at once; not known: the cores). */
+  logical?: number;
   /** The PC's chat threads now (0: llama.cpp's own choice). */
   threads: number;
   /** The chat models on this PC. */
@@ -43,6 +46,11 @@ export interface ModelFacts extends Listed {
   expertsPerLayer: number;
   /** Bytes of everything else. */
   rest: number;
+  /**
+   * Of `rest`, the bytes that go to the card (the layers outside their experts, the output; not the token table or a
+   * lookup table, which stay in RAM: src/moeplace.ts cardRestOf). Not known: `rest`.
+   */
+  cardRest?: number;
   /** Its context cache at the context it is set to. */
   ctxBytes: number;
   /** The smallest model of the same family on this PC, with its own cache at this context; null: none here. */
@@ -91,16 +99,16 @@ const BIG_CACHE = 2 * GB;
 const family = (name: string) => name.toLowerCase().split('-')[0];
 
 /**
- * The first N of `--n-cpu-moe` worth trying, worked out from the sizes: the card's room for experts is what row a held
- * plus what is free, less a 512 MB margin, the rest of the model, its cache and about 0.5 GB of working memory. Rounded
- * so more stays in RAM (the safe side). 0: no sweep (no card, a dense model, or the experts do not fit at all).
+ * The first N of `--n-cpu-moe` worth trying: the same sum a chat start on Auto makes (src/moeplace.ts moeSplit), on the
+ * card's room as what row a held plus what is free, less the rest of the model on the card, its cache, the compute
+ * buffer of a 2048-token chunk and the margin. Rounded so more stays in RAM (the safe side). 0: no sweep (no card, a
+ * dense model, or the experts do not fit at all).
  */
 export function firstSweep(pc: PcFacts, m: ModelFacts, now: NowFacts): number {
   const card = biggest(pc);
   if (!card || !m.moe || !m.expertsPerLayer || !m.layers) return 0;
-  const room = card.free + now.cardBytes - 512 * MB - m.rest - m.ctxBytes - WORKING;
-  const n = m.layers - Math.floor(Math.max(0, room) / m.expertsPerLayer);
-  return n >= m.layers ? 0 : Math.max(1, n);
+  const fit = moeSplit({ layers: m.layers, expertLayer: m.expertsPerLayer, cardRest: m.cardRest ?? m.rest }, { cardFree: card.free + now.cardBytes, cache: now.run.kvRam ? 0 : m.ctxBytes, ubatch: 2048 });
+  return !fit || fit.n >= m.layers ? 0 : Math.max(1, fit.n);
 }
 
 /** The guessing model's cache as the draft rows start it (q8_0 when large). */
@@ -154,6 +162,7 @@ export function describeRun(run: RunOptions, names: (id: string) => string = id 
     run.fa ? `flash attention ${run.fa}` : '',
     run.load === 'whole' ? 'the whole model read into RAM at the start' : run.load === 'resident' ? 'lazy mode off (nothing left on the disk to read later)' : run.load === 'lazy' ? "lazy mode on (llama.cpp's own way)" : '',
     run.threads ? `${run.threads} threads` : '',
+    run.batch ? `batch ${run.batch}` : '',
     run.draft ? `guessing model ${names(run.draft)}${run.draftOn === 'ram' ? ' in RAM' : ''}` : run.spec === 'ngram' ? 'copy-ahead' : run.spec === 'mtp' ? 'built-in guesser (MTP)' : '',
     run.draftMax ? `guesses of up to ${run.draftMax} words` : '',
     run.runner ? `${RUNNER_NAME[run.runner as RunnerName] ?? run.runner} runner` : '',
@@ -172,8 +181,12 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
   const r = now.run;
   const card = biggest(pc);
   const left: { name: string; why: string }[] = [];
-  const cand: (Setup & { quick: boolean })[] = [];
-  const add = (quick: boolean, s: Setup) => cand.push({ ...s, quick });
+  // `first`: the placement rows of a mixture-of-experts model on a card, ahead of every other row in Quick and Full.
+  const cand: (Setup & { quick: boolean; first?: boolean })[] = [];
+  const add = (quick: boolean, s: Setup, first = false) => {
+    if (!cand.some(c => c.id === s.id)) cand.push({ ...s, quick, ...(first ? { first } : {}) });
+  };
+  let aSweep = false;
   const guesser = m.guesser && guessersFor(m, pc.models).includes(m.guesser.id) ? m.guesser : null;
   if (!r.draft && !guesser) left.push({ name: 'Guessing model', why: `needs a smaller ${family(m.name)} model on this PC: not tried` });
   const draftRun = (extra: Partial<RunOptions>): RunOptions => ({ ...r, ...extra, draft: guesser!.id, ...(r.cache === 'f16' && guesser!.ctxBytes > BIG_DRAFT_CACHE ? { draftCache: 'q8_0' as const } : {}) });
@@ -190,12 +203,8 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
   };
   const sweepN = firstSweep(pc, m, now);
   const q8Moe = (bytes: number): Setup => ({ id: 'q8', name: 'Smaller context cache (q8_0)', why: `The context cache takes about ${(bytes / GB).toFixed(1)} GB of card memory at this context: q8_0 halves it, so more of the model fits on the card. Answers stay as good (q4_0 is never tried).`, run: q8Run(r) });
-  const sweep = (step: number, quick: boolean) => {
-    const n = sweepN - 2 * step;
-    if (sweepN && n >= 1) add(quick, { id: `layers-${n}`, name: `The experts of ${n} layers in RAM, the rest on the card`, why: 'More of the model on the card, worked out from its sizes and the card\'s free memory.', run: { ...r, place: 'layers', moeCpu: n }, sweep: step });
-  };
-  const margin = (quick: boolean, mb: 512 | 256) => {
-    if (card && r.place === 'auto' && now.spilled && r.fitMargin !== mb) add(quick, { id: `margin-${mb}`, name: `Auto, ${mb} MB held back on the card`, why: 'llama.cpp keeps 1 GB of each card free on purpose; less held back fits more of the model.', run: { ...r, fitMargin: mb }, ...(mb === 256 ? { tight: true } : {}) });
+  const margin = (quick: boolean, mb: 512 | 256, own = false) => {
+    if (card && r.place === 'auto' && now.spilled && r.fitMargin !== mb) add(quick, { id: `margin-${mb}`, name: own ? `llama.cpp's own fit, ${mb} MB held back on the card` : `Auto, ${mb} MB held back on the card`, why: own ? 'llama.cpp places the model by its own fit instead of the experts of some layers in RAM: measured against it.' : 'llama.cpp keeps 1 GB of each card free on purpose; less held back fits more of the model.', run: { ...r, fitMargin: mb }, ...(mb === 256 ? { tight: true } : {}) });
   };
 
   if (!card) {
@@ -204,20 +213,32 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
     ngram(true);
     if (guesser) add(false, { id: 'draft-ram', name: `Guessing model ${guesser.name}`, why: 'A small model of the same family guesses the next few words; this model checks them. The answer is its own.', run: draftRun({ draftOn: 'ram' }) });
   } else if (now.spilled && m.moe && sweepN) {
-    // A mixture-of-experts model with experts left in RAM (section 2b): the card filled first, then the guessing model
-    // beside it on the card (k expert layers pushed back to RAM to make room) or in RAM.
+    // A mixture-of-experts model with experts left in RAM: the card's edge found by measuring, first in Quick and Full.
+    // Row a on Auto starts at N itself (src/moeplace.ts, the same sum), so it is that row; then two layers' experts more
+    // on the card (nearer the edge: on the 3060, Qwen 4 at N = 25 wrote 27.5 tok/s, at 27 25.0, but at 23 the card was
+    // over-full and it fell to 15.7), two more in RAM, and a couple more threads than the cores on the best of them (6
+    // threads on a 4-core, 8-thread i7: 31.0 against 27.5). Quick has room for 3: with row a not at N, the row with two
+    // more in RAM goes to Full. The guessing models, llama.cpp's own fit and the rest follow in Full.
     const k = draftLayers(m);
     // A big context cache first: halving it frees more card room than anything else here.
     const bigCache = r.cache === 'f16' && m.ctxBytes >= BIG_CACHE;
-    if (bigCache) add(true, q8Moe(m.ctxBytes));
-    margin(true, 512);
-    sweep(0, true);
-    if (guesser) add(true, { id: 'draft-card', name: `Guessing model ${guesser.name} on the card`, why: `It takes card room of its own: the experts of ${k} more layers go to RAM to make room.`, run: draftRun({ place: 'layers', moeCpu: Math.min(m.layers, sweepN + k) }), follows: 'sweep', plus: k });
-    margin(false, 256);
-    sweep(1, false);
+    if (bigCache) add(true, q8Moe(m.ctxBytes), true);
+    // (Auto is placed so only on one card: spread over two or more, llama.cpp's own fit places it.)
+    const oneCard = r.cards?.length ? pc.cards.filter(c => c.ids?.some(id => r.cards!.includes(id))).length === 1 : pc.cards.length === 1;
+    const aIsN = (r.place === 'auto' && !r.found && !r.fitMargin && oneCard) || (r.place === 'layers' && r.moeCpu === sweepN);
+    aSweep = aIsN;
+    // N is sized for the biggest card: with two or more on Auto, the sweep runs on that card alone, or llama.cpp spreads
+    // the layers over every card and the small one runs out (a 3060 and a P2000 5 GB, 14 Dec 2026: every row failed).
+    const onBig: Partial<RunOptions> = !oneCard && !r.cards?.length && card?.ids?.length ? { cards: card.ids } : {};
+    const layersRow = (n: number, step: number, quick: boolean, why: string) => add(quick, { id: `layers-${n}`, name: `The experts of ${n} layers in RAM, the rest on ${onBig.cards ? `the ${card!.name}` : 'the card'}`, why, run: { ...r, ...onBig, place: 'layers', moeCpu: n }, sweep: step }, true);
+    if (!aIsN) layersRow(sweepN, 0, true, "Worked out from the model's sizes and the card's free memory.");
+    if (sweepN - 2 >= 1) layersRow(sweepN - 2, 1, true, 'Two more layers\' experts on the card than worked out: nearer its edge, faster until the card is over-full.');
+    if (sweepN + 2 < m.layers) layersRow(sweepN + 2, 0, aIsN, 'Two more layers\' experts in RAM than worked out: further from the card\'s edge.');
+    const t = Math.min(pc.cores + 2, pc.logical ?? pc.cores);
+    if (t >= 1 && t !== pc.threads && t !== r.threads) add(true, { id: `threads-${t}`, name: `${t} threads, on the fastest of the rows above`, why: 'Part of the model runs on the CPU: a split load can write faster with a couple more threads than the cores (when the processor runs two threads a core).', run: { ...r, ...onBig, ...(aIsN ? {} : { place: 'layers' as const, moeCpu: sweepN }), threads: t }, follows: 'sweep', plus: 0 }, true);
+    if (guesser) add(false, { id: 'draft-card', name: `Guessing model ${guesser.name} on the card`, why: `It takes card room of its own: the experts of ${k} more layers go to RAM to make room.`, run: draftRun({ place: 'layers', moeCpu: Math.min(m.layers, sweepN + k) }), follows: 'sweep', plus: k });
+    margin(false, 512, true);
     if (guesser) add(false, { id: 'draft-ram', name: `Guessing model ${guesser.name} in RAM`, why: 'It runs on the CPU and takes no card room.', run: draftRun({ place: 'layers', moeCpu: sweepN, draftOn: 'ram' }), follows: 'sweep', plus: 0 });
-    threadRows(!guesser, false);
-    sweep(2, false);
     if (r.place !== 'ram') add(false, { id: 'experts-ram', name: 'Every expert in RAM, the rest on the card', why: 'Frees the card for the rest; sometimes as fast.', run: { ...r, place: 'ram' } });
     if (r.cache === 'f16' && !bigCache) add(false, q8Moe(m.ctxBytes));
     fa(false, 'on');
@@ -264,13 +285,17 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
   const idsOf = (c: PcFacts['cards'][number] | undefined) => c?.ids ?? [];
   const second = [...pc.cards].sort((x, y) => y.total - x.total)[1];
   if (card && second && idsOf(card).length) {
-    if (!r.cards?.length) cand.unshift({ id: 'cards-one', name: `Only the ${card.name}`, why: `This PC has ${pc.cards.length} cards: a model split over them waits for the slower one at every word. This keeps it on the biggest (what does not fit goes to RAM).`, run: { ...r, cards: idsOf(card) }, quick: true });
+    const found = cardsOne(pc, r);
+    // A mixture-of-experts model on the biggest card alone: with N worked out for that card, not the saved setup's N
+    // (sized when the PC had other cards, it can overfill this one).
+    const one = found && m.moe && sweepN ? { ...found, run: { ...found.run, place: 'layers' as const, moeCpu: sweepN } } : found;
+    if (one) cand.unshift({ ...one, quick: true, ...(cand.some(c => c.first) ? { first: true } : {}) });
     else {
       const { cards: _held, ...every } = r;
-      cand.unshift({ id: 'cards-all', name: 'Every card (Auto)', why: 'This model is held to some of the cards: spread over all of them, more of it may fit on a card.', run: every, quick: true });
+      cand.unshift({ id: 'cards-all', name: 'Every card (Auto)', why: 'This model is held to some of the cards: spread over all of them, more of it may fit on a card.', run: every, quick: true, ...(cand.some(c => c.first) ? { first: true } : {}) });
     }
     // Placed straight after it (Full): with a second card, this is the guessing model's likeliest home.
-    if (guesser && idsOf(second).length) cand.splice(1, 0, { quick: false, id: 'draft-second', name: `Guessing model ${guesser.name} on the ${second.name}`, why: 'The second card holds the guessing model, so the biggest card keeps all its room for this model.', run: draftRun({ cards: idsOf(card), draftCard: idsOf(second), draftOn: undefined }) });
+    if (guesser && idsOf(second).length) cand.splice(1, 0, { quick: false, ...(one && cand.some(c => c.first) ? { first: true } : {}), id: 'draft-second', name: `Guessing model ${guesser.name} on the ${second.name}`, why: 'The second card holds the guessing model, so the biggest card keeps all its room for this model.', run: draftRun({ cards: idsOf(card), draftCard: idsOf(second), draftOn: undefined }) });
   }
 
   // More than one card runner here (CUDA 12, CUDA 13 and Vulkan for an NVIDIA card): each other one, tried first, as
@@ -308,17 +333,55 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
   if (card && m.otherBuilds?.length) cand.unshift(...m.otherBuilds.map(b => ({ id: `build-${b.id}`, name: `${b.name.split(',')[0]} runner`, why: 'This model starts only on the newest runners, and more than one is installed here: the same model can write at a different speed on each.', run: { ...r, runner: b.id as RunOptions['runner'] }, quick: true })));
 
   const limit = size === 'quick' ? 3 : 7;
-  const picked = (size === 'quick' ? cand.filter(c => c.quick) : cand).slice(0, limit);
+  // The placement rows of a mixture-of-experts model on a card (and the biggest card alone, which they rest on) first.
+  const ranked = [...cand.filter(c => c.first), ...cand.filter(c => !c.first)];
+  const picked = (size === 'quick' ? ranked.filter(c => c.quick) : ranked).slice(0, limit);
   for (const c of cand) if (!picked.includes(c)) left.push({ name: c.name, why: size === 'quick' && !c.quick ? 'tried in Full only' : size === 'quick' ? 'Quick tries the 3 most likely: tried in Full' : 'no room in Full (8 rows at most)' });
   const cardNames = (ids: string[]) => pc.cards.filter(c => c.ids?.some(id => ids.includes(id))).map(c => c.name).join(' + ') || 'chosen cards';
   // A runner saved for the model that this PC cannot use (CUDA 13 on a Pascal card) is not what it starts on: said so.
   const off = r.runner && pc.runners && !pc.runners.includes(r.runner as RunnerName) ? r.runner : undefined;
   const a: Setup = { id: 'a', name: `Now: ${describeRun(off ? { ...r, runner: undefined } : r, undefined, cardNames)}${off ? ` (set to the ${RUNNER_NAME[off as RunnerName] ?? off} runner, which cannot run here: Auto's runner is used)` : ''}`, why: 'The setup in use now: the yardstick.', run: r };
-  const rows: Setup[] = [a, ...picked.map(({ quick: _q, ...s }) => s)];
+  // Row a at N itself (Auto's own sum, or saved at N): a step of the sweep, so the rows beside it follow from how it did.
+  const rows: Setup[] = [aSweep ? { ...a, sweep: 0 } : a, ...picked.map(({ quick: _q, first: _f, ...s }) => s)];
   for (const n of [...new Set(contexts)]) {
     if (n !== r.ctx) rows.push({ id: `ctx-${n}`, name: `Context ${n.toLocaleString('en')} tokens`, why: 'You ticked this size to test.', run: { ...r, ctx: n } });
   }
   return { rows, left };
+}
+
+/** The biggest card alone, for a PC with two cards or more and a setup on Auto's cards (null otherwise). */
+function cardsOne(pc: PcFacts, r: RunOptions): Setup | null {
+  const sorted = [...pc.cards].sort((x, y) => y.total - x.total);
+  const card = sorted[0];
+  if (!card || !sorted[1] || !card.ids?.length || r.cards?.length) return null;
+  return { id: 'cards-one', name: `Only the ${card.name}`, why: `This PC has ${pc.cards.length} cards: a model split over them waits for the slower one at every word. This keeps it on the biggest (what does not fit goes to RAM).`, run: { ...r, cards: card.ids } };
+}
+
+/** Expert layers more in RAM in the row made for a saved setup that ran out of card memory. */
+export const RESCUE_STEP = 4;
+
+/**
+ * Rows made for a saved setup that does not load now because it ran out of memory (src/finderrun.ts adds them after row
+ * a): the biggest card alone, when the setup is spread over two cards or more by Auto (a card added since it was sized
+ * takes its share and can run out: Qwen 4 on a PC given a second, smaller card, Dec 2026), and, when the card ran out,
+ * one with more of a mixture-of-experts model in RAM.
+ */
+export function rescueRows(pc: PcFacts, m: ModelFacts, now: NowFacts, fault: 'card' | 'ram'): Setup[] {
+  const r = now.run;
+  const out: Setup[] = [];
+  const one = cardsOne(pc, r);
+  // On the biggest card alone, an MoE model gets the N worked out for that card (the saved N can overfill it too).
+  const sweepN = one && m.moe ? firstSweep(pc, m, now) : 0;
+  if (one) out.push(sweepN ? { ...one, run: { ...one.run, place: 'layers', moeCpu: sweepN } } : one);
+  if (fault === 'card' && pc.cards.length && m.moe) {
+    const n = (r.moeCpu ?? 0) + RESCUE_STEP;
+    const why = 'Your saved setup ran out of card memory: this keeps more of the model in RAM.';
+    // With two cards or more on Auto, on the biggest alone too: spread over all, the small card runs out first.
+    const big = one ? { cards: one.run.cards } : {};
+    if (r.place === 'layers' && m.layers && n < m.layers) out.push({ id: `layers-${n}`, name: `The experts of ${n} layers in RAM, the rest on the card`, why, run: { ...r, ...big, moeCpu: n } });
+    else if (r.place !== 'ram') out.push({ id: 'experts-ram', name: 'Every expert in RAM, the rest on the card', why, run: { ...r, ...big, place: 'ram' } });
+  }
+  return out;
 }
 
 // ---- Which row is recommended ----
@@ -349,18 +412,33 @@ export const KEEP_TEXT = 'Keep what you have: nothing tried was clearly faster.'
  * The recommended row: the fastest that passes every check. Within 5% is a tie (the noise between runs): the faster
  * reader wins, then the one with more card left free, then the one closest to row a. Row a stays recommended unless
  * another beats it by more than 5%. `why` says, for each row that cannot be recommended, why not.
+ * `base`: the yardstick, when row a (the saved setup) did not load and the first row that did stands in for it: then
+ * keeping what you have is never said (it does not load), and the best valid row is recommended ('' when none is).
  */
-export function recommend(rows: Result[]): { best: string; keep: boolean; why: Record<string, string> } {
-  const a = rows.find(r => r.id === 'a');
+export function recommend(rows: Result[], base = 'a'): { best: string; keep: boolean; why: Record<string, string> } {
+  const a = rows.find(r => r.id === base);
+  const saved = base === 'a';
+  const nowWords = saved ? 'what you have now' : 'the first setup that loaded';
   const why: Record<string, string> = {};
+  // L14: llama.cpp fills the card by design, so on some PCs what you have now leaves under 0.5 GB free too (every row
+  // of Qwen 4 on Worker PC left 0.2 GB, Dec 2026): a row is then judged against that, not the flat 0.5 GB, or nothing
+  // can ever be recommended there however much faster it is.
+  const tightNow = a && a.ok && a.cardFree !== null && a.cardFree < 0.5 * GB ? a.cardFree : null;
+  // B2: a row that ran every answer without the driver spilling the card into shared memory has shown it fits: it may
+  // leave down to 0.15 GB free (the Z240's fastest Qwen 4 rows left 0.19 GB, Dec 2026, and were refused under the flat
+  // 0.5 GB). A row that spilled keeps the 0.5 GB floor.
+  const tooTight = (r: Result) => {
+    const flat = (r.spilled ? 0.5 : 0.15) * GB;
+    return r.cardFree! < (tightNow !== null ? Math.min(flat, tightNow - 0.25 * GB) : flat);
+  };
   const fault = (r: Result): string => {
     if (!r.ok || r.write === null) return 'did not finish every answer';
     if (r.cache === 'q4_0') return 'uses a q4_0 cache (it costs answer quality)';
-    if (r.cardFree !== null && r.cardFree < 0.5 * GB) return `leaves only ${gbText(r.cardFree)} of the card free: may fail when another program uses the card`;
-    if (r.spilled) return 'spilled over the card into shared memory (slower, and can stall)';
+    if (r.cardFree !== null && tooTight(r)) return `leaves only ${gbText(r.cardFree)} of the card free${tightNow !== null ? ` (${nowWords} leaves ${gbText(tightNow)})` : ''}: may fail when another program uses the card`;
+    if (r.spilled) return 'spilled over the card into shared memory: slower';
     if (r.ramFit !== 'ok') return 'leaves too little RAM free for the rest of the PC';
     if (r.sameWords === false) return 'wrote different words from the same setup without the trick';
-    if (a && r.id !== 'a' && a.read && r.read !== null && r.read < a.read / 2) return 'reads at under half the speed of what you have now (long documents would wait for it)';
+    if (a && r.id !== a.id && a.read && r.read !== null && r.read < a.read / 2) return `reads at under half the speed of ${nowWords} (long documents would wait for it)`;
     return '';
   };
   const valid = rows.filter(r => {
@@ -368,23 +446,24 @@ export function recommend(rows: Result[]): { best: string; keep: boolean; why: R
     if (f) why[r.id] = f;
     return !f;
   });
-  if (!valid.length) return { best: 'a', keep: true, why };
+  if (!valid.length) return saved ? { best: 'a', keep: true, why } : { best: '', keep: false, why };
   const top = Math.max(...valid.map(r => r.write!));
   const tied = valid.filter(r => r.write! >= top * 0.95).sort((x, y) => (y.read ?? 0) - (x.read ?? 0) || (y.cardFree ?? 0) - (x.cardFree ?? 0) || x.changes - y.changes);
   const winner = tied[0];
-  // A faster row rejected only for leaving under 0.5 GB of the card free (a card llama.cpp fills by design) must not let a
+  // A faster row rejected only for leaving too little of the card free (a card llama.cpp fills by design) must not let a
   // clearly slower row win: nothing is recommended, and the row that was kept is said so.
   const squeezed = rows.filter(r => r.ok && r.write !== null && r.write > winner.write! * 1.05 && !valid.includes(r) && why[r.id]?.startsWith('leaves only'));
-  if (squeezed.length) {
+  // (Only when what you have loads: otherwise there is nothing to keep, and the best that passed is recommended.)
+  if (saved && squeezed.length) {
     const fast = squeezed.reduce((x, y) => (y.write! > x.write! ? y : x));
-    why[winner.id] = `a faster setup (${fast.id}) was left out only because it leaves under 0.5 GB of the card free; nothing is recommended`;
+    why[winner.id] = `a faster setup (${fast.id}) was left out only because it leaves too little of the card free; nothing is recommended`;
     return { best: 'a', keep: true, why };
   }
-  if (a && winner.id !== 'a' && !fault(a) && winner.write! <= a.write! * 1.05) {
-    why[winner.id] = 'within 5% of what you have now (the noise between runs)';
-    return { best: 'a', keep: true, why };
+  if (a && winner.id !== a.id && !fault(a) && winner.write! <= a.write! * 1.05) {
+    why[winner.id] = `within 5% of ${nowWords} (the noise between runs)`;
+    return { best: a.id, keep: saved, why };
   }
-  return { best: winner.id, keep: winner.id === 'a', why };
+  return { best: winner.id, keep: saved && winner.id === 'a', why };
 }
 
 // ---- Same words ----

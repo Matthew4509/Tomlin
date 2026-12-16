@@ -15,7 +15,7 @@ import { COMPUTE_CAN, computeNow } from '../../compute.ts';
 import { GPU_CAN, gpuNow, gpuProbeNow } from '../../gpu.ts';
 import { driveOf, driveReportNow } from '../../modelhome.ts';
 import { drivesOfModels, seedingOf } from '../modelmap.ts';
-import { torrentDrives } from '../../torrentdirs.ts';
+import { torrentDrivesNow } from '../../torrentdirs.ts';
 import { jobsHere } from '../../drivejobs.ts';
 import { forHello, speedNow } from '../../speedtest.ts';
 import { DRAW_REFS_CAN } from '../../drawrefs.ts';
@@ -32,7 +32,7 @@ export const hello: Door = async (c, n) => {
   const { workerJson, keepOf, sharedNow, stickApps, LINUX_DOOR, line, GUEST_CAN, installedAt, keptDiskNow, memRoomNow, modelsRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere } = n;
   const v = d.chat.view;
   const models = (await sharedNow()).filter(m => may(m.id));
-  const allow = carry.cleanAllow(n.shareState.allow);
+  const allow = carry.ownAllow(n.shareState.allow, !!n.usbStick || n.shareState.usbNode === true);
   // Whether the stick's Linux update helper is running (its door is there), looked at without holding up the thread.
   const linuxHelper = !guest && !!n.usbStick && (await access(LINUX_DOOR).then(() => true, () => false));
   // A guest is told only what it may use: its pass's models, no tick but pulling updates, nothing about other links,
@@ -45,7 +45,7 @@ export const hello: Door = async (c, n) => {
     // FREE_CAN (2.2.56): it takes the admin key from this link with nothing typed, unless its owner took that key away.
     // COMPUTE_CAN (2.2.84): it has the compute doors; `computing` is the app job running here now, if any.
     // GPU_CAN (2.2.88): the GPU door; `gpu` its card check (src/gpu.ts), `gpuComputing` an app's GPU job here now.
-    if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, ...(d.hostKeyTaken?.(who.hash) ? [] : [hostpin.FREE_CAN]), LOOP_CAN, COMPUTE_CAN, GPU_CAN, ...(n.usbStick && stickApps ? [stickupdate.CAN] : []), ...(linuxHelper ? [LINUX_CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), computing: computeNow(), gpu: gpuProbeNow(), gpuComputing: gpuNow(), ...(n.usbStick ? { usb: true } : {}) };
+    if (!guest) return { ...h, can: [...(h.can as string[]), hostpin.CAN, ...(d.hostKeyTaken?.(who.hash) ? [] : [hostpin.FREE_CAN]), LOOP_CAN, COMPUTE_CAN, GPU_CAN, ...(n.usbStick && stickApps ? [stickupdate.CAN] : []), ...(linuxHelper ? [LINUX_CAN] : [])], hostPin: d.hostPinHeld(who.hash), hostKey: d.hostKeyHeld(who.hash), clock: n.clockHere.hello(), computing: computeNow(), gpu: gpuProbeNow(), gpuComputing: gpuNow(), ...(n.usbStick ? { usb: true } : {}) };
     const pass = guestpass.passOf(n.shareState, who);
     const busy = !!away || line.running().length > 0 || line.waiting().length > 0;
     // Each pass model without what it says of the owner (guest audit P2-1): when it was last used here, the hires on
@@ -54,8 +54,11 @@ export const hello: Door = async (c, n) => {
       const { usedAt: _u, assigned: _a, guessers: _g, draft: _d, read: _r, trained: _t, runner: _n, ...rest } = m;
       return rest;
     });
-    return { ...h, models: bare, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', cpu: null, memModels: null, passAsks: [], loading: null, guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(n.shareState.guestCaps) } };
+    return { ...h, models: bare, state: h.state === 'away' ? 'busy' : h.state, busy, away: null, memory: null, meter: null, up: null, installed: null, restarts: false, runner: null, speed: null, can: (h.can as string[]).filter(c => GUEST_CAN.includes(c)), allow: { ...carry.NO_ALLOW, give: allow.give, off: false }, plainLinks: false, ask: null, lentTo: null, cluster: null, disk: null, drives: [], modelsDrive: '', modelsRoom: null, cpu: null, memModels: null, passAsks: [], loading: null, guest: { label: pass?.label ?? '', expires: pass ? guestpass.linkEnds(who, pass) : who.expires ?? null, caps: nodeline.cleanCaps(n.shareState.guestCaps) } };
   };
+  // A host's hello carries its time: the gap between the two clocks is learned here, for this PC's window and log
+  // (src/clocksync.ts K1). Its switch, and whether it can set its clock, go back in "clock" (never to a guest).
+  if (!guest) n.clockHere.saw(c.body.now, who.name);
   const up = { since: d.startedAt, pc: Math.round(uptime()) };
   const installed = installedAt();
   // Requests from guests whose pass this host made: its own to answer (on its screen).
@@ -70,8 +73,8 @@ export const hello: Door = async (c, n) => {
   const modelsDrive = driveOf(d.carry.chatDir);
   // The drive each model's files are on ("chat:<id>" -> "D:"), for the host's Model storage page (src/jobrun/modelmap.ts).
   const modelDrives = guest ? {} : drivesOfModels(models);
-  // Its drives with a torrents folder, and the models kept for seeding in one (src/torrentdirs.ts).
-  const torrentDrivesHere = guest ? [] : torrentDrives(drives);
+  // Its drives with a torrents folder (as last looked, never waited for), and the models kept for seeding in one (src/torrentdirs.ts).
+  const torrentDrivesHere = guest ? [] : torrentDrivesNow(drives);
   const seeding = guest ? [] : seedingOf(models);
   // Its move between its own drives now or last (src/server/modelhome.ts), so the admin's Model storage shows it.
   const dm = guest ? null : d.driveMove?.() ?? null;

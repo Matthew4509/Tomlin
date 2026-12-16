@@ -254,6 +254,8 @@ export function noteClock(url: string, date: string | null | undefined, now = Da
   if (Math.abs(gap) < 5_000) clockGap.delete(originOf(url));
   else clockGap.set(originOf(url), gap);
 }
+/** How far `url`'s clock is from this PC's (its time less this one's, ms; 0 when within 5 seconds or not known). */
+export const clockGapOf = (url: string): number => clockGap.get(originOf(url)) ?? 0;
 /** The time now on `url`'s clock, as far as this PC knows it. */
 export const nodeNow = (url: string, now = Date.now()): number => now + (clockGap.get(originOf(url)) ?? 0);
 /**
@@ -500,6 +502,16 @@ export const takeOverProof = (oldKeys: Buffer, pub: string) => seal(toNode(oldKe
 export function takeOverProven(oldKeys: Buffer, pub: string, proof: unknown): boolean {
   if (typeof proof !== 'string') return false;
   return open(toNode(oldKeys), proof, 'take-over')?.toString() === `take-over|${pub}`;
+}
+/**
+ * The node's half: it took over the old link (it checked the host's proof), and says so sealed with that link's keys,
+ * node to host. The host lets a new link take over a card of the same id only with this: ids are not secret (every
+ * whoami and hello says them), so a PC that answers with another's id does not push that PC's card off.
+ */
+export const tookOverProof = (oldKeys: Buffer, pub: string) => seal(toHost(oldKeys), Buffer.from(`took-over|${pub}`), 'took-over');
+export function tookOverProven(oldKeys: Buffer | null, pub: string, proof: unknown): boolean {
+  if (!oldKeys || typeof proof !== 'string') return false;
+  return open(toHost(oldKeys), proof, 'took-over')?.toString() === `took-over|${pub}`;
 }
 export function keysOf(text: unknown): Buffer | null {
   const k = unb64(text);

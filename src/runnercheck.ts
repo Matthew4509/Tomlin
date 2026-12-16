@@ -43,6 +43,17 @@ export function checkDue(o: { cardRunners: number; hasModel: boolean; rec: Check
   return o.cardRunners > 0 && o.hasModel && (!o.rec || o.rec.state === 'partial');
 }
 
+/**
+ * A kept record without the tries that failed for the test model's file (modelFileFault): kept by TOMLIN before 2.3.6,
+ * they said nothing about the runner. With nothing else in it, the test is due again (partial), with another model.
+ */
+export function cleanRec(rec: CheckRecord | null): CheckRecord | null {
+  if (!rec) return null;
+  const results = Object.fromEntries(Object.entries(rec.results).filter(([, r]) => !(r.state === 'failed' && modelFileFault(r.why))));
+  if (Object.keys(results).length === Object.keys(rec.results).length) return rec;
+  return { ...rec, results, ...(Object.keys(results).length || rec.state === 'skipped' ? {} : { state: 'partial' as const }) };
+}
+
 /** The hello's word for how this PC's test stands. */
 export function checkWord(o: { due: boolean; rec: CheckRecord | null }): 'none' | 'due' | 'passed' | 'failed' | 'skipped' {
   if (o.rec?.state === 'skipped') return 'skipped';
@@ -50,12 +61,23 @@ export function checkWord(o: { due: boolean; rec: CheckRecord | null }): 'none' 
   return o.due ? 'due' : o.rec ? (Object.values(o.rec.results).some(r => r.state === 'passed') ? 'passed' : 'none') : 'none';
 }
 
-/** The smallest chat model that fits the card with room for its context, never a model Ollama runs. */
-export function pickModel(models: { id: string; bytes: number; where?: string }[], cardBytes: number): { id: string; bytes: number } | null {
+/**
+ * The smallest chat model that fits the card with room for its context, never a model Ollama runs, and never one with a
+ * part missing: its size then counts only the parts there, so it looked the smallest, and its load failed for the file
+ * (a new 3060 on 14 Dec 2026: every card runner was marked "must not use" for a Qwen 4 download missing part 2 of 3).
+ */
+export function pickModel(models: { id: string; bytes: number; where?: string; incomplete?: boolean }[], cardBytes: number): { id: string; bytes: number } | null {
   const GB = 2 ** 30;
-  const fits = models.filter(m => m.where !== 'ollama' && m.bytes > 50 * 2 ** 20 && m.bytes * 1.2 + 1.5 * GB <= cardBytes);
+  const fits = models.filter(m => m.where !== 'ollama' && !m.incomplete && m.bytes > 50 * 2 ** 20 && m.bytes * 1.2 + 1.5 * GB <= cardBytes);
   return [...fits].sort((a, b) => a.bytes - b.bytes)[0] ?? null;
 }
+
+/**
+ * A try that failed because of the test model's file, not the runner: the file is incomplete, damaged, gone, or packed
+ * in a way no runner here reads. It says nothing about the runner, so it is never kept as the runner failing.
+ */
+export const modelFileFault = (why: string): boolean =>
+  /is not complete: part|parts? .* missing, so it cannot be loaded|the file is incomplete or damaged|not on this PC any more|cannot read the way this file is packed/i.test(why);
 
 // ---- The three questions ----
 
@@ -126,7 +148,7 @@ export class RunnerChecks {
   }
 
   rec(hw: string): CheckRecord | null {
-    return this.data[hw] ?? null;
+    return cleanRec(this.data[hw] ?? null);
   }
 
   /** The runners whose test failed for this card and driver (Auto and Max mode leave them out). */

@@ -219,7 +219,7 @@
 
     // Only what is there: a missing part left in would be written out as the word "null".
     box.replaceChildren(...[
-      none ? el('p', { class: 'hint', text: 'No PC is linked to this one yet. Link one under Network, then its tools are here.' }) : null,
+      none ? el('p', { class: 'hint manage-none', text: 'No PC is linked to this one yet. Link one under Network, then its tools are here.' }) : null,
       el('div', { class: 'manage-tiles' },
         row('update', mark(ICON_UPDATE), 'Update all',
           checking ? checkingLine('Checking which linked PCs are behind this one…') : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one.` : 'All up to date.',

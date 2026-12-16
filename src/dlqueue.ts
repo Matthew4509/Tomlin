@@ -28,6 +28,20 @@ export interface DlItem {
   ended?: string;
   /** Who added it: 'This PC', or the linked PC that asked. */
   by: string;
+  /** It failed because a file of its name is already there and is not it (download.ts FileClash): what Fix now shows. */
+  clash?: DlClash;
+}
+
+/** `path`: the download's own file (one of its files' paths); `have`: the size of the one there; `want`: this file's size. */
+export interface DlClash { kind: 'other' | 'damaged'; path: string; have: number; want: number }
+
+function cleanClash(v: unknown, files: DlFile[]): DlClash | null {
+  const o = (v && typeof v === 'object' ? v : null) as Record<string, unknown> | null;
+  if (!o) return null;
+  const kind = o.kind === 'damaged' ? 'damaged' : o.kind === 'other' ? 'other' : null;
+  const path = str(o.path, 500);
+  if (!kind || !files.some(f => f.path === path)) return null;
+  return { kind, path, have: num(o.have), want: num(o.want) };
 }
 
 /** Finished lines kept under the list (newest first), so he can see what came and went. */
@@ -51,12 +65,20 @@ const STATES: DlState[] = ['waiting', 'running', 'done', 'failed', 'stopped', 'c
 const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '');
 const num = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
 
+/**
+ * A file's path inside a model's folder, as Hugging Face gives it: "/" between folders, no drive, no climbing out, and no
+ * "\\" or ":" (git allows them in a name; Windows reads them as a folder or a drive, so "..\\..\\x.gguf" would land
+ * outside the folder).
+ */
+export function safeFilePath(path: string): boolean {
+  return !!path && path.length <= 500 && !/^\/|[\\:\x00-\x1f]|(^|\/)\.{1,2}(\/|$)/.test(path);
+}
+
 function cleanFile(v: unknown): DlFile | null {
   const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
   const path = str(o.path, 500);
   const sha256 = str(o.sha256, 64).toLowerCase();
-  // A path inside the model's folder only: no drive, no climbing out.
-  if (!path || /^[\\/]|^[a-zA-Z]:|(^|[\\/])\.\.([\\/]|$)/.test(path) || !/^[0-9a-f]{64}$/.test(sha256)) return null;
+  if (!safeFilePath(path) || !/^[0-9a-f]{64}$/.test(sha256)) return null;
   return { path, bytes: num(o.bytes), sha256 };
 }
 
@@ -74,6 +96,7 @@ export function cleanItem(v: unknown): DlItem | null {
     id: str(o.id, 40), repo, rev: str(o.rev, 80) || 'main', name: str(o.name), bytes: num(o.bytes), files: files as DlFile[],
     to, drive: to === 'store' ? drive : '', state, got: num(o.got), error: str(o.error, 600), added: str(o.added, 40) || new Date(0).toISOString(),
     ...(str(o.ended, 40) ? { ended: str(o.ended, 40) } : {}), by: str(o.by, 80) || 'This PC',
+    ...(state === 'failed' && cleanClash(o.clash, files as DlFile[]) ? { clash: cleanClash(o.clash, files as DlFile[])! } : {}),
   };
 }
 
@@ -152,7 +175,7 @@ export function dlWords(x: Pick<DlItem, 'state' | 'got' | 'bytes'>): string {
 export const whereWords = (x: Pick<DlItem, 'to' | 'drive'>): string => (x.to === 'store' ? `Main model storage ${x.drive}` : 'models folder');
 
 /** One line as a linked PC sends it (no file list: the PC that shows it does not need it). */
-export const lineOf = (x: DlItem) => ({ id: x.id, repo: x.repo, name: x.name, bytes: x.bytes, got: x.got, state: x.state, to: x.to, drive: x.drive, error: x.error, added: x.added, ended: x.ended ?? '', by: x.by, words: dlWords(x), where: whereWords(x) });
+export const lineOf = (x: DlItem) => ({ id: x.id, repo: x.repo, name: x.name, bytes: x.bytes, got: x.got, state: x.state, to: x.to, drive: x.drive, error: x.error, added: x.added, ended: x.ended ?? '', by: x.by, words: dlWords(x), where: whereWords(x), ...(x.clash ? { clash: x.clash } : {}) });
 export type DlLine = ReturnType<typeof lineOf>;
 
 /** The list as shown: the one running, then the ones waiting in order, then the finished ones, newest first. */

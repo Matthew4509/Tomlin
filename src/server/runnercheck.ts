@@ -8,12 +8,13 @@ import { startSeconds } from '../loadlimit.ts';
 import { timingsOf } from '../finderrun.ts';
 import { runnerFetch } from '../engine.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
-import { checkDue, checkWord, EXPLAIN, failedWhy, judge, pickModel, questionBody, SKIP_WARNING, summary, type Answer, type Question } from '../runnercheck.ts';
+import { checkDue, checkWord, EXPLAIN, failedWhy, judge, modelFileFault, pickModel, questionBody, SKIP_WARNING, summary, type Answer, type Question } from '../runnercheck.ts';
 import { crashedHere, cudaOrder, type Device } from '../runtimes.ts';
 import { chatModels, hardware, hwKey, json, runnerChecks, runtimes, store, type Routes } from './core.ts';
 import { connectChat, main, runnerFor, runners } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
 import { finderBusy } from './finder.ts';
+import { incompleteWords } from '../models.ts';
 import { matchView } from '../jobrun/maxhost.ts';
 
 const stateOf = (r: Row): Row['state'] => r.state;
@@ -40,7 +41,7 @@ export function trialPins(): { pin: string; device: Device; name: string }[] {
 }
 
 const biggestCard = () => Math.max(0, ...hardware.gpus.filter(g => !g.integrated).map(g => g.total ?? 0));
-const modelFor = () => pickModel(chatModels.list().map(m => ({ id: m.id, bytes: m.bytes, where: m.where })), biggestCard());
+const modelFor = () => pickModel(chatModels.list().map(m => ({ id: m.id, bytes: m.bytes, where: m.where, incomplete: !!incompleteWords(nameOf(m.file), m) })), biggestCard());
 
 export interface Row {
   pin: string;
@@ -171,6 +172,11 @@ export async function start(by: string): Promise<{ status: number; body: Record<
         if (after === 'passed') {
           me.kept = row.pin;
           await runnerChecks.result(hw, row.pin, { state: 'passed', at: new Date().toISOString(), why: '', device: row.device, write: row.write, seconds: row.seconds }, true);
+        } else if (after === 'failed' && modelFileFault(row.why)) {
+          // The test model's file is at fault, not the runner: nothing is kept, and the rest would fail alike.
+          row.state = 'not tried';
+          row.why = `Not tested: ${row.why}`;
+          me.stop = true;
         } else if (after === 'failed') {
           await runnerChecks.result(hw, row.pin, { state: 'failed', at: new Date().toISOString(), why: row.why, device: row.device, write: null, seconds: row.seconds }, false);
         }

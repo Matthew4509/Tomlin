@@ -109,7 +109,8 @@ export function loadGivenUp(elapsedMs: number, expectedSeconds: number, movedAgo
  * its drive); 0 for any other line.
  */
 export function loadingPatienceMs(status: string): number {
-  const s = /\b[Ll]oading .*\(about ([\d.]+) s\)…$/.exec(status)?.[1];
+  // "(about 990 s)" or, as a load says it now, "(about 990 s, from its drive)".
+  const s = /\b[Ll]oading .*\(about ([\d.]+) s(?:, [^)]*)?\)…$/.exec(status)?.[1];
   return s ? loadWaitMs(Number(s)) + 2 * 60_000 : 0;
 }
 /** Said in the chat while such a PC does not answer. */

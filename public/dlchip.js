@@ -82,6 +82,8 @@ function dlLine(x) {
       el('button', { class: 'btn danger', type: 'button', text: 'Remove', onclick: () => { dlAsked = ''; dlDo(x.pc, x.id, 'remove'); } }),
       el('button', { class: 'btn quiet', type: 'button', text: 'Keep', onclick: () => { dlAsked = ''; dlDraw(); } }))
     : el('span', { class: 'dl-line-acts' },
+      // A file of its name already here and not it: Fix now shows both and the choices (dlclash.js). This PC's lines only.
+      x.clash && x.pc === 'here' && app.fixClash ? el('button', { class: 'btn primary', type: 'button', text: 'Fix now', title: 'Shows the file already here beside the one wanted, with Delete, Keep and Show in folder.', onclick: () => app.fixClash?.(x.id) }) : null,
       el('button', { class: 'btn quiet', type: 'button', text: 'Download again', title: 'Back at the end of the list: it carries on from what it has.', onclick: () => dlDo(x.pc, x.id, 'again') }),
       // No Remove for a linked PC on an older TOMLIN with no door for it: Download again is all it can be asked.
       !x.canRemove ? null : el('button', { class: 'btn quiet', type: 'button', text: 'Remove', title: `Deletes the half-downloaded file from ${where} and takes this line out of the list. No PIN is asked for.`, onclick: () => { dlAsked = key; dlDraw(); } }));

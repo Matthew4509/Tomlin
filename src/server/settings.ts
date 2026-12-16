@@ -222,8 +222,12 @@ export const settingsPost: Routes = {
     const pane = b.pane === 'image' ? 'image' : 'chat';
     const change: Record<string, unknown> = {};
     if ('threads' in b) change.threads = threadsOf(b.threads);
-    if ('idleMinutes' in b) change.idleMinutes = Math.max(0, Math.min(1440, Math.floor(Number(b.idleMinutes) || 0)));
+    if ('idleMinutes' in b) {
+      change.idleMinutes = Math.max(0, Math.min(1440, Math.floor(Number(b.idleMinutes) || 0)));
+      change.idleSet = true;
+    }
     if ('asked' in b) change.asked = askedOf(b.asked);
+    if ('preload' in b && pane === 'chat') change.preload = b.preload === true;
     if ('model' in b) change.model = typeof b.model === 'string' ? b.model : null;
     // Everything is checked before anything is saved, so a refused change never leaves half of the others saved.
     const to = 'who' in b ? whoId(b.who) : null;

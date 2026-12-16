@@ -14,8 +14,8 @@ import { blogAsk, blogSystem, splitPost, blogSlug, blogFile, withoutFrontMatter,
 import * as project from '../project.ts';
 import { jobId, validId, cleanProjectFolder, cleanTeam, datedFolder, folderStamp, projectFolderFrom, type Team } from '../jobs.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
-import { HOME, ROOT, type Routes, SECURITY_HEADERS, chatModels, chats, json, shortName, staff, staffId, store, workspaceDir } from './core.ts';
-import { chat, chatList, contextBytes, fit, images, lastUsed, main, runOf } from './panes.ts';
+import { HOME, ROOT, type Routes, SECURITY_HEADERS, chats, json, shortName, staff, staffId, store, workspaceDir } from './core.ts';
+import { chat, chatFit, chatList, images, lastUsed, main, runOf } from './panes.ts';
 import { answeringBusy, askOnce, endAnswer, imageSpecialist, takeChat } from './answering.ts';
 import { jobRoutes } from './jobs.ts';
 import { plainPictureAsk } from '../picturestep.ts';
@@ -204,9 +204,9 @@ async function projectCandidates(): Promise<project.Candidate[]> {
   const s = await store.settings();
   const models = chatList();
   const pictures = images.list();
-  const chatFit = (id: string) => fit((chatModels.list().find(m => m.id === id)?.bytes ?? 0) + contextBytes(id, runOf(s, id)), 'chat').level;
+  const fitLevel = (id: string) => chatFit(id, runOf(s, id)).level;
   const local = (m: { id: string; name: string; bytes: number }, hire: StaffMember | null): project.Candidate =>
-    ({ kind: 'chat', hire: hire?.name ?? null, role: hire?.role ?? null, model: shortName(m.name), where: 'This PC', sizeB: sizeB(m.name, m.bytes), ctx: runOf(s, m.id).ctx, fit: chatFit(m.id) });
+    ({ kind: 'chat', hire: hire?.name ?? null, role: hire?.role ?? null, model: shortName(m.name), where: 'This PC', sizeB: sizeB(m.name, m.bytes), ctx: runOf(s, m.id).ctx, fit: fitLevel(m.id) });
   const out: project.Candidate[] = [];
   for (const h of staff.list()) {
     const now = nowModel(h);

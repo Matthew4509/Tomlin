@@ -453,8 +453,8 @@ export async function finalReview(res: ServerResponse, b: Record<string, unknown
       ...checks.filter(c => c.ok).map(c => `${c.path} passes ${c.tool}`),
       ...(job.tests ? [`Tests (${job.tests.label}) ${job.tests.ok ? 'passed' : 'failed'} on ${job.tests.at.slice(0, 16).replace('T', ' ')}`] : ['No tests were run.']),
     ];
-    const brain = (await seatBrain(teamOf(job), 'audit', 'the auditor', text => st.send('stage', { text }), st.signal)).brain;
-    st.send('stage', { text: `The auditor (${brain.label}) is writing the report…` });
+    const brain = (await seatBrain(teamOf(job), 'audit', 'the final reviewer', text => st.send('stage', { text }), st.signal)).brain;
+    st.send('stage', { text: `The final reviewer (${brain.label}) is writing the report…` });
     const listed = (await ws.list(root)).filter(f => !f.path.startsWith('jobs/') && !f.path.endsWith('.bak') && !folders.keptFromModels(f.path));
     const handed = folders.handedIn(listed);
     const files = listed.map(f => f.path).filter(p => !handed.some(h => h.path === p));
@@ -475,7 +475,8 @@ export async function finalReview(res: ServerResponse, b: Record<string, unknown
 
 /** A change to a plan: one at a time, and never while a step runs (each would save the plan over the other's). */
 export async function change(b: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
-  if (busy) return { status: 409, body: { error: 'A step is running. Wait for it, or press Stop, then change the plan.' } };
+  // `busy` tells the queue this is only for now, so it tries again later instead of failing for good.
+  if (busy) return { status: 409, body: { error: 'A step is running. Wait for it, or press Stop, then change the plan.', busy: true } };
   busy = true;
   try {
     return await changeNow(b);

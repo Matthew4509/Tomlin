@@ -34,6 +34,7 @@ import { canKeep, canThink, canTools, canWeb, drawOn, hello, lastHello, pcAsks, 
 import { backupChoices, brainForRef, hireBrain } from './jobrun/who.ts';
 import { laneOfRef, nextLane, planLane, setup, strongestHire } from './jobrun/sizing.ts';
 import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, farSettings, ctxSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
+import { clockSetOn, startClockHost } from './jobrun/clockhost.ts';
 import { jobView, listJobs, loadJob, loadWaiting, projectCards } from './jobrun/jobfiles.ts';
 import { hardwareScan } from './jobrun/hwscan.ts';
 import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, runQueued, runRest, step, tests, unplanned } from './jobrun/actions.ts';
@@ -136,8 +137,11 @@ export interface JobDeps {
   pictureModels: () => brains.PictureModel[];
   /** A model hidden by this PC's owner (Models on this PC, Hide): told to linked PCs so their pick lists leave it out. */
   isHidden?: (id: string) => boolean;
-  /** Deletes a model's files from this PC for a linked PC (src/server/thispc.ts deleteModelHere). */
-  removeModel?: (kind: string, id: string) => Promise<{ status: number; body: Record<string, unknown> }>;
+  /**
+   * Deletes a model's files from this PC for a linked PC (src/server/thispc.ts deleteModelHere). `proved`: after a move,
+   * the file names the move copied and checked: only those may go, and when any other file of the model is here, none do.
+   */
+  removeModel?: (kind: string, id: string, proved?: string[]) => Promise<{ status: number; body: Record<string, unknown> }>;
   /** Why a model of this PC cannot be deleted now (hidden, loaded, kept by Ollama, not here), or '' when it can: asked before a Move copies anything. */
   removeBlock?: (kind: string, id: string) => Promise<string>;
   /** Sets which of this PC's drives new models go to, for a linked admin PC (src/server/modelhome.ts chooseModelsDrive). */
@@ -257,7 +261,15 @@ export interface RunnerDeps {
 /** What a paired PC said in its last hello: what it has loaded and what it can do. */
 /** What copies between linked PCs need from the server: model files and folders, and backups (src/carry.ts). */
 export interface CarryDeps {
+  /** A chat model's files, every part; null when it is not here or a part of it is missing (never part 1 alone). */
   chatFiles: (id: string) => carry.FileRef[] | null;
+  /** A split chat model with parts missing here: its name and those part numbers; null when whole. */
+  chatMissing?: (id: string) => { name: string; missing: number[] } | null;
+  /**
+   * A chat model's file paths as last listed (its first part and the parts its name says it has), without a look at the
+   * disk: for the hello, which a big load from the same disk held up when it read the folder for every model.
+   */
+  chatPaths?: (id: string) => string[] | null;
   chatDir: string;
   /** The folder in RAM a model streamed here is kept in (src/memmodels.ts); null: this PC has none. */
   memDir?: () => string | null;
@@ -366,6 +378,8 @@ export interface Hello {
   guest?: { label: string; expires: string | null; caps?: { answer: number; prompt: number; web?: boolean; tools?: boolean } } | null;
   /** Its line (src/nodeline.ts): how many run and wait there now (2.0.97 guest passes on). */
   line?: { running: number; waiting: number } | null;
+  /** Its switch "clock outdate sync [auto]" and whether it can set its clock (src/clocksync.ts); null from an older TOMLIN or a guest link. */
+  clock?: import('./clocksync.ts').ClockHello | null;
   /** Requests from guests whose pass, made here, expired there: waiting for an answer from this PC. */
   passAsks?: { id: string; name: string; expired: string; text: string; at: string }[];
   /** Which PCs it would borrow from for a big model, and the adapter this PC reached it on (src/cluster/loader.ts); null from an older TOMLIN or a guest link. */
@@ -395,6 +409,8 @@ export interface Brain {
    * `stopped`: why the working was stopped before the answer (engine.ts ThoughtStop).
    */
   thought?: { text: string; seconds: number; stopped?: ThoughtStop } | null;
+  /** Words written before its tool calls in the last answer (engine.ts Streamed.drafts); null when none, or a linked PC is older. */
+  drafts?: string[] | null;
   /** How fast the last answer was written and its prompt read (null when the model did not say, or a linked PC is older). */
   last?: { write: number; tokens: number; read?: number; readTokens?: number; /** Every round summed (a node newer than 2.2.40 says; src/speedline.ts). */ rounds?: RoundsSummary; /** What the runner was sent, without the person's messages (src/sentlast.ts). */ sent?: SentRecord } | null;
   /** The last answer stopped at its length limit, so Continue can carry it on (a linked PC says so from 2.0.43). */
@@ -445,6 +461,7 @@ export function createJobs(deps: JobDeps) {
   useDeps(deps);
   startNode();
   startLinks();
+  startClockHost();
   startStickRelink();
   startPassSync();
   startPeerSync();
@@ -554,6 +571,8 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/tune': async ({ res, b }) => { reply(res, await tuneOn(b)); },
   '/api/network/model-remove': async a => { const { res, b } = keyAsk(a); reply(res, await removeModelOn(b)); },
   '/api/network/power-off': async a => { const { res, b } = keyAsk(a); reply(res, await powerOffOn(b)); },
+  // { pc }: sets that linked PC's clock to this PC's time (its card's button; src/jobrun/clockhost.ts).
+  '/api/network/clock-set': async ({ res, b }) => { reply(res, await clockSetOn(b)); },
   // {pc, action: 'check' | 'install'}: Linux updates for a Bootable USB stick, through this PC (src/linuxupdate.ts).
   '/api/network/linux': async ({ res, b }) => { reply(res, await linuxOn(b)); },
   '/api/network/perm-set': async a => { const { res, b } = keyAsk(a); reply(res, await permSetOn(b)); },

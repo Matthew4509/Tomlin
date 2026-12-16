@@ -4,7 +4,7 @@ import { open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { hostname } from 'node:os';
-import { diskOf, modelParts, modelRoom, removeWhy } from '../carry.ts';
+import { diskOf, modelRoom, partsPresent, removeWhy, unproved } from '../carry.ts';
 import * as cleanup from '../cleanup.ts';
 import { assignedTo, staffLines } from '../assigned.ts';
 import { nowModel } from '../staff.ts';
@@ -28,10 +28,12 @@ import { hostPinsHere } from './locks.ts';
 import { memoryLow } from '../jobrun/maxnode.ts';
 import { copiesWords, onShow, sameFiles } from '../models.ts';
 import { diskFacts } from './slowdisk.ts';
+import { testingWords } from './finder.ts';
 import { makeNow, readMake } from '../pcmake.ts';
 import { nvStateNow, nvWords } from '../nvstate.ts';
 import { heldRefresh, seedingWhy } from '../torrentdirs.ts';
 import { GPU_BUSY } from '../pcbusy.ts';
+import { recordNow } from './speedrecs.ts';
 /** A stick's NVIDIA driver state ('' on any other PC, and on a stick with no NVIDIA card). */
 const stickNv = () => (process.platform === 'linux' && process.env.TOMLIN_USB_NODE ? nvStateNow() : '');
 
@@ -220,7 +222,7 @@ export function modelsHere() {
   // Every id of a model shown once: its hires are counted over all of them.
   const idsOf = (id: string) => twins.get(id)?.ids ?? [id];
   return [
-    ...chats.map(m => ({ id: m.id, name: m.name.replace(/\s*[(+].*$/, ''), kind: 'chat' as const, bytes: m.bytes, need: Math.round(calc.chatNeed(m.bytes)), fit: m.fit.level, loaded: idsOf(m.id).some(loadedNow), speed: speeds.get(hereKey(m.id)), hidden: hidden.has(m.id), ollama: m.where === 'ollama', usedBy: [...new Set(idsOf(m.id).flatMap(usersOf))], staffNote: staffLines({ mine: idsOf(m.id).flatMap(id => assignedTo(staff.list(), id)) }).note, copiesNote: copiesWords(twins.get(m.id)?.ids ?? [], m.id, chatModels.other()), incomplete: m.incomplete, disk: diskFacts('chat', m.id, m.bytes) })),
+    ...chats.map(m => ({ id: m.id, name: m.name.replace(/\s*[(+].*$/, ''), kind: 'chat' as const, bytes: m.bytes, need: Math.round(calc.chatNeed(m.bytes)), fit: m.fit.level, loaded: idsOf(m.id).some(loadedNow), speed: speeds.get(hereKey(m.id)), record: recordNow(m.id), hidden: hidden.has(m.id), ollama: m.where === 'ollama', usedBy: [...new Set(idsOf(m.id).flatMap(usersOf))], staffNote: staffLines({ mine: idsOf(m.id).flatMap(id => assignedTo(staff.list(), id)) }).note, copiesNote: copiesWords(twins.get(m.id)?.ids ?? [], m.id, chatModels.other()), incomplete: m.incomplete, disk: diskFacts('chat', m.id, m.bytes) })),
     ...pictures.map(m => ({ id: m.id, name: m.name, kind: 'image' as const, bytes: m.bytes, need: m.bytes, fit: m.fit.level, loaded: images.pane.view.model === m.id && images.pane.view.state === 'connected', speed: null, hidden: hidden.has(m.id), ollama: false, usedBy: usersOf(m.id), staffNote: staffLines({ mine: assignedTo(staff.list(), m.id) }).note, disk: diskFacts('image', m.id, m.bytes) })),
   ];
 }
@@ -275,6 +277,8 @@ async function filesOfAny(kind: unknown, id: string): Promise<{ name: string; fi
   if (m.where === 'ollama') return { status: 409, error: `${m.file} is kept by Ollama, so it is removed in Ollama: in a command window, type: ollama rm ${m.file}` };
   const p = runnerFor(id)?.view.state;
   if (p === 'connected' || p === 'loading') return { status: 409, error: `${name} is loaded now: press Drop in the top bar first, then Delete.` };
+  // A speed test unloads and loads it again between its tries: not loaded for a moment is not free to delete.
+  if (testingWords(id)) return { status: 409, error: `A speed test is running on ${name}: stop it (or let it end) first, then Delete.` };
   const path = chatModels.path(id);
   if (!path) return { status: 404, error: 'That model is not on this PC any more.' };
   let names: string[] = [];
@@ -283,20 +287,7 @@ async function filesOfAny(kind: unknown, id: string): Promise<{ name: string; fi
   } catch {
     return { status: 404, error: 'That model\'s folder cannot be read now.' };
   }
-  return { name, files: partsHere(basename(path), names).map(n => join(dirname(path), n)) };
-}
-
-/**
- * The files of a chat model on this PC to delete: every part of a split model that is on the disk, also when one is
- * missing (a download cut off, a part deleted by hand), so no part is left behind to list the model again; else the file.
- */
-function partsHere(first: string, names: string[]): string[] {
-  const whole = modelParts(first, names);
-  const m = /^(.*)-00001-of-(\d{5})\.gguf$/i.exec(first);
-  if (whole.length > 1 || !m) return whole;
-  const byLower = new Map(names.map(n => [n.toLowerCase(), n]));
-  const found = Array.from({ length: Number(m[2]) }, (_, k) => byLower.get(`${m[1]}-${String(k + 1).padStart(5, '0')}-of-${m[2]}.gguf`.toLowerCase())).filter((n): n is string => !!n);
-  return found.length ? found : [first];
+  return { name, files: partsPresent(basename(path), names).map(n => join(dirname(path), n)) };
 }
 
 /** True when another program holds the file open (Windows then refuses to open it for writing). */
@@ -320,11 +311,17 @@ export async function removeBlock(kind: unknown, id: string): Promise<string> {
  * Deletes a model's files from this PC: for its own Models page and for a linked PC that asks over the link (src/jobrun/node.ts,
  * after the owner's "Accept models from linked PCs" tick). A hidden model, a loaded one and one Ollama keeps are refused,
  * with the reason; nothing but ids crosses, and the files come from this PC's own model list.
+ * `proved`: the end of a move (here or on the PC it went to), the file names that move copied and checked. Only those may
+ * go: when any other file of the model is here (a part that never left), nothing is deleted and that is said.
  */
-export async function deleteModelHere(kind: unknown, id: string): Promise<{ status: number; body: Record<string, unknown> }> {
+export async function deleteModelHere(kind: unknown, id: string, proved?: string[]): Promise<{ status: number; body: Record<string, unknown> }> {
   if (hidden.has(id)) return { status: 409, body: { error: 'That model is hidden, which keeps it from being deleted. Press Unhide first, then Delete.' } };
   const got = await filesOf(kind, id);
   if ('error' in got) return { status: got.status, body: { error: got.error } };
+  if (proved) {
+    const left = unproved(got.files, proved);
+    if (left.length) return { status: 409, body: { error: `${got.name} was not deleted here: the move copied and checked ${proved.length} file${proved.length === 1 ? '' : 's'}, and ${left.length === 1 ? `${left[0]} is` : `${left.length} other files (${left.join(', ')}) are`} here too. Nothing was deleted.` } };
+  }
   const parts = got.files.length > 1;
   // A file another program holds open is found before anything goes, so a split model is never left with some parts deleted.
   const held: string[] = [];

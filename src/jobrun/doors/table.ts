@@ -11,8 +11,10 @@ import type { Door } from './door.ts';
 import { appFiles, video } from './files.ts';
 import { hardwareRescan, hello, stats } from './hello.ts';
 import { agents, logDoor, result, stop, taken, usage } from './outbox.ts';
-import { ctxSet, downloads, driveJobs, free, load, modelRemove, modelsWhere, runSet, torrentFolder, modelToDrive } from './models.ts';
+import { ctxSet, downloads, driveJobs, free, letGo, load, modelRemove, modelsWhere, runSet, torrentFolder, modelToDrive } from './models.ts';
 import { askAnswer, back, claim, claimState, hostPin, ownerSetDoor, permSet, powerOff } from './owner.ts';
+import { clockSet } from './clock.ts';
+import { CLOCK_DOOR } from '../../clocksync.ts';
 import { passAnswer, passAsk, passesPut } from './passes.ts';
 import { peerCopyDoor, peerPingDoor, peerPut } from './peers.ts';
 import { BACKUP_DOORS, backups } from './backups.ts';
@@ -39,6 +41,8 @@ export const DOORS: Record<string, Door> = {
   '/worker/claim-state': claimState,
   [POWER_DOOR]: powerOff,
   [PERM_DOOR]: permSet,
+  // The admin PC's time, to set this PC's clock to (src/clocksync.ts): a host's door only.
+  [CLOCK_DOOR]: clockSet,
   [hostpin.SET_DOOR]: hostPin,
   [hostpin.DROP_DOOR]: hostPin,
   '/worker/fetch-start': downloads,
@@ -59,6 +63,7 @@ export const DOORS: Record<string, Door> = {
   '/worker/model-remove': modelRemove,
   '/worker/ctx-set': ctxSet,
   '/worker/free': free,
+  '/worker/let-go': letGo,
   '/worker/load': load,
   ...Object.fromEntries(VIDEO_DOORS.map(path => [path, video])),
   '/worker/update-list': appFiles,

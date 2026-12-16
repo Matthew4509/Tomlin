@@ -223,8 +223,10 @@ export const GUEST_TOOL_CALLS = 12;
 export function guestBox(box: ToolBox, room: number): ToolBox {
   let left = Math.max(0, room);
   let calls = 0;
+  // A guest's rounds never grow (src/rounds.ts): its cap stays GUEST_TOOL_ROUNDS.
+  const { grow: _grow, ...rest } = box;
   return {
-    ...box,
+    ...rest,
     rounds: Math.max(1, Math.min(box.rounds, GUEST_TOOL_ROUNDS)),
     run: async (name, args, signal, round) => {
       if (++calls > GUEST_TOOL_CALLS) return `A guest's answer here may call tools ${GUEST_TOOL_CALLS} times at most. Answer with what you have.`;

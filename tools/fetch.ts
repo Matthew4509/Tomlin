@@ -10,7 +10,7 @@ import { Runtimes } from '../src/runtimes.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const runtimes = new Runtimes(join(ROOT, 'runtime'), join(ROOT, 'runtimes.json'));
-const ids = process.argv.slice(2).length ? process.argv.slice(2) : ['llama-cpu', 'sd-cpu'];
+const ids = process.argv.slice(2).length ? process.argv.slice(2) : ['llama-cpu', 'llama-cpu2', 'sd-cpu'];
 
 for (const id of ids) {
   if (id === 'node') {

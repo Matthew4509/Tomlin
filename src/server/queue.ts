@@ -247,10 +247,17 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
     const n = pic?.step ?? 0;
     if (pic?.state !== 'done') return { state: 'needs', waitFor: undefined, error: `Step ${n + 1}'s picture ${pic?.state === 'cancelled' ? 'was cancelled' : `did not come out${pic?.error ? ` (${pic.error.replace(/\.$/, '')})` : ''}`}. Draw it in an artist's chat and press Mark done in the job, then add the project to the queue again.` };
     // Already done: the project is running again after a Stop, a restart or a busy PC, and this was seen to the first time.
+    // A plan edited while it waited may have another kind of step at that number now (the picture step taken out): that
+    // step is never marked done from the picture, it runs below as any other step.
     const job = await jobRoutes.loadJob(it.project);
-    if (!job || job.steps[n]?.status === 'todo') {
+    const s = job?.steps[n];
+    if (!job || (s?.status === 'todo' && !workerRole(s))) {
       const marked = await jobRoutes.changeJob({ id: it.project, action: 'mark', n, status: 'done', summary: `${pic.result ?? 'Drawn by the queue.'}${pic.handed && !pic.handed.startsWith('Not ') ? ` ${pic.handed}` : ''}` });
-      if (marked.status !== 200) return { state: 'failed', waitFor: undefined, error: `Step ${n + 1}'s picture came back, but the step could not be marked done: ${String((marked.body as { error?: unknown }).error ?? marked.status)}` };
+      // Busy for now: it keeps waiting for this picture, so the step is marked done when it is tried again.
+      if (marked.status !== 200) {
+        const out = Q.markRefused(n, marked.status, marked.body);
+        return (marked.body as { busy?: unknown }).busy === true ? out : { ...out, waitFor: undefined };
+      }
     }
     // Off the saved line too: this project no longer waits for that picture, whatever happens to it next.
     const id = it.id;
@@ -276,7 +283,7 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
     const ps = Q.pictureSteps(now, it.project, planned.steps, n => !workerRole(planned.steps[n]));
     for (const { n, item } of ps.done) {
       const marked = await jobRoutes.changeJob({ id: it.project, action: 'mark', n, status: 'done', summary: `${item.result ?? 'Drawn by the queue.'}${item.handed && !item.handed.startsWith('Not ') ? ` ${item.handed}` : ''}` });
-      if (marked.status !== 200) return { state: 'failed', error: `Step ${n + 1}'s picture came back, but the step could not be marked done: ${String((marked.body as { error?: unknown }).error ?? marked.status)}` };
+      if (marked.status !== 200) return Q.markRefused(n, marked.status, marked.body);
     }
     const bad = ps.failed[0];
     if (bad) return { state: 'needs', error: `Step ${bad.n + 1}'s picture ${bad.item.state === 'cancelled' ? 'was cancelled' : `did not come out${bad.item.error ? ` (${bad.item.error.replace(/\.$/, '')})` : ''}`}. Draw it in an artist's chat and press Mark done in the job, or add the project to the queue again to draw it again.` };
@@ -661,17 +668,10 @@ export const queuePost: Routes = {
     // An agent's run is started again from the Agents page, which checks its job first.
     if (find(now, String(b.id ?? ''))?.kind === 'agent') return json(res, 409, { error: "Start an agent's job again with Run now on the Agents page." });
     // A line that did not finish (or was cancelled) goes back in line, at the end.
-    let ok = false;
-    await change(q => {
-      const i = q.items.findIndex(x => x.id === String(b.id ?? '') && (x.state === 'failed' || x.state === 'cancelled'));
-      if (i < 0) return;
-      const [y] = q.items.splice(i, 1);
-      for (const k of ['error', 'result', 'ended', 'started', 'after', 'tries', 'note', 'seen', 'lanes', 'laneName'] as const) delete y[k];
-      q.items.push({ ...y, state: 'waiting' });
-      ok = true;
-    });
-    if (ok) void pump();
-    return json(res, ok ? 200 : 409, ok ? await view() : { error: 'Only a line that did not finish, or was cancelled, goes back in line.' });
+    let why = null as string | null;
+    await change(q => { why = Q.putBack(q, String(b.id ?? '')); });
+    if (why === null) void pump();
+    return json(res, why === null ? 200 : 409, why === null ? await view() : { error: why });
   },
   '/api/queue/pause': async ({ res, b }) => {
     // Stop: what runs now stops and goes back in line, and nothing new starts until Resume.
@@ -683,9 +683,9 @@ export const queuePost: Routes = {
   },
   '/api/queue/clear': async ({ res, b }) => {
     // Finished lines (and, with all, every line still waiting); what runs now is left running.
-    // A finished picture a waiting project is still to carry on from stays too: its step is marked done from it.
+    // A finished picture a project still in line is to carry on from stays too: its step is marked done from it.
     await change(q => {
-      const needed = new Set(q.items.filter(x => x.state === 'waiting' && x.waitFor).map(x => x.waitFor));
+      const needed = Q.stillNeeded(q);
       q.items = q.items.filter(x => x.state === 'running' || (b.all !== true && (x.state === 'waiting' || needed.has(x.id))));
     });
     return json(res, 200, await view());

@@ -15,6 +15,13 @@ import { askerWords, loads, type LoadLine } from '../loadlog.ts';
 import { log } from '../log.ts';
 import { totalmem } from 'node:os';
 import { expectFor, kindWords, warmNow } from '../loadwarm.ts';
+import { MARGIN } from '../loadeta.ts';
+import { liveLoadOf, liveLoadText, type LiveLoad } from '../loadline.ts';
+
+/** What a step says while it waits; a load also gives its live estimate (`load`), sent on to a PC that asked for it. */
+export type Stage = (text: string, load?: LiveLoad) => void;
+/** A load's live estimate is sent at most this often (and only when its words change). */
+export const LIVE_EVERY_MS = 15_000;
 
 // ---- Who answers ----
 
@@ -33,6 +40,7 @@ export function localBrain(label: string, runner?: Pane): Brain {
     let repeated = false;
     brain.last = null;
     brain.thought = null;
+    brain.drafts = null;
     brain.cut = false;
     try {
       const repeats = repeatWatch(opts.repeatSentences !== false);
@@ -63,6 +71,7 @@ export function localBrain(label: string, runner?: Pane): Brain {
       brain.cut = got.cut && !repeated;
       if (got.perSecond > 0) brain.last = { write: got.perSecond, tokens: got.tokens, ...(got.read > 0 ? { read: got.read } : {}), ...(got.readTokens ? { readTokens: got.readTokens } : {}), ...(got.rounds ? { rounds: got.rounds } : {}), ...(got.sent ? { sent: got.sent } : {}) };
       if (got.thought) brain.thought = { text: got.thought, seconds: got.thoughtSeconds, ...(got.thoughtStopped ? { stopped: got.thoughtStopped } : {}) };
+      if (got.drafts?.length) brain.drafts = got.drafts;
     } catch (error) {
       if (signal.aborted) throw new Error('Stopped.');
       if (!ac.signal.aborted) throw new Error(`The model stopped part-way: ${(error as Error).message}.`);
@@ -148,7 +157,7 @@ export async function candidate(ref: string, slow?: (pc: string) => void, stop?:
  * The brain for a ref: a paired PC's loaded model, a model on this PC (loaded now if another one is in memory), or
  * with no ref the connected one. `forWhat` names who it is for in the messages ("the coder", "Rowan").
  */
-export async function brainForRef(want: string, forWhat: string, change: string, stage: (text: string) => void, signal: AbortSignal, said?: Hello): Promise<{ brain: Brain; pc: string; model: string; here: boolean; pane?: Pane }> {
+export async function brainForRef(want: string, forWhat: string, change: string, stage: Stage, signal: AbortSignal, said?: Hello): Promise<{ brain: Brain; pc: string; model: string; here: boolean; pane?: Pane }> {
   const s = await d.store.settings();
   const b = brains.parseRef(want);
   if (b.kind === 'remote') {
@@ -211,7 +220,7 @@ export async function brainForRef(want: string, forWhat: string, change: string,
     console.log(line);
     log.info('load', line);
   }
-  if (!at.already) stage(`${from ? `Unloading ${from}, then loading` : 'Loading'} ${entry.name} for ${forWhat} (about ${expected} s, ${kindWords(warm)})…`);
+  if (!at.already) stage(`${from ? `Unloading ${from}, then loading` : 'Loading'} ${entry.name} for ${forWhat} (about ${Math.ceil(expected * MARGIN)} s, ${kindWords(warm)})…`);
   try {
     return here(entry.name, entry.name, await loadedFor(id, entry, forWhat, expected, () => d.connectChat(id, s.chat.asked, s.chat.threads), stage, signal));
   } catch (e) {
@@ -221,8 +230,26 @@ export async function brainForRef(want: string, forWhat: string, change: string,
   }
 }
 
+/**
+ * Tells `stage` a load's live estimate from its loading screen's views, at most every `every` ms and only when its
+ * words change (the first one at once): the words for an older asking PC, the figures beside them for a newer one.
+ */
+export function liveSender(name: string, stage: Stage, every = LIVE_EVERY_MS, clock: () => number = Date.now): (v: Parameters<typeof liveLoadOf>[1]) => void {
+  let at = -Infinity;
+  let said = '';
+  return v => {
+    const l = liveLoadOf(name, v);
+    const text = liveLoadText(l);
+    const now = clock();
+    if (text === said || now - at < every) return;
+    at = now;
+    said = text;
+    stage(text, l);
+  };
+}
+
 /** Loads chat model `id` here and waits until it is connected; throws with the reason when it does not load. */
-async function loadedFor(id: string, entry: { name: string }, forWhat: string, expected: number, connect: () => ReturnType<typeof d.connectChat>, stage: (text: string) => void, signal: AbortSignal): Promise<Pane> {
+async function loadedFor(id: string, entry: { name: string }, forWhat: string, expected: number, connect: () => ReturnType<typeof d.connectChat>, stage: Stage, signal: AbortSignal): Promise<Pane> {
   const got = await connect();
   if ('error' in got) throw new Error(`${got.error.replace(/\.$/, '')} (for ${forWhat}).`);
   const runner = got.runner;
@@ -230,13 +257,17 @@ async function loadedFor(id: string, entry: { name: string }, forWhat: string, e
   // How far the load has got (the runner's own count, or the bytes read: src/loadeta.ts), and when it last went up.
   let done = -1;
   let movedAt: number | null = null;
+  // The live estimate (src/loadeta.ts, as this PC's loading screen has it), told every LIVE_EVERY_MS when it changed.
+  const live = liveSender(entry.name, stage);
   for (;;) {
     await sleep(400);
-    const now = runner.worker?.track?.view(t0).done;
+    const view = runner.view.state === 'loading' && runner.view.model === id ? runner.worker?.track?.view(Date.now()) : undefined;
+    const now = view?.done;
     if (typeof now === 'number' && now > done) {
       done = now;
       movedAt = Date.now();
     }
+    if (view) live(view);
     if (signal.aborted) {
       if (runner.view.state === 'loading') await runner.disconnect();
       throw new Error('Stopped.');

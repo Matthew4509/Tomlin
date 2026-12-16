@@ -66,6 +66,29 @@ export function fileDamaged(tail: string): boolean {
 /** The runner said the model is a kind newer than it can read (the file is whole): src/runnerneed.ts learnTooNew. */
 export const tooNewForRunner = (tail: string): boolean => UNKNOWN_ARCH.test(tail);
 
+// A graphics card's own memory running out (CUDA, Vulkan, ROCm/HIP, SYCL, Metal), as llama.cpp says it. Pinned host
+// buffers ("CUDA_Host", "Vulkan_Host", cudaMallocHost) are RAM, so they are not matched: no digit after the name.
+const CARD_OOM = /\b(?:cuda|vulkan|rocm|sycl)\d+ buffer|\bmetal buffer|cudamalloc(?!host)\b[^\n]*(?:out of memory|failed)|cudaerrormemoryallocation|erroroutofdevicememory|out of device memory|device memory allocation[^\n]*failed|hipmalloc\b[^\n]*(?:out of memory|failed)|hiperroroutofmemory/;
+const ALLOC_FAIL = /failed to allocate|unable to allocate|out of memory|allocation[^\n]*failed|erroroutofdevicememory|cudaerrormemoryallocation/;
+
+/** llama-server's last lines say it ran out of memory (RAM or a graphics card's): starting it again would only fail again. */
+export const ranOutOfMemory = (tail: string): boolean => /out of memory|failed to allocate|unable to allocate|bad_alloc|not enough memory|cudaerrormemoryallocation|erroroutofdevicememory/.test(String(tail ?? '').toLowerCase());
+
+/**
+ * When llama-server's last lines say a graphics card ran out of its own memory (not RAM): the card as the runner names
+ * it ("CUDA1", "Vulkan0"), or '' when no line names it; null when it was not a card that ran out.
+ */
+export function cardOutOfMemory(tail: string): string | null {
+  const t = String(tail ?? '').toLowerCase();
+  if (!ALLOC_FAIL.test(t) || !CARD_OOM.test(t)) return null;
+  const s = String(tail ?? '');
+  const named = /\b((?:CUDA|Vulkan|ROCm|SYCL)\d+|Metal)\b buffer/i.exec(s)?.[1];
+  if (named) return named;
+  // "allocating 4820.00 MiB on device 1: cudaMalloc failed: out of memory"
+  const dev = /on device (\d+)[^\n]*cudaMalloc/i.exec(s)?.[1];
+  return dev ? `CUDA${dev}` : '';
+}
+
 /** Why a model would not load, in plain words (what went wrong, why, what to do), from llama-server's last lines. */
 export function whyItFailed(tail: string, file = ''): string {
   if (vcrtFault(tail)) return VCRT_HELP;
@@ -92,6 +115,10 @@ export function whyItFailed(tail: string, file = ''): string {
   if (maxFault(tail)) return 'This model did not load: a PC lending its card for Max mode stopped answering while it loaded (someone started using it, or it left the network). Load it again: it then uses the PCs that lend now.';
   if (/doesn't contain mtp layers|failed to create mtp context/.test(t)) {
     return 'This model did not load: it was set to use its built-in guesser (MTP), but this file has none. Set Guessing model to None (or a smaller model) in its gear, beside Connect, then load it again.';
+  }
+  const card = cardOutOfMemory(tail);
+  if (card !== null) {
+    return `This model did not load: the graphics card ran out of memory for it${card ? ` (${card})` : ''}. Put more of it in RAM (its gear, Where it runs), pick fewer cards, or a smaller context or model.`;
   }
   if (/failed to allocate|unable to allocate|out of memory|not enough memory|bad_alloc/.test(t)) {
     return 'This model did not load: this PC ran out of free memory (RAM) for it. Close other programs (LM Studio too, if it has a model open; or drop the picture model with Drop in the top bar), or pick a smaller model.';
@@ -245,6 +272,8 @@ export interface ChatRun {
   load?: 'whole' | 'resident' | 'lazy';
   /** No tensor left on the disk to be read as it is needed (-lzm off): set for a start by src/runset.ts lazyOffFor, on a build that has the switch. */
   lazyOff?: boolean;
+  /** The file's lookup tables (src/gguf.ts isLookupTable, tensor names): kept in this PC's RAM on a card start (-ot <name>=CPU, chatArgs). */
+  ramTables?: string[];
   /**
    * Where the weights go on a graphics device (PLAN F8). 'auto': on a PC with a card of its own, llama.cpp's own fit
    * (on by default; it changes only what is not set) fills the card or cards from their real free memory and puts the
@@ -315,6 +344,24 @@ export interface ChatRun {
 /** The most RAM, in MB, the chat runner keeps for the readings of earlier prompts (llama.cpp's own default is 8192). */
 export const PROMPT_CACHE_MB = 2048;
 
+/**
+ * The -ot entries that keep a file's lookup tables in RAM (`^per_layer_token_embd\.weight$=CPU`). Each word reads a few
+ * rows of such a table and never multiplies it, so a card gains nothing from holding it, and llama.cpp's fit, which
+ * fills the cards by size, could still put its gigabytes there with lazy mode off (lazy mode keeps a lazy tensor in RAM
+ * whatever -ot says, so the entry does no harm then). A table that an entry of `before` already places (Max mode sending
+ * it to a lender's RAM) is left to that entry: llama.cpp takes the first pattern that matches.
+ */
+export function tableOverrides(tables: string[], before: string[] = []): string[] {
+  const placedBy = (name: string) => before.some(o => {
+    try {
+      return new RegExp(o.slice(0, o.lastIndexOf('='))).test(name);
+    } catch {
+      return false;
+    }
+  });
+  return tables.filter(t => /^[\w.]+$/.test(t) && !placedBy(t)).map(t => `^${t.replace(/\./g, '\\.')}$=CPU`);
+}
+
 /** How llama-server is started for chat on `device`. `plainTemplates`: llama.cpp's own chat formats, for a model
  * whose template it cannot read (Mistral Nemo's). `card`: the device is a graphics card with memory of its own (a chip
  * built into the processor shares the RAM, so Auto keeps every layer on it there, as measured before). `key`: it then
@@ -355,8 +402,12 @@ export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' |
   if (run.lazyOff) args.push('-lzm', 'off');
   // Card choice: only these cards (with Max mode's lent ones, RPC0, RPC1… in --rpc order, which must be named too).
   const mine = placed ? [] : device === 'cuda' && run.mixedCards?.length ? run.mixedCards : idsFor(device, run.cards);
-  if (placed) args.push('-dev', run.maxPlace!.dev.join(','), '-ts', run.maxPlace!.split.join(','), ...(run.maxPlace!.override.length ? ['-ot', run.maxPlace!.override.join(',')] : []));
-  else if (mine.length) args.push('-dev', [...mine, ...(run.rpc ?? []).map((_, i) => `RPC${i}`)].join(','));
+  const override = [...(placed ? run.maxPlace!.override : []), ...(device !== 'cpu' || run.rpc?.length ? tableOverrides(run.ramTables ?? [], placed ? run.maxPlace!.override : []) : [])];
+  if (placed) args.push('-dev', run.maxPlace!.dev.join(','), '-ts', run.maxPlace!.split.join(','), ...(override.length ? ['-ot', override.join(',')] : []));
+  else {
+    if (mine.length) args.push('-dev', [...mine, ...(run.rpc ?? []).map((_, i) => `RPC${i}`)].join(','));
+    if (override.length) args.push('-ot', override.join(','));
+  }
   if (run.draft) {
     args.push('--spec-type', 'draft-simple', '-md', run.draft, '-ngld', device === 'cpu' || run.draftOn === 'ram' ? '0' : '999');
     const its = run.draftOn === 'ram' ? [] : idsFor(device, run.draftCard);

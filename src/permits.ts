@@ -8,6 +8,9 @@
 // answer), Ask each time (a card for every call, Once or No) and Allowed (no card). A tier only chooses when to ask:
 // the window list, the folder list, the key list and every other guard are code and apply after the tier says yes.
 
+import { cleanPermitWait } from './permitwait.ts';
+import { PERMIT_WAIT_MS } from './toolsnotice.ts';
+
 /** The two first kinds: Manual or Auto, as they always were. */
 export type OldKind = 'files' | 'web';
 /** Kinds that only read. */
@@ -38,6 +41,8 @@ export interface Permissions {
   /** The role bundles: research adds notes and findings to a chat with Web on; coding adds git and run in a listed folder. */
   research: boolean;
   coding: boolean;
+  /** How long a card waits for an answer before the answer carries on without it (ms; 0: Wait for me). src/permitwait.ts. */
+  permitWait: number;
 }
 
 export const KINDS: Array<{ kind: OldKind; name: string; what: string }> = [
@@ -64,7 +69,7 @@ const ACTS = new Set<TierKind>(TIER_KINDS.filter(k => k.acts).map(k => k.kind));
 
 const SAFE_TIERS = Object.fromEntries(TIER_KINDS.map(k => [k.kind, k.safe])) as Record<TierKind, Tier>;
 
-export const DEFAULT_PERMISSIONS: Permissions = { files: 'ask', web: 'ask', webDelay: true, tiers: { ...SAFE_TIERS }, windows: [], folders: [], commands: [], research: false, coding: false };
+export const DEFAULT_PERMISSIONS: Permissions = { files: 'ask', web: 'ask', webDelay: true, tiers: { ...SAFE_TIERS }, windows: [], folders: [], commands: [], research: false, coding: false, permitWait: PERMIT_WAIT_MS };
 
 const lines = (v: unknown, was: string[], most: number, long: number): string[] =>
   (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string').map(x => x.replace(/[\r\n\t]/g, ' ').trim()).filter(x => x && x.length <= long))].slice(0, most) : was);
@@ -93,6 +98,7 @@ export function cleanPermissions(raw: unknown, was: Permissions = DEFAULT_PERMIS
     commands: lines(o.commands, was.commands ?? [], 20, 300),
     research: typeof o.research === 'boolean' ? o.research : was.research === true,
     coding: typeof o.coding === 'boolean' ? o.coding : was.coding === true,
+    permitWait: cleanPermitWait(o.permitWait, was.permitWait),
   };
 }
 

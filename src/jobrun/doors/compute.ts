@@ -1,8 +1,9 @@
 // The compute door (src/compute.ts): a linked admin PC sends an app's WebAssembly job to run here on this PC's CPU and
 // RAM, with no AI model. Only when this PC's owner ticked "Run compute for apps" (allow.compute), never for a guest
-// link, never while this PC's owner has asked for it back or a model here is answering. One job at a time.
+// link, never while this PC's owner has asked for it back, a model here is answering or loaded (unless the app reserved
+// this PC), or a person is using it. One job at a time.
 import * as carry from '../../carry.ts';
-import { cleanJob, cpuComputing, runJob, stopJob } from '../../compute.ts';
+import { appThreads, cleanJob, cpuComputing, runJob, stopJob } from '../../compute.ts';
 import { stopGpuJob } from '../../gpu.ts';
 import { log } from '../../log.ts';
 import { inUse } from '../../pcbusy.ts';
@@ -63,6 +64,34 @@ export class DoneTally {
 /** The compute and GPU doors' tally. */
 export const doneTally = new DoneTally();
 
+/** A refusal of an app's job: its status, code and plain words. */
+export interface NotFree { status: 409; code: string; error: string }
+
+/**
+ * A PC with a model loaded is in use for chats (or pictures), as GET /app/v1/pcs says (not freeForWork): an app's job is
+ * refused there, unless that app reserved the PC (POST /pcs/reserve frees the models not answering; one loaded after is
+ * the app's own choice). `name`: the PC as the words start ("This PC", or its name in quotes).
+ */
+export function loadedRefusal(name: string, o: { chat: boolean; picture?: boolean; reservedByMe: boolean }): NotFree | null {
+  if (o.reservedByMe) return null;
+  if (o.chat) return { status: 409, code: 'loaded', error: `${name} has a chat model loaded (it is in use for chats). Free it or reserve the PC first.` };
+  if (o.picture) return { status: 409, code: 'loaded', error: `${name} has a picture model loaded (it is in use for pictures). Free it or reserve the PC first.` };
+  return null;
+}
+
+/** What is loaded on this PC, as its hello tells a linked PC: a chat model in a runner (or loading), a picture model connected. */
+export const loadedHere = () => ({ chat: d.chatList().some(m => !!d.runnerFor(m.id)), picture: d.imagePane?.view?.state === 'connected' });
+
+/**
+ * A person using a PC (a full-screen program, another program on its card, a key press lately: src/pcbusy.ts), by its
+ * owner's "Agents may run while I use this PC" setting; `node` gives that setting's default (on for a PC shared as a
+ * node, off otherwise), as the Agents page shows it. A look that fails holds nothing.
+ */
+export async function inUseRefusal(name: string, o: { node: boolean; ownGpu?: boolean }): Promise<NotFree | null> {
+  const use = await inUse(o).catch(() => ({ busy: false, why: '' }));
+  return use.busy ? { status: 409, code: 'in_use', error: `${name} is in use: ${use.why}.` } : null;
+}
+
 export const compute: Door = async (c, n) => {
   const { res, body, who, guest, away } = c;
   const { workerJson } = n;
@@ -72,11 +101,15 @@ export const compute: Door = async (c, n) => {
   if (away) return workerJson(res, 409, { error: `"${name}" is being used by its owner for now.`, code: 'owner_away' });
   if (d.busy()) return workerJson(res, 409, { error: `"${name}" is answering with a model now. Try again when it has finished.`, code: 'busy' });
   if (cpuComputing()) return workerJson(res, 409, { error: `"${name}" is running another compute job.`, code: 'computing' });
+  // A model loaded here and idle between chats: in use for chats, as the host's GET /pcs says, unless the host says the
+  // app reserved this PC (the reserve freed the models not answering here).
+  const loaded = loadedRefusal(`"${name}"`, { ...loadedHere(), reservedByMe: body.reserved === true });
+  if (loaded) return workerJson(res, loaded.status, { error: loaded.error, code: loaded.code });
   // A person at that PC (a full-screen program, another program on its card, or a key press lately), by its owner's own
   // "Agents may run while I use this PC" setting (src/pcbusy.ts): on for a node unless its owner turned it off.
   const use = await inUse({ node: true }).catch(() => ({ busy: false, why: '' }));
   if (use.busy) return workerJson(res, 409, { error: `"${name}" is in use: ${use.why}.`, code: 'in_use' });
-  const asked = cleanJob(body, availableParallelism());
+  const asked = cleanJob(body, appThreads(availableParallelism()));
   if ('error' in asked) return workerJson(res, asked.status, { error: asked.error, code: asked.code });
   // The link closing (the host gave up or was stopped) stops the job here too.
   const stop = new AbortController();

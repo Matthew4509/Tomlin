@@ -187,7 +187,9 @@ export async function inside(root: string, rel: unknown, mustBeText = true, env:
   if (!base) return null;
   const full = resolve(base, ...clean.split('/'));
   if (relative(base, full).startsWith('..')) return null;
-  const isIn = (real: string) => real === base || real.startsWith(base + sep);
+  // The top of a drive ("D:\") already ends in the separator: a file under it is "D:\x", not "D:\\x".
+  const under = base.endsWith(sep) ? base : base + sep;
+  const isIn = (real: string) => real === base || real.startsWith(under);
   // The file itself, when it is there: a link to a file outside the workspace is not followed.
   const realFile = await realpath(full).catch(() => null);
   if (realFile && !isIn(realFile)) return null;
@@ -196,7 +198,7 @@ export async function inside(root: string, rel: unknown, mustBeText = true, env:
   for (;;) {
     const real = await realpath(probe).catch(() => null);
     if (real) {
-      if (real !== base && !real.startsWith(base + sep)) return null;
+      if (real !== base && !real.startsWith(under)) return null;
       return real !== base && systemFolderWhy(real, env) && !systemFolderWhy(base, env) ? null : full;
     }
     const up = dirname(probe);
@@ -284,13 +286,13 @@ export async function listAll(root: string, folder = ''): Promise<{ files: Entry
   return { files: sorted.slice(0, MAX_LISTED), more: more || sorted.length > MAX_LISTED };
 }
 
-export async function read(root: string, given: unknown): Promise<{ path: string; text: string } | { error: string }> {
+export async function read(root: string, given: unknown): Promise<{ path: string; text: string } | { error: string; big?: true }> {
   const rel = await longRel(root, given);
   const full = await inside(root, rel);
   if (!full) return { error: 'That is not a text file in the workspace.' };
   const s = await stat(full).catch(() => null);
   if (!s?.isFile()) return { error: 'There is no such file.' };
-  if (s.size > MAX_BYTES) return { error: 'That file is over 1 MB, too big to edit here.' };
+  if (s.size > MAX_BYTES) return { error: 'That file is over 1 MB, too big to edit here.', big: true };
   return { path: cleanPath(rel)!, text: await readFile(full, 'utf8') };
 }
 

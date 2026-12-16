@@ -6,8 +6,8 @@ import { backingUp, lockWhy } from '../backuphooks.ts';
 import { driveAdvice } from '../driveadvice.ts';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { modelParts } from '../carry.ts';
-import { type MoveFile, ModelsHome, SPARE, byDrive, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
+import { modelParts, partPaths } from '../carry.ts';
+import { type MoveFile, ModelsHome, SPARE, byDrive, clearMoveLeftovers, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
 import { isNetworkPath, NETWORK_WHY, overlaps } from '../workspace.ts';
 import { HOME, ROOT, type Routes, chatModels, json, modelsHome } from './core.ts';
 import { foundFirst } from './disk.ts';
@@ -88,6 +88,21 @@ export const moveNow = (): (MoveState & { id: string }) | null => (move ? { ...m
 /** A Move to SSD between its first check and its start (it reads the drives and tests the folder meanwhile). */
 let ssdStarting = false;
 const moving = () => move?.state.state === 'moving' || ssdStarting;
+/**
+ * At the start: the copies a move cut off by a crash left on the new drive are cleared (each file is still where it was,
+ * as a move removes it only after all of its model is in place). Every move waits for this first.
+ */
+const cleared = clearMoveLeftovers([modelsHome.dir(), ...modelsHome.others()]).catch(() => [] as string[]);
+
+/** Why a model in parts is not moved: a part of it is missing ('' when every part is there). Said before anything is copied. */
+async function notWholeWhy(path: string, name: string): Promise<string> {
+  const want = partPaths(path);
+  if (want.length < 2) return '';
+  const names = new Set((await readdir(dirname(path)).catch(() => [] as string[])).map(n => n.toLowerCase()));
+  const missing = want.flatMap((p, k) => (names.has(basename(p).toLowerCase()) ? [] : [k + 1]));
+  if (!missing.length) return '';
+  return `${name} is not complete: part${missing.length === 1 ? '' : 's'} ${missing.join(', ')} of ${want.length} ${missing.length === 1 ? 'is' : 'are'} missing, so nothing was moved. Download it again, or delete it.`;
+}
 
 /** The models on this PC with the full path of each (a chat model in parts counts once, by its first part). */
 function modelsHere(): { name: string; path: string; bytes: number }[] {
@@ -156,8 +171,7 @@ export async function chooseModelsHome(want: unknown, ownMove = false): Promise<
   if (overlaps(dir, [ROOT, HOME.data, HOME.backups])) return { status: 400, body: { error: 'Models cannot be kept inside TOMLIN\'s own program, data or backups folder (or in a folder that holds one of them). Pick another folder.' } };
   // A backup drive's backups folder (src/backups.ts) is never read as models: a backup is not loaded from.
   if (/[\\/]TOMLIN[\\/]backups(?:[\\/]|$)/i.test(dir) || /[\\/]TOMLIN[\\/]?$/i.test(dir)) return { status: 400, body: { error: `${dir} is (or holds) a backup drive's backups folder. Pick another folder for the models, for example ${driveModelsDir(driveOf(dir))}.` } };
-  const other = chatModels.other();
-  if (other && resolve(other).toLowerCase() === resolve(dir).toLowerCase()) return { status: 400, body: { error: `${dir} is already connected as another program's models folder (Connect). Pick a folder of TOMLIN's own, for example ${driveModelsDir(driveOf(dir))}.` } };
+  if (chatModels.namedAll().some(o => resolve(o).toLowerCase() === resolve(dir).toLowerCase())) return { status: 400, body: { error: `${dir} is already connected as another program's models folder (Connect). Pick a folder of TOMLIN's own, for example ${driveModelsDir(driveOf(dir))}.` } };
   forgetDrives();
   const on = (await drives()).find(d => d.drive === driveOf(dir));
   if (on && /^fat(32|16|12)?$/i.test(on.fs)) return { status: 400, body: { error: `${on.drive} is formatted as ${on.fs}, which cannot hold a file bigger than 4 GB, and most models are bigger. Use a drive formatted as exFAT or NTFS (a USB drive can be formatted again in File Explorer; that erases it).` } };
@@ -210,6 +224,7 @@ export const modelHomePost: Routes = {
     move = job;
     void (async () => {
       try {
+        await cleared;
         await moveModels(from, modelsHome.dir(), { state: job.state, signal: job.ac.signal, inUse: p => inUseNow().has(resolve(p).toLowerCase()) });
       } catch (e) {
         job.state.state = 'failed';
@@ -269,6 +284,8 @@ async function toSsd(res: Parameters<Routes[string]>[0]['res'], b: Record<string
     await heldRefresh();
     if (seedingWhy(name, [path])) return json(res, 409, { error: seedingWhy(name, [path]) });
     if ((await inUseRead()).has(resolve(path).toLowerCase())) return json(res, 409, { error: `${name} is loaded now: press Drop in the top bar first, then Move to SSD.` });
+    const notWhole = await notWholeWhy(path, name);
+    if (notWhole) return json(res, 409, { error: notWhole });
     // Free space now, not as last read (an action waits for the whole reading, unlike the list).
     forgetDrives();
     await Promise.all([drives(), driveKinds()]);
@@ -290,17 +307,14 @@ async function toSsd(res: Parameters<Routes[string]>[0]['res'], b: Record<string
   }
 }
 
-/** Moves one chat model of this PC (all its parts) into the chosen models folder: copied, checked by size, then removed. */
+/**
+ * Moves one chat model of this PC (all its parts) into the chosen models folder: every part copied and checked, then
+ * all put in place, then removed (moveFiles). Its parts were found whole first (notWholeWhy).
+ */
 async function startOne(m: { file: string }, path: string, name: string, said: string) {
   {
     // The model's files (all its parts), at the same place inside the new folder's chat/.
-    let names: string[] = [];
-    try {
-      names = await readdir(dirname(path));
-    } catch {
-      // its folder cannot be read now: the file itself still moves
-    }
-    const files = modelFiles(modelParts(basename(path), names).map(n => join(dirname(path), n)), ['chat', ...m.file.split('/').slice(0, -1)].join('/'));
+    const files = modelFiles(partPaths(path), ['chat', ...m.file.split('/').slice(0, -1)].join('/'));
     // Each file's SHA-256 from Hugging Face, when known: the copy is checked against it as well as against the bytes read.
     const sums = await knownHashes(name);
     return startFiles(files.map(f => ({ ...f, ...(sums[f.rel.split('/').pop()!.toLowerCase()] ? { sha256: sums[f.rel.split('/').pop()!.toLowerCase()] } : {}) })), name, said);
@@ -316,7 +330,9 @@ function startFiles(files: MoveFile[], name: string, said: string) {
     move = job;
     void (async () => {
       try {
-        await moveFiles(files, modelsHome.dir(), { state: job.state, signal: job.ac.signal, inUse: p => inUseNow().has(resolve(p).toLowerCase()) });
+        await cleared;
+        // One model: all of its files move, or none (a part that fails leaves every part where it was).
+        await moveFiles(files, modelsHome.dir(), { whole: name, state: job.state, signal: job.ac.signal, inUse: p => inUseNow().has(resolve(p).toLowerCase()) });
       } catch (e) {
         job.state.state = 'failed';
         job.state.said = `The move stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}. ${name} is still where it was.`;
@@ -349,6 +365,8 @@ async function toDrive(b: Record<string, unknown>): Promise<{ status: number; bo
   if (seedingWhy(name, [path])) return wrap(409, { error: seedingWhy(name, [path]) });
   if (driveOf(path).toUpperCase() === drive) return wrap(400, { error: `${name} is on ${drive} already.` });
   if ((await inUseRead()).has(resolve(path).toLowerCase())) return wrap(409, { error: `${name} is loaded now: press Drop in the top bar first, then move it.` });
+  const notWhole = await notWholeWhy(path, name);
+  if (notWhole) return wrap(409, { error: notWhole });
   forgetDrives();
   const free = (await drives()).find(x => x.drive.toUpperCase() === drive)?.free ?? null;
   if (free !== null && free < m.bytes + SPARE) return wrap(409, { error: `${drive} has ${Math.floor(free / 2 ** 30)} GB free: ${name} needs ${Math.ceil(m.bytes / 2 ** 30)} GB and ${SPARE / 2 ** 30} GB to spare.` });
@@ -402,5 +420,5 @@ async function pictureToDrive(id: string, drive: string): Promise<{ status: numb
     const set = await chooseModelsDrive(drive, true);
     if (set.status !== 200) return set;
   }
-  return wrap(200, startFiles(files, name, `Moving ${name} to ${drive}. Each file stays where it is until its copy there is checked. New models on this PC go to ${modelsHome.dir()} from now on.`));
+  return wrap(200, startFiles(files, name, `Moving ${name} to ${drive}. Every file stays where it is until all of its copies there are checked. New models on this PC go to ${modelsHome.dir()} from now on.`));
 }

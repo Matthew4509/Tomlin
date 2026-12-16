@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readData, updateData } from './atomic.ts';
+import { cardOutOfMemory } from './llama.ts';
 import type { Device } from './runtimes.ts';
 
 export type FaultKind = 'crash' | 'load';
@@ -117,6 +118,9 @@ export function faultWords(tail: string, o: { device: Device | ''; runnerName: s
   const when = o.kind === 'crash' ? `while ${o.modelName || 'the model'} was loaded` : `while loading ${o.modelName || 'the model'}`;
   if (/illegal memory access|illegal address|cudaerrorillegaladdress/.test(t)) return `${runner} crashed ${when}: the NVIDIA card reported an illegal memory access. This is a fault in that runner build on this card, not in your chat; another runner version, or Vulkan, usually avoids it.`;
   if (/cuda error|cublas_status|ggml_cuda|cudamalloc/.test(t) && /out of memory|cudaerrormemoryallocation/.test(t)) return `${runner} ran out of memory on the NVIDIA card ${when}. A smaller context, or putting part of the model in RAM, frees room on the card.`;
+  // Any other card that ran out of its own memory (Vulkan, ROCm, a named CUDA buffer): src/llama.ts cardOutOfMemory.
+  const card = cardOutOfMemory(tail);
+  if (card !== null) return `${runner} ran out of memory on the graphics card${card ? ` (${card})` : ''} ${when}. A smaller context, fewer cards, or putting part of the model in RAM, frees room on the card.`;
   if (/vk::|vulkan|vk_error|errordevicelost/.test(t) && /device ?lost/.test(t)) return `${runner} lost the graphics chip ${when} (Vulkan "device lost"): the card driver reset. A newer driver, or another runner, may help.`;
   if (/out of memory|failed to allocate|unable to allocate|bad_alloc|not enough memory/.test(t)) return `${runner} ran out of memory ${when}. Close other programs, choose a smaller context, or a smaller model.`;
   if (/cuda error/.test(t)) return `${runner} crashed ${when} with a CUDA error. Another runner version, or Vulkan, may avoid it.`;
