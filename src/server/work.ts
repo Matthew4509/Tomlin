@@ -498,7 +498,7 @@ export const workPost: Routes = {
     // Save under a code block in an answer (fromAnswer) writes words a model wrote: it is marked as a model save, so the
     // next command in that folder asks first, and older copies are kept as a model save keeps them.
     const fromAnswer = b.fromAnswer === true;
-    const r = await ws.save(await workspaceDir(), b.path, b.text, b.create !== false, fromAnswer, !fromAnswer);
+    const r = await ws.save(await workspaceDir(), b.path, b.text, b.create !== false, fromAnswer, !fromAnswer, b.newOnly === true);
     return json(res, 'error' in r ? 400 : 200, r);
   },
   '/api/files/folder': async ({ res, b }) => {

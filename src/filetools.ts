@@ -363,7 +363,7 @@ const DID_CHANGE = /\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:now|also|just|already|suc
 /** "index.html has been updated", "the changes have been saved", "both pages are now updated". */
 const BEEN_CHANGED = new RegExp(`(?:\\b(?:files?|pages?|stylesheets?|changes?|edits?)|${CLAIM_NAME})\\s+(?:(?:has|have)\\s+(?:now\\s+)?been|(?:is|are|was|were)\\s+now)\\s+(?:successfully\\s+)?(?:added|changed|updated|edited|saved|written|created|modified|applied|made|fixed|styled)\\b`, 'i');
 /** "Updated index.html …", "- Added a sidebar to post-1.html": a line or sentence that opens with the change and names a file. */
-const OPENS_CHANGED = new RegExp(`^\\s*(?:[-*•]\\s+|\\d+\\.\\s+)?(?:\\*\\*)?(?:Added|Updated|Changed|Edited|Modified|Saved|Created|Wrote|Fixed|Inserted|Styled|Replaced|Removed)\\b[^\\n]{0,120}?${CLAIM_NAME}`);
+const OPENS_CHANGED = new RegExp(`^\\s*(?:[-*•]\\s+|\\d+\\.\\s+)?(?:\\*\\*)?(?:Added|Updated|Changed|Edited|Modified|Saved|Created|Wrote|Fixed|Inserted|Styled|Replaced|Removed)\\b[^\\n]{0,120}?(?:${CLAIM_NAME}|\\b(?:files?|pages?|stylesheets?)\\b)`);
 /** A file word or a file's name in the sentence: a first-person change counts only when it is about files. */
 const FILE_WORD = new RegExp(`\\b(?:files?|pages?|stylesheets?|folder|disk|drive)\\b|${CLAIM_NAME}`, 'i');
 /** A sentence that says nothing was changed: "no files were changed", "I could not save", "I ran out of tool calls". */
@@ -382,7 +382,9 @@ export function changeClaimed(text: string): boolean {
   if (ANSWER_SAYS_NONE.test(t)) return false;
   // Sentences: a full stop that ends one (not the one in "styles.css"), a ! or ?, or a line break.
   const sentences = t.split(/(?<=[!?])\s+|\.(?!\w)\s*|\n+/);
-  return sentences.some(s => !SAYS_NONE.test(s) && ((DID_CHANGE.test(s) && FILE_WORD.test(s)) || BEEN_CHANGED.test(s) || OPENS_CHANGED.test(s)));
+  // A no in brackets is an aside, not the sentence's own no: "Saved changes to all five pages (no stylesheet change
+  // needed)" still claims the pages were saved (N3 rerun, 16 Dec: that answer saved nothing and was not noted).
+  return sentences.some(s => !SAYS_NONE.test(s.replace(/\([^()]*\)/g, ' ')) && ((DID_CHANGE.test(s) && FILE_WORD.test(s)) || BEEN_CHANGED.test(s) || OPENS_CHANGED.test(s)));
 }
 
 /** Under an answer that says it changed files when no file was saved in it (the folder given, its file tools on). */

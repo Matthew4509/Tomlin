@@ -26,6 +26,7 @@ import type { Remote } from '../store.ts';
 import { d, sleep } from './shared.ts';
 import { asksTo, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
 import { computeNow } from '../compute.ts';
+import { publishedSentence, shippedHashes, type HashIndex } from '../hfhashes.ts';
 import { gpuNow } from '../gpu.ts';
 import * as ub from '../updatebusy.ts';
 import { keyIdHeld, keyUsable, ownPinTaken, pinTyped } from './hostpins.ts';
@@ -36,7 +37,7 @@ import { cacheBytes, modelShape } from '../gguf.ts';
 import * as linux from '../linuxupdate.ts';
 import { log } from '../log.ts';
 import { labelOf } from './maxhost.ts';
-import { carried, cleanKept, followFetch, keptDue, plainAsk, type CarriedKind, type CarriedMeta, type KeptAsk } from './comeback.ts';
+import { carried, cleanKept, followFetch, keptDue, plainAsk, unreached, type CarriedKind, type CarriedMeta, type KeptAsk } from './comeback.ts';
 
 // ---- Copies between linked PCs (src/carry.ts): this PC's side ----
 
@@ -354,6 +355,109 @@ const sendableRunners = () => [...d.runner.runtimes.idsOf('llama', 'cuda'), ...d
 
 const GBs = (n: number) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 
+// ---- G4: every Send and Copy is checked byte for byte, as a Move is ----
+
+/**
+ * What a check after a Send or a Copy proved: every byte, or nothing beyond the size (and why it could not finish).
+ * `sums`: each file's whole SHA-256, worked out by the check itself (no second read), for TOMLIN's list of published
+ * files (src/hfhashes.ts); `published`: what that list says of them, in plain words.
+ */
+export type Proof = { checked: true; sums: { name: string; bytes: number; sha256: string }[]; published: string } | { checked: false; why: string };
+
+/** A proved check: its sums, and what TOMLIN's list of published files says of them (read from disk, never online). */
+function proved(sums: { name: string; bytes: number; sha256: string }[]): Proof {
+  return { checked: true, sums, published: publishedSentence(shippedHashes(), sums) };
+}
+
+/** Why a check could not finish, in plain words: Stop pressed, the link dropped, or what that PC answered (an older TOMLIN cannot check). */
+export function uncheckedWhy(e: unknown, signal: AbortSignal, pcName: string): string {
+  if (signal.aborted) return 'Stop was pressed during the check';
+  if (unreached(e)) return `"${pcName}" stopped answering during the check`;
+  const said = String((e as Error)?.message ?? e).replace(/[.\s]+$/, '');
+  return `the check could not finish: ${said}. A TOMLIN there older than this one cannot check: update it there`;
+}
+
+/**
+ * What a failed check of a sent copy says (Send, Move): what the second read of both PCs and TOMLIN's list of published
+ * files showed, and what to do. Never tells anyone to delete a file that is not proved damaged: the file on the other PC
+ * may be that PC's own model of the same name (another version or build), which is fine as it is.
+ * `which`: what verifySent's onWhich said (null: the sizes differed, so the files were not read again).
+ */
+export function failedWords(o: { pc: string; bad: string; aside: string; which: carry.SentVerdict | null; move: boolean }): string {
+  const head = `The copy on "${o.pc}" is not the same as this PC's file (${o.bad}), read twice on both PCs${o.move ? ', so nothing was removed from this PC' : ''}.`;
+  const w = o.which ? carry.whichSide(o.which) : null;
+  const pub = w?.repo ? `the published file of ${w.repo} on Hugging Face` : 'the published file';
+  const set = o.aside ? ` The copy this PC sent was set aside on "${o.pc}" as ${o.aside}: it is not listed there and is not counted as a copy.` : '';
+  const again = o.move ? 'move it again' : 'send it again';
+  const keep = ` Nothing was deleted on either PC. If the file on "${o.pc}" is that PC's own model of the same name, it is fine as it is; to replace it, delete it there yourself first, then ${again}.`;
+  if (w?.side === 'there') return `${head} The file on "${o.pc}" is ${pub} and this PC's file is not: this PC's file is the damaged one${w.hereDamaged ? '' : ' (or another build)'}. Nothing was set aside or deleted on either PC. Download the model again on this PC, or copy it here from "${o.pc}".`;
+  if (w?.side === 'both') return `${head} Both are published files (${w.repo} on Hugging Face), two versions with one name: neither is damaged.${set}${o.aside ? '' : keep}`;
+  if (w?.side === 'here') {
+    if (o.aside) return `${head} This PC's file is ${pub}; the copy there is not.${set} Delete it there when you like, then ${again}.`;
+    if (w.thereDamaged) return `${head} This PC's file is ${pub}; the file on "${o.pc}" matches no published version of it, so it is damaged. Delete it on "${o.pc}" (its Models list), then ${again}.`;
+    return `${head} This PC's file is ${pub}; the file on "${o.pc}" is not: it is damaged, or another build of a model with this name.${keep}`;
+  }
+  if (w?.hereDamaged) return `${head} This PC's file matches no published version of it (${w.repo} on Hugging Face), so this PC's file is damaged: download it again here.${set}${o.aside ? '' : keep}`;
+  const unknown = o.which ? " Which of the two is right is not known: TOMLIN's list of published files cannot tell for this file." : ' Which of the two is right was not worked out.';
+  return o.aside ? `${head}${set}${unknown} This PC's file is as it was: ${again}.` : `${head}${unknown}${keep}`;
+}
+
+/**
+ * Checks a model this PC has just sent to a linked PC (Send, Copy file or Stream on demand), every byte: both PCs hash the
+ * same ranges (carry.verifySent). A copy that differs is set aside there (as <name>.failed, so it is not listed or counted
+ * as a copy) and this throws what happened and what to do. A check that cannot finish gives back why, never a pass.
+ */
+export async function proveSent(w: carry.Wire, o: { kind: carry.CarryKind; model: string; name: string; files: carry.FileRef[]; pcName: string; progress: Parameters<carry.TransferRun>[0]; signal: AbortSignal; where?: 'memory'; range?: number; published?: HashIndex }): Promise<Proof> {
+  const total = o.files.reduce((n, f) => n + f.bytes, 0);
+  o.progress({ stage: 'check', done: 0, bytes: total });
+  const sentFiles = o.files.map(f => ({ name: f.name, bytes: f.bytes }));
+  const where = o.where === 'memory' ? { where: o.where } : {};
+  let aside = '';
+  const onBad = async (k: number) => {
+    const a = await w.ask('/worker/carry-aside', { kind: o.kind, model: o.model, name: o.name, files: sentFiles, file: k, ...where }).catch(() => null);
+    aside = a?.aside === true ? String(a.file ?? '') : '';
+  };
+  let bad: string | null;
+  const sums: { name: string; bytes: number; sha256: string }[] = [];
+  const onWhole = (k: number, sha256: string) => void sums.push({ name: o.files[k].name, bytes: o.files[k].bytes, sha256 });
+  let which: carry.SentVerdict | null = null;
+  const onWhich = (v: carry.SentVerdict) => void (which = v);
+  try {
+    bad = await carry.verifySent(w, { kind: o.kind, model: o.model, name: o.name, files: o.files, progress: o.progress, signal: o.signal, onBad, onWhole, onWhich, ...where, ...(o.range ? { range: o.range } : {}), ...(o.published ? { published: o.published } : {}) });
+  } catch (e) {
+    return { checked: false, why: uncheckedWhy(e, o.signal, o.pcName) };
+  }
+  if (!bad) return proved(sums);
+  throw new Error(failedWords({ pc: o.pcName, bad, aside, which, move: false }));
+}
+
+/**
+ * Checks a model this PC has just copied from a linked PC (Copy, not a Move), every byte: both PCs hash the same ranges
+ * (carry.verifyPulled). A copy that differs is not kept: the file that differs goes back to a part (verifyPulled), and
+ * the rest this copy wrote are deleted (carry.dropPulled), so nothing damaged is listed or counted here; this throws
+ * what happened and what to do. A check that cannot finish gives back why, never a pass.
+ */
+export async function provePulled(w: carry.Wire, o: { kind: 'chat' | 'image'; model: string; got: { files: string[]; wrote: string[] }; bytes: number; pcName: string; progress: Parameters<carry.TransferRun>[0]; signal: AbortSignal; range?: number }): Promise<Proof> {
+  o.progress({ stage: 'check', done: 0, bytes: o.bytes });
+  let bad: string | null;
+  const sums: { name: string; bytes: number; sha256: string }[] = [];
+  const onWhole = (k: number, name: string, sha256: string) => void sums.push({ name: basename(o.got.files[k] ?? name), bytes: 0, sha256 });
+  try {
+    bad = await carry.verifyPulled(w, { kind: o.kind, model: o.model, paths: o.got.files, progress: o.progress, signal: o.signal, onWhole, ...(o.range ? { range: o.range } : {}) });
+  } catch (e) {
+    return { checked: false, why: uncheckedWhy(e, o.signal, o.pcName) };
+  }
+  if (!bad) {
+    for (const [k, x] of sums.entries()) x.bytes = await carry.sizeOf(o.got.files[k]);
+    return proved(sums);
+  }
+  const dropped = await carry.dropPulled(o.got);
+  throw new Error(`The copy here is not the same as the file on "${o.pcName}" (${bad}), so it is not used and not listed here. ${dropped ? 'The copy here was deleted: copy it again.' : 'Delete what is left of it here (Models), then copy it again.'}`);
+}
+
+/** The words for a copy whose check could not finish: plainly not proved, and how to prove it. */
+const notChecked = (why: string) => `copied, NOT checked (${why}). Its size is right, but its bytes were not compared with the file it came from, so do not count on it as a good copy yet.`;
+
 /** Starts a copy of a linked PC's shared model to this PC. */
 export const copyFrom = (b: Record<string, unknown>) => begin('copy', b);
 
@@ -373,21 +477,29 @@ async function copyPlan(b: Record<string, unknown>): Promise<Plan> {
   // Model storage's Move from a linked PC: copied here, checked range by range against its file, then deleted there.
   const thenRemove = b.thenRemove === true;
   return { meta: { kind: thenRemove ? 'move' : 'copy', what: shared!.name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
+    progress({ stage: 'get' });
     const got = await carry.pull(w, { kind, model, dest, progress, signal });
-    d.carry.onInstalled();
-    if (thenRemove) {
-      const bad = await carry.verifyPulled(w, { kind, model, paths: got.files, progress, signal });
-      if (bad) {
-        const dropped = await carry.dropPulled(got);
+    if (!thenRemove) {
+      // G4: a Copy is checked byte for byte too, and listed here only once it is proved (or said plainly not to be).
+      const proof = await provePulled(w, { kind, model, got, bytes: shared!.bytes, pcName: r.name, progress, signal }).catch(e => {
         d.carry.onInstalled();
-        throw new Error(`The copy here did not check out against the file on "${r.name}" (${bad}), so nothing was deleted there. ${dropped ? 'The copy here was deleted: try again.' : 'Delete the copy here, then try again.'}`);
-      }
-      // Only the files copied and checked go there (an older PC there ignores the list: the copy here was whole, see pull).
-      const gone = await removeModelOn({ pc: r.id, kind, id: model, files: got.files.map(f => basename(f)), ...(typeof b.nodePin === 'string' ? { nodePin: b.nodePin } : {}) });
-      if (gone.status !== 200) return `${shared!.name} is on this PC now, copied and checked, but it stays on "${r.name}": ${String((gone.body as { error?: unknown }).error ?? 'it could not be deleted there')} Select it there on Model storage and press Delete when you are ready.`;
-      return `${shared!.name} is on this PC now, checked against its file, and deleted from "${r.name}" (${GBs(shared!.bytes)} freed there).`;
+        throw e;
+      });
+      d.carry.onInstalled();
+      if (!proof.checked) return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}) from "${r.name}": ${notChecked(proof.why)} To prove it, delete it here and copy it again.`;
+      return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${r.name}" and checked byte for byte. ${proof.published} ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
     }
-    return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${r.name}". ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
+    d.carry.onInstalled();
+    const bad = await carry.verifyPulled(w, { kind, model, paths: got.files, progress, signal });
+    if (bad) {
+      const dropped = await carry.dropPulled(got);
+      d.carry.onInstalled();
+      throw new Error(`The copy here did not check out against the file on "${r.name}" (${bad}), so nothing was deleted there. ${dropped ? 'The copy here was deleted: try again.' : 'Delete the copy here, then try again.'}`);
+    }
+    // Only the files copied and checked go there (an older PC there ignores the list: the copy here was whole, see pull).
+    const gone = await removeModelOn({ pc: r.id, kind, id: model, files: got.files.map(f => basename(f)), ...(typeof b.nodePin === 'string' ? { nodePin: b.nodePin } : {}) });
+    if (gone.status !== 200) return `${shared!.name} is on this PC now, copied and checked, but it stays on "${r.name}": ${String((gone.body as { error?: unknown }).error ?? 'it could not be deleted there')} Select it there on Model storage and press Delete when you are ready.`;
+    return `${shared!.name} is on this PC now, checked against its file, and deleted from "${r.name}" (${GBs(shared!.bytes)} freed there).`;
   } };
 }
 
@@ -457,12 +569,26 @@ async function sendPlan(b: Record<string, unknown>): Promise<Plan> {
   // A hire to put on it once it has arrived (the move window): done here, so the window may be closed while it copies.
   const hire = kind === 'chat' && typeof b.hire === 'string' && d.staff.get(b.hire) ? b.hire : '';
   return { meta: { kind: 'send', what: name, pc: r.id, pcName: r.name }, keep: where !== 'memory', run: async (progress, signal) => {
+    progress({ stage: 'send', done: 0, bytes: files.reduce((n, f) => n + f.bytes, 0) });
     const sent = await carry.push(w, { kind, model, name, files, progress, signal, ...(where === 'memory' ? { where } : {}) });
+    const memory = where === 'memory';
+    // G4: every byte of what is there is checked against this PC's file, as a Move does. A copy on its drive is checked
+    // even when nothing was sent (one left by an earlier send that was cut short, or one not proved then, is proved now).
+    // Held in its memory already: that may be its drive's copy, which this send did not make, so it is left as it is.
+    // A copy that fails its check throws here, before a hire is put on it.
+    const proof = memory && !sent ? null : await proveSent(w, { kind, model, name, files, pcName: r.name, progress, signal, ...(memory ? { where: 'memory' as const } : {}) });
     const moved = hire ? await moveHireThere(r, files[0].name, hire) : '';
-    if (moved) return `${name} is on "${r.name}" now.${moved}`;
-    if (where === 'memory') return sent ? `${name} is in the memory of "${r.name}" now, with nothing written to its drive. It is gone when "${r.name}" is turned off, and is copied again when next needed.` : `${name} was on "${r.name}" already: nothing was sent.`;
-    if (kind === 'video') return sent ? `${name} is on "${r.name}" now, checked: a Videographer there can make clips with it once it has the video runner (Models, Model runners).` : `${name} was on "${r.name}" already: nothing was sent.`;
-    return sent ? `${name} is on "${r.name}" now. This PC can use it.` : `${name} was on "${r.name}" already: nothing was sent.`;
+    if (!proof) return moved ? `${name} is on "${r.name}" now.${moved}` : `${name} was on "${r.name}" already: nothing was sent.`;
+    // Checked: said so. Not checked: said plainly first, with how to prove it last.
+    const said = proof.checked ? `checked byte for byte.${proof.published ? ` ${proof.published}` : ''}` : notChecked(proof.why);
+    const tail = proof.checked ? '' : ' Press Copy file again to check it: nothing is sent again, both PCs read it through.';
+    if (moved) return `${name} is on "${r.name}" now, ${said}${moved}${tail}`;
+    if (!sent) return proof.checked ? `${name} was on "${r.name}" already: nothing was sent, and it was checked byte for byte against this PC's file.${proof.published ? ` ${proof.published}` : ''}` : `${name} was on "${r.name}" already: nothing was sent, and it is NOT checked (${proof.why}).${tail}`;
+    if (memory) return proof.checked
+      ? `${name} is in the memory of "${r.name}" now, ${said} Nothing was written to its drive. It is gone when "${r.name}" is turned off, and is copied again when next needed.`
+      : `${name} is in the memory of "${r.name}" now, with nothing written to its drive: ${said} It is gone when "${r.name}" is turned off, and is copied again, and checked, when next needed.`;
+    if (kind === 'video') return `${name} is on "${r.name}" now, ${said} A Videographer there can make clips with it once it has the video runner (Models, Model runners).${tail}`;
+    return `${name} is on "${r.name}" now, ${said} This PC can use it.${tail}`;
   } };
 }
 
@@ -761,8 +887,20 @@ async function movePlan(b: Record<string, unknown>): Promise<Plan> {
     progress({ stage: 'send', done: 0, bytes: total });
     await carry.push(w, { kind, model, name, files, progress, signal });
     progress({ stage: 'check', done: 0, bytes: total });
-    const bad = await carry.verifySent(w, { kind, model, name, files, progress, signal });
-    if (bad) throw new Error(`The copy on "${r.name}" is not the same as this PC's file (${bad}), so nothing was removed from this PC. Delete that copy on "${r.name}" (its Models list), then move it again.`);
+    // G3: the copy that failed is set aside there (as <name>.failed), so it is never listed or counted as another copy
+    // of this model, and a later Delete here is never told it is safe because of it. An older TOMLIN there cannot.
+    let aside = '';
+    const sentFiles = files.map(f => ({ name: f.name, bytes: f.bytes }));
+    const onBad = async (k: number) => {
+      const a = await w.ask('/worker/carry-aside', { kind, model, name, files: sentFiles, file: k }).catch(() => null);
+      aside = a?.aside === true ? String(a.file ?? '') : '';
+    };
+    // A range that differs is read again on both PCs, then both whole files are held against the list of published
+    // files: the words say which side is damaged when that is known, and never to delete a file that is not proved so.
+    let which: carry.SentVerdict | null = null;
+    const onWhich = (v: carry.SentVerdict) => void (which = v);
+    const bad = await carry.verifySent(w, { kind, model, name, files, progress, signal, onBad, onWhich });
+    if (bad) throw new Error(failedWords({ pc: r.name, bad, aside, which, move: true }));
     // Only the files sent and checked go here: when any other file of the model is here, none do.
     const gone = await d.removeModel!(kind, model, files.map(f => f.name));
     if (gone.status !== 200) return `${name} is on "${r.name}" now, copied and checked, but it stays on this PC: ${String(gone.body.error ?? 'it could not be removed')} Delete it here when you are ready.`;
@@ -947,6 +1085,7 @@ export async function removeModelOn(b: Record<string, unknown>) {
     const proved = Array.isArray(b.files) ? { files: b.files.filter((x): x is string => typeof x === 'string') } : {};
     const a = await wireFor(r).ask('/worker/model-remove', { kind: b.kind === 'image' ? 'image' : 'chat', id: String(b.id ?? ''), ...proved, ...sent });
     await ownPinTaken(sent, r);
+    log.info('storage', `${String(b.id ?? 'A model')} deleted from "${r.name}"${proved.files ? ' at the end of a move' : ''}.`);
     // That PC says "this PC" of itself: here it is named (1 Dec: a stick's delete read as one on the admin PC).
     return { status: 200, body: { said: String(a.said ?? `Deleted from "${r.name}".`).replace(/\bfrom this PC\b/, `from "${r.name}"`) } };
   } catch (e) {
@@ -1662,6 +1801,9 @@ interface BackupSet {
   more: boolean;
   /** Ticked projects whose folder is not there now: no backup is made while any is (it would record them as emptied). */
   missing: string[];
+  /** Workspace folders that are there but could not be listed: no backup is made while any is (their files would be
+   * recorded as deleted, and drop out of the PC's copy once its older backups are trimmed; outside audit C4, 17 Dec 2026). */
+  unread: string[];
   /** The whole set: the same now as at the last backup = nothing to send. */
   sig: string;
   parts: Record<string, { name: string; dir: string; sig: string; files: number; bytes: number; left: { path: string; bytes: number }[]; how: 'git' | 'folder'; note?: string }>;
@@ -1673,6 +1815,7 @@ async function backupSet(): Promise<BackupSet> {
   const ws = await git.workFiles(await d.workspaceDir());
   const files = [...ws.files];
   let more = ws.more;
+  const unread = ws.unread.map(rel => rel || 'the TOMLIN workspace folder');
   const parts: BackupSet['parts'] = {};
   const missing: string[] = [];
   const { dirs } = await chosen();
@@ -1681,11 +1824,12 @@ async function backupSet(): Promise<BackupSet> {
     const name = names.get(pb.keyOf(dir))!;
     const got = await pb.projectFiles(dir);
     if (got.missing) missing.push(name);
+    for (const rel of got.unread ?? []) unread.push(rel ? `${name}/${rel}` : name);
     more ||= got.more;
     for (const f of got.files) files.push({ ...f, path: `${pb.PREFIX}/${name}/${f.path}` });
     parts[pb.keyOf(dir)] = { name, dir, sig: pb.signatureOf(got.files), files: got.files.length, bytes: got.files.reduce((n, f) => n + f.bytes, 0), left: got.left, how: got.how, note: got.note };
   }
-  return { files, more, missing, sig: git.signature(files), parts };
+  return { files, more, missing, unread, sig: git.signature(files), parts };
 }
 
 /** The set's files with their git ids (those unchanged since the last time from the kept list). */
@@ -1789,6 +1933,7 @@ async function sendProjects(r: Remote, progress: (p: Partial<Pick<carry.Transfer
   const w = wireFor(r);
   const set = await backupSet();
   if (set.missing.length) throw new Error(`Not backed up: the folder of ${set.missing.map(n => `"${n}"`).join(', ')} is not there now (a drive unplugged, or it was moved). Plug it in, or untick it under Project backups, then back up again.`);
+  if (set.unread.length) throw new Error(`Not backed up: TOMLIN could not read ${set.unread.length === 1 ? 'the folder' : 'the folders'} ${set.unread.slice(0, 3).map(n => `"${n}"`).join(', ')}${set.unread.length > 3 ? ` and ${set.unread.length - 3} more` : ''} (access refused, or the drive did not answer), so a backup now would leave ${set.unread.length === 1 ? 'its' : 'their'} files out. Check the folder can be opened, then back up again.`);
   const { more } = set;
   const { out, unread } = await hashed(set, signal);
   const ids = [...new Set(out.map(f => f.id))];
@@ -1902,6 +2047,8 @@ export function startProjectBackups(): void {
       const set = await backupSet();
       // A ticked project whose folder is not there: no backup this round (it would be recorded as emptied); tried again next time.
       if (set.missing.length) return;
+      // A workspace folder that could not be listed: no backup this round either (its files would be left out).
+      if (set.unread.length) return;
       const pcs = carry.backupOrder(keeping.filter(pc => !roomOn(pc, setBytes(set))));
       if (!pcs.length) return;
       const done = await projectsDone();

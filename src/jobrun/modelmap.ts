@@ -89,7 +89,7 @@ export function placeModels(drives: { drive: string; label: string; total: numbe
  * hours pass). `via`: 'transfer' (this PC's own copy, send or move: `ref` is its transfer), 'peer' (a direct copy between
  * two linked PCs: `from` is the source), 'move' (between two drives of one PC: no progress is told, only that it runs).
  */
-interface Going { id: string; lane: string; pc: string; drive: string; fromDrive: string; move: boolean; kind: 'chat' | 'image'; key: string; name: string; bytes: number; via: 'transfer' | 'peer' | 'move'; ref: string; from: string; at: number; failedAt?: number; failed?: string; model: string; removing?: boolean; removed?: boolean; proved?: string[]; op?: QueueOp; seenAt?: number; before?: string; fresh?: boolean }
+interface Going { id: string; lane: string; pc: string; drive: string; fromDrive: string; move: boolean; kind: 'chat' | 'image'; key: string; name: string; bytes: number; via: 'transfer' | 'peer' | 'move'; ref: string; from: string; at: number; failedAt?: number; failed?: string; model: string; removing?: boolean; removed?: boolean; proved?: string[]; op?: QueueOp; seenAt?: number; before?: string; fresh?: boolean; logged?: boolean }
 const going: Going[] = [];
 let goingN = 0;
 const GOING_MS = 12 * 3600_000;
@@ -192,8 +192,10 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
         g.removing = true;
         const fromName = pcs.find(p => p.id === g.from)?.name ?? 'the first PC';
         void removeModelOn({ pc: g.from, kind: g.kind, id: g.model, ...(g.proved ? { files: g.proved } : {}) }).then(r => {
-          if (r.status === 200) g.removed = true;
-          else Object.assign(g, { failedAt: Date.now(), failed: `copied and checked, but not deleted from ${fromName}: ${String((r.body as { error?: unknown }).error ?? 'it was refused')} Select it there and press Delete.` });
+          if (r.status === 200) {
+            g.removed = true;
+            log.info('storage', `Move of ${g.name || g.model}: deleted from ${fromName} once the copy on ${pcs.find(p => p.id === g.pc)?.name ?? 'the other PC'} ${g.drive} was checked.`);
+          } else Object.assign(g, { failedAt: Date.now(), failed: `copied and checked, but not deleted from ${fromName}: ${String((r.body as { error?: unknown }).error ?? 'it was refused')} Select it there and press Delete.` });
         }, e => Object.assign(g, { failedAt: Date.now(), failed: `copied and checked, but not deleted from ${fromName}: ${(e as Error).message}` }));
       }
       state = 'working';
@@ -202,6 +204,11 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
     if ((state === 'failed' || state === 'stopped') && !g.failedAt) {
       Object.assign(g, { failedAt: now, failed: said || (state === 'stopped' ? 'Stopped.' : 'It failed.') });
       log.warn('storage', `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${g.drive}: ${g.failed}`);
+    }
+    // Finished and checked: said once in the log, as the start and a failure are (outside audit G6, 17 Dec 2026).
+    if (!g.failedAt && !g.logged && (there || moved) && state !== 'working') {
+      g.logged = true;
+      log.info('storage', `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pc?.name ?? "its PC"} ${g.drive} done and checked.`);
     }
     // A failed one stays on show, with its reason, until Retry or Cancel (or 12 hours): it went after 2 minutes, unseen.
     if (g.failedAt ? now - g.failedAt > GOING_MS : ((there || moved) && state !== 'working') || now - g.at > GOING_MS) {
@@ -398,6 +405,11 @@ const batchOf = new Map<string, number>();
 let queueN = 0;
 /** The queue is kept on disk, so a restart of this PC (an update) carries on with what was still waiting. */
 const QUEUE_FILE = 'storage-queue.json';
+/**
+ * The most the queue holds, the same when it is filled and when it is read back after a restart: it was read back with
+ * only its first 100, and the next save dropped the rest without a word (outside audit M4, 17 Dec 2026).
+ */
+const QUEUE_MAX = 1000;
 const saveQueue = () => void d.store.writeJson(QUEUE_FILE, queue).catch(() => undefined);
 let queueRead = false;
 async function readQueue(): Promise<void> {
@@ -405,7 +417,7 @@ async function readQueue(): Promise<void> {
   queueRead = true;
   const kept = await d.store.readJson<unknown>(QUEUE_FILE, []).catch(() => []);
   if (!Array.isArray(kept)) return;
-  for (const x of kept.slice(0, 100) as Queued[]) if (x && typeof x.id === 'string' && typeof x.model === 'string' && typeof x.lane === 'string') queue.push(x);
+  for (const x of kept.slice(0, QUEUE_MAX) as Queued[]) if (x && typeof x.id === 'string' && typeof x.model === 'string' && typeof x.lane === 'string') queue.push(x);
   if (queue.length && !pumpTimer) pumpTimer = setInterval(() => void placedMap().then(pump).catch(() => undefined), 5000);
 }
 let pumping = false;
@@ -466,7 +478,12 @@ export async function queueAsk(b: Record<string, unknown>) {
   const items = Array.isArray(b.items) ? b.items.slice(0, 100) : [];
   const ops: QueueOp[] = ['drive', 'send', 'move', 'copy', 'copyMove', 'peer', 'peerMove'];
   let n = 0;
+  let full = 0;
   for (const x of items as Record<string, unknown>[]) {
+    if (queue.length >= QUEUE_MAX) {
+      full++;
+      continue;
+    }
     const op = ops.find(o => o === x?.op);
     const drive = String(x?.drive ?? '').toUpperCase();
     const bytes = Number(x?.bytes);
@@ -478,7 +495,8 @@ export async function queueAsk(b: Record<string, unknown>) {
   }
   saveQueue();
   pumpOn();
-  return { status: 200, body: { queued: n, said: n === 1 ? 'Queued: it starts when nothing else runs there.' : `${n} queued: each starts when the one before it is done.` } };
+  const more = full ? ` ${full} more ${full === 1 ? 'was' : 'were'} not queued: the queue holds ${QUEUE_MAX} at most. Drop ${full === 1 ? 'it' : 'them'} again once some are done.` : '';
+  return { status: 200, body: { queued: n, said: `${n === 1 ? 'Queued: it starts when nothing else runs there.' : `${n} queued: each starts when the one before it is done.`}${more}` } };
 }
 
 /** Starts the next one in each lane that has nothing running (a failed start is shown failed, and the next goes). */

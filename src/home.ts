@@ -570,6 +570,8 @@ export type JobEvent = { at: string } & (
   | { type: 'review'; n: number; ok: boolean | null; problems: number; notes: string[] }
   | { type: 'report'; path: string }
   | { type: 'picture'; n: number; title: string; role: string }
+  | { type: 'reject'; n: number; why: string; folder: string; redo: number; by: string }
+  | { type: 'judge'; redone: number[]; stuck: number[]; minor: number; pictures: string }
   | { type: 'note'; id: string; text: string; to: Mention[] }
 );
 
@@ -683,6 +685,8 @@ export function roomLines(events: JobEvent[], job: Job, staff: Person[]): RoomLi
         lines.push(mgr(e.at, `Step ${e.n + 1} needs a picture from ${w.name}: ${short(e.title, 60)}. Draw it in an artist's chat, then mark the step done.`, cap(w.name), true));
         break;
       }
+      case 'reject': lines.push(by(e.by === 'pictures' ? 'reviewer' : 'planner', e.at, `Sent step ${e.n + 1} back to be done again (redo ${e.redo}): ${short(e.why, 240)} The rejected work is kept in ${e.folder}.`)); break;
+      case 'judge': lines.push(by('planner', e.at, e.stuck.length ? `Checked the finished work: step${e.stuck.length > 1 ? 's' : ''} ${e.stuck.map(n => n + 1).join(', ')} still ${e.stuck.length > 1 ? 'have' : 'has'} a major fault after its redos. Please look.${e.pictures ? ` ${e.pictures}` : ''}` : e.redone.length ? `Checked the finished work: sent back step${e.redone.length > 1 ? 's' : ''} ${e.redone.map(n => n + 1).join(', ')}.${e.pictures ? ` ${e.pictures}` : ''}` : `Checked the finished work: no item needs doing again${e.minor ? ` (${e.minor} small fault${e.minor > 1 ? 's' : ''} noted on the plan)` : ''}.${e.pictures ? ` ${e.pictures}` : ''}`, e.stuck.length ? 'You' : null, e.stuck.length > 0)); break;
       case 'note':
         lines.push(you(e.at, e.text, e.to.length ? e.to.map(t => cap(t.name)).join(', ') : null));
         lines.push(mgr(e.at, noteReply(e.to, job, readBy(events, e.id))));

@@ -32,7 +32,7 @@ globalThis.TOMLIN_HELP = {
     { id: 'tool-permissions', group: 'staff', title: 'Chat permissions: what a chat may do', blurb: 'Ask first or Auto for files and web, the coding, research and screen roles, standing rules.' },
     { id: 'agents', group: 'staff', title: 'Agents: standing jobs', blurb: 'An Agent works alone on a timer or a trigger, with only the tools you approve, and writes a report.' },
     { id: 'office', group: 'staff', title: 'The office (Staff overview)', blurb: 'Your staff at their desks, the thoughts feed, the shop and the awards.' },
-    { id: 'todo', group: 'staff', title: 'To Do', blurb: 'Today, This week and This month, My day and quick checks.' },
+    { id: 'todo', group: 'staff', title: 'To Do', blurb: 'Hidden for now: what to use instead.' },
 
     { id: 'network-roles', group: 'network', title: 'Admin PC, node and storage', blurb: 'What each PC can be, and where models and backups are kept.' },
     { id: 'adding-pc', group: 'network', title: 'Adding a PC', blurb: 'Turn on the node, find it, type its setup code; the link helper when it will not link.' },
@@ -56,7 +56,7 @@ globalThis.TOMLIN_HELP = {
     { id: 'queue', group: 'work', title: 'The queue', blurb: 'Work lined up so your PCs carry on without you.' },
     { id: 'files-blog', group: 'work', title: 'Files and the blog writer', blurb: 'Plain text files in your workspace folder, and posts drafted for you to edit.' },
     { id: 'speed', group: 'work', title: 'Speed', blurb: 'Tokens a second, Test speed and Find the fastest setup.' },
-    { id: 'costs', group: 'work', title: 'Uptime and costs', blurb: 'How long a PC has run, tokens, power cost and what an API would charge.' },
+    { id: 'costs', group: 'work', title: 'Tokens and costs', blurb: 'Tokens, time worked, power cost and what an API would charge.' },
 
     { id: 'bridge-projects', group: 'bridge', title: 'The Bridge: projects', blurb: 'Getting started, each project\'s buttons and menu, and the window around the list.' },
     { id: 'git', group: 'bridge', title: 'Git', blurb: 'Git marks, See what changed, and keeping Git itself up to date.' },

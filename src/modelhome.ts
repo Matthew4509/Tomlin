@@ -8,7 +8,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { mkdir, open, readdir, rename, rm, stat, statfs, unlink } from 'node:fs/promises';
+import { mkdir, open, readdir, realpath, rename, rm, stat, statfs, unlink } from 'node:fs/promises';
 import { dirname, join, parse, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -570,7 +570,9 @@ export interface MoveState {
 export const idleMove = (): MoveState => ({ state: 'idle', to: '', got: 0, bytes: 0, moved: 0, now: '', skipped: [], said: '', notes: [] });
 
 /** The folders inside a models folder that hold model files. */
-const PARTS = ['chat', 'image', 'helpers'];
+// video/ too (registry.ts keeps video models there): a Move that left them behind then forgot their folder as empty
+// (outside audit M3, 17 Dec 2026).
+const PARTS = ['chat', 'image', 'helpers', 'video'];
 const IN_USE = 'it is in use';
 
 export interface MoveFile {
@@ -693,7 +695,41 @@ export interface MoveOptions {
  * the rest carry on.
  */
 export async function moveModels(from: string[], to: string, o: MoveOptions = {}): Promise<MoveState> {
-  return moveFiles(await filesToMoveAsync(from.filter(f => !same(f, to))), to, o);
+  // A folder used before that is the new folder under another name (a junction, link or SUBST drive) has nothing to
+  // move: its files are the new folder's own, and moving them would remove the only copy (outside audit M2, 17 Dec 2026).
+  const apart: string[] = [];
+  for (const f of from) if (!same(f, to) && !(await oneOnDisk(f, to))) apart.push(f);
+  return moveFiles(await filesToMoveAsync(apart), to, o);
+}
+
+/** The name as Windows compares it: one file or folder whatever its letters' case. */
+const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+
+/**
+ * True when `a` and `b` are one file or folder on disk under two names: a junction, a link, a SUBST drive, a hard link
+ * or another case of the name. Their real paths are compared (Windows' own, junctions and links followed), then their
+ * file ids. False when either is not there.
+ */
+export async function oneOnDisk(a: string, b: string): Promise<boolean> {
+  const [ra, rb] = [await realpath(a).catch(() => null), await realpath(b).catch(() => null)];
+  if (!ra || !rb) return false;
+  if (fold(ra) === fold(rb)) return true;
+  const [sa, sb] = [await stat(a, { bigint: true }).catch(() => null), await stat(b, { bigint: true }).catch(() => null)];
+  return !!sa && !!sb && sa.ino !== 0n && sa.ino === sb.ino && sa.dev === sb.dev;
+}
+
+/**
+ * True only when `a` and `b` are both there and proved two different files on disk: the test before a file moved is
+ * removed. Proved by their file ids, so a drive or share that gives none (0) proves nothing and the file stays: one
+ * share reached by two names (\\nas\models and \\192.168.1.5\models) has two real paths, and its file would otherwise be
+ * deleted as "the old copy" when it is the only one. `look`: the stat used (a test gives one with no ids).
+ */
+export async function twoOnDisk(a: string, b: string, look = (p: string) => stat(p, { bigint: true })): Promise<boolean> {
+  const [ra, rb] = [await realpath(a).catch(() => null), await realpath(b).catch(() => null)];
+  if (!ra || !rb || fold(ra) === fold(rb)) return false;
+  const [sa, sb] = [await look(a).catch(() => null), await look(b).catch(() => null)];
+  if (!sa || !sb || !sa.ino || !sb.ino) return false;
+  return !(sa.ino === sb.ino && sa.dev === sb.dev);
 }
 
 /** The files of one model, for moveFiles: `rel` is its path inside its models folder ("chat/sub/x.gguf"). */
@@ -737,7 +773,9 @@ function unitsOf(files: MoveFile[], whole?: string): MoveUnit[] {
       out.push({ name: fileName(f), files: [f] });
       continue;
     }
-    const key = `${f.rel.split('/').slice(0, -1).join('/')}/${m[1]}-of-${m[3]}${m[4]}`.toLowerCase();
+    // Keyed by the folder the parts are in, not their place inside a models folder: two folders used before each with a
+    // different model of one name were one model here, and one set overwrote the other (outside audit M1, 17 Dec 2026).
+    const key = `${dirname(f.path)}/${m[1]}-of-${m[3]}${m[4]}`.toLowerCase();
     let u = split.get(key);
     if (!u) {
       u = { name: m[1], files: [], count: Number(m[3]), numbers: [] };
@@ -816,6 +854,9 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
     s.now = fileName(f);
     if (o.inUse?.(f.path) || !(await freeToMove(f.path))) return fail(IN_USE);
     const size = await sizeOf(dests[k]);
+    // Its place in the new folder is this very file under another name (a junction or link between the folders): it is
+    // not moved, and never removed, as that would remove the only copy (outside audit M2, 17 Dec 2026).
+    if (size >= 0 && (await oneOnDisk(f.path, dests[k]))) return fail(`it is in the new folder already: the folder it was in is another name for the same folder on disk, so nothing was moved or removed`);
     // The same name and size is not the same file (another revision of a model can be as big): only a file whose bytes
     // match is counted as already moved; any other is a different file and this model stays where it is.
     if (size >= 0 && (size !== f.bytes || !(await sameBytes(f.path, dests[k]).catch(() => false)))) {
@@ -910,8 +951,15 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
   }
   // All of it is whole in the new folder: only now is it removed from where it was.
   const left: string[] = [];
+  const kept: string[] = [];
   for (const [k, f] of u.files.entries()) {
     if (renamed.includes(k)) continue;
+    // Removed only when its place in the new folder is another file on disk, of its size (proved equal above or copied
+    // and checked): else it stays, and the words say so (outside audit M2, 17 Dec 2026).
+    if (!(await twoOnDisk(f.path, dests[k])) || (await sizeOf(dests[k])) !== f.bytes) {
+      kept.push(fileName(f));
+      continue;
+    }
     try {
       await unlink(f.path);
       if (there[k]) s.got += f.bytes;
@@ -919,6 +967,7 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
       left.push(`${fileName(f)} (${why1(e)})`);
     }
   }
+  if (kept.length) s.notes?.push(`${u.name}: ${kept.join(', ')} ${kept.length === 1 ? 'was' : 'were'} kept in ${from}, as ${kept.length === 1 ? 'its copy' : 'their copies'} in ${to} could not be checked as a separate file of the same size there. Check both before deleting either.`);
   if (left.length) s.notes?.push(`${u.name} is moved and whole in ${to}, but ${left.join(', ')} could not be removed from ${from}: delete ${left.length === 1 ? 'it' : 'them'} there once ${left.length === 1 ? 'it is' : 'they are'} free.`);
   s.moved += u.files.length;
   return 'moved';

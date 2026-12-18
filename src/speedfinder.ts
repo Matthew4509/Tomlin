@@ -322,10 +322,11 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
     cand.unshift(...rows);
   }
 
-  // RAM to spare for the whole file: the file read into RAM at the start, tried first. Every start already keeps no
-  // part of the file waiting on the disk when the PC has this room (src/runset.ts lazyOffFor); this also stops mapping it.
-  if (r.load !== 'whole' && pc.ramFree !== undefined && pc.ramFree >= m.bytes + LOAD_SPARE) {
-    cand.unshift({ id: 'load-whole', name: 'The whole model read into RAM at the start', why: 'The file is read into RAM, not mapped from the disk: on a PC with two processors it read three times faster (Worker PC, Dec 2026). The start can take longer.', run: { ...r, load: 'whole' }, quick: true });
+  // RAM to spare for the whole file, and a model set to be mapped (lazy mode off or on, in its gear): the file read
+  // into RAM at the start, tried first. On Auto every start with this room reads it in already (src/runset.ts
+  // readInFor), so there this row would be row a again and is not made.
+  if ((r.load === 'resident' || r.load === 'lazy') && pc.ramFree !== undefined && pc.ramFree >= m.bytes + LOAD_SPARE) {
+    cand.unshift({ id: 'load-whole', name: 'The whole model read into RAM at the start', why: 'This model is set to be mapped from the disk. Read into RAM instead, no part of it is read from the disk while it answers: on the Z820, off a hard disk, a chat wrote 25.4 tok/s read in against 5.8 mapped (Dec 2026). The start can take longer.', run: { ...r, load: 'whole' }, quick: true });
   }
 
   // A model only the newest builds read, with more than one of them installed: each other build, tried first. The same
@@ -345,6 +346,7 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
   const rows: Setup[] = [aSweep ? { ...a, sweep: 0 } : a, ...picked.map(({ quick: _q, first: _f, ...s }) => s)];
   for (const n of [...new Set(contexts)]) {
     if (n !== r.ctx) rows.push({ id: `ctx-${n}`, name: `Context ${n.toLocaleString('en')} tokens`, why: 'You ticked this size to test.', run: { ...r, ctx: n } });
+    else left.push({ name: `Context ${n.toLocaleString('en')} tokens`, why: 'the setup in use now has this context: row a measures it' });
   }
   return { rows, left };
 }
@@ -391,7 +393,7 @@ export interface Result {
   id: string;
   /** Loaded and answered every run (not failed, not stopped). */
   ok: boolean;
-  /** Writing speed (median), reading speed, tokens a second. */
+  /** Writing speed (the median of the row's prompts: paceOf), reading speed, tokens a second. */
   write: number | null;
   read: number | null;
   /** Card memory left free after the answers (null: no card). */
@@ -407,6 +409,53 @@ export interface Result {
 }
 
 export const KEEP_TEXT = 'Keep what you have: nothing tried was clearly faster.';
+
+/** A row's prompts' writing speeds: the write prompt (median of its runs), the copy, the code and the chat ask. */
+export interface Prompts { write: number | null; copy: number | null; code: number | null; chat: number | null }
+
+const speedsOf = (p: Prompts, keys: (keyof Prompts)[]) => keys.map(k => p[k]).filter((v): v is number => typeof v === 'number' && v > 0);
+
+/**
+ * Y3/Y4: a row's headline speed, and what rows are ranked by: the median of its prompts (write, copy, code, chat; the
+ * middle two averaged when there are four), null when none was timed. The write prompt alone hid both ways on the
+ * Z820 (18 Dec 2026): Qwen 4 Q3 on Auto showed 24.8 on write while its chat ran at 5.8 (median 14.0, against 25.8 read
+ * into RAM); IQ4_XS with MTP showed 23.7 on write, below Auto's 27.8, though it wrote 33-36 on copy, code and chat
+ * (median 33.5, against Auto's 27.6).
+ */
+export function paceOf(p: Prompts): number | null {
+  const v = speedsOf(p, ['write', 'copy', 'code', 'chat']).sort((x, y) => x - y);
+  if (!v.length) return null;
+  const mid = v.length >> 1;
+  return Math.round((v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2) * 10) / 10;
+}
+
+/**
+ * Y5: the finder's words for a model on a hard disk. Every setup loads it from the disk, minutes each for a big one;
+ * with RAM for the whole file it is read in at the start (src/runset.ts readInFor) and answers do not wait on the disk,
+ * without, parts are read from the disk while it answers (the Z820's Q3, mapped: chat 5.8 against 25.4 read in).
+ */
+export function hddWords(drive: string, bytes: number, ramFree: number): string {
+  const room = ramFree >= bytes + LOAD_SPARE;
+  return `This model is on ${drive}, a hard disk: each setup loads it from the disk, which takes minutes for a big model, so the test takes longer. ${room ? 'This PC has the RAM to read it whole at the start, so answers do not wait on the disk.' : 'This PC does not have the RAM free to read it all in, so answers can wait on the disk: on an SSD it would run faster.'}`;
+}
+
+/**
+ * A row whose slowest prompt is under this share of its fastest is uneven: parts of a mapped model still read from the
+ * disk, or another program using the processor or card during the test (a read-in row on the Z240 wrote 3.6 on the
+ * write prompt and 18.5 as a chat while another runner shared the card, 18 Dec 2026). The page says both.
+ */
+export const SPREAD_SHARE = 0.6;
+
+/**
+ * Y3: whether a row's prompts split so far apart that parts of the model are still on the disk. Different prompts use
+ * different experts: the experts the first prompt used were in RAM, the rest came off the disk (Q3 Auto on the Z820:
+ * write 24.8, code 6.8, chat 5.8). A row with a guessing trick (MTP, a guessing model, copy-ahead) is judged without
+ * its copy prompt, which the trick makes fast by design.
+ */
+export function onDiskSpread(p: Prompts, trick: boolean): boolean {
+  const v = speedsOf(p, trick ? ['write', 'code', 'chat'] : ['write', 'copy', 'code', 'chat']);
+  return v.length >= 2 && Math.min(...v) < Math.max(...v) * SPREAD_SHARE;
+}
 
 /**
  * The recommended row: the fastest that passes every check. Within 5% is a tie (the noise between runs): the faster
@@ -489,10 +538,18 @@ export const TOKENS = { warm: 32, write: 220, read: 800, copy: 150, code: 220 };
 /**
  * Minutes a test of `rows` rows takes, from this PC's own figures for the model (load seconds, writing and reading
  * speed; 0 when not known yet), plus the one load from disk at the start.
+ *
+ * Y6: `cold`, the seconds a load from the drive itself takes (the model's own cold load, or its size over the drive's
+ * measured speed; 0 when not known), and `hdd`, the model is on a hard disk. A load counted from a file already in
+ * Windows' cache is far quicker than one from a hard disk, and on the Z820 every row of Qwen 4 Q3 read the file off
+ * its hard disk again (120-205 s a load, 18 Dec 2026): the test was put at 15 minutes and took over 40. So on a hard
+ * disk each row is counted at the cold load (at least the file at 120 MB/s when nothing was measured), and anywhere
+ * the first load is.
  */
-export function estimateMinutes(rows: number, f: { loadSeconds: number; write: number; read: number; bytes: number }): number {
-  const disk = f.bytes / (150 * MB);
-  const load = f.loadSeconds || disk + 4;
+export function estimateMinutes(rows: number, f: { loadSeconds: number; write: number; read: number; bytes: number; cold?: number; hdd?: boolean }): number {
+  const cold = f.cold || (f.hdd ? f.bytes / 120e6 + 4 : 0);
+  const disk = Math.max(f.bytes / (150 * MB), cold);
+  const load = f.hdd ? Math.max(f.loadSeconds, disk) : f.loadSeconds || disk + 4;
   const write = f.write || 10;
   const read = f.read || 50;
   const perRow = load + (TOKENS.warm + 2 * TOKENS.write + TOKENS.copy + TOKENS.code) / write + TOKENS.read / read + 10;

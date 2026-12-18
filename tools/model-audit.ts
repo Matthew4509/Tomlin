@@ -1,6 +1,7 @@
 // Checks every model file on the PC it runs on, and writes what it found as a plain-words report. Run it on each PC:
 //   node tools/model-audit.ts                  headers, sizes, parts and left-overs (quick: only headers are read)
-//   node tools/model-audit.ts --hash           also the SHA-256 of each file whose hash TOMLIN knows (slow: every byte)
+//   node tools/model-audit.ts --hash           also the SHA-256 of each file whose hash TOMLIN knows, or that is on TOMLIN's
+//                                              list of published files (registry/hashes/hf-hashes.json) (slow: every byte)
 //   node tools/model-audit.ts --out <file>     where the report goes (else model-audit-<PC name>-<date>.md here)
 // It only reads. Nothing is written, moved, renamed or deleted, except its own report file. It runs at low priority, so
 // the PC stays usable. TOMLIN_HOME points it at another home, as it does TOMLIN.
@@ -14,7 +15,9 @@
 // put back together); each .gguf starts with "GGUF", its header's split numbers match its name, and the file is long
 // enough for the tensors its header lists (a copy or download that stopped short shows here without reading every
 // byte); empty and tiny parts; left-over .part, .!qB, .tmp and similar files; the same model in two places; sizes and,
-// with --hash, SHA-256 against what TOMLIN wrote down when it downloaded or backed up a file.
+// with --hash, SHA-256 against what TOMLIN wrote down when it downloaded or backed up a file, and against every published
+// version of it on TOMLIN's list (src/hfhashes.ts: read from disk, never looked up online). A file not on that list is
+// fine (LM Studio's, or any other source): it is said to be not on the list, never counted as a fault.
 import { createHash } from 'node:crypto';
 import { createReadStream, readdirSync, readFileSync, statSync } from 'node:fs';
 import { open, writeFile } from 'node:fs/promises';
@@ -23,6 +26,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { backupsDirOf, driveListFrom, BACKUPS_JSON } from '../src/backups.ts';
 import { gbOrMb } from '../src/bytes.ts';
+import { checkPublished, shippedHashes, verdictWords, type HashIndex, type HfVerdict } from '../src/hfhashes.ts';
 import { OLD_STORE_FOLDER, STORE_FOLDER } from '../src/dlqueue.ts';
 import { TYPE_SIZE } from '../src/gguf.ts';
 import { resolveHome } from '../src/keep.ts';
@@ -505,18 +509,22 @@ const isSha = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{6
  * written when a chat model was downloaded), the picture, helper and video lists (registry/*.json), and every drive's
  * backups.json. Also each chat model's whole size from model-sources.json.
  */
-export function knownFiles(home = resolveHome(), drives = drivesHere()): { files: Map<string, Known[]>; models: Map<string, Known> } {
+export function knownFiles(home = resolveHome(), drives = drivesHere()): { files: Map<string, Known[]>; models: Map<string, Known>; repos: Map<string, string> } {
   const files = new Map<string, Known[]>();
   const models = new Map<string, Known>();
-  const sources = readJson(join(home.data, 'model-sources.json')) as Record<string, { bytes?: number; files?: { path: string; sha256: string }[] }> | null;
+  // The Hugging Face repo each downloaded file came from (by file name, lower case), for TOMLIN's list of published files.
+  const repos = new Map<string, string>();
+  const sources = readJson(join(home.data, 'model-sources.json')) as Record<string, { repo?: unknown; via?: unknown; bytes?: number; files?: { path: string; sha256: string }[] }> | null;
   for (const [name, s] of Object.entries(sources ?? {})) {
     if (typeof s?.bytes === 'number') models.set(name.toLowerCase(), { bytes: s.bytes, from: 'the download record (model-sources.json)' });
     for (const f of s?.files ?? []) if (isSha(f.sha256)) keep(files, f.path.split('/').pop()!, { sha256: f.sha256.toLowerCase(), from: "Hugging Face's SHA-256 (model-sources.json)" });
+    if (typeof s?.repo === 'string' && s.via !== 'torrent') for (const f of s.files ?? []) if (typeof f?.path === 'string') repos.set(f.path.split('/').pop()!.toLowerCase(), s.repo);
   }
   const queue = readJson(join(home.data, 'download-queue.json'));
   for (const x of Array.isArray(queue) ? queue : []) {
     for (const f of Array.isArray(x?.files) ? x.files : []) {
       if (typeof f?.path !== 'string') continue;
+      if (typeof x?.repo === 'string') repos.set(f.path.split('/').pop()!.toLowerCase(), x.repo);
       keep(files, f.path.split('/').pop()!, { ...(typeof f.bytes === 'number' ? { bytes: f.bytes } : {}), ...(isSha(f.sha256) ? { sha256: f.sha256.toLowerCase() } : {}), from: 'the download list (download-queue.json)' });
     }
   }
@@ -531,7 +539,7 @@ export function knownFiles(home = resolveHome(), drives = drivesHere()): { files
     const l = driveListFrom((() => { try { return readFileSync(join(backupsDirOf(d), BACKUPS_JSON), 'utf8'); } catch { return ''; } })());
     for (const e of l?.list ?? []) for (const f of e.files ?? []) keep(files, f.rel.split('/').pop()!, { bytes: f.bytes, ...(isSha(f.sha256) ? { sha256: f.sha256.toLowerCase() } : {}), from: `the backup record on ${d}` });
   }
-  return { files, models };
+  return { files, models, repos };
 }
 
 /** A whole chat model's size against its download record (a part missing is reported apart). */
@@ -552,6 +560,30 @@ export function modelSizeFaults(files: Found[], sets: SplitSet[], models: Map<st
 }
 
 // ---- SHA-256 (with --hash) ----
+
+/** Whether a file's SHA-256 is worth working out: TOMLIN wrote one down for it, or its name is on the list of published files. */
+export const worthHashing = (f: Found, known: Map<string, Known[]>, index: HashIndex): boolean =>
+  f.bytes > 0 && ((known.get(f.name.toLowerCase()) ?? []).some(k => k.sha256) || index.byName.has(f.name.toLowerCase()));
+
+/**
+ * What a file's SHA-256 says: good when it matches what TOMLIN wrote down or any published version on the list (a file
+ * Hugging Face replaced in place still counts); a fault only when it matches neither and TOMLIN wrote one down for it, or
+ * when the list holds every published version of it and it is none of them. Not on the list: never a fault.
+ */
+export function hashVerdict(f: Found, sha256: string, known: Known[], index: HashIndex, repo?: string): { ok: boolean; published: HfVerdict; fault?: Fault } {
+  const ks = known.filter(k => k.sha256);
+  const recorded = ks.some(k => k.sha256 === sha256);
+  const published = checkPublished(index, { name: f.name, bytes: f.bytes, sha256, ...(repo ? { repo } : {}) });
+  const ok = recorded || published.kind === 'match';
+  if (ok) return { ok, published };
+  const base = { model: plainModelName(f.name), folder: f.dir, bad: true, paths: [f.path] };
+  if (ks.length) {
+    const also = published.kind === 'unlisted' ? '' : ` ${verdictWords(published)}.`;
+    return { ok, published, fault: { ...base, fault: `${f.name}: its SHA-256 is ${sha256.slice(0, 16)}..., ${ks[0].from} says ${ks[0].sha256!.slice(0, 16)}....${also}`, todo: 'The bytes are not the ones downloaded: damaged. Do not move or copy it on. Download that file again (or copy it from a copy that matches).' } };
+  }
+  if (published.kind === 'differs') return { ok, published, fault: { ...base, fault: `${f.name}: ${verdictWords(published)}. Its SHA-256 is ${sha256.slice(0, 16)}....`, todo: 'Damaged, or a build that was never published there. Nothing was changed. If it should be that published file, download it again (or copy it from a copy that matches); a file you made or changed yourself is fine as it is.' } };
+  return { ok, published };
+}
 
 async function sha256Of(f: Found): Promise<{ hex: string; mbs: number }> {
   const h = createHash('sha256');
@@ -577,13 +609,13 @@ async function sha256Of(f: Found): Promise<{ hex: string; mbs: number }> {
 const cell = (s: string) => s.replace(/\|/g, '/').replace(/\r?\n/g, ' ');
 
 /** The report in Markdown: counts, the faults (worst first), what was looked at, and the models with nothing wrong. */
-export function reportText(o: { pc: string; date: string; folders: { dir: string; why: string }[]; files: Found[]; faults: Fault[]; ok: string[]; hashed: { matched: number; differed: number; unknown: number; ran: boolean } }): string {
+export function reportText(o: { pc: string; date: string; folders: { dir: string; why: string }[]; files: Found[]; faults: Fault[]; ok: string[]; hashed: { matched: number; differed: number; unknown: number; ran: boolean; published?: { match: number; differs: number; unproved: number; unlisted: number; built: string } } }): string {
   const bad = o.faults.filter(f => f.bad);
   const look = o.faults.filter(f => !f.bad);
   const modelFiles = o.files.filter(f => isModelFile(f.name) && !strayEnd(f.name));
   const lines: string[] = [];
   lines.push(`# Model audit: ${o.pc}, ${o.date}`, '');
-  lines.push(`Read only: nothing was written, moved, renamed or deleted. ${o.hashed.ran ? 'Run with --hash: every file whose SHA-256 TOMLIN knows was read whole.' : 'Run without --hash: headers and sizes only, no file was read whole.'}`, '');
+  lines.push(`Read only: nothing was written, moved, renamed or deleted. ${o.hashed.ran ? "Run with --hash: every file whose SHA-256 TOMLIN knows, or that is on TOMLIN's list of published files, was read whole. Nothing was looked up online." : 'Run without --hash: headers and sizes only, no file was read whole.'}`, '');
   lines.push('## Summary', '');
   lines.push(`- Folders looked in: ${o.folders.length}`);
   lines.push(`- Model files found: ${modelFiles.length} (${gbOrMb(modelFiles.reduce((n, f) => n + f.bytes, 0))})`);
@@ -591,6 +623,8 @@ export function reportText(o: { pc: string; date: string; folders: { dir: string
   lines.push(`- Worth a look (left-overs, copies in two places): ${look.length}`);
   lines.push(`- Models with nothing found wrong: ${o.ok.length}`);
   if (o.hashed.ran) lines.push(`- SHA-256: ${o.hashed.matched} matched, ${o.hashed.differed} did not, ${o.hashed.unknown} files with no known hash (not read)`);
+  const p = o.hashed.published;
+  if (o.hashed.ran && p) lines.push(`- TOMLIN's list of published files${p.built ? ` (made ${p.built})` : ''}: ${p.match} match a published file, ${p.differs} do not match any published version, ${p.unproved ? `${p.unproved} differ from the one version the list holds (not proved either way), ` : ''}${p.unlisted} not on the list (fine for files from other sources)`);
   lines.push('');
   const table = (rows: Fault[]) => {
     lines.push('| Model | Folder | What is wrong | What to do |', '|---|---|---|---|');
@@ -613,12 +647,17 @@ export function reportText(o: { pc: string; date: string; folders: { dir: string
 }
 
 /** The models with no fault: one line each (name, folder, size, what was checked). */
-function okLines(files: Found[], sets: SplitSet[], faults: Fault[], known: Map<string, Known[]>, hashes: Map<string, boolean>): string[] {
+export function okLines(files: Found[], sets: SplitSet[], faults: Fault[], known: Map<string, Known[]>, hashes: Map<string, boolean>, published: Map<string, HfVerdict> = new Map()): string[] {
   const faulted = new Set(faults.flatMap(f => f.paths.map(lower)));
   const out: { bytes: number; line: string }[] = [];
   const what = (fs: Found[]) => {
     const h = fs.map(f => hashes.get(f.path));
-    if (h.length && h.every(x => x === true)) return 'SHA-256 matches';
+    const pv = fs.map(f => published.get(f.path));
+    if (pv.length && pv.every(v => v?.kind === 'match')) return verdictWords(pv[0]!);
+    const odd = pv.find(v => v?.kind === 'unproved');
+    if (h.length && h.every(x => x === true)) return `SHA-256 matches${odd ? `; ${verdictWords(odd)}` : pv.some(v => v?.kind === 'unlisted') ? `; ${verdictWords({ kind: 'unlisted' })}` : ''}`;
+    if (odd) return verdictWords(odd);
+    if (pv.length && pv.every(v => v)) return `SHA-256 read; ${verdictWords({ kind: 'unlisted' })}`;
     const sized = fs.every(f => (known.get(f.name.toLowerCase()) ?? []).some(k => k.bytes === f.bytes));
     return sized ? 'header read, size as recorded' : /\.gguf$/i.test(fs[0].name) ? 'header read, no size on record' : 'no size on record';
   };
@@ -652,7 +691,9 @@ async function main(): Promise<void> {
   const folders = foldersToScan(resolveHome(), drives);
   console.log(`Looking in ${folders.length} folders on ${pc}...`);
   const files = walkFolders(folders.map(f => f.dir));
-  const { files: known, models } = knownFiles(resolveHome(), drives);
+  const { files: known, models, repos } = knownFiles(resolveHome(), drives);
+  // TOMLIN's list of published files, shipped with it: read from disk, never looked up online.
+  const index = shippedHashes();
   const sets = splitSets(files);
   const modelList = files.filter(f => isModelFile(f.name) && !strayEnd(f.name));
   console.log(`Reading the headers of ${modelList.length} model files...`);
@@ -661,9 +702,10 @@ async function main(): Promise<void> {
   const damaged = new Set(heads.flatMap(h => h.paths.map(lower)));
   const faults: Fault[] = [...setFaults(sets, damaged), ...heads, ...tinyFaults(files), ...strayFaults(files, known), ...duplicateFaults(files, sets), ...sizeFaults(files, known), ...modelSizeFaults(files, sets, models)];
   const hashes = new Map<string, boolean>();
-  const hashed = { matched: 0, differed: 0, unknown: 0, ran: hash };
+  const published = new Map<string, HfVerdict>();
+  const hashed = { matched: 0, differed: 0, unknown: 0, ran: hash, published: { match: 0, differs: 0, unproved: 0, unlisted: 0, built: index.built } };
   if (hash) {
-    const todo = modelList.filter(f => f.bytes > 0 && (known.get(f.name.toLowerCase()) ?? []).some(k => k.sha256));
+    const todo = modelList.filter(f => worthHashing(f, known, index));
     hashed.unknown = modelList.length - todo.length;
     const total = todo.reduce((n, f) => n + f.bytes, 0);
     console.log(`Reading ${todo.length} files whole for their SHA-256 (${gbOrMb(total)}), one at a time...`);
@@ -671,7 +713,6 @@ async function main(): Promise<void> {
     for (const f of todo) {
       i++;
       console.log(`[${i}/${todo.length}] ${f.path} (${gbOrMb(f.bytes)})`);
-      const ks = (known.get(f.name.toLowerCase()) ?? []).filter(k => k.sha256);
       let r: { hex: string; mbs: number };
       try {
         r = await sha256Of(f);
@@ -679,16 +720,23 @@ async function main(): Promise<void> {
         faults.push({ model: plainModelName(f.name), folder: f.dir, fault: `${f.name} could not be read whole: ${(e as Error).message}.`, todo: 'A read error on the disk, or the file is in use. Try again; if it fails again, copy the file again from a good copy.', bad: true, paths: [f.path] });
         continue;
       }
-      const ok = ks.some(k => k.sha256 === r.hex);
-      hashes.set(f.path, ok);
-      if (ok) hashed.matched++;
-      else {
+      const v = hashVerdict(f, r.hex, known.get(f.name.toLowerCase()) ?? [], index, repos.get(f.name.toLowerCase()));
+      hashes.set(f.path, v.ok);
+      published.set(f.path, v.published);
+      if (v.published.kind === 'match') hashed.published.match++;
+      else if (v.published.kind === 'differs') hashed.published.differs++;
+      else if (v.published.kind === 'unproved') hashed.published.unproved++;
+      else hashed.published.unlisted++;
+      console.log(`  ${verdictWords(v.published)}`);
+      if (v.ok) hashed.matched++;
+      else if (v.fault) {
         hashed.differed++;
-        faults.push({ model: plainModelName(f.name), folder: f.dir, fault: `${f.name}: its SHA-256 is ${r.hex.slice(0, 16)}..., ${ks[0].from} says ${ks[0].sha256!.slice(0, 16)}....`, todo: 'The bytes are not the ones downloaded: damaged. Do not move or copy it on. Download that file again (or copy it from a copy that matches).', bad: true, paths: [f.path] });
+        faults.push(v.fault);
       }
     }
+    hashed.published.unlisted += hashed.unknown;
   }
-  const text = reportText({ pc, date, folders, files, faults, ok: okLines(files, sets, faults, known, hashes), hashed });
+  const text = reportText({ pc, date, folders, files, faults, ok: okLines(files, sets, faults, known, hashes, published), hashed });
   await writeFile(out, text, 'utf8');
   const bad = faults.filter(f => f.bad).length;
   console.log(`${bad} faults, ${faults.length - bad} worth a look. Report: ${out}`);

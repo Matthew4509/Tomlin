@@ -153,7 +153,10 @@ export function makeKit(o: KitOpts): Kit | null {
         // notes' tier; a sum, and reading back what this answer kept, need no card.
         if (researchReadsFile(name, args) && !(await o.gate.permitted('files', plain(name, args)))) return deniedWords('files');
         if (!researchFree(name) && !(await o.gate.byTier(tier.notes, 'notes', name === 'keep_quote' ? 'keep a checked quote in the chat\'s folder' : name === 'keep_note' ? 'keep working notes in the chat\'s folder' : plain(name, args)))) return deniedWords('notes');
-        return research.run(name, args, signal);
+        const said = await research.run(name, args, signal);
+        // A file read here counts as one for the web's cards (SEC-01, Gate.web).
+        if (researchReadsFile(name, args)) o.gate.readLocal('this answer read a file on this PC');
+        return said;
       }
       return `There is no tool called "${name}".`;
     },

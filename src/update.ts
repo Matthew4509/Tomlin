@@ -45,10 +45,11 @@ export const SHIPPED_PARTS = PARTS.filter(p => !NOT_SHIPPED.includes(p));
 // whose owner agreed has it copied from its own Windows folder (src/gpucompiler.ts); being left out here, an update
 // neither names nor needs it, and the next GPU job copies it into a new app folder again.
 // The tool that makes the public git copy (tools/publish-public.ts) is for the building PC only: the app never runs it.
+// Nor the Chat help trial (tools/help-try.ts): a maker's script that asks small models Help's questions; nothing uses it.
 // Test runners' caches in node_modules (.vitest-cache, .vite, .cache) never ship: they hold the building PC's folder paths.
 // The type check's tools (devDependencies: typescript and its program, @types/node and undici-types, the tsc
 // shortcuts) stay on the PC that builds; a test holds this to every "dev" package in package-lock.json.
-export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|src[\\/]partner\.ts$|src[\\/]scene\.ts$|test[\\/]partner\.test\.ts$|test[\\/]scene\.test\.ts$|tools[\\/]publish-public\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32-arm64)|webgpu[\\/]dist[\\/]win32-x64[\\/]d3dcompiler_47\.dll$|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
+export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|src[\\/]partner\.ts$|src[\\/]scene\.ts$|test[\\/]partner\.test\.ts$|test[\\/]scene\.test\.ts$|tools[\\/]publish-public\.ts$|tools[\\/]help-try\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32-arm64)|webgpu[\\/]dist[\\/]win32-x64[\\/]d3dcompiler_47\.dll$|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
 /** Folders a node keeps from its old copy when the update has none of them (a host without its own Node.js). */
 export const KEEP_OWN_DIRS = ['runtime/node'];
 
@@ -486,14 +487,22 @@ export function updateSide(d: UpdateNodeDeps) {
           else return no(409, `${f.path} has not come in yet: start the update again.`);
         }
         // The new copy must be exactly the list: every file, its size, its hash (the copied ones are read again too).
+        // Every file is checked in one pass, not stopped at the first bad one: a stale one this copy has as sent is
+        // copied in from here, and the rest are thrown away together, so one more try sends them all (outside audit M7, 17 Dec 2026).
+        const bad: string[] = [];
+        const whole = async (f: AppFile, dest: string) => (await sizeOf(dest)) === f.bytes && (f.bytes === 0 || (await sha256(dest)) === f.sha);
         for (const f of c.files) {
           const dest = join(c.staging, ...f.path.split('/'));
-          if ((await sizeOf(dest)) !== f.bytes || (f.bytes > 0 && (await sha256(dest)) !== f.sha)) {
-            // Thrown away, so the next try sends it again (else its size would pass for whole).
-            await rm(dest, { force: true });
-            return no(409, `${f.path} is not as it was sent: start the update again.`);
+          if (await whole(f, dest)) continue;
+          if (own.get(f.path)?.sha === f.sha) {
+            await copyFile(join(d.root, ...f.path.split('/')), dest);
+            if (await whole(f, dest)) continue;
           }
+          // Thrown away, so the next try sends it again (else its size would pass for whole).
+          await rm(dest, { force: true });
+          bad.push(f.path);
         }
+        if (bad.length) return no(409, `${bad[0]}${bad.length > 1 ? ` and ${bad.length - 1} more` : ''} ${bad.length > 1 ? 'are' : 'is'} not as it was sent: start the update again.`);
         // What an earlier try at this version left and this list does not name stays out of the new copy (it would be
         // another build than the one sent).
         await dropUnlisted(c.staging, '', new Set(c.files.map(f => f.path.toLowerCase())));

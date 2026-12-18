@@ -4,6 +4,7 @@
 // Changed only while nothing is kept in the folder used now: moving backups already kept is not done yet, so a PC that
 // holds some is told so and nothing changes. Every use of the folder asks backupsHome.dir() each time, so a change counts
 // at once. Tested in test/backuphome.test.ts.
+import { randomBytes } from 'node:crypto';
 import { readdir, mkdir, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { totalmem } from 'node:os';
@@ -67,8 +68,9 @@ export const backupHomePost: Routes = {
     if (on && /^fat(32|16|12)?$/i.test(on.fs)) return json(res, 400, { error: `${on.drive} is formatted as ${on.fs}, which cannot hold a file bigger than 4 GB, and a restore point can be bigger. Use a drive formatted as exFAT or NTFS.` });
     try {
       await mkdir(dir, { recursive: true });
-      const probe = join(dir, '.tomlin-write-test');
-      await writeFile(probe, 'x');
+      // A name nobody else uses, made only if it is not there: a file of the person's own is never written over (outside audit V1).
+      const probe = join(dir, `.tomlin-write-test-${randomBytes(4).toString('hex')}.tmp`);
+      await writeFile(probe, 'x', { flag: 'wx' });
       await rm(probe, { force: true });
     } catch (e) {
       return json(res, 400, { error: `TOMLIN cannot write in ${dir} (${((e as Error).message || '').split('\n')[0].slice(0, 160)}). Check the drive is plugged in and not read-only, then try again.` });

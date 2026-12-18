@@ -21,6 +21,13 @@ export interface DlItem {
   to: DlTo;
   /** The Model store drive ("E:") for 'store'; '' for the models folder. */
   drive: string;
+  /**
+   * For 'models': another folder this PC keeps models in (a models folder: chat\ inside it), when the models folder's
+   * drive had no room for it (src/autodrive.ts); unset: the models folder as it is when it runs.
+   */
+  home?: string;
+  /** Why it went to `home`, in plain words (the drives and their free space). */
+  placed?: string;
   state: DlState;
   got: number;
   error: string;
@@ -92,9 +99,12 @@ export function cleanItem(v: unknown): DlItem | null {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !str(o.name) || !str(o.id, 40)) return null;
   if (to === 'store' && !/^[A-Z]:$/.test(drive)) return null;
   const state = STATES.includes(o.state as DlState) ? (o.state as DlState) : 'waiting';
+  // Another models folder: a whole path on a drive letter, never climbing out of it.
+  const home = to === 'models' ? str(o.home, 400) : '';
+  const homeOk = /^[A-Za-z]:\\/.test(home) && !/(^|[\\/])\.\.([\\/]|$)/.test(home);
   return {
     id: str(o.id, 40), repo, rev: str(o.rev, 80) || 'main', name: str(o.name), bytes: num(o.bytes), files: files as DlFile[],
-    to, drive: to === 'store' ? drive : '', state, got: num(o.got), error: str(o.error, 600), added: str(o.added, 40) || new Date(0).toISOString(),
+    to, drive: to === 'store' ? drive : '', ...(homeOk ? { home, ...(str(o.placed, 600) ? { placed: str(o.placed, 600) } : {}) } : {}), state, got: num(o.got), error: str(o.error, 600), added: str(o.added, 40) || new Date(0).toISOString(),
     ...(str(o.ended, 40) ? { ended: str(o.ended, 40) } : {}), by: str(o.by, 80) || 'This PC',
     ...(state === 'failed' && cleanClash(o.clash, files as DlFile[]) ? { clash: cleanClash(o.clash, files as DlFile[])! } : {}),
   };
@@ -157,7 +167,7 @@ export function removed(list: DlItem[], id: string): { list: DlItem[]; files: Dl
   if (!x) return { list, files: [], why: 'gone' };
   if (open(x)) return { list, files: [], why: 'open' };
   if (x.state === 'done') return { list, files: [], why: 'done' };
-  const inUse = new Set(list.filter(y => open(y) && y.to === x.to && y.drive === x.drive).flatMap(y => y.files.map(f => f.path)));
+  const inUse = new Set(list.filter(y => open(y) && y.to === x.to && y.drive === x.drive && (y.home ?? '') === (x.home ?? '')).flatMap(y => y.files.map(f => f.path)));
   return { list: list.filter(y => y.id !== id), files: x.files.filter(f => !inUse.has(f.path)), item: x };
 }
 
@@ -171,11 +181,11 @@ export function dlWords(x: Pick<DlItem, 'state' | 'got' | 'bytes'>): string {
   return x.state;
 }
 
-/** Where it goes, as the list says it: "models folder" or "Model store E:". */
-export const whereWords = (x: Pick<DlItem, 'to' | 'drive'>): string => (x.to === 'store' ? `Main model storage ${x.drive}` : 'models folder');
+/** Where it goes, as the list says it: "models folder", "models folder D:\\TOMLIN\\models" or "Model store E:". */
+export const whereWords = (x: Pick<DlItem, 'to' | 'drive'> & { home?: string }): string => (x.to === 'store' ? `Main model storage ${x.drive}` : x.home ? `models folder ${x.home}` : 'models folder');
 
 /** One line as a linked PC sends it (no file list: the PC that shows it does not need it). */
-export const lineOf = (x: DlItem) => ({ id: x.id, repo: x.repo, name: x.name, bytes: x.bytes, got: x.got, state: x.state, to: x.to, drive: x.drive, error: x.error, added: x.added, ended: x.ended ?? '', by: x.by, words: dlWords(x), where: whereWords(x), ...(x.clash ? { clash: x.clash } : {}) });
+export const lineOf = (x: DlItem) => ({ id: x.id, repo: x.repo, name: x.name, bytes: x.bytes, got: x.got, state: x.state, to: x.to, drive: x.drive, error: x.error, added: x.added, ended: x.ended ?? '', by: x.by, words: dlWords(x), where: whereWords(x), ...(x.placed ? { said: x.placed } : {}), ...(x.clash ? { clash: x.clash } : {}) });
 export type DlLine = ReturnType<typeof lineOf>;
 
 /** The list as shown: the one running, then the ones waiting in order, then the finished ones, newest first. */

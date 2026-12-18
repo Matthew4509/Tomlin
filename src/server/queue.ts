@@ -23,6 +23,8 @@ import { promptWhy, typedWhy } from '../images.ts';
 import { seedWhy } from '../drawrefs.ts';
 import { handInOnce, replaceCopy } from './places.ts';
 import { picturePrompt, stepArtist } from '../picturestep.ts';
+import { queuedPictureWords } from '../chatpic.ts';
+import { redoPicture } from '../redo.ts';
 import { queuedMessage } from './chat.ts';
 import { pickedStyle, SAMPLE_PROMPT, sampleItems, sampleStyles } from '../styles.ts';
 import { keepSample, sampleSide } from './stylesamples.ts';
@@ -235,6 +237,16 @@ async function sampleDone(it: QItem, got: Exclude<Awaited<ReturnType<typeof queu
 }
 
 /**
+ * A picture step the final check sent back (src/redo.ts): its new picture goes over the file it rejected (a copy of
+ * which is in the reject folder), so the pages that show it get the new one. {} for any other step.
+ */
+function redoOver(step: Parameters<typeof redoPicture>[0] | undefined, folder: string | undefined): { replace?: string } {
+  const p = step ? redoPicture(step) : undefined;
+  const replace = p ? Q.replaceOf(folder ? `${folder}/${p}` : p) : undefined;
+  return replace ? { replace } : {};
+}
+
+/**
  * A project: its waiting steps run one after another (LETS GO!!! with nobody watching). Steps whose checks pass are
  * saved; a step that needs him parks the project; a picture step is added to the queue and the project waits for it.
  */
@@ -296,7 +308,7 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
         const as = stepArtist(s.role, hires, drawAs, planned.team?.artist);
         const prompt = picturePrompt(s.title, s.brief);
         // A millisecond apart, so the newest line of each step is told apart however fast they are made.
-        return { id: newId(), kind: 'picture', state: 'waiting', title: prompt, prompt, ...(as ? { as } : {}), added: new Date(Date.now() + k).toISOString(), project: it.project, projectName: it.projectName, step: n };
+        return { id: newId(), kind: 'picture', state: 'waiting', title: prompt, prompt, ...(as ? { as } : {}), added: new Date(Date.now() + k).toISOString(), project: it.project, projectName: it.projectName, step: n, ...redoOver(s, planned.folder) };
       });
       // Straight after the project, in step order, so they are next in line for the artist's PC.
       await change(q => {
@@ -333,7 +345,7 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
     // draws as; the picture model is given what the picture shows, not the planner's brief about files and pages.
     const as = stepArtist(r.role, staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) })), (await imageSpecialist())?.id, job?.team?.artist);
     const prompt = picturePrompt(r.title, r.brief);
-    const pic: QItem = { id: newId(), kind: 'picture', state: 'waiting', title: prompt, prompt, ...(as ? { as } : {}), added: new Date().toISOString(), project: it.project, projectName: it.projectName, step: r.n };
+    const pic: QItem = { id: newId(), kind: 'picture', state: 'waiting', title: prompt, prompt, ...(as ? { as } : {}), added: new Date().toISOString(), project: it.project, projectName: it.projectName, step: r.n, ...redoOver(job?.steps[r.n], job?.folder) };
     // Straight after the project, so its picture is next in line for the artist's PC.
     await change(q => {
       const i = q.items.findIndex(x => x.id === it.id);
@@ -572,7 +584,7 @@ export async function queueHome() {
  * artist, shown in that chat and handed in to the project; with `replace` (a path from the project's folder), written
  * over that picture of the project. The words go back to the model: what was queued, or why not.
  */
-export async function askArtist(o: { chat: string; prompt: string; replace: string }): Promise<string> {
+export async function askArtist(o: { chat: string; prompt: string; replace: string; forPerson?: boolean }): Promise<string> {
   const info = await chats.get(o.chat).catch(() => null);
   const project = info?.project ?? '';
   const job = project ? await jobRoutes.loadJob(project).catch(() => null) : null;
@@ -583,9 +595,14 @@ export async function askArtist(o: { chat: string; prompt: string; replace: stri
   const hires = staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) }));
   const as = stepArtist('artist', hires, (await imageSpecialist())?.id, job?.team?.artist);
   if (!as) return 'Not queued: there is no artist on the team. Tell the person to hire one under Staff.';
+  // An artist with no picture model of their own draws on the one this PC has: none at all, and nothing could draw it.
+  const artist = staff.get(as);
+  if (!artist || (!brains.refsOf(artist).length && !images.list().length)) return `Not queued: ${artist?.name.split(/\s+/)[0] ?? 'the artist'} has no picture model. Tell the person to give them one under Staff.`;
   const r = await addToQueue([{ kind: 'picture', prompt: o.prompt, as, chat: o.chat, ...(project ? { project } : {}), ...(replace ? { replace } : {}) }]);
   if (r.status !== 200) return `Not queued: ${String((r.body as { error?: unknown }).error ?? r.status)}`;
   const who = staff.get(as)?.name.split(/\s+/)[0] ?? 'The artist';
+  // Asked by the person in a chat (src/server/chat.ts): the words are for them, not for a model.
+  if (o.forPerson) return queuedPictureWords(who, o.prompt, project ? 'project' : 'gallery');
   const where = replace ? `The new picture goes over ${o.replace}, so the pages that show it get the new one; the old one stays in the gallery.` : project ? 'It goes into the project\'s specialists/images folder.' : 'It is kept in the gallery.';
   return `Queued: ${who} draws it on their PC when it is free (a few minutes). ${where} It shows in this chat once drawn. Do not wait for it and do not save a picture file yourself: tell the person it is queued.`;
 }

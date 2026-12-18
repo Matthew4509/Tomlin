@@ -623,12 +623,15 @@ function mpJobCard() {
     box.replaceChildren(
       el('span', { class: 'dl-text', text: `Downloading ${j.name}: ${pc}% of ${MP_GB(j.bytes)}${j.waiting ? ` · ${j.waiting} more in the downloads list` : ''}` }),
       el('div', { class: 'dl-track', 'aria-hidden': 'true' }, el('span', { class: 'dl-fill' })),
-      el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: mpStop }));
+      el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: mpStop }),
+      // The models folder's drive had no room: which drive it went to instead, and why.
+      j.said ? el('span', { class: 'hint', text: j.said }) : '');
     /** @type {HTMLElement} */ (box.querySelector('.dl-fill')).style.width = `${pc}%`;
   } else if (j.state === 'done') {
     // Done: it stands out (a green box), with a button straight to the staff to give it to.
     box.replaceChildren(el('span', { class: 'mp-done-text', text: `✓ ${j.name} is downloaded and checked. Assign this to a staff, or pick it in a chat.` }),
-      app.seeAllStaff ? el('button', { class: 'btn primary', type: 'button', text: 'Edit staff', title: 'Opens All staff: press Edit beside someone, then Works on, to give them this model', onclick: () => app.seeAllStaff() }) : '');
+      app.seeAllStaff ? el('button', { class: 'btn primary', type: 'button', text: 'Edit staff', title: 'Opens All staff: press Edit beside someone, then Works on, to give them this model', onclick: () => app.seeAllStaff() }) : '',
+      j.said ? el('span', { class: 'hint', text: j.said }) : '');
   } else {
     box.replaceChildren(el('span', { class: j.state === 'failed' ? 'fault-line' : 'hint', text: j.state === 'stopped' ? `${j.name}: stopped. Download it again to carry on from where it stopped.` : `${j.name}: the download failed. ${j.error}` }),
       // A file of its name already here and not it: Fix now opens the card with both files (dlclash.js).

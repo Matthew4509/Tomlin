@@ -28,7 +28,8 @@ function sitePage(p) {
   const conn = s.connection ? store.connection(s.connection) : null;
   return { connection: s.connection || null, connectionLabel: conn ? conn.label : null, kind: s.kind, domain: s.domain || null, sub: s.sub || '', url: s.url, root: s.root,
     secretsDir: s.secretsDir || null, folder: s.folder || '', sendAnyway: s.sendAnyway || [], ignored: (s.ignore || []).length,
-    pushes: (s.pushes || []).slice().reverse(), db: s.db || null, lastError: s.lastError || null, secretsWritten: !!s.secretsWritten, sentBefore: !!s.lastSent };
+    // elsewhere: that push went to another place than the project goes now (Set up changed since), so Go back is off.
+    pushes: (s.pushes || []).slice().reverse().map(x => ({ ...x, elsewhere: !!x.connection && (x.connection !== s.connection || x.root !== s.root) })), db: s.db || null, lastError: s.lastError || null, secretsWritten: !!s.secretsWritten, sentBefore: !!s.lastSent };
 }
 
 // A remote folder typed for FTPS/SFTP: relative to the account's own folder, no "..".
@@ -144,7 +145,10 @@ const ppost = {
     return { ok: true };
   })),
   '/api/hosting/push': gated(({ p, body }) => deploy.push(p, { all: body.all === true })),
-  '/api/hosting/back': gated(({ p }) => deploy.goBack(p)),
+  // The page says which push it showed: Go back never undoes another one (outside audit I12, 17 Dec 2026).
+  '/api/hosting/back': gated(({ p, body }) => (typeof body.push === 'string' && body.push
+    ? deploy.goBack(p, { push: body.push })
+    : { ok: false, error: 'It was not said which push to go back from, so nothing was changed. Close Push live and open it again, then press Go back.' })),
   '/api/hosting/secrets': gated(idle(async ({ p, body }) => {
     try { return await secrets.save(p.dir, body.rows); } catch (e) { return { ok: false, error: e.message }; }
   })),

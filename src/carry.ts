@@ -9,7 +9,7 @@
 // may. The parts (both sides) are here, tested in test/carry.test.ts; the doors are in src/jobrun/copies.ts (this PC
 // asking) and src/jobrun/node.ts (a node answering).
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, mkdir, readdir, readFile, rename, rm, stat, statfs, truncate, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -22,6 +22,7 @@ import { drives, theirDriveHint } from './modelhome.ts';
 import { copyDone, copyWrote, writerOf } from './download.ts';
 import { oneWriter } from './dlranges.ts';
 import { log } from './log.ts';
+import { checkPublished, shippedHashes, type HashIndex, type HfVerdict } from './hfhashes.ts';
 
 // ---- What linked PCs may do here ----
 
@@ -613,7 +614,11 @@ export async function addPiece(part: string, from: number, piece: Buffer): Promi
   return { at: at + piece.length };
 }
 
-/** Where a copy coming in carries on: the end of its part, or the start when the part is longer than the file (left from something else). */
+/**
+ * Where a copy coming in carries on: the end of its part, or the start when the part is longer than the file (left from
+ * something else). The part is taken on its size alone: every Send, Copy and Move then hashes the whole file on both PCs
+ * (verifySent, verifyPulled), so a part that held other bytes is caught there.
+ */
 async function startAt(part: string, bytes: number): Promise<number> {
   const at = await sizeOf(part);
   if (at <= bytes) return at;
@@ -631,10 +636,16 @@ async function sha256File(file: string): Promise<string> {
 /** The range a copy is checked in: both PCs hash the same 256 MB at a time, so a check shows progress and a drop costs one range. */
 export const SUM_RANGE = 256 * 2 ** 20;
 
-/** The SHA-256 of `len` bytes of a file from `from` (a stream, so a 35 GB model never sits in memory). */
-export async function sumRange(file: string, from: number, len: number): Promise<string> {
+/**
+ * The SHA-256 of `len` bytes of a file from `from` (a stream, so a 35 GB model never sits in memory). `whole`, when given,
+ * is fed the same bytes: ranges read in order give the whole file's SHA-256 with no second read.
+ */
+export async function sumRange(file: string, from: number, len: number, whole?: Hash): Promise<string> {
   const h = createHash('sha256');
-  for await (const chunk of createReadStream(file, { start: from, end: from + len - 1 })) h.update(chunk);
+  for await (const chunk of createReadStream(file, { start: from, end: from + len - 1 })) {
+    h.update(chunk);
+    whole?.update(chunk);
+  }
   return h.digest('hex');
 }
 
@@ -732,6 +743,8 @@ export interface NodeDeps {
   onProjects?: () => void;
   /** Told when a model was installed here from a linked PC (lists are read again; it is shared from then on). */
   onInstalled?: (name: string, model: { kind: CarryKind; id: string }) => void;
+  /** Told when a file sent here failed the sender's check and was set aside as `aside` (lists are read again). */
+  onSetAside?: (name: string, aside: string) => void;
 }
 
 /** What a door answers: JSON with a status, or a piece of a file. */
@@ -745,6 +758,13 @@ export function nodeSide(d: NodeDeps) {
   const room = d.freeBytes ?? freeBytes;
   /** Files being written now, by whom, so two PCs never write one file together. */
   const writing = new Map<string, { pc: string; at: number }>();
+  /** Files a linked PC sent here whole (since TOMLIN started), by whom: only those may be set aside after a failed check. */
+  const sentWhole = new Map<string, string>();
+  /**
+   * A sender's second read of a file after its check failed twice (verifySent's tie-break): the whole file's SHA-256,
+   * fed range by range in order, by PC and file. Read only; a range out of order ends it (no whole is said).
+   */
+  const wholeRuns = new Map<string, { hash: Hash; next: number }>();
   const claim = (file: string, pc: string): boolean => {
     const w = writing.get(file);
     if (w && w.pc !== pc && Date.now() - w.at < 120_000) return false;
@@ -886,6 +906,7 @@ export function nodeSide(d: NodeDeps) {
         const done = r.at === f.bytes && (await finish(partOf(f.path), f.path, f.bytes));
         if (done) {
           writing.delete(f.path);
+          sentWhole.set(f.path, who.key);
           copyDone(f.path);
           // Copied to the drive, and held in memory before: the drive's copy is the one kept (the memory is given back).
           const mem = got.memory ? null : d.memDir?.() ?? null;
@@ -921,7 +942,48 @@ export function nodeSide(d: NodeDeps) {
         if (!f || from < 0 || len <= 0 || len > SUM_RANGE || from + len > f.bytes) return no(400, 'that range is not part of the model.');
         const have = await sizeOf(f.path);
         if (have !== f.bytes) return no(404, `${basename(f.path)} is not whole on "${d.pcName()}" (${have} of ${f.bytes} bytes).`);
-        return { status: 200, json: { sha256: await sumRange(f.path, from, len), bytes: have } };
+        if (b.whole !== true) return { status: 200, json: { sha256: await sumRange(f.path, from, len), bytes: have } };
+        // `whole`: ranges asked in order from 0 also give the whole file's SHA-256 with the last one, so the sender can
+        // say which side holds the published file (an older TOMLIN ignores it: no `whole` comes back).
+        const key = `${who.key}|${f.path}`;
+        if (from === 0) {
+          wholeRuns.set(key, { hash: createHash('sha256'), next: 0 });
+          for (const k of wholeRuns.keys()) if (wholeRuns.size > 8 && k !== key) wholeRuns.delete(k);
+        }
+        const run = wholeRuns.get(key);
+        if (!run || run.next !== from) {
+          wholeRuns.delete(key);
+          return { status: 200, json: { sha256: await sumRange(f.path, from, len), bytes: have } };
+        }
+        const sha256 = await sumRange(f.path, from, len, run.hash);
+        run.next = from + len;
+        if (run.next < f.bytes) return { status: 200, json: { sha256, bytes: have } };
+        wholeRuns.delete(key);
+        return { status: 200, json: { sha256, bytes: have, whole: run.hash.digest('hex') } };
+      }
+      // G3: a file sent here that failed the sender's check (verifySent) is set aside whole as <name>.failed, so it is not
+      // listed here and never counted as another copy of the model (src/modelcopies.ts). Not cut back: this PC may have
+      // had that file before the send, and which side is damaged is not known, so no byte is thrown away.
+      case '/worker/carry-aside': {
+        const got = await incoming(b);
+        if (typeof got === 'string') return no(403, got);
+        const f = got.files[int(b.file)];
+        if (!f) return no(400, 'that file is not part of the model.');
+        if (writerOf(f.path) === 'download') return no(409, `${basename(f.path)} is being downloaded on "${d.pcName()}" now.`);
+        const w = writing.get(f.path);
+        if (w && w.pc !== who.key && Date.now() - w.at < 120_000) return no(409, `another PC is sending ${basename(f.path)} to "${d.pcName()}" now.`);
+        // Not whole: it is a part, which is never listed or counted, so there is nothing to set aside.
+        if ((await sizeOf(f.path)) !== f.bytes) return { status: 200, json: { aside: false } };
+        // This PC's own file of that name (whole before the send, so nothing was sent): never renamed out of its list.
+        // Only a file this same PC sent here is set aside (test/modelmoveon.test.ts).
+        if (sentWhole.get(f.path) !== who.key) return { status: 200, json: { aside: false } };
+        sentWhole.delete(f.path);
+        const to = `${f.path}.failed`;
+        await rm(to, { force: true });
+        await rename(f.path, to);
+        writing.delete(f.path);
+        d.onSetAside?.(basename(f.path), basename(to));
+        return { status: 200, json: { aside: true, file: basename(to) } };
       }
       case '/worker/carry-drop': {
         // A send that was stopped: its unfinished parts go (whole files stay).
@@ -1278,25 +1340,74 @@ export async function push(w: Wire, o: { kind: CarryKind; model: string; name: s
 }
 
 /**
- * Checks that a linked PC holds the same bytes as this PC's model files: each file's size, then its SHA-256 in ranges of
- * SUM_RANGE, hashed on both PCs. Null when everything matches, else why not (nothing is changed on either PC). A PC that
- * cannot answer, or a dropped link, throws: the copy is then not proved, and the caller keeps its own files.
+ * After a check that failed twice: what TOMLIN's list of published files (src/hfhashes.ts) says of this PC's file
+ * (`here`) and of the file on the other PC (`there`, null when that PC could not give its whole SHA-256: an older TOMLIN,
+ * or the link dropped). Which side is right follows from it (whichSide).
  */
-export async function verifySent(w: Wire, o: { kind: CarryKind; model: string; name: string; files: FileRef[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number }): Promise<string | null> {
+export interface SentVerdict { file: string; here: HfVerdict; there: HfVerdict | null }
+
+/**
+ * Which file is right, from a SentVerdict:
+ * - here: this PC's file is the published one and the other is not (proved damaged when `thereDamaged`);
+ * - there: the other PC's file is the published one, and this PC's is not: this PC's file is the damaged one;
+ * - both: both are published files (two versions of one name): neither is damaged;
+ * - unknown: the list cannot tell.
+ */
+export function whichSide(v: SentVerdict): { side: 'here' | 'there' | 'both' | 'unknown'; repo: string; hereDamaged: boolean; thereDamaged: boolean } {
+  const hereOk = v.here.kind === 'match';
+  const thereOk = v.there?.kind === 'match';
+  const repo = v.here.kind !== 'unlisted' ? v.here.repo : v.there && v.there.kind !== 'unlisted' ? v.there.repo : '';
+  const hereDamaged = v.here.kind === 'differs';
+  const thereDamaged = v.there?.kind === 'differs';
+  const side = hereOk && thereOk ? 'both' : hereOk ? 'here' : thereOk ? 'there' : 'unknown';
+  return { side, repo, hereDamaged, thereDamaged };
+}
+
+/**
+ * Checks that a linked PC holds the same bytes as this PC's model files: each file's size, then its SHA-256 in ranges of
+ * SUM_RANGE, hashed on both PCs. Null when everything matches, else why not (nothing is changed on either PC, unless
+ * `onBad` is given: it is told the file that differs first). A PC that cannot answer, or a dropped link, throws: the copy
+ * is then not proved, and the caller keeps its own files.
+ *
+ * A range that differs is read again on both PCs first: one read gone wrong (a faulty memory stick, a drive's bad moment)
+ * is not a damaged copy, and the check carries on. Still different, both whole files are read once more and held against
+ * TOMLIN's list of published files (`onWhich` is told what it says): `onBad` (setting the copy there aside) is not asked
+ * when the file there is the published one, as this PC's file is then the damaged one, or another version.
+ */
+export async function verifySent(w: Wire, o: { kind: CarryKind; model: string; name: string; files: FileRef[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number; onBad?: (file: number) => Promise<void>; where?: 'memory'; onWhole?: (file: number, sha256: string) => void; onWhich?: (v: SentVerdict) => void; published?: HashIndex }): Promise<string | null> {
   const step = Math.min(SUM_RANGE, o.range ?? SUM_RANGE);
-  const ask = { kind: o.kind, model: o.model, name: o.name, files: o.files.map(f => ({ name: f.name, bytes: f.bytes })) };
+  // where: 'memory': the copy streamed into that PC's memory folder is the one read there, not its drive's.
+  const ask = { kind: o.kind, model: o.model, name: o.name, files: o.files.map(f => ({ name: f.name, bytes: f.bytes })), ...(o.where === 'memory' ? { where: 'memory' } : {}) };
   const bytes = o.files.reduce((n, f) => n + f.bytes, 0);
   let before = 0;
   for (const [k, f] of o.files.entries()) {
+    // This PC's file is read in order, range by range: its whole SHA-256 comes with it (src/hfhashes.ts).
+    const whole = createHash('sha256');
+    // A range read twice here with two answers: the whole SHA-256 fed the first read, so it is not said.
+    let shaky = false;
     for (let at = 0; at < f.bytes; at += step) {
       if (o.signal.aborted) throw new Error('Stopped.');
       o.progress({ done: before + at, bytes });
       const len = Math.min(step, f.bytes - at);
-      const mine = await sumRange(f.path, at, len);
+      const mine = await sumRange(f.path, at, len, whole);
       const got = await w.ask('/worker/carry-sum', { ...ask, file: k, from: at, length: len });
       if (int(got.bytes) !== f.bytes) return `${f.name} is ${int(got.bytes)} bytes there and ${f.bytes} here`;
-      if (got.sha256 !== mine) return `${f.name} differs from this PC's file (bytes ${at} to ${at + len})`;
+      if (got.sha256 === mine) continue;
+      // Read again on both PCs before anything is said or done.
+      const again = await sumRange(f.path, at, len);
+      const got2 = await w.ask('/worker/carry-sum', { ...ask, file: k, from: at, length: len });
+      if (again !== mine) shaky = true;
+      if (int(got2.bytes) === f.bytes && got2.sha256 === again) {
+        log.info('carry', `${f.name}: bytes ${at} to ${at + len} read differently once, the same when read again: carried on`);
+        continue;
+      }
+      // Only a caller that asks (onWhich) has both whole files read again: a backup's failed copy is dropped anyway.
+      const which = o.onWhich ? await readBoth(w, ask, f, k, step, o, before, bytes) : null;
+      if (which) o.onWhich?.(which);
+      if (which?.there?.kind !== 'match') await o.onBad?.(k);
+      return `${f.name} differs from this PC's file (bytes ${at} to ${at + len})`;
     }
+    if (!shaky) o.onWhole?.(k, whole.digest('hex'));
     before += f.bytes;
   }
   o.progress({ done: bytes, bytes });
@@ -1304,11 +1415,31 @@ export async function verifySent(w: Wire, o: { kind: CarryKind; model: string; n
 }
 
 /**
+ * Both whole files read once more, side by side (this PC's here, the other's by `whole` ranges), and held against
+ * TOMLIN's list of published files. A PC that cannot say its whole SHA-256 gives `there: null`; this PC's file is still read.
+ */
+async function readBoth(w: Wire, ask: Record<string, unknown>, f: FileRef, k: number, step: number, o: { signal: AbortSignal; progress: (p: Progress) => void; published?: HashIndex }, before: number, bytes: number): Promise<SentVerdict> {
+  const here = createHash('sha256');
+  let there: string | null = null;
+  let asking = true;
+  for (let at = 0; at < f.bytes; at += step) {
+    if (o.signal.aborted) throw new Error('Stopped.');
+    o.progress({ done: before + at, bytes });
+    const len = Math.min(step, f.bytes - at);
+    const [, got] = await Promise.all([sumRange(f.path, at, len, here), asking ? w.ask('/worker/carry-sum', { ...ask, file: k, from: at, length: len, whole: true }).catch(() => null) : null]);
+    if (!got) asking = false;
+    else if (typeof got.whole === 'string' && /^[0-9a-f]{64}$/.test(got.whole)) there = got.whole;
+  }
+  const index = o.published ?? shippedHashes();
+  return { file: f.name, here: checkPublished(index, { name: f.name, bytes: f.bytes, sha256: here.digest('hex') }), there: there ? checkPublished(index, { name: f.name, bytes: f.bytes, sha256: there }) : null };
+}
+
+/**
  * Checks a model this PC pulled from a PC that shares it: each file's size, then its SHA-256 in ranges of SUM_RANGE, hashed
  * on both PCs at once. Null when everything matches, else why not (nothing is changed on either PC). A PC that cannot
  * answer, or a dropped link, throws: the copy is then not proved.
  */
-export async function verifyPulled(w: Wire, o: { kind: 'chat' | 'image'; model: string; paths: string[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number }): Promise<string | null> {
+export async function verifyPulled(w: Wire, o: { kind: 'chat' | 'image'; model: string; paths: string[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number; onWhole?: (file: number, name: string, sha256: string) => void }): Promise<string | null> {
   const step = Math.min(SUM_RANGE, o.range ?? SUM_RANGE);
   const got = await w.ask('/worker/carry-files', { kind: o.kind, model: o.model });
   const files = (Array.isArray(got.files) ? got.files : []).map(f => ({ name: String((f as Record<string, unknown>).name ?? ''), bytes: int((f as Record<string, unknown>).bytes) }));
@@ -1318,11 +1449,13 @@ export async function verifyPulled(w: Wire, o: { kind: 'chat' | 'image'; model: 
   for (const [k, f] of files.entries()) {
     const have = await sizeOf(o.paths[k]);
     if (have !== f.bytes) return `${f.name} is ${have} bytes here and ${f.bytes} there`;
+    // The copy here is read in order, range by range: its whole SHA-256 comes with it (src/hfhashes.ts).
+    const whole = createHash('sha256');
     for (let at = 0; at < f.bytes; at += step) {
       if (o.signal.aborted) throw new Error('Stopped.');
       o.progress({ done: before + at, bytes });
       const len = Math.min(step, f.bytes - at);
-      const [mine, theirs] = await Promise.all([sumRange(o.paths[k], at, len), w.ask('/worker/carry-sum', { kind: o.kind, model: o.model, source: true, file: k, from: at, length: len })]);
+      const [mine, theirs] = await Promise.all([sumRange(o.paths[k], at, len, whole), w.ask('/worker/carry-sum', { kind: o.kind, model: o.model, source: true, file: k, from: at, length: len })]);
       if (int(theirs.bytes) !== f.bytes) return `${f.name} is ${int(theirs.bytes)} bytes there and ${f.bytes} here`;
       if (theirs.sha256 !== mine) {
         // Not used as it is: the file goes back to a part ending where the bad range starts, so the model is not listed
@@ -1331,6 +1464,7 @@ export async function verifyPulled(w: Wire, o: { kind: 'chat' | 'image'; model: 
         return `${f.name} differs from the file it was copied from (bytes ${at} to ${at + len})`;
       }
     }
+    o.onWhole?.(k, f.name, whole.digest('hex'));
     before += f.bytes;
   }
   o.progress({ done: bytes, bytes });

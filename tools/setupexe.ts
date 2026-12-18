@@ -8,6 +8,7 @@ import { createReadStream, createWriteStream, existsSync, statSync } from 'node:
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rm } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import * as inst from '../src/installer.ts';
 
@@ -36,16 +37,27 @@ export function trailer(sha256Hex: string, zipBytes: number): Buffer {
 export async function buildSetupExe(zip: string, out: string): Promise<number> {
   const csc = inst.places().csc.find(c => existsSync(c));
   if (!csc) throw new Error('the C# compiler that comes with Windows is not on this PC');
-  execFileSync(csc, setupCscArgs({ out, icon: join(ROOT, 'public', 'icon.ico') }), { stdio: 'pipe', windowsHide: true, maxBuffer: 1 << 24 });
-  const hash = createHash('sha256');
-  let bytes = 0;
-  const src = createReadStream(zip);
-  src.on('data', c => {
-    hash.update(c);
-    bytes += (c as Buffer).length;
-  });
-  const dest = createWriteStream(out, { flags: 'a' });
-  await pipeline(src, dest, { end: false });
-  await new Promise<void>((res, rej) => dest.end(trailer(hash.digest('hex'), bytes), (e?: Error | null) => (e ? rej(e) : res())));
-  return statSync(out).size;
+  let dest: ReturnType<typeof createWriteStream> | null = null;
+  try {
+    execFileSync(csc, setupCscArgs({ out, icon: join(ROOT, 'public', 'icon.ico') }), { stdio: 'pipe', windowsHide: true, maxBuffer: 1 << 24 });
+    const hash = createHash('sha256');
+    let bytes = 0;
+    const src = createReadStream(zip);
+    src.on('data', c => {
+      hash.update(c);
+      bytes += (c as Buffer).length;
+    });
+    dest = createWriteStream(out, { flags: 'a' });
+    await pipeline(src, dest, { end: false });
+    const d = dest;
+    await new Promise<void>((res, rej) => d.end(trailer(hash.digest('hex'), bytes), (e?: Error | null) => (e ? rej(e) : res())));
+    return statSync(out).size;
+  } catch (e) {
+    // Nothing half-made is left at the installer's name: an exe with no zip behind it quits without a word when it is
+    // run (outside audit S2, 17 Dec 2026).
+    const d = dest;
+    if (d && !d.closed) await new Promise<void>(res => d.once('close', () => res()).destroy()); // closed first, so Windows lets it go
+    await rm(out, { force: true }).catch(() => {});
+    throw e;
+  }
 }

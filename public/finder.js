@@ -116,6 +116,8 @@ function finderChoice(p) {
   finderFrame(
     el('p', {}, `Times ${p.name} a few ways with the same example prompts, then recommends one. `, fBang(`TOMLIN starts this model a few different ways and times each one with the same example prompts. Nothing changes until you press Go with this config. While it runs, chats on ${fWhere()} wait.${finder.t.ask ? ' If you skip, it keeps the settings it has now; you can run the test later from Edit staff.' : ''}`)),
     el('div', { class: 'finder-sizes', role: 'radiogroup', 'aria-label': 'How long' }, sizeRow('quick', 'Quick'), sizeRow('full', 'Full')),
+    // Y5: the model is on a hard disk (said by the PC that runs the test; '' or missing when not, or not known).
+    p.hdd ? el('p', { class: 'hint pc-slow-disk', text: p.hdd }) : null,
     el('details', { class: 'finder-tries' },
       el('summary', { text: `What it will try (${p.rows.length} setup${p.rows.length === 1 ? '' : 's'}${p.left.length ? `; ${p.left.length} more left out` : ''})` }),
       el('ol', { class: 'finder-plan' }, ...p.rows.map(r => el('li', {}, el('strong', { text: r.name }), r.tight ? ' (leaves little on the card)' : '', el('span', { class: 'hint', text: ` ${r.why}` })))),
@@ -313,7 +315,7 @@ async function finderWatch() {
       el('ol', { class: 'finder-rows' }, ...rows.map(r => el('li', { class: `finder-row is-${r.state.replace(' ', '-')}` },
         el('span', { class: 'finder-mark', 'aria-hidden': 'true', text: STATE_MARK[r.state] ?? '' }),
         el('strong', { text: r.name || 'A setup' }),
-        el('span', { class: 'hint', text: r.state === 'done' ? ` ${fNum(r.write)} tok/s writing` : r.state === 'failed' ? ` failed: ${r.why}` : r.state === 'not tried' ? ` ${r.why}` : r.state === 'running' ? ' being timed now' : '' }))))),
+        el('span', { class: 'hint', text: r.state === 'done' ? ` ${fNum(fPace(r))} tok/s${r.onDisk ? ' (uneven: see more info)' : ''}` : r.state === 'failed' ? ` failed: ${r.why}` : r.state === 'not tried' ? ` ${r.why}` : r.state === 'running' ? ' being timed now' : '' }))))),
     el('p', { class: 'hint', text: 'You can close this window; the test keeps running. Open Optimize again to watch it.' }),
     el('div', { class: 'team-actions' },
       el('button', { class: 'btn', type: 'button', text: 'Stop', onclick: async e => {
@@ -323,10 +325,21 @@ async function finderWatch() {
   finder.poll = setTimeout(finderWatch, 2000);
 }
 
+/**
+ * A row's headline speed (Y3): the middle of its prompts (src/speedfinder.ts paceOf: write, copy, code, chat), which
+ * rows are ranked by; the write prompt for a run saved before there was one.
+ */
+const fPace = r => r.pace ?? r.write;
+
+/** Y3: the words for a row whose prompts split far apart (src/speedfinder.ts onDiskSpread). */
+const SPREAD_WORDS = 'its prompts wrote at very different speeds: parts of the model may still be read from the disk while it answers (a model mapped from a hard disk), or another program was using the processor or card during the test';
+
 /** One row's more info: every figure, the setup in plain words, and why it was or was not recommended. */
 function finderInfo(r, run) {
   const line = (k, v) => (v === null || v === undefined || v === '' ? null : el('li', {}, el('span', { class: 'hint', text: `${k}: ` }), String(v)));
   return el('ul', { class: 'finder-info' },
+    line('Speed', fPace(r) ? `${fNum(fPace(r))} tokens a second (the middle of writing, copying, code and chat: what the setups are ranked by)` : null),
+    line('Warning', r.onDisk ? SPREAD_WORDS : null),
     line('Writing', r.write ? `${fNum(r.write)} tokens a second (the middle of ${r.state === 'done' ? 'two or three runs' : 'its runs'})` : null),
     line('Reading', r.read ? `${fNum(r.read)} tokens a second` : null),
     line('Copying (the second prompt\'s answer)', r.copy ? `${fNum(r.copy)} tokens a second` : null),
@@ -347,14 +360,16 @@ function finderInfo(r, run) {
 /** Why a timed row was not picked when no fault was found: slower than the one recommended (or the fastest). */
 function slowerThan(r, run) {
   const best = run.rows.find(x => x.id === run.best && x.state === 'done');
-  return best?.write ? `slower (${fNum(r.write)} against ${fNum(best.write)} tok/s for the recommended one)` : 'another was faster';
+  // One decimal: rounded whole, 13.6 against 14.3 read "14 against 14".
+  const one = n => (Math.round(n * 10) / 10).toFixed(1);
+  return fPace(best ?? {}) ? `slower (${one(fPace(r))} against ${one(fPace(best))} tok/s for the recommended one)` : 'another was faster';
 }
 
 /** How a timed row's writing speed compares with the fastest timed row: the fastest, within 30% of it, or further behind. */
 function speedBand(r, run) {
-  if (r.state !== 'done' || !r.write) return r.state === 'failed' ? 'slow' : '';
-  const top = Math.max(...run.rows.filter(x => x.state === 'done' && x.write).map(x => x.write));
-  return r.write >= top ? 'fastest' : r.write >= top * 0.7 ? 'near' : 'slow';
+  if (r.state !== 'done' || !fPace(r)) return r.state === 'failed' ? 'slow' : '';
+  const top = Math.max(...run.rows.filter(x => x.state === 'done' && fPace(x)).map(fPace));
+  return fPace(r) >= top ? 'fastest' : fPace(r) >= top * 0.7 ? 'near' : 'slow';
 }
 
 /**
@@ -452,7 +467,7 @@ function finderResults(run, undo) {
       const band = speedBand(r, run);
       return el('div', { class: `finder-result${run.best === r.id ? ' is-best' : ''}${band ? ` is-${band}` : ''}` },
         el('label', { class: 'check' }, radio, ' ', el('strong', { text: r.name })),
-        el('span', { class: 'finder-fig', text: r.state === 'done' ? `${fNum(r.write)} tok/s writing${r.code ? ` · ${fNum(r.code)} on code` : ''}${r.copy && (r.run.spec || r.run.draft) ? ` · ${fNum(r.copy)} copying` : ''}` : r.state === 'failed' ? `failed: ${r.why}` : r.why }),
+        el('span', { class: 'finder-fig', text: r.state === 'done' ? `${fNum(fPace(r))} tok/s${r.write ? ` · writing ${fNum(r.write)}` : ''}${r.code ? ` · code ${fNum(r.code)}` : ''}${r.chat ? ` · chat ${fNum(r.chat)}` : ''}${r.copy ? ` · copying ${fNum(r.copy)}` : ''}${r.onDisk ? ' · ⚠ uneven across prompts' : ''}` : r.state === 'failed' ? `failed: ${r.why}` : r.why }),
         mark ? el('span', { class: 'finder-tag', text: mark }) : null,
         more);
     })),

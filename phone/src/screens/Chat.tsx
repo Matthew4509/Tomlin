@@ -87,9 +87,10 @@ export function Chat({ client, chat, onBack, onLock, onPinNeeded, onAnswering }:
       else live(l => ({ ...l, stopped: end.stopped || undefined, live: false }));
       if (end.error && end.text) setFault(end.error);
     } catch (e) {
-      // Nothing was answered: the message was not taken (a gone chat, busy, the PIN needed). It goes back in the box.
+      // Nothing was answered: the message was not taken (a gone chat, busy, the PIN needed). It goes back in the box,
+      // unless something new was typed there meanwhile (outside audit I20, 17 Dec 2026).
       setLines(ls => ls.slice(0, -2));
-      setDraft(message);
+      setDraft(d => (d.trim() ? d : message));
       doorFault(e);
     } finally {
       run.current = null;

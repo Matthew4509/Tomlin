@@ -28,6 +28,7 @@ import './server/preload.ts';
 import { answeringGet, answeringPost, askOnce } from './server/answering.ts';
 import { faceFile, offHost, peopleGet, peoplePost } from './server/people.ts';
 import { addDoc, chatGet, chatPost } from './server/chat.ts';
+import { helpGet, helpPost } from './server/help.ts';
 import { picturesGet, picturesPost } from './server/pictures.ts';
 import { clipFile, clipHooks, clipsGet, clipsPost } from './server/clips.ts';
 import { shotsGet, shotsPost } from './server/shots.ts';
@@ -156,8 +157,8 @@ function routesOf(...tables: Routes[]): Map<string, Route> {
   }
   return all;
 }
-const GET = routesOf(usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, torrentsGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, backupsGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
-const POST = routesOf(usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, torrentsPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, backupsPost, appsPost, jobRoutes.postRoutes, images.postRoutes);
+const GET = routesOf(helpGet, usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, torrentsGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, backupsGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
+const POST = routesOf(helpPost, usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, torrentsPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, backupsPost, appsPost, jobRoutes.postRoutes, images.postRoutes);
 // The app API (/app/v1, src/server/apps.ts) does nothing of its own: each of its routes goes through these.
 appHooks.route = (method, path) => (method === 'GET' ? GET : POST).get(path);
 appHooks.load = (id, what, req, res) => loadModel(Object.assign(['', encodeURIComponent(id), what], { index: 0, input: '' }) as RegExpExecArray, req, res);

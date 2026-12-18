@@ -62,17 +62,22 @@ function fileOf(c: CallSeen): { read?: string; saved?: string } | null {
  * `block` the calls of the last one. Yes only when the last block read a file (or part of a long file) it had not read
  * before, or saved a file it had not saved before; and no call of the last block was made LOOP_TIMES times or more
  * in the whole answer (the same tool with the same arguments).
+ * `folded`: the answer's older results were cut down to save room (src/workfold.ts), so what the blocks before read is
+ * gone from what the model sees: reading it again is what the cut tells it to do, not a loop. Then a read counts as
+ * new unless this block read it already, and only this block's reads count towards LOOP_TIMES. Saves count across the
+ * whole answer either way, and the ceiling still ends every answer.
  */
-export function moreRounds(before: readonly CallSeen[], block: readonly CallSeen[]): boolean {
+export function moreRounds(before: readonly CallSeen[], block: readonly CallSeen[], folded = false): boolean {
   if (!block.length) return false;
+  const forgot = (c: CallSeen) => folded && READS.has(c.name);
   const times = new Map<string, number>();
-  for (const c of [...before, ...block]) times.set(callKey(c), (times.get(callKey(c)) ?? 0) + 1);
+  for (const c of [...before.filter(c => !forgot(c)), ...block]) times.set(callKey(c), (times.get(callKey(c)) ?? 0) + 1);
   if (block.some(c => (times.get(callKey(c)) ?? 0) >= LOOP_TIMES)) return false;
   const read = new Set<string>();
   const saved = new Set<string>();
   for (const c of before) {
     const f = fileOf(c);
-    if (f?.read) read.add(f.read);
+    if (f?.read && !forgot(c)) read.add(f.read);
     if (f?.saved) saved.add(f.saved);
   }
   return block.some(c => {
@@ -85,7 +90,7 @@ export function moreRounds(before: readonly CallSeen[], block: readonly CallSeen
  * The rounds an answer may have once its `rounds` are used up: `rounds + step` (never past `most`) when moreRounds says
  * yes, else `rounds` (no more). Without `grow`, always `rounds`.
  */
-export function grownRounds(rounds: number, grow: Grow | undefined, before: readonly CallSeen[], block: readonly CallSeen[]): number {
-  if (!grow || rounds >= grow.most || !moreRounds(before, block)) return rounds;
+export function grownRounds(rounds: number, grow: Grow | undefined, before: readonly CallSeen[], block: readonly CallSeen[], folded = false): number {
+  if (!grow || rounds >= grow.most || !moreRounds(before, block, folded)) return rounds;
   return Math.min(grow.most, rounds + Math.max(1, grow.step));
 }

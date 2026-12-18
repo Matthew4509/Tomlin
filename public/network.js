@@ -109,11 +109,15 @@ function drawNetTransfers(list) {
     const moveLine = t.kind === 'move' && working && t.bytes
       ? (t.stage === 'check' ? `Sent. Checking the copy on "${t.pcName}" byte for byte: ${netSize(t.done)} of ${netSize(t.bytes)}. Nothing is removed from this PC until it matches.` : `Sent ${netSize(t.done)} of ${netSize(t.bytes)}. This PC keeps its copy until the one on "${t.pcName}" is checked.`)
       : null;
+    // A send or a copy: checked byte for byte after it arrives (both PCs read the same ranges), before it counts as a copy.
+    const checkLine = (t.kind === 'send' || t.kind === 'copy') && working && t.bytes && t.stage === 'check'
+      ? `Copied. Checking it byte for byte (this PC and "${t.pcName}" read the same parts): ${netSize(t.done)} of ${netSize(t.bytes)}.`
+      : null;
     // Waiting its turn: a few run at a time (src/carry.ts Transfers.AT_ONCE), the rest start as those finish.
     const queued = working && t.queued ? 'Waiting its turn: it starts when one of the others finishes.' : working && t.kind === 'fetch' && t.wait ? `Pending: ${t.wait}.` : null;
     // Its PC went off part way: it waits for it (a day at most) and carries on by itself when that PC answers again.
     const away = working && !t.queued && t.away ? `Waiting for "${t.pcName}" to come back${t.bytes ? ` (${netSize(t.done)} of ${netSize(t.bytes)} so far)` : ''}. It carries on by itself when that PC is on again; Stop ends it.` : null;
-    const line = away ?? (queued ?? sent ?? runner ?? moveLine ?? (working ? (t.bytes ? `${netSize(t.done)} of ${netSize(t.bytes)}` : 'Starting…') : t.state === 'done' ? t.said : `${t.state === 'stopped' ? 'Stopped' : 'Did not finish'}: ${t.said}`)) + netEta(t);
+    const line = away ?? (queued ?? sent ?? runner ?? moveLine ?? checkLine ?? (working ? (t.bytes ? `${netSize(t.done)} of ${netSize(t.bytes)}` : 'Starting…') : t.state === 'done' ? t.said : `${t.state === 'stopped' ? 'Stopped' : 'Did not finish'}: ${t.said}`)) + netEta(t);
     // Waiting on the other PC (comparing, starting, checking, unpacking): the bar can sit full or empty for a minute, so a
     // turning wheel shows it is still at work.
     const waitingThere = working && !queued && (away || !t.bytes || t.done >= t.bytes);

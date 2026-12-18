@@ -1,5 +1,5 @@
 // A job on disk: its plan, the step waiting for the person, its events (the room), and the packet each worker reads.
-import { stamp } from '../folders.ts';
+import { keptFromModels, stamp } from '../folders.ts';
 import { appendFile, mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import * as jobs from '../jobs.ts';
@@ -42,7 +42,10 @@ export async function loadJob(id: unknown): Promise<Job | null> {
   try {
     // A byte-order mark at the start (a plan saved by another editor) is not part of it (stress test JOBS-S6c2).
     const job = JSON.parse(r.text.charCodeAt(0) === 0xfeff ? r.text.slice(1) : r.text) as Job;
-    return job && job.id === id && Array.isArray(job.steps) ? job : null;
+    // Every step an object with a status, and a time it was saved: one plan edited by hand with a null step made the
+    // whole job list fail; now that plan alone is listed as damaged (outside audit M6, 17 Dec 2026).
+    const whole = job && job.id === id && typeof job.updated === 'string' && Array.isArray(job.steps) && job.steps.every(s => s && typeof s === 'object' && typeof s.status === 'string');
+    return whole ? job : null;
   } catch {
     return null;
   }
@@ -243,7 +246,7 @@ async function damagedJobs() {
 /** The job folder's web files as they would be after saving `proposed`, for the cross-file check. */
 export async function webFiles(root: string, proposed: { path: string; text: string }[] = []): Promise<Record<string, string>> {
   const web: Record<string, string> = {};
-  for (const f of (await ws.list(root)).filter(f => /\.(html?|m?js|css)$/i.test(f.path) && !f.path.startsWith('jobs/')).slice(0, 40)) {
+  for (const f of (await ws.list(root)).filter(f => /\.(html?|m?js|css)$/i.test(f.path) && !f.path.startsWith('jobs/') && !keptFromModels(f.path)).slice(0, 40)) {
     const r = await ws.read(root, f.path);
     if (!('error' in r)) web[f.path] = r.text;
   }

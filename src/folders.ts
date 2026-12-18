@@ -34,11 +34,12 @@ export function stampOf(name: string): string | null {
 }
 
 /**
- * Files no model is given: the person's notes (notes\, a project's admin notes\: "no model reads them") and the quick
- * chats' folders (chats\: not a project's work). The planner, the auditor and every step leave them out.
+ * Files no model is given: the person's notes (notes\, a project's admin notes\: "no model reads them"), the quick
+ * chats' folders (chats\: not a project's work) and the work the final check sent back (a project's
+ * rejected\<date and time>\, src/rejects.ts). The planner, the auditor and every step leave them out.
  */
 export function keptFromModels(path: string): boolean {
-  return new RegExp(`^(${NOTES}|${CHATS})/|(^|/)${ADMIN_NOTES}/`, 'i').test(path);
+  return new RegExp(`^(${NOTES}|${CHATS})/|(^|/)${ADMIN_NOTES}/|(^|/)rejected/\\d{4}-\\d{2}-\\d{2}-\\d{4}(/|$)`, 'i').test(path);
 }
 
 /**

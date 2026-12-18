@@ -793,6 +793,23 @@ export class WebTurn {
   }
 
   /**
+   * SEC-01: would this call reach the web anew? A search always does; open_page does unless the page was read already
+   * in this answer (its next part is not a new fetch). Arguments that do not parse count as fresh.
+   */
+  fresh(name: string, rawArgs: string): boolean {
+    if (name !== 'open_page') return true;
+    try {
+      const args = rawArgs.trim() ? (JSON.parse(rawArgs) as Record<string, unknown>) : {};
+      const asked = normalUrl(String(args.url ?? '').trim());
+      if (!asked) return true;
+      const url = this.allowed.get(asked) ?? asked;
+      return !this.pages.has(url);
+    } catch {
+      return true;
+    }
+  }
+
+  /**
    * Runs a tool by name with the arguments the model wrote (JSON); a fault is told to the model, not thrown. `round`:
    * which round of calls this is (0 the first), for the pages-in-one-go limit.
    */

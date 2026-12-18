@@ -143,6 +143,9 @@ export interface GateOpts {
  * One answer's permissions: each kind is asked at most once per answer (calls made while the card is open wait for
  * it); a no holds for the rest of the answer. Asks for different kinds wait for each other, so only one card shows.
  */
+/** The card's reason when a file and the web were both read in one answer (SEC-01). */
+export const LOCAL_AND_WEB = 'this answer read a file on this PC and text from the web, so each new page and search is asked on its own: a page could send the file\'s words away';
+
 export class Gate {
   private readonly said = new Map<string, Promise<boolean>>();
   private queue: Promise<unknown> = Promise.resolve();
@@ -151,6 +154,7 @@ export class Gate {
   private heldWhy = '';
   private outsideWhy = '';
   private saveWhy = '';
+  private localWhy = '';
 
   constructor(o: GateOpts) {
     this.o = o;
@@ -188,6 +192,22 @@ export class Gate {
    */
   readOnly(why: string): void {
     if (!this.saveWhy) this.saveWhy = why;
+  }
+
+  /**
+   * The answer has read a file on this PC (SEC-01). Once it has also taken in web text (outside()), each search and each
+   * page not yet read in this answer is asked on its own card (web()): a page's links could otherwise carry the file's
+   * words away, a letter at a time. Plain browsing, with no file read, keeps its one card.
+   */
+  readLocal(why: string): void {
+    if (!this.localWhy) this.localWhy = why;
+  }
+
+  /** A web call. `fresh`: a search, or a page this answer has not read yet (another part of a read page is not fresh). */
+  web(what: string, fresh: boolean): Promise<boolean> {
+    if (this.heldWhy) return this.heldAsk('web', what);
+    if (fresh && this.localWhy && this.outsideWhy) return this.heldAsk('web', what, undefined, LOCAL_AND_WEB);
+    return this.permitted('web', what);
   }
 
   /** A held answer's card: any yes is for this one use only. */

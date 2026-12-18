@@ -324,7 +324,12 @@ export class Shots {
   }
 
   private save(): Promise<void> {
-    return writeAtomic(this.deps.file, JSON.stringify(this.data, null, 1)).catch(error => console.warn(`The shot list could not be saved: ${(error as Error).message}`));
+    return this.saveOrThrow().catch(error => console.warn(`The shot list could not be saved: ${(error as Error).message}`));
+  }
+
+  /** Saved, or the reason it was not: for Add, Pause and Stop, whose caller must hear it (outside audit N1, 17 Dec 2026). */
+  private saveOrThrow(): Promise<void> {
+    return writeAtomic(this.deps.file, JSON.stringify(this.data, null, 1));
   }
 
   /** The list of a chat, or null when it has none. */
@@ -357,12 +362,22 @@ export class Shots {
     if ('refused' in c) return c;
     const big = sizeRefused(sizeOf(c.size).width, sizeOf(c.size).height, hire.model);
     if (big) return { refused: big };
+    const made = !this.data.lists[chat];
     const l = this.listFor(chat, hire);
     if (l.shots.length >= SHOTS_MAX) return { refused: `The list has ${SHOTS_MAX} shots, as many as it holds: make these first, or start a list in a new chat.` };
     const s: Shot = { id: shotId(), ...c, state: 'waiting', want: 1, next: { quality: c.quality, seed: null, keep: false }, tries: 0, takes: [], kept: null, job: null, error: null, fault: null };
+    const said = l.said;
     l.shots.push(s);
     if (l.run === 'idle' && l.said) l.said = '';
-    await this.save();
+    // Not saved: the shot is taken back out, so the list here is the one on disk, and Add says it failed.
+    try {
+      await this.saveOrThrow();
+    } catch (error) {
+      l.shots = l.shots.filter(x => x !== s);
+      l.said = said;
+      if (made && !l.shots.length && this.data.lists[chat] === l) delete this.data.lists[chat];
+      throw new Error(`The shot was not added: the shot list could not be saved (${(error as Error).message}). Free some disk space, then add it again.`);
+    }
     this.turn();
     return s;
   }
@@ -471,6 +486,8 @@ export class Shots {
     const l = this.listFor(chat, hire);
     if (!l.shots.some(s => s.state === 'waiting' || s.state === 'making')) return { refused: l.shots.length ? 'Every shot is made or skipped: press Redo on one, or add a shot.' : 'Add a shot first: type what it shows and press "Add to the shot list".' };
     const when = o.at ? Date.parse(o.at) : NaN;
+    // A start time that is not a time never starts the list at once (outside audit N7, 17 Dec 2026).
+    if (o.at && !Number.isFinite(when)) return { refused: 'That start time could not be read: pick a date and time, or start the list now.' };
     if (o.draft !== undefined) l.draft = o.draft;
     l.heldUntil = null;
     if (Number.isFinite(when) && when > this.now()) {
@@ -518,7 +535,7 @@ export class Shots {
     if (!l) return null;
     if (l.run === 'running' || l.run === 'held') l.run = l.shots.some(s => s.state === 'making') ? 'pausing' : 'paused';
     else if (l.run === 'scheduled') Object.assign(l, { run: 'idle', startAt: null });
-    await this.save();
+    await this.saveOrSay(l, 'Paused');
     return l;
   }
 
@@ -533,8 +550,21 @@ export class Shots {
       delete s.resume;
     }
     Object.assign(l, { run: 'idle', startAt: null, heldUntil: null, said: 'Stopped.' });
-    await this.save();
+    await this.saveOrSay(l, 'Stopped');
     return l;
+  }
+
+  /**
+   * Pause or Stop saved, or said not to be: it stays paused or stopped here (nothing starts now), but the file may still
+   * say it runs or is set for a time, so after a restart it could start again. The caller is told, not told "Stopped.".
+   */
+  private async saveOrSay(l: ShotList, done: string): Promise<void> {
+    try {
+      await this.saveOrThrow();
+    } catch (error) {
+      l.said = `${done} for now, but the shot list could not be saved, so after a restart it may start again. Free some disk space, then press ${done === 'Paused' ? 'Pause' : 'Stop'} again.`;
+      throw new Error(`${done} for now, but the shot list could not be saved (${(error as Error).message}), so after a restart it may start again. Free some disk space, then press ${done === 'Paused' ? 'Pause' : 'Stop'} again.`);
+    }
   }
 
   /** Looks at every list: a clip ended, a start time came, the next shot. Run on a timer and after each change. */

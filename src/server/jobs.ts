@@ -12,11 +12,13 @@ import { pinWhy } from '../runtimes.ts';
 import { BUILD, GB, HOME, ROOT, SECURITY_HEADERS, restartInto, STARTED_AT, VERSION, body, chatModels, hidden, lastUsed, byModel, byStaff, hardware, rescanHardware, json, ledger, meter, notebooks, notifier, runtimes, sampler, speeds, staff, startupOf, store, uptime, workspaceDir, backupsHome } from './core.ts';
 import { scope } from '../meter.ts';
 import { appLock, appLockOn, appPinCheck, hostPinDoor, hostPinDrop, hostKeyHeld, hostKeyTaken, hostPinHeld, recoveryHashes, sameAsLock, updatePinCheck, whenCodesChange } from './locks.ts';
-import { chat, chatCardBytes, chatList, chatFit, chatPlace, connectChat, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerAsked, runnerFor, runnerOptions, runnerUsed, runners } from './panes.ts';
+import { chat, chatCardBytes, chatList, chatFit, chatPlace, connectChat, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerAsked, runnerFor, runnerOptions, runnerUsed, runners, seesPictures } from './panes.ts';
+import { visionPathFor } from '../capabilities.ts';
+import { dataUrlOf, noVisionWords } from '../askpics.ts';
 import * as panesSlots from './panes.ts';
 import * as picmemory from '../picmemory.ts';
 import { checkBusy, checkState, checkTesting, checkTuneDoor, unsafeWhy } from './runnercheck.ts';
-import { answeringBusy, stepAnswers, stopOn } from './answering.ts';
+import { answeringBusy, answersOn, stepAnswers, stopOn } from './answering.ts';
 import { drawForPc, loadImage, pictureModels, swapImage } from './pictures.ts';
 import { tellJob } from './notices.ts';
 import { cpuHere, memoryNow } from './thispc.ts';
@@ -71,6 +73,7 @@ export function startJobs(): void {
       stepAnswers.delete(ac);
     },
     busy: pane => answeringBusy(pane),
+    onPane: pane => answersOn(pane),
     touch: p => {
       runnerUsed.set(p ?? main(), Date.now());
       runnerAsked.add(p ?? main());
@@ -104,6 +107,27 @@ export function startJobs(): void {
     backupsDoor: async (p, b, who, o) => (await import('./backups.ts')).backupsDoor(p, b, who, o),
     driveMove: () => driveMoveNow(),
     usedAt: id => lastUsed.get(id),
+    // The final check's picture review (src/jobrun/judge.ts): a chat model loaded here with its vision add-on first, else
+    // one on this PC with its mmproj file beside it, loaded when it is asked. A linked PC's model is never used: the link
+    // carries text only.
+    lookAt: async () => {
+      const seeing = runners.find(p => seesPictures(p) && !!p.view.model);
+      const id = seeing?.view.model ?? chatList().map(m => m.id).find(x => {
+        const path = x.startsWith('ollama:') ? null : chatModels.path(x);
+        return !!path && !!visionPathFor(path);
+      }) ?? null;
+      if (!id) return null;
+      const label = seeing?.view.modelName || chatList().find(m => m.id === id)?.name || id;
+      return {
+        label,
+        ask: async (system, user, picture, stage, signal) => {
+          const got = await jobRoutes.brainForRef(id, 'the picture check', 'under Settings, Models', stage, signal);
+          const pane = got.pane ?? runnerFor(id);
+          if (!pane || !seesPictures(pane)) throw new Error(noVisionWords(label, true));
+          return got.brain.ask(system, user, 400, () => undefined, signal, { pictures: [{ text: user, url: dataUrlOf(picture) }] });
+        },
+      };
+    },
     pictureFit: id => images.list().find(m => m.id === id)?.fit.level ?? 'ok',
     pictureRoom: id => images.cardRoom(id, chatCardBytes()),
     draw: drawForPc,

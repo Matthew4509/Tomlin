@@ -70,6 +70,8 @@ export interface Settings {
   hostModel: string;
   /** RETIRED with "Who does the work" (each job's team took its place): kept in old settings files, read by nothing. */
   bigReads: 'biggest' | 'picked';
+  /** The chat model Help answers on (src/server/help.ts), picked on the Help page; unset: the recommended one, if here. */
+  helpModel?: string;
 }
 
 export interface RunOptions {
@@ -325,11 +327,11 @@ export class Store {
   }
 
   /** `run` and `jobModels` are merged key by key; `remotes` is replaced whole. */
-  async saveSettings(change: { chat?: Partial<PaneSettings>; image?: Partial<PaneSettings>; loadSeconds?: Record<string, number>; ctxKept?: Record<string, string>; timings?: Settings['timings']; draftDays?: number; projectBackupMinutes?: number; who?: string; tone?: string; imageAs?: string; workspace?: string; run?: Record<string, RunOptions>; foldWait?: Record<string, number>; webSearch?: SearchSetting; permissions?: Permissions; jobModels?: Record<string, string>; remotes?: Remote[]; cluster?: ClusterSet; keep?: string[]; chatId?: string; managerName?: string; hostModel?: string; bigReads?: 'biggest' | 'picked' }): Promise<Settings> {
+  async saveSettings(change: { chat?: Partial<PaneSettings>; image?: Partial<PaneSettings>; loadSeconds?: Record<string, number>; ctxKept?: Record<string, string>; timings?: Settings['timings']; draftDays?: number; projectBackupMinutes?: number; who?: string; tone?: string; imageAs?: string; workspace?: string; run?: Record<string, RunOptions>; foldWait?: Record<string, number>; webSearch?: SearchSetting; permissions?: Permissions; jobModels?: Record<string, string>; remotes?: Remote[]; cluster?: ClusterSet; keep?: string[]; chatId?: string; managerName?: string; hostModel?: string; bigReads?: 'biggest' | 'picked'; helpModel?: string }): Promise<Settings> {
     await this.settings();
     // Read after the wait: another save may have changed it meanwhile, and its change must stay.
     const s = this.cache!;
-    this.cache = { ...s, chat: { ...s.chat, ...change.chat }, image: { ...s.image, ...change.image }, loadSeconds: { ...s.loadSeconds, ...change.loadSeconds }, ...(change.ctxKept ? { ctxKept: { ...s.ctxKept, ...change.ctxKept } } : {}), timings: { ...s.timings, ...change.timings }, draftDays: change.draftDays ?? s.draftDays, projectBackupMinutes: change.projectBackupMinutes ?? s.projectBackupMinutes, who: change.who ?? s.who, tone: change.tone ?? s.tone, imageAs: change.imageAs ?? s.imageAs, workspace: change.workspace ?? s.workspace, run: { ...s.run, ...change.run }, foldWait: { ...s.foldWait, ...change.foldWait }, webSearch: change.webSearch ?? s.webSearch, permissions: change.permissions ?? s.permissions, jobModels: { ...s.jobModels, ...change.jobModels }, remotes: change.remotes ?? s.remotes, cluster: onlyLinked(change.cluster ?? s.cluster, (change.remotes ?? s.remotes).map(r => r.id)), keep: change.keep ?? s.keep, chatId: change.chatId ?? s.chatId, managerName: change.managerName ?? s.managerName, hostModel: change.hostModel ?? s.hostModel, bigReads: change.bigReads ?? s.bigReads };
+    this.cache = { ...s, chat: { ...s.chat, ...change.chat }, image: { ...s.image, ...change.image }, loadSeconds: { ...s.loadSeconds, ...change.loadSeconds }, ...(change.ctxKept ? { ctxKept: { ...s.ctxKept, ...change.ctxKept } } : {}), timings: { ...s.timings, ...change.timings }, draftDays: change.draftDays ?? s.draftDays, projectBackupMinutes: change.projectBackupMinutes ?? s.projectBackupMinutes, who: change.who ?? s.who, tone: change.tone ?? s.tone, imageAs: change.imageAs ?? s.imageAs, workspace: change.workspace ?? s.workspace, run: { ...s.run, ...change.run }, foldWait: { ...s.foldWait, ...change.foldWait }, webSearch: change.webSearch ?? s.webSearch, permissions: change.permissions ?? s.permissions, jobModels: { ...s.jobModels, ...change.jobModels }, remotes: change.remotes ?? s.remotes, cluster: onlyLinked(change.cluster ?? s.cluster, (change.remotes ?? s.remotes).map(r => r.id)), keep: change.keep ?? s.keep, chatId: change.chatId ?? s.chatId, managerName: change.managerName ?? s.managerName, hostModel: change.hostModel ?? s.hostModel, bigReads: change.bigReads ?? s.bigReads, ...(change.helpModel !== undefined ? { helpModel: change.helpModel } : {}) };
     POLITE.delay = this.cache.permissions.webDelay;
     const next = this.cache;
     try {

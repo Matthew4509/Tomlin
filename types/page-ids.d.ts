@@ -508,6 +508,7 @@ interface PageIds {
   'guests-page': HTMLElementTagNameMap['section'];
   'guests-title': HTMLElementTagNameMap['h2'];
   'help': HTMLElementTagNameMap['section'];
+  'help-chat': HTMLElementTagNameMap['aside'];
   'help-frame': HTMLElementTagNameMap['iframe'];
   'help-open': HTMLElementTagNameMap['button'];
   'help-title': HTMLElementTagNameMap['h2'];
@@ -1134,6 +1135,10 @@ interface PageIds {
   'person-page-where': HTMLElementTagNameMap['p'];
   'pic-add': HTMLElementTagNameMap['button'];
   'pic-file': HTMLElementTagNameMap['input'];
+  'pics-body': HTMLElementTagNameMap['div'];
+  'pics-fold': HTMLElementTagNameMap['details'];
+  'pics-state': HTMLElementTagNameMap['span'];
+  'pics-title': HTMLElementTagNameMap['h2'];
   'planner-ask': HTMLElementTagNameMap['div'];
   'planner-back': HTMLElementTagNameMap['button'];
   'planner-list': HTMLElementTagNameMap['nav'];

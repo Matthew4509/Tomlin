@@ -19,6 +19,8 @@ export interface Listed {
   mtp?: boolean;
   /** Its words list, as src/gguf.ts reads it (ModelShape.vocab); unset when not known. */
   vocab?: string;
+  /** A split file with a part missing (src/models.ts incompleteWords): it cannot load, so it is never a guesser. */
+  incomplete?: boolean | string;
 }
 
 const OLLAMA = 'ollama:';
@@ -45,7 +47,9 @@ const canGuessFor = (x: Listed, m: Listed) => (x.vocab && m.vocab ? sameWordsLis
  */
 export function guessersFor(m: Listed, list: Listed[]): string[] {
   if (m.id.startsWith(OLLAMA)) return [];
-  return list.filter(x => x.id !== m.id && !x.id.startsWith(OLLAMA) && canGuessFor(x, m) && x.bytes < m.bytes / 2).map(x => x.id);
+  // An incomplete split file counts only the parts it has: Qwen 4 Q2_K with part 2 of 3 missing listed 4.1 GB and was
+  // offered as a guessing model for Qwen 4 IQ1_S (Z240, 18 Dec 2026). It cannot load, so it is never one.
+  return list.filter(x => x.id !== m.id && !x.id.startsWith(OLLAMA) && !x.incomplete && canGuessFor(x, m) && x.bytes < m.bytes / 2).map(x => x.id);
 }
 
 const DEFAULT = { ctx: 8192, cache: 'f16', place: 'auto' } as const;
@@ -238,6 +242,33 @@ export const hasLazyMode = (help: string): boolean => /--lazy-mode\b/.test(help)
 export function lazyOffFor(run: { load?: 'whole' | 'resident' | 'lazy' }, o: { bytes: number; ramFree: number; lazySwitch: boolean }): boolean {
   if (!o.lazySwitch || run.load === 'lazy') return false;
   return run.load !== undefined || o.ramFree >= o.bytes + LOAD_SPARE;
+}
+
+/**
+ * Whether a start reads the whole file into RAM (-lm none) instead of mapping it: always for a model set to 'whole';
+ * on Auto (no load set) when the PC has room in RAM for the whole file with LOAD_SPARE over, the same room lazyOffFor
+ * asks; never for one set to 'resident' or 'lazy' (mapped, as set), nor for a model held in the memory folder (it is in
+ * RAM already: read in, it would be a second copy).
+ *
+ * Mapped with lazy mode off was not enough: on the Z820 (about 224 GB RAM, 10% in use) Qwen 4 UD-Q3_K_XL, mapped off
+ * a hard disk, wrote 24.8 tok/s on the first prompt and chatted at 5.8, read 17, as each new prompt's experts came off
+ * the disk; read into RAM the same row chatted at 25.4 and read 504 (18 Dec 2026). Windows had not kept the mapped
+ * pages. Read in, the weights are the runner's own memory and cannot be dropped. The cost: a slower start from a fast
+ * drive (IQ4_XS, cached: 30 s against 15), and RAM another runner cannot share; free RAM is read at each start, so a
+ * second model counts the first one's.
+ */
+export function readInFor(run: { load?: 'whole' | 'resident' | 'lazy' }, o: { bytes: number; ramFree: number; inMemory: boolean }): boolean {
+  if (run.load === 'whole') return true;
+  if (run.load !== undefined || o.inMemory) return false;
+  return o.ramFree >= o.bytes + LOAD_SPARE;
+}
+
+/** The chat log's line on how a start reads its file (Y2: say only what is true), '' when there is nothing to say. */
+export function loadWayLine(name: string, o: { readIn: boolean; lazyOff: boolean; load?: 'whole' | 'resident' | 'lazy'; inMemory: boolean; lenders?: boolean }): string {
+  if (o.readIn) return `${name}: the whole file is read into RAM at the start, not mapped, so no part of it is read from the disk while it answers${o.lenders ? ' (with lenders it is always read in)' : o.load ? '' : ' (this PC has the RAM for the whole file)'}.`;
+  if (o.lazyOff) return `${name}: lazy mode is off and the file is mapped: every part is read at the start, but Windows may drop pages it is not using and read them from the disk again when an answer needs them${o.inMemory ? ' (it is held in the memory folder, in RAM already)' : o.load === 'resident' ? ' (as set in its gear)' : ''}.`;
+  if (o.load === 'lazy') return `${name}: lazy mode left on, as set in its gear (parts of the file are read from the disk as answers need them).`;
+  return '';
 }
 
 /**

@@ -236,6 +236,29 @@ In short:
 - **Max mode rarely helps** with writing speed; it can make reading a long prompt faster.
 - **Cluster mode is for a model too big for any one PC**: it runs, but slowly (about 2 to 3 tokens a second).
 
+### Then and now: the same models on the same PC, measured again
+
+The Big PC's rows below, measured again on 18 Dec 2026 with TOMLIN 2.3.13 to 2.3.15 (2.3.16 changes nothing that sets
+speed). Same model files, same PC, same 8k context. Only rows that can be compared fairly are here.
+
+| Model (file size) | Before | Now, chat | Now, write | Change (chat) |
+|---|---:|---:|---:|---:|
+| Qwen3-Coder-30B-A3B Q4 (17.7 GB) | 19.36 (21 Nov) | **27.2** | 29.1 | **+40%** |
+| Qwen3.8-Flash-Next Q3 (89.5 GB) | 7.20 (21 Nov) | **8.9** | 9.2 | **+24%** |
+| Qwen3-Next-80B-A3B Q3 (33 GB) | 9.57 (1 Dec) | **10.5** | 10.1 | **+10%** |
+| Qwen 4 35B-A3B IQ4_XS (32 GB), 2.3.11 against 2.3.15, 64k | 26.0 (18 Dec) | **28.8** | 31.5 | **+11%** |
+
+- **Reading a prompt** got faster still: Qwen 4 reads **3.1 times** as fast as on 2.3.11 (485.9 against 158.6 tokens a
+  second), because a model that fits in RAM is now read in whole instead of from the disk while it answers.
+- **How they were measured:** "Before" is from real chats in the app, many runs each (60, 10 and 16), except Qwen 4,
+  whose both figures come from TOMLIN's speed finder on the same day. "Now" is the speed finder, one run each (the middle
+  of several prompts): "chat" asks the way a chat does, "write" is a plain request. Compare "chat" with "Before".
+- **The PC has less memory now** (about 224 GB against 256 GB: one memory stick was taken out), so the gain is not
+  from more RAM.
+- **Not changed:** pictures (RealVisXL 17.0 s, FLUX.2 Klein 19.6 s, Z-Image Turbo 40.5 s, the same as on 27 Nov).
+- **Left out:** Qwen3.5-35B Q2 (now 57.7 against 34.06): the old figure was from the PC's earlier one-CPU, 64 GB build,
+  so that gain is not TOMLIN's. The big models (DeepSeek-V4-Flash, GLM-5.3) are being measured again.
+
 This project's own runs on a few used PCs, not guarantees. Speed is **tokens a second while writing** (a token is about
 three quarters of a word; higher is better). "app" is TOMLIN's own test or a real chat; "llama-bench" is the engine's own
 one-run benchmark. **Context** is how much of the chat the model holds at once (8k is about 6,000 words); a bigger

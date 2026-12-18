@@ -321,6 +321,8 @@ export const shotsPost: Routes = {
     const c = await chatOf(b);
     if ('error' in c) return json(res, c.status, { error: c.error });
     const at = typeof b.at === 'string' ? b.at.slice(0, 40) : null;
+    // A start time that is not a time is refused, not read as "now" (outside audit N7, 17 Dec 2026).
+    if (at?.trim() && !Number.isFinite(Date.parse(at)) && (b.do === 'start' || b.do === 'draft')) return json(res, 400, { error: 'That start time could not be read: pick a date and time, or start the list now.', list: out(c.chat) });
     const r = b.do === 'upgrade' ? await shots.upgrade(c.chat, c.hire)
       : b.do === 'draft' ? await shots.start(c.chat, c.hire, { at, draft: true })
       : b.do === 'start' ? await shots.start(c.chat, c.hire, { at })

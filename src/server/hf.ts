@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { plainFault } from '../plainfault.ts';
 import { open, readFile, rm, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
 import { FileClash, cursorPlaces, fetchChecked, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
 import { rangesOf } from '../dlranges.ts';
@@ -14,7 +14,8 @@ import { folderOpener } from './places.ts';
 import { folderPicker, fromThisPc } from '../folderpick.ts';
 import { searchModels } from '../find.ts';
 import { sameDir } from '../models.ts';
-import { SPARE, drives, freeOn, otherDriveHint } from '../modelhome.ts';
+import { SPARE, driveOf, drives, freeOn, otherDriveHint } from '../modelhome.ts';
+import { approvedHomes, noRoomWords, placeDownload, placedWhy, queuedByDrive } from '../autodrive.ts';
 import { writeAtomic } from '../atomic.ts';
 import { randomBytes } from 'node:crypto';
 import * as DQ from '../dlqueue.ts';
@@ -102,7 +103,9 @@ const hfView = () => {
   // The ones in line for the models folder: their Download buttons say Pending.
   const pending = mine.filter(x => x.state === 'waiting').map(x => ({ repo: x.repo, name: x.name }));
   if (!j) return waiting ? { repo: '', name: '', state: 'waiting', got: 0, bytes: 0, error: '', waiting, pending } : null;
-  return { id: j.id, repo: j.repo, name: j.name, state: j.state === 'running' ? 'downloading' : j.state, got: j.got, bytes: j.bytes, error: j.error, waiting, pending, ...(j.clash ? { clash: j.clash } : {}) };
+  // Why it went to another models folder (the models folder's drive had no room), when it did.
+  const said = (j as { placed?: string }).placed ?? (j as { said?: string }).said ?? '';
+  return { id: j.id, repo: j.repo, name: j.name, state: j.state === 'running' ? 'downloading' : j.state, got: j.got, bytes: j.bytes, error: j.error, waiting, pending, ...(said ? { said } : {}), ...(j.clash ? { clash: j.clash } : {}) };
 };
 /** This PC's downloads list, as the downloads window shows it. */
 export const dlLines = () => DQ.shown(dlNow());
@@ -197,8 +200,12 @@ export async function knownHashes(name: string): Promise<Record<string, string>>
 const dlTarget = (x: DQ.DlItem, path: string) => {
   // Checked here as well as when looked up and read back: a file is never written outside its folder.
   if (!DQ.safeFilePath(path)) throw new Error(`Hugging Face named a file "${path.slice(0, 120)}", which would be written outside the models folder. Not downloaded.`);
-  return x.to === 'store' ? join(DQ.storeRoot(x.drive, existsSync), path) : chatModels.target(path);
+  if (x.to === 'store') return join(DQ.storeRoot(x.drive, existsSync), path);
+  // Placed in another models folder (the models folder's drive had no room): its chat folder, as the models folder keeps.
+  return x.home ? join(x.home, 'chat', basename(path)) : chatModels.target(path);
 };
+/** The folders this PC keeps models in that the owner chose (src/autodrive.ts), the models folder now first. */
+const homesNow = () => approvedHomes(modelsHome.dir(), modelsHome.others(), modelsHome.usual);
 
 /** Starts the next one waiting, when none runs; each one that ends starts the next. */
 function dlPump(): void {
@@ -216,6 +223,9 @@ function dlPump(): void {
     let clash: DQ.DlClash | undefined;
     let at = '';
     try {
+      // Placed in another models folder: it must still be one, and be there (never written into a folder no longer chosen).
+      const placedNot = placedWhy(x, { home: modelsHome.dir(), others: modelsHome.others() });
+      if (placedNot) throw new Error(placedNot);
       for (const f of x.files) {
         at = f.path;
         await fetchChecked(hfUrl(x.repo, x.rev, f.path), dlTarget(x, f.path), f.bytes, f.sha256, pr => { x.got = before + pr.got; }, ac.signal);
@@ -258,10 +268,19 @@ export function cancelDl(id: string): boolean {
   } else dlSet(c.list);
   return true;
 }
-/** Download again: a stopped, failed or cancelled one goes back to the end of the line. */
-export function againDl(id: string): void {
+/**
+ * Downloads whose Remove is deleting their half-downloaded files this moment. Download again waits for it: a line put
+ * back in line then was taken out of the list while it ran, so it could not be seen or cancelled, and the next one ran
+ * beside it (outside audit D8, 17 Dec 2026).
+ */
+const dlRemoving = new Set<string>();
+const REMOVING = 'That download is being removed just now, so it was not started. Download it again from Models once it has gone from the list.';
+/** Download again: a stopped, failed or cancelled one goes back to the end of the line. False while it is being removed. */
+export function againDl(id: string): boolean {
+  if (dlRemoving.has(id)) return false;
   dlSet(DQ.again(dlNow(), id));
   dlPump();
+  return true;
 }
 export function clearDl(): void {
   dlSet(DQ.cleared(dlNow()));
@@ -342,21 +361,29 @@ export async function removeDl(id: string): Promise<{ status: number; json: Reco
   if (r.why === 'open') return { status: 409, json: { error: 'That download is running or waiting. Press Cancel first, then Remove.' } };
   if (r.why === 'done') return { status: 409, json: { error: 'That download finished: there is no half-downloaded file. To delete the model, use Models.' } };
   const x = r.item!;
-  for (const f of r.files) {
-    const dest = dlTarget(x, f.path);
-    // Something writes it this moment (a copy from a linked PC, or a download still letting go of it): left alone.
-    if (writerOf(dest)) return { status: 409, json: { error: `${x.name} is being written to just now. Try Remove again in a moment.` } };
-    try {
-      // Windows can hold a file for a moment after its download stopped: tried a few times.
-      await rm(`${dest}.part`, { force: true, maxRetries: 5, retryDelay: 100 });
-      await rm(rangesOf(dest), { force: true, maxRetries: 5, retryDelay: 100 });
-    } catch (e) {
-      return { status: 500, json: { error: `The half-downloaded file of ${x.name} could not be deleted (${plainFault(e)}). Close any program that has it open, then press Remove again.` } };
+  if (dlRemoving.has(id)) return { status: 409, json: { error: `${x.name} is being removed already.` } };
+  dlRemoving.add(id);
+  try {
+    for (const f of r.files) {
+      const dest = dlTarget(x, f.path);
+      // Something writes it this moment (a copy from a linked PC, or a download still letting go of it): left alone.
+      if (writerOf(dest)) return { status: 409, json: { error: `${x.name} is being written to just now. Try Remove again in a moment.` } };
+      try {
+        // Windows can hold a file for a moment after its download stopped: tried a few times.
+        await rm(`${dest}.part`, { force: true, maxRetries: 5, retryDelay: 100 });
+        await rm(rangesOf(dest), { force: true, maxRetries: 5, retryDelay: 100 });
+      } catch (e) {
+        return { status: 500, json: { error: `The half-downloaded file of ${x.name} could not be deleted (${plainFault(e)}). Close any program that has it open, then press Remove again.` } };
+      }
     }
+    // The list may have changed while the files went: the line is taken out of the list as it is now, unless it is
+    // running or waiting again by then (it is then left in, where it can be seen and cancelled).
+    if (DQ.removed(dlNow(), id).why === 'open') return { status: 409, json: { error: `${x.name} is downloading again, so it was left in the list. Press Cancel first, then Remove.` } };
+    dlSet(dlNow().filter(y => y.id !== id));
+    return { status: 200, json: { lines: dlLines() } };
+  } finally {
+    dlRemoving.delete(id);
   }
-  // The list may have changed while the files went: the line is taken out of the list as it is now.
-  dlSet(dlNow().filter(y => y.id !== id));
-  return { status: 200, json: { lines: dlLines() } };
 }
 
 /**
@@ -389,17 +416,37 @@ async function addHf(repo: string, rev: string, name: string, place: { to?: DQ.D
     const gone = to === 'models' ? modelsHome.missing() : '';
     if (gone) return { status: 400, json: { error: `Your models are kept in ${gone}, and that folder is not there now. Plug its drive in, or choose another folder (Models, Import models, Where models are kept), then try again.` } };
     // Short of room: said, never made by deleting anything (backups on the drive stay: the person decides what goes).
-    const free = to === 'store' ? await freeOn(`${drive}\\`) : m.files.length ? await freeOn(dirname(chatModels.target(m.files[0].path))) : Infinity;
+    // To the models folder: when its drive has no room and another folder this PC keeps models in has, it goes there
+    // whole (every part in one folder), and the words say where and why (src/autodrive.ts).
+    let home = '';
+    let placed = '';
+    if (to === 'models' && m.files.length) {
+      const homes = homesNow();
+      if (homes.length > 1) {
+        const p = await placeDownload({ name: m.name, need: m.bytes, homes, queued: queuedByDrive(dlNow(), modelsHome.dir()), freeBytes: freeOn });
+        if ('rooms' in p) {
+          const taken = new Set(homes.map(h => driveOf(h)));
+          const elsewhere = otherDriveHint(m.bytes, modelsHome.dir(), (await drives().catch(() => [])).filter(x => !taken.has(x.drive)));
+          return { status: 507, json: { error: `${noRoomWords(m.name, m.bytes, p.rooms)}${elsewhere}`, room: { name: m.name, bytes: m.bytes, free: p.rooms[0].free } } };
+        }
+        if (p.said) {
+          home = p.dir;
+          placed = p.said;
+        }
+      }
+    }
+    const free = to === 'store' ? await freeOn(`${drive}\\`) : home ? Infinity : m.files.length ? await freeOn(dirname(chatModels.target(m.files[0].path))) : Infinity;
     const before = DQ.stillToCome(dlNow(), to, drive);
     // SPARE (2 GB) is left free on the drive after it, as every other writer keeps; the ones before it in line count.
     if (m.bytes + before + SPARE > free) {
       const ahead = before ? `, and the downloads before it in the list need ${(before / GB).toFixed(1)} GB of that` : '';
       return { status: 507, json: { error: `Not enough free disk space: ${m.name} needs ${(m.bytes / GB).toFixed(1)} GB, and ${to === 'store' ? `drive ${drive}` : 'the drive'} has ${(free / GB).toFixed(1)} GB free${ahead}. Free some space (or delete a model you no longer use), then try again.${to === 'models' ? otherDriveHint(m.bytes, chatModels.own, await drives().catch(() => [])) : ''}`, room: { name: m.name, bytes: m.bytes, free } } };
     }
-    const item: DQ.DlItem = { id: `d${Date.now().toString(36)}${randomBytes(3).toString('hex')}`, repo: found.repo, rev: found.rev, name: m.name, bytes: m.bytes, files: m.files.map(f => ({ path: f.path, bytes: f.bytes, sha256: f.sha256 })), to, drive, state: 'waiting', got: 0, error: '', added: new Date().toISOString(), by: place.by || 'This PC' };
+    const item: DQ.DlItem = { id: `d${Date.now().toString(36)}${randomBytes(3).toString('hex')}`, repo: found.repo, rev: found.rev, name: m.name, bytes: m.bytes, files: m.files.map(f => ({ path: f.path, bytes: f.bytes, sha256: f.sha256 })), to, drive, ...(home ? { home, placed } : {}), state: 'waiting', got: 0, error: '', added: new Date().toISOString(), by: place.by || 'This PC' };
+    if (placed) console.log(`Download of ${m.name}: ${placed}`);
     dlSet([...dlNow(), item]);
     dlPump();
-    return { status: 200, json: { ...hfView(), id: item.id, place: DQ.placeOf(dlNow(), item.id) } };
+    return { status: 200, json: { ...hfView(), id: item.id, place: DQ.placeOf(dlNow(), item.id), ...(placed ? { said: placed } : {}) } };
   } catch (error) {
     return { status: 400, json: { error: hfSaid(error) } };
   }
@@ -415,7 +462,7 @@ export async function fetchHere(p: string, b: Record<string, unknown>, by = 'A l
   // The downloads list, for the PC that shows every PC's list, with its Cancel, Download again, Remove and Clear.
   if (p === '/worker/dl-queue') return { status: 200, json: { lines: dlLines() } };
   if (p === '/worker/dl-cancel') return cancelDl(String(b.id ?? '')) ? { status: 200, json: { lines: dlLines() } } : { status: 404, json: { error: 'That download is not in the list there any more.' } };
-  if (p === '/worker/dl-again') return againDl(String(b.id ?? '')), { status: 200, json: { lines: dlLines() } };
+  if (p === '/worker/dl-again') return againDl(String(b.id ?? '')) ? { status: 200, json: { lines: dlLines() } } : { status: 409, json: { error: REMOVING } };
   if (p === '/worker/dl-clear') return clearDl(), { status: 200, json: { lines: dlLines() } };
   if (p === '/worker/dl-remove') return removeDl(String(b.id ?? ''));
   const image = b.kind === 'image';
@@ -441,7 +488,7 @@ export async function fetchHere(p: string, b: Record<string, unknown>, by = 'A l
     if (!x) return { state: 'none' };
     // Said as it always was ('downloading', and 'stopped' for one taken out), with 'waiting' for one in line.
     const st = x.state === 'running' ? 'downloading' : x.state === 'cancelled' ? 'stopped' : x.state;
-    return { state: st, got: x.got, bytes: x.bytes, error: x.error, id: x.id, place: DQ.placeOf(dlNow(), x.id) };
+    return { state: st, got: x.got, bytes: x.bytes, error: x.error, id: x.id, place: DQ.placeOf(dlNow(), x.id), ...(x.said ? { said: x.said } : {}) };
   };
   if (p === '/worker/fetch-state') return { status: 200, json: state() };
   if (p === '/worker/fetch-stop') {
@@ -674,7 +721,7 @@ export const hfPost: Routes = {
     return json(res, 200, hfView());
   },
   '/api/download-queue/cancel': async ({ res, b }) => (cancelDl(String(b.id ?? '')) ? json(res, 200, { lines: dlLines() }) : json(res, 404, { error: 'That download is not in the list any more.' })),
-  '/api/download-queue/again': async ({ res, b }) => (againDl(String(b.id ?? '')), json(res, 200, { lines: dlLines() })),
+  '/api/download-queue/again': async ({ res, b }) => (againDl(String(b.id ?? '')) ? json(res, 200, { lines: dlLines() }) : json(res, 409, { error: REMOVING })),
   '/api/download-queue/clear': async ({ res }) => (clearDl(), json(res, 200, { lines: dlLines() })),
   '/api/download-queue/remove': async ({ res, b }) => { const r = await removeDl(String(b.id ?? '')); json(res, r.status, r.json); },
   // {id, act: look | delete | keep | show}: Fix now on a download stopped by a file of its name already there.

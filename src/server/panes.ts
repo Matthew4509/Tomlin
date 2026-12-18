@@ -3,6 +3,7 @@ import { usedFromTimings } from '../meter.ts';
 import { cardFit, neededBytes, pictureFactsOf, pictureFit, picturePcOf, withMeasured } from '../calc.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stat } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import { freemem, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { programFor, type RpcProgram } from '../maxlend.ts';
@@ -27,7 +28,7 @@ import { Pane } from '../pane.ts';
 import * as runnersOf from '../runners.ts';
 import { readings, runnerFetch, runnerJson, streamChat } from '../engine.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
-import { holdPreload } from '../preload.ts';
+import { earlyLetGo, holdPreload, REPEAT_LOADS, RepeatFaults } from '../preload.ts';
 import type { Asked } from '../worker.ts';
 import { Images } from '../images.ts';
 import { TONES } from '../persona.ts';
@@ -35,7 +36,7 @@ import { cacheBytes, knownLookupTables, lookupTables, modelShape, tensorParts, t
 import { cardRestOf, moeSplit, moeWords, placesMoe } from '../moeplace.ts';
 import { modelCaps, visionPathFor, type Caps } from '../capabilities.ts';
 import { toolGroup } from '../toolgroups.ts';
-import { autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, hasLazyMode, lazyOffFor, pickRoomyCtx, withLendersRoomy } from '../runset.ts';
+import { autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, hasLazyMode, lazyOffFor, loadWayLine, pickRoomyCtx, readInFor, withLendersRoomy } from '../runset.ts';
 import { cleanFoldWait } from '../layers.ts';
 import { plainModelName } from '../llama.ts';
 import { incompleteWords } from '../models.ts';
@@ -564,7 +565,7 @@ export function toolGroupOf(id: string) {
 export const toolsModels = () => chatModels.list().filter(m => capsOf.get(m.id)?.tools).map(m => ({ id: m.id, name: m.file.split('/').pop()!.replace(/\.gguf$/i, ''), loaded: !!runnerFor(m.id) }));
 
 /** This PC's chat models as src/runset.ts checks them (a guessing model counts only while it is still on this PC). */
-const listed = () => chatModels.list().map(m => ({ id: m.id, name: plainModelName(m.file), bytes: m.bytes, ...((shapes.get(m.id)?.mtp ?? 0) > 0 ? { mtp: true } : {}), ...(shapes.get(m.id)?.vocab ? { vocab: shapes.get(m.id)!.vocab } : {}) }));
+const listed = () => chatModels.list().map(m => ({ id: m.id, name: plainModelName(m.file), bytes: m.bytes, ...(m.missing?.length ? { incomplete: true } : {}), ...((shapes.get(m.id)?.mtp ?? 0) > 0 ? { mtp: true } : {}), ...(shapes.get(m.id)?.vocab ? { vocab: shapes.get(m.id)!.vocab } : {}) }));
 /**
  * The context a model starts with when nobody chose one for it: 8,192, or 16,384 or 32,768 when the model was trained for it
  * and still fits this PC with 4 GB to spare at that size. At 8,192 an answer may run to 2,048 word-pieces and then stops
@@ -829,6 +830,20 @@ export function chatPlace(id: string): runnersOf.Place {
   return runnersOf.place(id, f.name, f.need, f.free, runnerLooks(), runnersOf.MAX_RUNNERS, f.force);
 }
 
+/**
+ * For an early load (src/server/preload.ts): the loaded models a load of `id` now would let go of, by name ('' when none),
+ * counted as placeChat counts them for `o.keep`.
+ */
+export function chatLetGo(id: string, asked: Asked): string {
+  const at = chatPlace(id);
+  const entry = chatModels.list().find(m => m.id === id);
+  if (!entry || 'error' in at) return '';
+  const s = store.peek();
+  const saved = s ? runOf(s, id) : { ...DEFAULT_RUN };
+  const run = autoCache(saved, { f16Bytes: contextBytes(id, { ...saved, cache: 'f16' }), cardBytes: asked === 'cpu' ? 0 : cardMem().total }).run;
+  return earlyLetGo(at, runnerLooks(), asked === 'cpu' ? 0 : entry.bytes + contextBytes(id, run), cardMem().total);
+}
+
 /** What placing chat model `id` goes by: its short name, the memory it needs with its context, what is free, and its `force`. */
 function placeFacts(id: string): { name: string; need: number; free: number; force: boolean } | null {
   const entry = chatModels.list().find(m => m.id === id);
@@ -850,10 +865,31 @@ const fitBytes = (id: string, bytes: number) => neededBytes(bytes, knownLookupTa
 /**
  * Starts loading a chat model in the runner chatPlace picks (returns at once; the runner's state shows progress).
  * `main`: picked in the chat pane, so the manager answers on it from now on (a hire's model loads beside it or swaps).
+ * `o.keep` (an early load, src/server/preload.ts): no loaded model is let go for it, neither the one whose place it would
+ * take nor those let go for the graphics card's room; it is refused instead, before anything changes.
  */
+/**
+ * What a lasting fault is kept against: the model file's size and time (a fresh copy changes them) and the runners
+ * installed here with their builds (a new llama.cpp may read the file).
+ */
+export function stampOf(model: string, bytes: number): string {
+  const path = chatModels.path(model);
+  let time = 'gone';
+  try {
+    if (path) time = String(statSync(path).mtimeMs);
+  } catch {
+    // Not readable now: kept as gone, so its coming back changes the stamp.
+  }
+  const pins = Object.keys(runtimes.pins).filter(id => runtimes.installedPin(id)).map(id => `${id}@${runtimes.buildOfPin(id)}`).sort().join(',');
+  return `${bytes}|${time}|${pins}`;
+}
+
+/** L19: loads that failed the same way in a row, by model (src/preload.ts RepeatFaults). */
+const repeats = new RepeatFaults();
+
 /** One placement at a time: two loads asked together (a job step and a node's switch) never pick the same runner. */
 let placing: Promise<unknown> = Promise.resolve();
-export function connectChat(id: string, asked: Asked, threads: number, main = false, tryRun?: RunOptions, want?: Want, o: { max?: boolean; ctx?: number } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
+export function connectChat(id: string, asked: Asked, threads: number, main = false, tryRun?: RunOptions, want?: Want, o: { max?: boolean; ctx?: number; keep?: boolean; manual?: boolean; side?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
   const turn = placing.then(() => placeChat(id, asked, threads, main, tryRun, want, o));
   placing = turn.catch(() => undefined);
   return turn;
@@ -870,7 +906,7 @@ function wantDevices(devices: Device[], want: Want | undefined, run: RunOptions)
 }
 
 /** `tryRun`: the speed finder's try, used for this load only (nothing is saved). */
-async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean; ctx?: number } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
+async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean; ctx?: number; keep?: boolean; manual?: boolean; side?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
   // Each step of a start that may wait on a disk is noted: a stop of TOMLIN's thread names it (src/loopwatch.ts).
   step(`a chat model's start: finding ${id}`);
   const path = chatModels.path(id);
@@ -885,15 +921,36 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // A split model with a part missing: llama.cpp would stop part-way through the load; said plainly instead.
   const incomplete = incompleteWords(name, entry);
   if (incomplete) return { error: incomplete };
+  // `o.side`: a load for Help (src/server/help.ts) never becomes the chat's own model, even when none is set yet.
+  // L19: a load asked by hand (Connect) is always tried; one asked on its own (a message, a step) is refused after
+  // REPEAT_LOADS same failures in a row, until the file or the runners change. A speed test's try, and a runner test (a pin asked for), go by their own rules.
+  const stamp = stampOf(id, entry.bytes);
+  if (o.manual) repeats.forget(id);
+  else if (!tryRun && !forced?.pin) {
+    const no = repeats.refusal(id, name, stamp);
+    if (no) return { error: no };
+  }
   const s = await store.settings();
   const at = chatPlace(id);
   if ('error' in at) return at;
+  // The speed finder's try is used as it is; a normal load gets q8_0 when an f16 cache would crowd the card (autoCache).
+  const own = tryRun ?? roomyWithLenders(runOf(s, id), id, s.run[id], maxLent());
+  // `o.ctx`: the context it had before (a speed test putting it back): the automatic one is picked from the memory free
+  // now, which another model held before the test and not after (gemma-4-E4B went from 8,192 to 32,768 on a 4 GB card).
+  const saved = o.ctx && !tryRun ? { ...own, ctx: o.ctx } : own;
+  const picked = tryRun ? { run: tryRun, why: '' } : autoCache(saved, { f16Bytes: contextBytes(id, { ...saved, cache: 'f16' }), cardBytes: asked === 'cpu' ? 0 : cardMem().total });
+  const run = picked.run;
+  // An early load lets nothing go (`o.keep`): asked here, before the settings, a runner or anything loaded is touched.
+  if (o.keep && !at.already) {
+    const names = earlyLetGo(at, runnerLooks(), asked === 'cpu' ? 0 : entry.bytes + contextBytes(id, run), cardMem().total);
+    if (names) return { error: `it would let go of ${names}, which is loaded, and an early load never lets a loaded model go` };
+  }
   // Said once, at the load the size check would have refused: why it is slow is then in the log.
   if (!at.already && at.forced) {
     const f = placeFacts(id);
     if (f) log.info('chat', `${name} is set to load even if it does not seem to fit: it needs about ${gbText(f.need)} and ${gbText(f.free)} of RAM is free, so parts of it will be read from the disk as it answers, slowly.`);
   }
-  await store.saveSettings({ chat: main || !s.chat.model ? { model: id, asked, threads } : { asked, threads } });
+  await store.saveSettings({ chat: main || (!s.chat.model && !o.side) ? { model: id, asked, threads } : { asked, threads } });
   const runner = runners[at.index] ?? addRunner();
   if (at.already) return { ok: true, runner };
   // Cold (from the drive) or warm (loaded since the PC started, so mostly in memory): each kind's own time (L1).
@@ -902,13 +959,6 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const expected = expectFor(s.loadSeconds, `chat:${id}`, warm, Math.round(entry.bytes / (150 * 2 ** 20)) + 4);
   // Each ask has its own limit: a runner that takes the connection and never answers held the load past its own (DL-S18).
   const ready = async (port: number) => (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(READY_ASK_MS) })).ok;
-  // The speed finder's try is used as it is; a normal load gets q8_0 when an f16 cache would crowd the card (autoCache).
-  const own = tryRun ?? roomyWithLenders(runOf(s, id), id, s.run[id], maxLent());
-  // `o.ctx`: the context it had before (a speed test putting it back): the automatic one is picked from the memory free
-  // now, which another model held before the test and not after (gemma-4-E4B went from 8,192 to 32,768 on a 4 GB card).
-  const saved = o.ctx && !tryRun ? { ...own, ctx: o.ctx } : own;
-  const picked = tryRun ? { run: tryRun, why: '' } : autoCache(saved, { f16Bytes: contextBytes(id, { ...saved, cache: 'f16' }), cardBytes: asked === 'cpu' ? 0 : cardMem().total });
-  const run = picked.run;
   if (picked.why) log.info('chat', `${name} at ${run.ctx.toLocaleString('en-GB')}: ${picked.why}.`);
   // Room on the graphics card: idle models holding part of it are let go first, so this one is not squeezed onto the
   // processor beside them (src/runners.ts cardRoomFor). RAM room is placement's (chatPlace) as before.
@@ -1150,6 +1200,12 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     if (probed) earlier[drive] = probed;
   }
   const lenders = max?.lent.length ? max.lent : [];
+  // Read whole into RAM, not mapped (-lm none), where this PC has the RAM for the whole file (src/runset.ts readInFor);
+  // with lenders it is read in anyway (llama.ts). Free RAM is read once here, for this and for lazy mode below.
+  const ramFree = freemem();
+  // readInAlone: the same on this PC alone, for a start without lenders (the Max retry on this PC alone included).
+  const readInAlone = readInFor(run, { bytes: entry.bytes, ramFree, inMemory: !!entry.memory });
+  const readIn = !started.rpc?.length && readInAlone;
   const planned = planLoad({
     bytes: entry.bytes + draftBytes(run),
     drive,
@@ -1159,7 +1215,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     lenders,
     // Expert parallel sends the lenders their runs of experts (the layers stay here): their share of the experts.
     lentShare: ep ? ep.layout.shares.slice(1).reduce((n, s) => n + s.to - s.from, 0) / Math.max(1, shape?.experts ?? 1) : lentShare(lenders.length, shapes.get(id)?.layers ?? 0, started.maxPlace),
-    mapped: !started.rpc?.length,
+    mapped: !started.rpc?.length && !readIn,
     card: !!devices.length && devices[0] !== 'cpu',
   });
   // Warm, on this PC alone: read at the speed its last warm load came in at, not the drive's (src/loadwarm.ts).
@@ -1190,17 +1246,18 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // Lazy mode off (no weights left on the disk to be read as a word needs them) where this PC has the RAM for the
   // whole file, on a build that has the switch (src/runset.ts lazyOffFor).
   const lazyOff = new Map<Device, boolean>();
-  const ramFree = freemem();
   for (const device of devices as Device[]) lazyOff.set(device, lazyOffFor(run, { bytes: entry.bytes, ramFree, lazySwitch: hasLazyMode(await slotsLib.runnerHelp(chatExe(device, held, run, want).exe)) }));
-  if ([...lazyOff.values()].some(Boolean)) log.info('chat', `${name}: no part of it is left on the disk to be read while it answers${run.load ? '' : ' (this PC has the RAM for the whole file)'}.`);
-  else if (run.load === 'lazy') log.info('chat', `${name}: lazy mode left on, as set in its gear (parts of the file are read from the disk as answers need them).`);
+  const wayLine = loadWayLine(name, { readIn: readIn || !!started.rpc?.length, lenders: !!started.rpc?.length, lazyOff: [...lazyOff.values()].some(Boolean), load: run.load, inMemory: !!entry.memory });
+  if (wayLine) log.info('chat', wayLine);
+  // Y5: a model on a hard disk that is not read in: parts of it come off the disk while it answers.
+  if (kindsKnown()[drive] === 'hdd' && !readIn && !started.rpc?.length && !entry.memory) log.warn('chat', `${name}: it is on ${drive}, a hard disk, and is mapped, not read into RAM (${run.load ? 'as set in its gear' : 'this PC does not have the RAM free for the whole file'}): answers can wait on the disk. On an SSD it would run faster.`);
   // A lookup table (src/gguf.ts isLookupTable) always stays in RAM, never on a card (llama.ts tableOverrides). With lazy
   // mode on it stays on the disk, read a few rows a word; off (room for the whole file), it is read into RAM.
   const tables = await lookupTables(path);
   const tableBytes = tables.reduce((n, t) => n + t.bytes, 0);
-  const tableLazy = tables.length > 0 && ![...lazyOff.values()].some(Boolean);
-  if (tables.length) log.info('chat', `${name}: its ${gbText(tableBytes)} lookup table (${tables.map(t => t.name).join(', ')}) is kept in RAM, off the graphics cards; ${tableLazy ? 'lazy mode is not turned off, so it stays on the disk and the rows each word needs are read as needed' : 'it is read into RAM at the start (lazy mode off)'}.`);
-  const inMemory = (device: Device, r0: ChatRun): ChatRun => { const r1 = tables.length ? { ...r0, ramTables: tables.map(t => t.name) } : r0; const r = lazyOff.get(device) ? { ...r1, lazyOff: true } : r1; return entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r; };
+  const tableLazy = tables.length > 0 && !readIn && ![...lazyOff.values()].some(Boolean);
+  if (tables.length) log.info('chat', `${name}: its ${gbText(tableBytes)} lookup table (${tables.map(t => t.name).join(', ')}) is kept in RAM, off the graphics cards; ${tableLazy ? 'lazy mode is not turned off, so it stays on the disk and the rows each word needs are read as needed' : `it is read into RAM at the start (${readIn ? 'the whole file read in' : 'lazy mode off'})`}.`);
+  const inMemory = (device: Device, r0: ChatRun): ChatRun => { const r1 = tables.length ? { ...r0, ramTables: tables.map(t => t.name) } : r0; const r2 = lazyOff.get(device) ? { ...r1, lazyOff: true } : r1; const r = readInAlone && !r0.rpc?.length ? { ...r2, readIn: true } : r2; return entry.memory && repackOff.get(device) ? { ...r, noRepack: true } : r; };
   const ubFor = (device: Device, r0: ChatRun): ChatRun => { const r = inMemory(device, r0); return (runnerSees.set(runner, !!r.mmproj), moeFor(device, runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault ? { ...r, smallBatch: true } : r)); };
   // The mixed runner (above) for a CUDA start, unless expert parallel runs its own program.
   const mixHere = (device: Device) => !ep && device === 'cuda' && !!mixExe;
@@ -1232,7 +1289,8 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     // A start that failed with the expert placement (or expert parallel) is tried again on the stock runner with llama.cpp's own layer split.
     // One that would not open the vision add-on is started again without it: the model loads, and cannot look at pictures.
     retry: (device, tail) => (started.mmproj && VISION_FAULT.test(tail) && !TEMPLATE_FAULT.test(tail) ? (log.info('chat', `${name}: it would not start with its vision add-on (${started.mmproj.split(/[\\/]/).pop()}), so it is started again without it.`), started = { ...started, mmproj: undefined }, build(device)) : (ep ? (log.info('max', `${name}: the expert parallel start failed, so ${maxPath ? 'it is started again on this PC alone (Max mode never uses the layer split)' : 'llama.cpp\'s own layer split is tried'}. The runner's last words: ${tail.replace(/\s+/g, ' ').trim().slice(-1500) || '(none)'}`), epFailed(tail)) : undefined, TEMPLATE_FAULT.test(tail) ? { ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port, key) => chatArgs(path, port, device, threads, true, ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : started.maxPlace ? { ...chatExe(device, held, run, want), args: (port, key) => chatArgs(path, port, device, threads, false, ubFor(device, (maxPath ? maxAlone(runner, name) : log.info('max', `${name}: the start with the layers dealt by room failed, so it is started again on this PC alone (llama.cpp's own fit ignores the lenders' RAM limits).`), { ...started, maxPlace: undefined, env: undefined, batch: undefined, rpc: undefined })), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : cardsAgain(device, tail))),
-    why: tail => whyItFailed(tail, entry.file),
+    // The build named is the one that start used (its pin), as the runner fault names it.
+    why: (tail, pin) => whyItFailed(tail, entry.file, runtimes.buildOfPin(pin ?? '')),
     fileFault,
     // A card start that put the model on the CPU counts as failed (Max mode's lent cards aside): the next device is
     // tried, and Auto skips that runner from now on.
@@ -1252,6 +1310,12 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   runnerStart.delete(runner);
   runnerMax.set(runner, { asked: !!o.max, lent: max?.lent ?? [], ids: max?.ids ?? [], engine: ep ? 'experts' : started.rpc?.length || started.maxPlace ? 'layers' : null, words: maxWords });
   const startsOn = new Map(devices.map(d => { const x = chatExe(d, held, run, want); return [d, { exe: x.exe ?? '', ...(x.runner ? { runner: x.runner } : {}), device: d, mtimeMs: fileTime(x.exe), model: id }] as const; }));
+  // L19: a load that failed is counted against the model (the same way, the same file and runners); one that worked clears it.
+  if (!tryRun) void loading.then(v => {
+    if (v.model !== id) return;
+    if (v.state === 'connected') repeats.forget(id);
+    else if (v.state === 'failed' && v.error && repeats.failed(id, v.error, stamp) === REPEAT_LOADS) log.info('chat', `${name} did not load ${REPEAT_LOADS} times in a row the same way: it is not tried on its own again until its file or this PC's model runners change, or Connect is pressed.`);
+  }).catch(() => undefined);
   void loading.then(v => {
     const got = v.state === 'connected' && v.model === id && v.device ? startsOn.get(v.device) : undefined;
     if (got) runnerStart.set(runner, got);
@@ -1487,7 +1551,7 @@ export async function loadModel(load: RegExpExecArray, req: IncomingMessage, res
     if (stop) return json(res, stop.status, stop.body);
   }
   // From the chat pane (or a program): the manager answers on it. main: false (a hire's Load it) loads it for them only.
-  const r = pane === 'chat' ? await connectChat(id, asked, threads, b.main !== false, undefined, undefined, { max: maxAsked }) : await images.connect(id, asked, threads);
+  const r = pane === 'chat' ? await connectChat(id, asked, threads, b.main !== false, undefined, undefined, { max: maxAsked, manual: true }) : await images.connect(id, asked, threads);
   if ('error' in r) return json(res, 400, r);
   const held2 = pane === 'chat' && 'runner' in r ? (r as { runner: Pane }).runner : panes.image;
   return json(res, 202, { ok: true, pane, state: held2.view.state });

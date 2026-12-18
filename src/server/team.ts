@@ -807,6 +807,9 @@ export const teamGet: Routes = {
   '/api/roles': async ({ res }) => json(res, 200, rolesView()),
   '/api/staff': async ({ res, url }) => json(res, 200, await staffView({ known: url.searchParams.get('known') === '1' })),
   '/api/office': async ({ res }) => json(res, 200, await officeView()),
+  // The live speed window asks once a second with a GET (public/speed.js). It sat with the POSTs, so it always
+  // answered Not found and the window never moved (outside audit I6, 17 Dec 2026).
+  '/api/speed/live': async ({ res }) => json(res, 200, { live: speedLive ? { ...speedLive, seconds: Math.round((Date.now() - speedLive.startedAt) / 1000) } : null }),
   '/api/staff/wake': async ({ res, url }) => json(res, 200, await wakeView(url.searchParams.get('who') ?? '')),
   '/api/home': async ({ res, url }) => {
     notifier.seen(url.searchParams.get('front') === '1');
@@ -1014,7 +1017,6 @@ export const teamPost: Routes = {
     await staff.change(m.id, how === 'always' ? { model: ref, cover: null } : { cover: { ref, once: how === 'once' } });
     return json(res, 200, { ok: true, staff: staff.get(m.id) });
   },
-  '/api/speed/live': async ({ res }) => json(res, 200, { live: speedLive ? { ...speedLive, seconds: Math.round((Date.now() - speedLive.startedAt) / 1000) } : null }),
   '/api/speed/test': async ({ res, b }) => {
     const r = await speedTest(b);
     return json(res, r.status, r.body);

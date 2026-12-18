@@ -510,7 +510,7 @@ const KEPT_MARK = '\n\n[Kept for you by TOMLIN, because older results above were
  * Nothing is changed while the results are small (under `over` characters in all). The same turns folded twice give
  * the same thing.
  */
-export function foldToolTurns(turns: Record<string, unknown>[], notes: string, over = FOLD_OVER): Record<string, unknown>[] {
+export function foldToolTurns(turns: Record<string, unknown>[], notes: string, over = FOLD_OVER, keepRounds = FOLD_KEEP_ROUNDS): Record<string, unknown>[] {
   const text = (t: Record<string, unknown>) => (typeof t.content === 'string' ? t.content : '');
   const clean = turns.map(t => (t.role === 'tool' && text(t).includes(KEPT_MARK) ? { ...t, content: text(t).slice(0, text(t).indexOf(KEPT_MARK)) } : t));
   const size = clean.reduce((s, t) => s + (t.role === 'tool' ? text(t).length : 0), 0);
@@ -518,7 +518,7 @@ export function foldToolTurns(turns: Record<string, unknown>[], notes: string, o
   const folded = turns.some(t => t.role === 'tool' && (text(t).includes(KEPT_MARK) || text(t).includes(DROPPED_MARK)));
   if (size <= over && !folded) return clean;
   const rounds = clean.map((t, i) => (t.role === 'assistant' ? i : -1)).filter(i => i >= 0);
-  const keepFrom = rounds.length > FOLD_KEEP_ROUNDS ? rounds[rounds.length - FOLD_KEEP_ROUNDS] : 0;
+  const keepFrom = rounds.length > keepRounds ? rounds[rounds.length - keepRounds] : 0;
   // Each call by its id, to name the calls already made.
   const calls = new Map<string, string>();
   for (const t of clean) {

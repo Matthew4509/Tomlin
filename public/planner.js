@@ -24,6 +24,8 @@
   const STATE_WORDS = { todo: 'To do', done: 'Done', skipped: 'Skipped', running: 'Running now', waiting: 'Waiting for you' };
   const ROLE_CHOICES = [['coder', 'Coder'], ['writer', 'Writer'], ['artist', 'Artist (picture)'], ['designer', 'Designer (icon, logo)']];
   const STAGE_ROLE = { 1: 'coder', 2: 'writer', 3: 'artist', 4: 'coder' };
+  /** How many times the final check sends one item back before it asks (src/redo.ts MAX_REDOS). */
+  const MAX_REDOS = 2;
 
   /**
    * `list`: planned jobs (/api/jobs), `unplanned`: projects with no plan yet, `staff`: every hire {id, name, role, model,
@@ -330,16 +332,43 @@
         el('summary', {},
           el('span', { class: 'planner-item-n', text: String(i + 1) }),
           el('span', { class: 'planner-item-title', text: s.title }),
+          s.rejected?.length ? el('span', { class: 'planner-redos hint', text: `Redone ${s.rejected.length} time${s.rejected.length === 1 ? '' : 's'}` }) : '',
           el('span', { class: `planner-state st-${state}`, text: STATE_WORDS[state] })),
         el('div', { class: 'planner-item-body' },
           el('p', { class: 'planner-brief', text: s.brief }),
           s.files.length ? el('p', { class: 'hint', text: `Files: ${s.files.join(', ')}` }) : el('p', { class: 'hint', text: 'A picture: no files to write.' }),
           s.check ? el('p', { class: 'hint', text: `To know it worked: ${s.check}` }) : '',
           s.summary ? el('p', { class: 'hint', text: `Done: ${s.summary}` }) : '',
+          ...rejectLines(s, i),
           open ? el('div', { class: 'team-actions' },
             el('button', { class: 'btn', type: 'button', text: 'Edit', onclick: () => { pl.editing = i; pl.adding = 0; draw(); } }),
             el('button', { class: 'btn quiet', type: 'button', text: 'Remove', onclick: () => removeItem(i) })) : '',
           s.status === 'done' ? redoBlock(s, i) : '')));
+  }
+
+  /**
+   * What the final check (Check and redo) said about an item: each time it was sent back, with why and the reject
+   * folder its work was set aside in (Open the reject folder), what is wrong now, a small fault it only noted, and an
+   * item still at fault after its redos, which waits for him: Keep it as it is, or Redo.
+   */
+  function rejectLines(s, i) {
+    const out = [];
+    const tries = s.rejected ?? [];
+    if (tries.length) {
+      out.push(el('p', { class: 'hint', text: `Sent back by the final check ${tries.length} time${tries.length === 1 ? '' : 's'} (at most ${MAX_REDOS} redos, then it asks you):` }));
+      out.push(el('ul', { class: 'planner-checks' }, ...tries.map(r => el('li', { text: `${timeText(r.at)}, by ${r.by === 'pictures' ? 'the picture check' : 'the final check'}: ${r.why} Kept in ${r.folder}${r.files?.length ? ` (${r.files.map(f => String(f).split('/').at(-1)).join(', ')})` : ''}.` }))));
+      out.push(el('div', { class: 'team-actions' }, el('button', { class: 'btn quiet', type: 'button', text: 'Open the reject folder', title: 'Opens the project\'s rejected folder in Windows Explorer: each check that sent work back has a folder of its own, with why.md saying why', onclick: async () => {
+        try { await api('/api/project/open-folder', { project: pl.id, part: 'rejected' }); } catch (e) { say(e.message, true); }
+      } })));
+    }
+    if (s.status === 'todo' && s.fault) out.push(el('p', { class: 'hint', text: `To be done again: ${s.fault}` }));
+    if (s.firstBrief) out.push(el('p', { class: 'hint', text: `The planner's first brief: ${s.firstBrief}` }));
+    if (s.minor) out.push(el('p', { class: 'hint', text: `A small fault the final check noted (not done again): ${s.minor}` }));
+    if (s.stuck) {
+      out.push(el('p', { class: 'fault', role: 'alert', text: `Done again ${MAX_REDOS} times and the final check still finds a major fault: ${s.stuck} Look at it, then press Redo to try again, or Keep it as it is.` }));
+      out.push(el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Keep it as it is', title: 'The final check leaves this item alone from now on', onclick: () => change({ action: 'keep', n: i }, `Item ${i + 1} is kept as it is.`) })));
+    }
+    return out;
   }
 
   /**
@@ -467,6 +496,20 @@
         go.disabled = false;
       }
     } });
+    // Check and redo: once every item is done, the planner checks the work and has what is badly wrong done again.
+    const judge = el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: job.judge === true, disabled: locked(), onchange: e => change({ action: 'judge', on: e.target.checked }, e.target.checked ? 'Check and redo is on: the finished work is checked when every item is done.' : 'Check and redo is off.') }),
+      ` Check and redo: when every item is done, the project manager checks each one and a model on this PC that reads pictures looks at each picture. Work with a major fault is moved aside to the project's rejected folder (never deleted) and done again with a revised brief or picture prompt, at most ${MAX_REDOS} times, then it asks you.`);
+    const judged = job.judged ? el('p', { class: 'hint', text: `Last checked ${timeText(job.judged.at)}: nothing to do again${job.judged.minor ? `, ${job.judged.minor} small fault${job.judged.minor === 1 ? '' : 's'} noted on the items` : ''}.${job.judged.pictures ? ` ${job.judged.pictures}` : ''}` }) : '';
+    const checkNow = job.judge === true && all && !job.judged ? el('button', { class: 'btn', type: 'button', text: 'Check it now', disabled: locked() || queued().length > 0, title: 'Queues the project: the project manager checks the finished work and anything sent back is done again', onclick: async () => {
+      try {
+        await app.addToQueue([{ kind: 'project', project: pl.id }]);
+        await loadAll();
+        draw();
+        say('In the queue: the finished work is checked, and anything sent back is done again.');
+      } catch (e) {
+        say(e.message, true);
+      }
+    } }) : '';
     const tests = pl.setup?.tests ?? [];
     const pickTest = el('select', { 'aria-label': 'Test command' }, ...tests.map(t => el('option', { value: t.id, text: t.label })));
     const testOut = el('div');
@@ -488,7 +531,9 @@
         el('h4', { text: `5 ${stage.name}` }),
         el('span', { class: 'hint', text: [who ? `${who.name}, ${pcWords(who.model)}` : pl.view.team?.audit === 'none' ? 'Nobody (set under Proposed staff)' : 'The strongest worker', all ? 'Ready' : stage.waits].join(' · ') })),
       el('label', { class: 'field' }, el('span', { text: 'What the final review holds the work to' }), expect),
-      el('div', { class: 'team-actions' }, go),
+      judge,
+      judged,
+      el('div', { class: 'team-actions' }, go, checkNow),
       out,
       tests.length ? el('div', { class: 'team-pick' }, el('label', { class: 'field' }, el('span', { text: 'Tests in the project folder' }), pickTest), el('div', { class: 'team-actions' }, runTests)) : '',
       testOut);

@@ -71,6 +71,7 @@ async function holding(p, conn, root, fn) {
 }
 
 const joinR = (...p) => posix.join(...p.filter(x => x != null && x !== ''));
+const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 const phpStr = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
 const siteId = s => (s.domain || 'site').replace(/[^a-z0-9.-]+/gi, '-').toLowerCase() + (s.sub ? '-' + s.sub.replace(/[^a-z0-9]+/gi, '-').toLowerCase() : '');
 // The Live secrets file's name: the site's name to read, and a fingerprint of its server folder, so two sites in one
@@ -296,7 +297,7 @@ function push(p, opts = {}) {
       fs.writeFileSync(path.join(local, 'manifest.json'), JSON.stringify(manifest, null, 2));
       // On the list before anything on the server changes: a push that stops part way (a dropped connection, TOMLIN
       // closed) can still be undone with Go back, which puts back what it kept and removes what it added.
-      const record = { id: pushId, at: manifest.at, sent: send.length, added: added.length, replaced: replaced.length, removed: removing.length, bytes: job.plan.bytes, secrets: Object.keys(live).length, ok: false, pending: true };
+      const record = { id: pushId, at: manifest.at, connection: conn.id, root: s.root, sent: send.length, added: added.length, replaced: replaced.length, removed: removing.length, bytes: job.plan.bytes, secrets: Object.keys(live).length, ok: false, pending: true };
       unchanged(p, s0);
       cur = store.updateSite(p.dir, x => { x.pushes = [...(x.pushes || []), record].slice(-10); return x; });
 
@@ -360,19 +361,29 @@ function push(p, opts = {}) {
   return { ok: true, job: job.id };
 }
 
+const NOT_THERE = /not (?:found|there)|No such|does not exist/i;
+
 /** Go back: undoes the newest push that is not undone yet (puts back what it replaced, removes what it added), also one
- * that stopped part way. Files only: the Live secrets and a database are not put back. */
-function goBack(p) {
+ * that stopped part way. Files only: the Live secrets and a database are not put back.
+ * opts.push: the push the page showed and the person confirmed. Another one is the newest now (a push or Go back from
+ * another window meanwhile): nothing is done (outside audit I12, 17 Dec 2026). */
+function goBack(p, opts = {}) {
   const key = p.dir.toLowerCase();
   if (busy.has(key)) return { ok: false, error: 'A push, Go back or database job for ' + p.name + ' is already running. Wait for it to finish, then try again.' };
   const s = store.site(p.dir);
   const last = s && (s.pushes || []).filter(x => !x.undone).pop();
   if (!last) return { ok: false, error: 'There is no push of ' + p.name + ' to go back from.' };
+  if (opts.push != null && opts.push !== last.id) return { ok: false, stale: true, error: 'The last push of ' + p.name + ' is not the one this window showed (another window pushed or went back since), so nothing was changed. Close Push live and open it again to see the last push.' };
   let manifest;
   try { manifest = JSON.parse(fs.readFileSync(path.join(store.pushDir(p.dir, last.id), 'manifest.json'), 'utf8')); }
   catch { return { ok: false, error: 'The record of the last push is not on this PC any more, so it cannot be undone.' }; }
   const conn = store.connection(manifest.connection);
   if (!conn) return { ok: false, error: 'The connection that push used is gone, so it cannot be undone. Connect it again first.' };
+  // Go back acts only on the place that push went to. Set up since points the project somewhere else: Go back from here
+  // would change the old site while this window shows the new one (outside audit I11, 17 Dec 2026).
+  if (manifest.connection !== s.connection || manifest.root !== s.root) {
+    return { ok: false, elsewhere: true, error: 'The last push of ' + p.name + ' (' + new Date(manifest.at).toLocaleString() + ') went to ' + manifest.root + ' on ' + (conn.label || conn.host) + ', and ' + p.name + ' is now set up to go to ' + (s.root || 'another folder') + (s.connection === manifest.connection ? '' : ' on ' + ((store.connection(s.connection) || {}).label || 'another connection')) + '. Go back only undoes a push to where the project goes now, so nothing was changed. To undo that push, set ' + p.name + ' up for that place again first.' };
+  }
   const no = claim(key, placeOf(conn, manifest.root), conn.id);
   if (no) return { ok: false, error: no };
   const job = newJob('back', p);
@@ -380,6 +391,19 @@ function goBack(p) {
     try {
       step(job, 'Connecting to ' + conn.host);
       const t = await connections.transport(conn);
+      // Every copy to put back must be there before anything on the server changes: one missing (the kept copies
+      // were cleared by hand, say) stops Go back with the site as it is now (outside audit I10, 17 Dec 2026).
+      if (manifest.backedUp.length) {
+        step(job, 'Looking for the ' + plural(manifest.backedUp.length, 'copy', 'copies') + ' that push kept');
+        let missing;
+        if (manifest.backupRoot) {
+          const list = (await t.listDir(manifest.backupRoot)) || [];
+          missing = manifest.backedUp.filter(b => !list.some(x => x.type === 'file' && x.name === posix.basename(b.ref)));
+        } else {
+          missing = manifest.backedUp.filter(b => { try { fs.accessSync(b.ref, fs.constants.R_OK); return !fs.statSync(b.ref).isFile(); } catch { return true; } });
+        }
+        if (missing.length) throw new Error('The ' + plural(missing.length, 'copy', 'copies') + ' kept of ' + missing.slice(0, 3).map(b => b.rel).join(', ') + (missing.length > 3 ? ' and ' + (missing.length - 3) + ' more' : '') + ' ' + (missing.length === 1 ? 'is' : 'are') + ' not there any more' + (manifest.backupRoot ? ' (in ' + manifest.backupRoot + ' on the server)' : ' on this PC') + ', so Go back cannot put ' + (missing.length === 1 ? 'it' : 'them') + ' back. Nothing on the server was changed.');
+      }
       if (manifest.added.length) {
         step(job, 'Removing ' + manifest.added.length + ' file' + (manifest.added.length === 1 ? '' : 's') + ' that push added');
         // A file already taken off by hand is skipped: only what is still there is removed.
@@ -396,8 +420,16 @@ function goBack(p) {
         step(job, 'Putting back ' + manifest.backedUp.length + ' file' + (manifest.backedUp.length === 1 ? '' : 's') + ' as they were before');
         for (const b of manifest.backedUp) {
           const dest = joinR(manifest.root, b.rel);
-          if (manifest.backupRoot) { try { await t.remove(dest); } catch {} await t.copy(b.ref, dest); }
-          else await t.upload([{ local: b.ref, remote: dest }]);
+          if (manifest.backupRoot) {
+            // cPanel copies only onto a name that is free: the kept copy goes in beside the live file first, and only
+            // then does it take the live file's place, so the live file is never gone with nothing to put in its place.
+            const aside = joinR(posix.dirname(dest), '.' + posix.basename(dest) + '.tomlin-back-' + last.id);
+            try { await t.remove(aside); } catch {} // left by a Go back that stopped part way
+            await t.copy(b.ref, aside);
+            try { await t.remove(dest); } catch (e) { if (!NOT_THERE.test(e.message)) throw e; }
+            try { await t.move(aside, dest); }
+            catch (e) { throw new Error(b.rel + ' was put back as ' + aside + ' on the server but could not be given its own name (' + e.message + '). Rename it to ' + posix.basename(dest) + ' in cPanel File Manager, or press Go back again.'); }
+          } else await t.upload([{ local: b.ref, remote: dest }]);
         }
       }
       store.updateSite(p.dir, x => {

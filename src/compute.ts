@@ -182,7 +182,7 @@ WebAssembly.instantiate(wasm, { env, crypto }).then(instance => {
 }).catch(e => parentPort.postMessage({ error: String(e && e.message || e).slice(0, 300), link: e instanceof WebAssembly.LinkError }));
 `;
 
-/** The share of this PC's free RAM all the threads of one job may grow to together (never under MAX_MEMORY_MB). */
+/** The share of this PC's free RAM all the threads of one job may grow to together (never more). */
 export const MEMORY_SHARE = 0.75;
 const PAGE = 65536;
 /** How long a stopped job waits for its threads to end before this PC is said to be free. */
@@ -219,7 +219,8 @@ export function memoryImport(wasm: Buffer): { min: number; max?: number; shared:
  * together at most MEMORY_SHARE of the free RAM; it starts at 16 MB, or at the size the module declares.
  */
 export function memoryPages(job: ComputeJob, wasm: Buffer, freeMb: number): { initial: number; maximum: number } | { error: string } {
-  const totalMb = Math.max(MAX_MEMORY_MB, Math.floor(freeMb * MEMORY_SHARE));
+  // Never past the share of free RAM, also on a PC with little free (a 2 GB floor here once let a job take more than it had).
+  const totalMb = Math.floor(freeMb * MEMORY_SHARE);
   const mb = Math.min(job.memoryMb, Math.max(16, Math.floor(totalMb / job.threads)));
   let maximum = Math.ceil(mb * 1048576 / PAGE);
   const own = memoryImport(wasm);

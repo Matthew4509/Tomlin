@@ -1285,7 +1285,10 @@ function askOpts(b: Record<string, unknown>, send: Send, link = '', rid: string 
   // this answer's stream and answered through LOOP_DOOR; with no answer in time it is stopped as before (loopask.ts).
   // Never a guest's answer: guests stay unattended.
   const loopAsk = nodeAsks(b, rid, guest) ? (seconds: number, over: AbortSignal) => loopWaits.ask(`${link}|${rid}`, seconds, over, send, LOOP_WAIT_MS, () => box.followed(link, rid!)) : null;
-  return { plain: b.plain === true, think: b.think === true, ...(loopAsk ? { loopAsk } : {}), onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)) };
+  // The context filled even after compacting: this PC's runner may be started again larger, only with its owner's tick
+  // for run settings (src/jobrun/raise.ts), and never for a guest. What happens is said up the answer's stream.
+  const raiseGate = guest ? null : { pc: shareState.name, why: () => (carry.cleanAllow(shareState.allow).tune ? '' : runset.tuneRefused(shareState.name)), say: (text: string) => send('status', { text }) };
+  return { plain: b.plain === true, think: b.think === true, ...(loopAsk ? { loopAsk } : {}), ...(raiseGate ? { raiseGate } : {}), onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)) };
 }
 
 /**
@@ -2290,6 +2293,10 @@ export function startNode(): void {
     onProjects: () => void readKept(),
     onInstalled: (name, model) => {
       noted(`A linked PC installed ${name} on this PC.`);
+      d.carry.onInstalled();
+    },
+    onSetAside: (name, aside) => {
+      noted(`A linked PC's copy of ${name} did not match its own file, so it was set aside here as ${aside}.`);
       d.carry.onInstalled();
     },
   });

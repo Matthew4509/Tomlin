@@ -1,5 +1,6 @@
 // Where models are kept (src/modelhome.ts): the folder downloads go to, chosen on any drive; the models on this PC by
 // drive; and moving the models already here into the chosen folder, leaving a loaded one where it is.
+import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { backingUp, lockWhy } from '../backuphooks.ts';
@@ -7,7 +8,7 @@ import { driveAdvice } from '../driveadvice.ts';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { modelParts, partPaths } from '../carry.ts';
-import { type MoveFile, ModelsHome, SPARE, byDrive, clearMoveLeftovers, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
+import { type MoveFile, ModelsHome, SPARE, byDrive, clearMoveLeftovers, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, oneOnDisk, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
 import { isNetworkPath, NETWORK_WHY, overlaps } from '../workspace.ts';
 import { HOME, ROOT, type Routes, chatModels, json, modelsHome } from './core.ts';
 import { foundFirst } from './disk.ts';
@@ -177,9 +178,7 @@ export async function chooseModelsHome(want: unknown, ownMove = false): Promise<
   if (on && /^fat(32|16|12)?$/i.test(on.fs)) return { status: 400, body: { error: `${on.drive} is formatted as ${on.fs}, which cannot hold a file bigger than 4 GB, and most models are bigger. Use a drive formatted as exFAT or NTFS (a USB drive can be formatted again in File Explorer; that erases it).` } };
   try {
     await mkdir(dir, { recursive: true });
-    const probe = join(dir, '.tomlin-write-test');
-    await writeFile(probe, 'x');
-    await rm(probe, { force: true });
+    await writeProbe(dir);
   } catch (e) {
     return { status: 400, body: { error: `TOMLIN cannot write in ${dir} (${((e as Error).message || '').split('\n')[0].slice(0, 160)}). Check the drive is plugged in and not read-only, then try again.` } };
   }
@@ -187,6 +186,16 @@ export async function chooseModelsHome(want: unknown, ownMove = false): Promise<
   apply();
   const v = await view();
   return { status: 200, body: { ...v, said: `Models are kept in ${dir} from now on: new downloads and copies from linked PCs go there.${v.toMove.files ? ' The models already on this PC stay where they are and are still used; press Move to bring them here.' : ''}` } };
+}
+
+/**
+ * Checks TOMLIN can write in a folder: a probe file under a new random name, made only if no file has that name ('wx'),
+ * then removed. A fixed name deleted a file of that name already there (outside audit V1, 17 Dec 2026).
+ */
+async function writeProbe(dir: string): Promise<void> {
+  const probe = join(dir, `.tomlin-write-test-${randomBytes(4).toString('hex')}.tmp`);
+  await writeFile(probe, 'x', { flag: 'wx' });
+  await rm(probe, { force: true });
 }
 
 /**
@@ -230,8 +239,9 @@ export const modelHomePost: Routes = {
         job.state.state = 'failed';
         job.state.said = `The move stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}. What was moved so far is in the new folder, and the rest is where it was.`;
       }
-      // A folder used before that is empty now is not read again.
-      for (const d of from) if (!filesToMove([d]).length && d !== modelsHome.usual) modelsHome.forget(d);
+      // A folder used before that is empty now is not read again, nor one that is the new folder under another name (a
+      // junction or link: Move leaves its files alone, outside audit M2, 17 Dec 2026).
+      for (const d of from) if (d !== modelsHome.usual && (!filesToMove([d]).length || (await oneOnDisk(d, job.state.to)))) modelsHome.forget(d);
       forgetDrives();
       chatModels.forget();
       void loadShapes().catch(() => undefined);
@@ -294,9 +304,7 @@ async function toSsd(res: Parameters<Routes[string]>[0]['res'], b: Record<string
     if (t.newHome) {
       try {
         await mkdir(t.dir, { recursive: true });
-        const probe = join(t.dir, '.tomlin-write-test');
-        await writeFile(probe, 'x');
-        await rm(probe, { force: true });
+        await writeProbe(t.dir);
       } catch (e) {
         return json(res, 400, { error: `TOMLIN cannot write in ${t.dir} (${((e as Error).message || '').split('\n')[0].slice(0, 160)}), so nothing was moved.` });
       }

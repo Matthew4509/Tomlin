@@ -89,8 +89,11 @@ export function cardOutOfMemory(tail: string): string | null {
   return dev ? `CUDA${dev}` : '';
 }
 
-/** Why a model would not load, in plain words (what went wrong, why, what to do), from llama-server's last lines. */
-export function whyItFailed(tail: string, file = ''): string {
+/**
+ * Why a model would not load, in plain words (what went wrong, why, what to do), from llama-server's last lines.
+ * `build`: the llama.cpp build of the runner that start used ("b12250"; '' when not known), named where it matters.
+ */
+export function whyItFailed(tail: string, file = '', build = ''): string {
   if (vcrtFault(tail)) return VCRT_HELP;
   const late = timeUpWords(tail);
   if (late) return late;
@@ -101,7 +104,7 @@ export function whyItFailed(tail: string, file = ''): string {
   if (UNKNOWN_TYPE.test(tail)) {
     const quant = quantOfName(file);
     const typeNo = /invalid ggml type (\d+)/i.exec(tail)?.[1];
-    return `This model did not load: TOMLIN's model runner (llama.cpp b11284) cannot read the way this file is packed${quant ? ` (${quant})` : typeNo ? ` (type ${typeNo})` : ''}. The file is not damaged: it was made with a newer or different version of llama.cpp than TOMLIN runs, so downloading it again will not help. Pick another copy of this model (a Q2_K, Q3_K, Q4_K or IQ quant), or another model.`;
+    return `This model did not load: TOMLIN's model runner${build ? ` (llama.cpp ${build})` : ''} cannot read the way this file is packed${quant ? ` (${quant})` : typeNo ? ` (type ${typeNo})` : ''}. The file is not damaged: it was made with a newer or different version of llama.cpp than TOMLIN runs, so downloading it again will not help. Pick another copy of this model (a Q2_K, Q3_K, Q4_K or IQ quant), or another model.`;
   }
   if (UNKNOWN_ARCH.test(t)) {
     return 'This model did not load: it is a kind of model newer than the runner that opened it can read (the file is not damaged). If Models, Model runners lists a newer llama.cpp runner, install it and load the model again; otherwise pick another model.';
@@ -272,6 +275,8 @@ export interface ChatRun {
   load?: 'whole' | 'resident' | 'lazy';
   /** No tensor left on the disk to be read as it is needed (-lzm off): set for a start by src/runset.ts lazyOffFor, on a build that has the switch. */
   lazyOff?: boolean;
+  /** The whole file read into RAM at the start, not mapped (-lm none): set for a start by src/runset.ts readInFor. */
+  readIn?: boolean;
   /** The file's lookup tables (src/gguf.ts isLookupTable, tensor names): kept in this PC's RAM on a card start (-ot <name>=CPU, chatArgs). */
   ramTables?: string[];
   /**
@@ -397,8 +402,8 @@ export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' |
   // lets Windows drop this PC's own layers and read them from disk again for every word. DeepSeek-V4-Flash (90 GiB)
   // over three PCs ran at 1.31 tok/s read in, against 0.25 mapped (docs/cluster-native/deepseek3-2026-11-14.txt).
   if (run.rpc?.length) args.push('--rpc', run.rpc.join(','), '-lm', 'none');
-  // The whole file read into RAM at the start, not mapped (RunOptions.load).
-  else if (run.load === 'whole') args.push('-lm', 'none');
+  // The whole file read into RAM at the start, not mapped (RunOptions.load, or Auto with the room: src/runset.ts readInFor).
+  else if (run.load === 'whole' || run.readIn) args.push('-lm', 'none');
   if (run.lazyOff) args.push('-lzm', 'off');
   // Card choice: only these cards (with Max mode's lent ones, RPC0, RPC1… in --rpc order, which must be named too).
   const mine = placed ? [] : device === 'cuda' && run.mixedCards?.length ? run.mixedCards : idsFor(device, run.cards);

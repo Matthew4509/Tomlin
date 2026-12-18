@@ -2,7 +2,7 @@
 // is saved), warmed, timed with the same prompts, and at the end, after Stop or after a fault, the PC is put back as
 // it was. The loading, asking and measuring are passed in (src/server/finder.ts on a real PC; a stand-in in
 // test/finderrun.test.ts).
-import { recommend, sameWords, TOKENS, type Result, type Setup } from './speedfinder.ts';
+import { onDiskSpread, paceOf, recommend, sameWords, TOKENS, type Result, type Setup } from './speedfinder.ts';
 import type { RunOptions } from './store.ts';
 
 const GB = 2 ** 30;
@@ -11,6 +11,8 @@ const GB = 2 ** 30;
 export const SPILL_GROWTH = 0.3 * GB;
 /** A row with that growth writing under this share of the best row's speed went over the card's edge. */
 export const SPILL_SLOWER = 0.7;
+/** Card memory left free over which a row cannot have spilled, whatever it borrowed. */
+export const SPILL_FREE = 1 * GB;
 
 /**
  * A row that spilled over the card into shared memory: Windows quietly moved card memory to RAM (the driver's fallback,
@@ -20,11 +22,20 @@ export const SPILL_SLOWER = 0.7;
  * the CPU-side weights, and Windows counts pinned memory as the card's shared memory (a row read whole showed 14.0 GB
  * borrowed against 0.56 GB for the mapped yardstick, with the same card use, Dec 2026).
  */
-export function spilledRow(row: { run: RunOptions; borrowed: number | null; write: number | null }, a: { run: RunOptions; borrowed: number | null }, best: number): boolean {
+export function spilledRow(row: { run: RunOptions; borrowed: number | null; write: number | null; pace?: number | null; cardFree?: number | null }, a: { run: RunOptions; borrowed: number | null }, best: number): boolean {
   if (row.run.load === 'whole' && a.run.load !== 'whole') return false;
-  if (row.borrowed === null || a.borrowed === null || row.write === null) return false;
-  return row.borrowed > a.borrowed + SPILL_GROWTH && row.write < best * SPILL_SLOWER;
+  // A card with over 1 GB left free has not spilled: the borrowed RAM is pinned host memory for the weights kept in RAM
+  // (more of it the more experts are in RAM, now that Auto reads the file in). The Z820's every-expert-in-RAM rows were
+  // marked spilled with 6-7 GB of the card free and 15-17 GB borrowed (18 Dec 2026).
+  if (typeof row.cardFree === 'number' && row.cardFree > SPILL_FREE) return false;
+  // Judged on the speed rows are ranked by (Y4: the median of the prompts), against `best` on the same measure.
+  const speed = row.pace ?? row.write;
+  if (row.borrowed === null || a.borrowed === null || speed === null) return false;
+  return row.borrowed > a.borrowed + SPILL_GROWTH && speed < best * SPILL_SLOWER;
 }
+
+/** The speed a row is ranked by (Y4): the median of its prompts, the write prompt for a row without one. */
+const rankSpeed = (r: { pace: number | null; write: number | null }) => r.pace ?? r.write;
 
 /**
  * The model the finder holds now: the one under test while its test runs, else one it has unloaded for a moment and is
@@ -98,6 +109,10 @@ export interface RowRun extends Setup {
   ramFit: 'ok' | 'tight' | 'no';
   /** Loaded much slower than row a: read from disk, so its figure may be low. */
   slowLoad: boolean;
+  /** Y3: the headline and ranking speed, the median of write, copy, code and chat (src/speedfinder.ts paceOf). */
+  pace: number | null;
+  /** Y3: the prompts split far apart (src/speedfinder.ts onDiskSpread): parts of the model are still on the disk. */
+  onDisk: boolean;
 }
 
 export interface FinderRun {
@@ -223,6 +238,36 @@ const reasonOf = (error: string) => {
 /** The wait before a start that failed in a way that may pass is tried once more. */
 export const RETRY_MS = 5000;
 
+/** The longest a try's start is waited for (src/server/finder.ts load). */
+export const LOAD_WAIT_MS = 15 * 60_000;
+
+/**
+ * A start still loading when the wait ran out: said so (not "It did not load this way"), and worded to pass mayPass
+ * ("not yet"), as the first read of a big file from a hard disk can take that long and the second read is from memory
+ * (Qwen3.8-Flash-Next on the Z820, Dec 2026: row a's start ran out the wait, the next row loaded in a few minutes).
+ */
+export const stillLoading = (ms: number) => `It was still loading after ${Math.round(ms / 60_000)} minutes, so it is not yet loaded (the first read of a big file from a slow disk can take that long)`;
+
+/** The longest one timed answer is waited for (src/server/finder.ts ask). */
+export const ANSWER_LIMIT_MS = 15 * 60_000;
+
+/**
+ * Aborts `ac` after `ms`. `fault(e)` turns the abort it caused into words that say so ("This operation was aborted"
+ * says nothing: a Copy-ahead row on Qwen3.5-35B gave no answer for 15 minutes, Dec 2026); Stop's own abort and any other
+ * fault are passed on as they are.
+ */
+export function answerLimit(ac: AbortController, ms: number) {
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    ac.abort();
+  }, ms);
+  return {
+    clear: () => clearTimeout(timer),
+    fault: (e: unknown): unknown => (late ? new Error(`its answer did not end within ${Math.round(ms / 60_000)} minutes, so it was cut off (the runner may hang on this setup)`) : e),
+  };
+}
+
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 /** How many settings differ from row a's (the yardstick's). */
 const changes = (a: RunOptions, b: RunOptions) => new Set([...Object.keys(a), ...Object.keys(b)].filter(k => k !== 'found' && JSON.stringify((a as unknown as Record<string, unknown>)[k]) !== JSON.stringify((b as unknown as Record<string, unknown>)[k]))).size;
@@ -241,7 +286,7 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const start = clock();
   const d = o.deps;
-  const blank = { why: '', write: null, read: null, copy: null, code: null, chat: null, firstWord: null, loadSeconds: null, cardBytes: null, ramBytes: null, borrowed: null, cardFree: null, accepted: null, sameWords: null, spilled: false, ramFit: 'ok' as const, slowLoad: false };
+  const blank = { why: '', write: null, read: null, copy: null, code: null, chat: null, firstWord: null, loadSeconds: null, cardBytes: null, ramBytes: null, borrowed: null, cardFree: null, accepted: null, sameWords: null, spilled: false, ramFit: 'ok' as const, slowLoad: false, pace: null, onDisk: false };
   const run: FinderRun = { state: 'running', said: '', now: 'Loading the model once, to read its file into memory…', rows: o.rows.map(s => ({ ...s, ...blank, why: '', state: 'waiting' })), best: null, keep: false, why: {}, drift: false, check: null };
   const tell = () => o.onChange?.(run);
   const stopped = () => o.stopped?.() === true;
@@ -269,10 +314,12 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
     if (Math.abs(first.write - second.write) > 0.1 * Math.max(first.write, second.write)) writes.push((await d.ask('write')).write);
     const read = await d.ask('read');
     const code = await d.ask('code');
-    // Asked as a chat asks: a figure only (never part of the pick); a fault here does not spoil the row.
+    // Asked as a chat asks: one of the prompts the row is ranked by (paceOf); a fault here does not spoil the row.
     const chat = stopped() ? null : await d.ask('chat').catch(() => null);
     const mem = await d.memory();
     Object.assign(row, { write: median(writes), read: read.read, copy: read.write, code: code.write, chat: chat?.write ?? null, firstWord: first.firstWord, accepted: first.accepted ?? read.accepted, cardBytes: mem.cardBytes, ramBytes: mem.ramBytes, borrowed: mem.borrowed, cardFree: mem.cardFree, ramFit: d.ramFit(row.run) });
+    row.pace = paceOf(row);
+    row.onDisk = onDiskSpread(row, trick(row.run));
     if (row === a) aText = first.text;
     else if (trick(row.run) && aText) row.sameWords = sameWords(aText, first.text);
     // Whether it spilled is judged once every row is measured (spilledRow: against the best row's speed).
@@ -298,8 +345,9 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
       // out of memory, Dec 2026). A failed row, not the end of the test: the other rows may load.
       lost = reasonOf(warm.error);
       a.state = 'failed';
-      a.why = `Your saved setup does not load now: ${lost} (have the cards or RAM changed?)`;
       const fault = memoryFault(warm.error);
+      // Only running out of memory points at the PC having changed; a slow first load or a crash does not.
+      a.why = `Your saved setup does not load now: ${lost}${fault ? ' (have the cards or RAM changed?)' : ''}`;
       if (fault && o.rescue) {
         const fresh = o.rescue(fault).filter(s => !run.rows.some(r => r.id === s.id || JSON.stringify(r.run) === JSON.stringify(s.run)));
         run.rows.splice(1, 0, ...fresh.map(s => ({ ...s, ...blank, why: s.why, state: 'waiting' as const })));
@@ -361,8 +409,8 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
       // A step that spilled over the card is not the best, however it compares. Row a at N on Auto (a sweep step with
       // no N of its own) being the best leaves the row's own N.
       if (row.follows === 'sweep') {
-        const top = Math.max(0, ...run.rows.filter(r => r.state === 'done' && r.write).map(r => r.write!));
-        const best = run.rows.filter(r => r.sweep !== undefined && r.state === 'done' && r.write && (r === a || !spilledRow(r, a, top))).sort((x, y) => y.write! - x.write!)[0];
+        const top = Math.max(0, ...run.rows.filter(r => r.state === 'done' && rankSpeed(r)).map(r => rankSpeed(r)!));
+        const best = run.rows.filter(r => r.sweep !== undefined && r.state === 'done' && r.write && (r === a || !spilledRow(r, a, top))).sort((x, y) => rankSpeed(y)! - rankSpeed(x)!)[0];
         if (best?.run.place === 'layers' && best.run.moeCpu !== undefined) row.run = { ...row.run, place: 'layers', moeCpu: best.run.moeCpu + (row.plus ?? 0) };
       }
       // A row whose model stops part-way (a card driver that resets, "device lost") fails alone: the next row loads afresh.
@@ -404,10 +452,11 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
       r.why = run.state === 'stopped' ? 'Stopped before this one finished.' : 'Not tried: the test stopped.';
     }
   }
-  // A row is judged by the slower of its two writing speeds: the fixed prompt's, and the chat ask's, whose words are new
-  // every time. The fixed prompt alone said 26 t/s for a setup whose chats wrote 10-14 (Qwen 4, Worker PC, Dec 2026).
-  const honest = (r: RowRun) => (r.write !== null && r.chat !== null && r.chat > 0 && r.chat < r.write ? r.chat : r.write);
-  const top = Math.max(0, ...run.rows.filter(r => r.state === 'done' && r.write).map(r => r.write!));
+  // Y4: a row is ranked by the median of its prompts (paceOf: write, copy, code, chat), not the write prompt alone. The
+  // fixed prompt alone said 26 t/s for a setup whose chats wrote 10-14 (Qwen 4, Worker PC, Dec 2026); the slower of
+  // write and chat (the rule before) hid MTP, which wrote 33-36 on copy, code and chat and 23.7 on write (Z820, 18 Dec).
+  const honest = (r: RowRun) => r.pace ?? r.write;
+  const top = Math.max(0, ...run.rows.filter(r => r.state === 'done' && rankSpeed(r)).map(r => rankSpeed(r)!));
   for (const r of run.rows) if (r !== a && r.state === 'done') r.spilled = spilledRow(r, a, top);
   const results: Result[] = run.rows.map(r => ({ id: r.id, ok: r.state === 'done', write: honest(r), read: r.read, cardFree: r.cardFree, spilled: r.spilled, ramFit: r.ramFit, sameWords: r.sameWords, cache: r.run.cache, changes: changes(a.run, r.run) }));
   const rec = recommend(results, a.id);
@@ -418,7 +467,9 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
 
   // The check (CheckRun): the recommended setup started the way a chat starts it.
   const picked = run.rows.find(r => r.id === run.best && r.state === 'done');
-  const expect = picked ? honest(picked) : null;
+  // The check asks as a chat asks, so it is held to the row's own chat figure (the median of the prompts can sit above
+  // it: a trick's fast copy prompt); a row without one, to its rank figure.
+  const expect = picked ? (picked.chat !== null && picked.chat > 0 ? Math.min(picked.chat, honest(picked) ?? picked.chat) : honest(picked)) : null;
   if (run.state === 'done' && picked && expect) {
     const c: CheckRun = { row: picked.id, expect, first: null, then: null, tried: [], verdict: 'stopped', said: '' };
     run.check = c;
@@ -458,7 +509,7 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
           const short = `A chat started fresh wrote ${got.first} and ${got.then} t/s, under the ${expect} the test measured.`;
           if (top && top.chat! >= got.chat * CHECK_GAIN) {
             const w = top.load as Exclude<LoadWay, 'auto'>;
-            const row: RowRun = { ...picked, id: `check-${w}`, name: `${picked.name}, with ${LOAD_WORDS[w]}`, why: `Added by the check: ${short} With ${LOAD_WORDS[w]} it wrote ${top.chat}.`, run: { ...picked.run, load: w }, chat: top.chat, state: 'done' };
+            const row: RowRun = { ...picked, id: `check-${w}`, name: `${picked.name}, with ${LOAD_WORDS[w]}`, why: `Added by the check: ${short} With ${LOAD_WORDS[w]} it wrote ${top.chat}.`, run: { ...picked.run, load: w }, chat: top.chat, pace: top.chat, onDisk: false, state: 'done' };
             run.rows.push(row);
             Object.assign(run, { best: row.id, keep: false });
             c.verdict = 'fixed';

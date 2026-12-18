@@ -68,6 +68,8 @@ export interface ProjectFiles {
   more: boolean;
   /** Its folder is not there now (a drive unplugged, or moved): nothing was listed, and no backup may say it is empty. */
   missing?: true;
+  /** Folders in it that are there but could not be listed (outside audit C4): no backup may take them as empty. */
+  unread?: string[];
 }
 
 const require = createRequire(import.meta.url);
@@ -140,7 +142,7 @@ export async function projectFiles(dir: string): Promise<ProjectFiles> {
   const all = await git.workFiles(dir, MAX_FILES);
   const files: git.WorkFile[] = [];
   for (const f of all.files) take(f, files);
-  return { files, left, how: 'folder', note, more: all.more };
+  return { files, left, how: 'folder', note, more: all.more, ...(all.unread.length ? { unread: all.unread } : {}) };
 }
 
 /** One project's files, by path, size and time: the same when nothing in it changed since. */

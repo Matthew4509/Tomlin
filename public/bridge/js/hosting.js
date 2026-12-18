@@ -57,7 +57,7 @@ function plMainDialog(r, d) {
     s.lastError ? h('p', { class: 'fld-err' }, 'The last try (' + plWhen(s.lastError.at) + ') stopped: ' + s.lastError.error) : null);
   const more = h('div', { class: 'pl-acts' },
     h('button', { class: 'btn', type: 'button', onclick: () => plRunCheck(r, out, err) }, icon(0xE73E), 'Check first'),
-    last ? h('button', { class: 'btn', type: 'button', title: 'Puts back what the push of ' + plWhen(last.at) + ' replaced, and removes what it added', onclick: () => plGoBack(r, last, steps, out, err) }, icon(0xE7A7), 'Go back') : null,
+    last ? h('button', { class: 'btn', type: 'button', disabled: !!last.elsewhere, title: last.elsewhere ? 'The push of ' + plWhen(last.at) + ' went to another place than ' + r.name + ' goes now (Set up was changed since), so Go back cannot undo it from here' : 'Puts back what the push of ' + plWhen(last.at) + ' replaced, and removes what it added', onclick: () => plGoBack(r, last, steps, out, err) }, icon(0xE7A7), 'Go back') : null,
     h('button', { class: 'btn', type: 'button', onclick: () => plSecretsDialog(r) }, icon(0xE72E), 'Secrets…'),
     conn && conn.kind === 'cpanel' ? h('button', { class: 'btn', type: 'button', onclick: () => plDbDialog(r) }, 'Database…') : null,
     h('button', { class: 'btn', type: 'button', onclick: () => plSetupDialog(r, d) }, icon(0xE713), 'Set up…'),
@@ -137,7 +137,7 @@ async function plGoBack(r, last, steps, out, err) {
   if (!confirm('Go back from the push of ' + plWhen(last.at) + '? The files it replaced are put back and the ' + plural(last.added, 'file', 'files') + ' it added are removed from the server. Files only: the Live secrets and a database stay as they are now.')) return;
   err.textContent = ''; out.replaceChildren(); plBusy(true);
   let x;
-  try { x = await api('/api/hosting/back', { id: r.id }); } catch (e) { err.textContent = e.message; return plBusy(false); }
+  try { x = await api('/api/hosting/back', { id: r.id, push: last.id }); } catch (e) { err.textContent = e.message; return plBusy(false); }
   if (!x.ok) { err.textContent = x.error; return plBusy(false); }
   plFollow(r, x.job, steps, out, err, job => {
     if (!job.ok) { err.textContent = 'Go back stopped: ' + job.error + ' What was already put back stays put back; press Go back again to finish.'; return; }

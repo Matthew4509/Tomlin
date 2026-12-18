@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { readData, updateData } from '../atomic.ts';
 import { cacheBytes, expertWeights, modelShape, tensorParts } from '../gguf.ts';
 import { cardRestOf } from '../moeplace.ts';
-import { finderHolds, runFinder, request, settleFree, timingsOf, type FinderDeps, type FinderRun } from '../finderrun.ts';
-import { cardsNow, estimateMinutes, finderCards, rescueRows, setupsFor, type ModelFacts, type NowFacts, type PcFacts, type Setup } from '../speedfinder.ts';
+import { ANSWER_LIMIT_MS, LOAD_WAIT_MS, answerLimit, finderHolds, runFinder, request, settleFree, stillLoading, timingsOf, type FinderDeps, type FinderRun } from '../finderrun.ts';
+import { cardsNow, estimateMinutes, finderCards, hddWords, rescueRows, setupsFor, type ModelFacts, type NowFacts, type PcFacts, type Setup } from '../speedfinder.ts';
 import { guessersFor, type Listed } from '../runset.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import { contextOf, runnerFetch, streamChat } from '../engine.ts';
@@ -28,6 +28,8 @@ import { SMALLER_NAME, getSmaller, offerView, smallerOffer, type SmallerOffer } 
 import { dropOffer, forgetGot, getGuesser, guesserOffer, guesserView, type GuesserOffer } from './guesserget.ts';
 import { deleteModelHere } from './thispc.ts';
 import { keepRecord, recordNow, setupHere } from './speedrecs.ts';
+import { diskFacts } from './slowdisk.ts';
+import { COLD } from '../loadwarm.ts';
 import { tune, tuneChoices, type TuneSetup } from '../speedrecords.ts';
 import { lentTo } from '../jobrun/maxnode.ts';
 
@@ -36,7 +38,7 @@ const FILE = join(HOME.data, 'speed-finder.json');
 const nameOf = (file: string) => file.split('/').pop()!.replace(/\.gguf$/i, '');
 
 /** This PC's chat models as the finder sees them (Ollama's are run by Ollama, not tested here). */
-const listed = (): Listed[] => chatModels.list().filter(m => m.where !== 'ollama').map(m => ({ id: m.id, name: nameOf(m.file), bytes: m.bytes }));
+const listed = (): Listed[] => chatModels.list().filter(m => m.where !== 'ollama').map(m => ({ id: m.id, name: nameOf(m.file), bytes: m.bytes, ...(m.missing?.length ? { incomplete: true } : {}) }));
 
 /** The card chat uses here (the biggest), with its free memory now; null on the CPU. */
 /** One question's line in the log (src/speedline.ts); never throws and is not waited for. */
@@ -171,7 +173,11 @@ export async function preview(id: string, size: 'quick' | 'full', contexts: numb
   const on = loaded?.view.state === 'connected' && JSON.stringify(runOn(loaded)) === JSON.stringify(run) ? held(id) : null;
   const now = nowFacts(f, run, on?.cardBytes ?? null);
   const plan = setupsFor(f.pc, f.model, now, size, contexts.filter(n => CONTEXTS.includes(n)));
-  const figures = { loadSeconds: s.loadSeconds[`chat:${id}`] ?? 0, write: speeds.expect(hereKey(id)) ?? 0, read: speeds.get(hereKey(id))?.average?.read ?? 0, bytes: f.model.bytes };
+  // Y5/Y6: a model on a hard disk is said so, and the time counts a load from the disk for every row (diskFacts: its own
+  // timed load, else the drive's measured speed). Its cold load, when one was timed, is the floor.
+  const disk = diskFacts('chat', id, f.model.bytes);
+  const coldLoad = s.loadSeconds[`chat:${id}${COLD}`] ?? 0;
+  const figures = { loadSeconds: s.loadSeconds[`chat:${id}`] ?? 0, write: speeds.expect(hereKey(id)) ?? 0, read: speeds.get(hereKey(id))?.average?.read ?? 0, bytes: f.model.bytes, cold: Math.max(coldLoad, disk?.hdd ? disk.loadSeconds ?? 0 : 0), hdd: disk?.hdd === true };
   const quick = setupsFor(f.pc, f.model, now, 'quick').rows.length;
   const full = setupsFor(f.pc, f.model, now, 'full').rows.length + 1;
   const last = (await saved())[id];
@@ -193,6 +199,8 @@ export async function preview(id: string, size: 'quick' | 'full', contexts: numb
       drop,
       offers,
       minutes: { quick: estimateMinutes(quick, figures), full: estimateMinutes(full, figures) },
+      // Y5: the model's file is on a hard disk ('' when not, or Windows does not say).
+      hdd: disk?.hdd ? hddWords(disk.drive, f.model.bytes, freemem()) : '',
       ctx: run.ctx,
       found: run.found ?? null,
       contexts: CONTEXTS.filter(n => n !== run.ctx),
@@ -290,7 +298,10 @@ function finderDeps(id: string, me: { stop: boolean }, asked: Awaited<ReturnType
       const c = await connectChat(id, asked, threads, false, run);
       if ('error' in c) return { error: c.error };
       const t0 = Date.now();
-      for (let t = 0; t < 1800 && c.runner.view.state === 'loading' && !me.stop; t++) await new Promise(r => setTimeout(r, 500));
+      for (let t = 0; t < LOAD_WAIT_MS / 500 && c.runner.view.state === 'loading' && !me.stop; t++) await new Promise(r => setTimeout(r, 500));
+      // Still loading when the wait ran out: said so, so the finder tries it once more (mayPass) instead of calling
+      // the setup one that does not load.
+      if (c.runner.view.state === 'loading' && !me.stop) return { error: stillLoading(LOAD_WAIT_MS) };
       if (c.runner.view.state !== 'connected') return { error: c.runner.view.error ?? 'It did not load this way.' };
       return { seconds: c.runner.view.loadSeconds ?? Math.round((Date.now() - t0) / 100) / 10 };
     },
@@ -300,7 +311,7 @@ function finderDeps(id: string, me: { stop: boolean }, asked: Awaited<ReturnType
       const ac = new AbortController();
       answer = ac;
       takeChat(ac, p, '', '', 'The speed finder');
-      const timer = setTimeout(() => ac.abort(), 15 * 60_000);
+      const limit = answerLimit(ac, ANSWER_LIMIT_MS);
       try {
         if (kind === 'chat') {
           // The write prompt the way a chat asks it: streamed, the file tools offered (none run), the chat's sampling,
@@ -317,8 +328,10 @@ function finderDeps(id: string, me: { stop: boolean }, asked: Awaited<ReturnType
         void logTest(p.worker.base!, String(p.view.modelName ?? p.view.model ?? ''), kind, json, body.messages.reduce((n, m) => n + m.content.length, 0));
         const got = timingsOf(json);
         return got;
+      } catch (e) {
+        throw limit.fault(e);
       } finally {
-        clearTimeout(timer);
+        limit.clear();
         endAnswer(ac);
         answer = null;
       }
@@ -388,8 +401,12 @@ export function stop(): { job: ReturnType<typeof jobView> } {
   return { job: jobView() };
 }
 
-/** The slower of the prose and chat-style figures (as the recommendation uses), so the saved speed is not the fixed-prompt best case. */
-function honestWrite(r: { write: number | null; chat: number | null }): number {
+/**
+ * The figure saved for a chosen row: the one the finder showed and ranked it by (Y3/Y4: the median of its prompts,
+ * RowRun.pace); for a run kept before there was one, the slower of the prose and chat-style figures, as it was ranked then.
+ */
+function honestWrite(r: { write: number | null; chat: number | null; pace?: number | null }): number {
+  if (typeof r.pace === 'number' && r.pace > 0) return r.pace;
   return r.write !== null && r.chat !== null && r.chat > 0 && r.chat < r.write ? r.chat : (r.write ?? 0);
 }
 

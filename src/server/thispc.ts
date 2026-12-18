@@ -22,7 +22,7 @@ import { drawings } from '../images.ts';
 import { chatList, images, main, runnerFor, runners, watchedPids } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
 import { pcWarnings } from '../pcwarnings.ts';
-import { lastLines } from '../log.ts';
+import { lastLines, log } from '../log.ts';
 import { jobRoutes } from './jobs.ts';
 import { hostPinsHere } from './locks.ts';
 import { memoryLow } from '../jobrun/maxnode.ts';
@@ -345,6 +345,8 @@ export async function deleteModelHere(kind: unknown, id: string, proved?: string
   lastUsed.forget(id);
   // A picture model held in memory: its record goes with its files (src/picmemory.ts).
   if (kind === 'image') picmemory.forget(chatModels.memory, id);
+  // Said in this PC's own log, whoever asked (this PC's page, or a linked PC at the end of a move): outside audit G6.
+  log.info('storage', `${got.name} was deleted from this PC${proved?.length ? ` (the end of a move: ${proved.length} checked file${proved.length === 1 ? '' : 's'})` : ''}.`);
   return { status: 200, body: { ok: true, said: `${got.name} was deleted from this PC.` } };
 }
 

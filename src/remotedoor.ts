@@ -255,17 +255,19 @@ export class RemoteDoor {
     else if (!(chat = await this.phoneChat(b.chat))) return send(res, 404, { error: 'That chat is not there any more.' });
     if (chat && [...this.runs.values()].some(r => r.chat === chat!.id)) return send(res, 409, { error: 'That chat is being answered already. Wait for it, or press Stop.' });
     if (this.runs.size >= REMOTE_CHATS_MOST) return send(res, 429, { error: 'The home PC is answering two remote chats already. Try again when one ends.' });
-    const ask = cleanChatAsk({ ...b, messages: historyOf(chat ? await this.deps.chats.lines(chat.id) : [], message) });
-    if ('error' in ask) return send(res, 400, { error: ask.error });
-
+    // The place is taken before anything else is waited for, so two sends at once cannot both pass the checks above
+    // (outside audit I17, 17 Dec 2026): one answer at a time in a chat, and two remote chats at most.
     const id = randomBytes(9).toString('base64url');
-    const mine = { ac: new AbortController(), stopped: false, session, chat: '' };
+    const mine = { ac: new AbortController(), stopped: false, session, chat: chat?.id ?? '' };
     this.runs.set(id, mine);
     try {
+      const ask = cleanChatAsk({ ...b, messages: historyOf(chat ? await this.deps.chats.lines(chat.id) : [], message) });
+      if ('error' in ask) return send(res, 400, { error: ask.error });
       chat ??= await this.deps.chats.create(PHONE_WHO);
       mine.chat = chat.id;
       const chatId = chat.id;
-      await this.deps.chats.change(chatId, lines => [...lines, { role: 'user', content: message, at: new Date().toISOString() }]);
+      const asked: ChatLine = { role: 'user', content: message, at: new Date().toISOString() };
+      await this.deps.chats.change(chatId, lines => [...lines, asked]);
       res.writeHead(200, { ...HEADERS, 'content-type': 'application/x-ndjson; charset=utf-8' });
       const line = (x: unknown) => res.write(`${JSON.stringify(x)}\n`);
       // The phone went (the app closed, the network dropped): the model stops too.
@@ -316,11 +318,22 @@ export class RemoteDoor {
         }
       }
       const stopped = mine.ac.signal.aborted;
-      // Saved like any answer: what came, marked stopped when it was; a fault with nothing written is kept on screen.
+      // Saved like any answer: what came, marked stopped when it was (or when the model failed part way, outside audit
+      // I19, 17 Dec 2026); a fault with nothing written is kept on screen.
       const at = new Date().toISOString();
-      if (answer) await this.deps.chats.change(chatId, lines => [...lines, { role: 'assistant', content: answer, at, ...(stopped ? { stopped: true } : {}) }]);
-      else if (fault) await this.deps.chats.change(chatId, lines => [...lines, { role: 'assistant', content: fault, at, failed: true }]);
-      if (fault && !answer) line({ event: 'error', message: fault });
+      const said: ChatLine | null = answer ? { role: 'assistant', content: answer, at, ...(stopped || fault ? { stopped: true } : {}) }
+        : fault ? { role: 'assistant', content: fault, at, failed: true } : null;
+      // The chat was cleared (or deleted) on the PC while this was answered: the message is gone from it, so the answer
+      // is not written into it either (outside audit I18, 17 Dec 2026).
+      let kept = true;
+      if (said) {
+        await this.deps.chats.change(chatId, lines => {
+          kept = lines.some(l => l.role === 'user' && l.at === asked.at && l.content === asked.content);
+          return kept ? [...lines, said] : undefined;
+        });
+      }
+      if (!kept) line({ event: 'error', message: 'This chat was emptied (or deleted) on the home PC while the answer was being written, so the answer was not kept.' });
+      else if (fault) line({ event: 'error', message: fault });
       else line({ event: 'end', ...(stopped ? { stopped: true } : {}) });
       res.end();
     } finally {

@@ -143,7 +143,7 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/runner-offer', '/worker/runner-put', '/worker/runner-state', '/worker/runner-drop', '/worker/runner-remove',
   '/worker/run-set', '/worker/model-remove', '/worker/ctx-set', '/worker/free', '/worker/let-go', '/worker/load',
   '/worker/update-offer', '/worker/update-put', '/worker/update-finish', '/worker/update-drop', '/worker/update-pin',
-  '/worker/carry-files', '/worker/carry-get', '/worker/carry-offer', '/worker/carry-put', '/worker/carry-drop', '/worker/carry-sum',
+  '/worker/carry-files', '/worker/carry-get', '/worker/carry-offer', '/worker/carry-put', '/worker/carry-drop', '/worker/carry-sum', '/worker/carry-aside',
   '/worker/backup-list', '/worker/backup-get', '/worker/backup-put',
   '/worker/git-files', '/worker/git-get', '/worker/git-have', '/worker/git-log', '/worker/git-commit', '/worker/git-put',
   '/worker/max-open', '/worker/cluster-test', '/worker/passes-put', '/worker/peer-put', '/worker/peer-hello', '/worker/peer-ping', '/worker/peer-copy', '/worker/pass-ask', '/worker/pass-answer', '/worker/power-off', '/worker/perm-set', '/worker/compute', '/worker/compute-stop', '/worker/gpu-compute',

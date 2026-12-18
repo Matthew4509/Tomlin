@@ -10,6 +10,8 @@ import { takesThinkSwitch } from './capabilities.ts';
 import { log } from './log.ts';
 import { roundOf, speedLine, sumRounds, type RoundsSummary, type RoundTimes } from './speedline.ts';
 import { noteSent, sentOf, type SentRecord } from './sentlast.ts';
+import { compactWork, foldOverFor, foldWork, MAX_COMPACTS, wasFolded, WORK_FOLD_OVER, workSize } from './workfold.ts';
+import { MAX_RAISES } from './ctxraise.ts';
 
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant';
@@ -794,6 +796,17 @@ export interface AskOpts {
   web?: { seed: string[]; perCall: number; total: number };
   /** Inside a round of tool calls: the calls and what they gave so far, sent after the turns (set by streamChat). */
   toolTurns?: Record<string, unknown>[];
+  /** How many times this answer's tool turns were compacted after the context filled (set by streamChat; src/workfold.ts). */
+  compacts?: number;
+  /** Told when the context filled part-way and the tool turns were compacted to go on. */
+  onCompact?: (n: number) => void;
+  /**
+   * The context still filled after compacting: the runner is asked to start again with a larger one (src/ctxraise.ts),
+   * up to MAX_RAISES times an answer. One object for the whole answer (its rounds share it), so the new address holds.
+   */
+  raise?: RaiseState;
+  /** On a PC that answers with its own runner: whether a raise may be asked and where it is told (src/jobrun/raise.ts). */
+  raiseGate?: RaiseGate;
   /** Quiet allowed between two word-pieces once the answer has begun, in ms (STALL_MS when not given; for tests). */
   stallMs?: number;
   /** Which round of tool calls this is, 0 the first (set by streamChat). */
@@ -804,6 +817,22 @@ export interface AskOpts {
   tally?: AnswerTally;
   /** Pictures for a model here started with its vision add-on, each on the message it came with (src/askpics.ts). */
   pictures?: PicTurn[];
+}
+
+/** One answer's context raises: `ask` starts the runner again larger and gives its address (null: it stays as it was). */
+export interface RaiseState {
+  ask: (signal: AbortSignal) => Promise<string | null>;
+  /** The runner's address after the last raise. */
+  base?: string;
+  times: number;
+}
+
+/** Who allows a raise ('' from `why` when it may) and where it is said. */
+export interface RaiseGate {
+  /** This PC's name as the person reading the answer knows it. */
+  pc: string;
+  why: () => string;
+  say: (text: string) => void;
 }
 
 /**
@@ -969,7 +998,7 @@ export async function streamChat(base: string, model: string, turns: ChatTurn[],
     return { ...got, ...(rounds ? { rounds } : {}), ...(tally.sent ? { sent: tally.sent } : {}) };
   } finally {
     // Not waited for: the answer is not held back for a line in the log.
-    void writeSpeedLine(base, model, turns, tally);
+    void writeSpeedLine(opts.raise?.base ?? base, model, turns, tally);
   }
 }
 
@@ -985,6 +1014,26 @@ async function writeSpeedLine(base: string, model: string, turns: ChatTurn[], ta
   }
 }
 
+/**
+ * A tool answer's turns folded for the next round (src/workfold.ts): the context size is asked only once they pass the
+ * old fixed point, since below it nothing folds whatever the context.
+ */
+async function foldNow(base: string, turns: ChatTurn[], work: Record<string, unknown>[], answerTokens: number): Promise<Record<string, unknown>[]> {
+  if (workSize(work) <= WORK_FOLD_OVER && !wasFolded(work)) return work;
+  const other = turns.reduce((n, t) => n + (typeof t.content === 'string' ? t.content.length : JSON.stringify(t.content ?? '').length), 0);
+  return foldWork(work, foldOverFor(await contextSoon(base), other, answerTokens));
+}
+
+const ctxSeen = new Map<string, { n: number; at: number }>();
+/** contextOf, kept for a minute per address: a tool answer asks it before each round's fold (src/workfold.ts foldOverFor). */
+export async function contextSoon(base: string): Promise<number> {
+  const had = ctxSeen.get(base);
+  if (had && Date.now() - had.at < 60_000) return had.n;
+  const n = await contextOf(base);
+  if (n > 0) ctxSeen.set(base, { n, at: Date.now() });
+  return n;
+}
+
 /** The context size a runner was started with (llama-server /props); 0 when it cannot be read in 2 s. */
 export async function contextOf(base: string): Promise<number> {
   try {
@@ -998,6 +1047,8 @@ export async function contextOf(base: string): Promise<number> {
 }
 
 async function streamRound(base: string, model: string, turns: ChatTurn[], onText: (text: string) => void, signal: AbortSignal, maxTokens = MAX_ANSWER, opts: AskOpts = {}): Promise<Streamed> {
+  // The runner was started again with a larger context part-way (opts.raise): every later round goes to its new address.
+  if (opts.raise?.base) base = opts.raise.base;
   const chosen = opts.plain ? plainStyle(model, opts.think) : chatStyle(model, opts.think);
   // The final ask needs to know whether the template takes enable_thinking. Unless the caller read the model file, the
   // runner's own template is read now (one quick local ask; a note kept by address can belong to the model loaded there
@@ -1056,6 +1107,23 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       const said = plainReply(all);
       if (res.status === 400 && turns.at(-1)?.role === 'assistant' && /prefill/i.test(said)) throw new NoPrefill(said);
       const full = contextFull(all);
+      // Filled part-way through a tool answer: compacted with a handoff and asked again (at most MAX_COMPACTS times),
+      // so the rounds already done are not lost (17 Dec 2026: a Rust hire lost three turns of saves at 64k).
+      const n = opts.compacts ?? 0;
+      if (full && opts.tools && opts.toolTurns?.length && n < MAX_COMPACTS && !signal.aborted) {
+        log.info('chat', `${model}: ${full.message} part-way; tool turns compacted (${n + 1} of ${MAX_COMPACTS})`);
+        opts.onCompact?.(n + 1);
+        return streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, toolTurns: compactWork(opts.toolTurns), compacts: n + 1 });
+      }
+      // Compacted as far as it goes and still full: the runner started again with a larger context, and the same ask sent
+      // again (fold, compact twice, 96k, 128k, then the error).
+      const up = full && opts.tools && opts.toolTurns?.length && opts.raise && opts.raise.times < MAX_RAISES && !signal.aborted ? await opts.raise.ask(signal).catch(() => null) : null;
+      if (up && !signal.aborted) {
+        opts.raise!.base = up;
+        opts.raise!.times += 1;
+        log.info('chat', `${model}: ${full!.message} after compacting; context raised (${opts.raise!.times} of ${MAX_RAISES})`);
+        return streamChat(up, model, turns, onText, signal, maxTokens, opts);
+      }
       if (full) throw full;
       throw new Error(`The model server answered ${res.status}: ${said}`);
     }
@@ -1307,14 +1375,14 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       if (tools.grow) {
         seen = { before: seen?.before ?? [], block: [...(seen?.block ?? []), ...asked.map(c => ({ name: c.name, args: c.args }))] };
         if (round + 1 >= tools.rounds) {
-          const more = grownRounds(tools.rounds, tools.grow, seen.before, seen.block);
+          const more = grownRounds(tools.rounds, tools.grow, seen.before, seen.block, wasFolded(opts.toolTurns ?? []));
           if (more > tools.rounds) {
             box = { ...tools, rounds: more };
             seen = { before: [...seen.before, ...seen.block], block: [] };
           }
         }
       }
-      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : [...(opts.toolTurns ?? []), ...said], round: round + 1 });
+      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : await foldNow(opts.raise?.base ?? base, turns, [...(opts.toolTurns ?? []), ...said], maxTokens), round: round + 1 });
       const drafts = [draft, ...(next.drafts ?? [])].filter(Boolean);
       return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds, ...(drafts.length ? { drafts } : {}) };
     }

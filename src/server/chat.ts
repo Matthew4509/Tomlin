@@ -1,5 +1,6 @@
 // A chat turn: a message, Continue and the handoff, documents in a chat, Send to.
 import { randomUUID } from 'node:crypto';
+import { raiseOn } from '../jobrun/raise.ts';
 import { exists, foundFirst } from './disk.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join, resolve } from 'node:path';
@@ -10,7 +11,7 @@ import { cleanDocName, Docs, docSection, findParts, MAX_DOC_BYTES, MAX_DOCS, pag
 import type { ChatLine } from '../store.ts';
 import { alwaysReasons, ANSWER_CEILING, cannotThinkSaid, noAnswerSaid, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
 import * as brains from '../brains.ts';
-import { pictureAsk } from '../chatpic.ts';
+import { askedPrompt, pictureAsk } from '../chatpic.ts';
 import { isVideographer } from '../clips.ts';
 import { cleanAnswer, roleOf, isPlain, type StaffMember } from '../staff.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
@@ -160,8 +161,9 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
     send('error', { text: `${member.name} draws in the pictures pane: type what to draw in the box under the pictures.` });
     return void res.end();
   }
-  // A picture asked for here is not drawn from this chat any more (the chat model's rewrite of the ask drifted from
-  // what was asked): the app answers, without a model, with who draws and where.
+  // A picture asked for here is never rewritten by the chat model (its rewrite drifted from what was asked): the app,
+  // without a model, queues it for the artist in the person's own words (shown in this chat once drawn, and under Tools,
+  // Pictures), or, for a selfie or when nobody can draw it, says who draws and where.
   const ask = pictureAsk(message);
   if (ask) {
     const was0 = to.chat;
@@ -169,9 +171,12 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
       send('error', { text: 'The person in this chat is no longer on the team, so it can be read but not carried on. Press "New chat" to talk to someone else.' });
       return void res.end();
     }
-    const reply = artistPointer();
     const at = new Date().toISOString();
     const into = await chatInto(to, folder);
+    const asked = askedPrompt(message);
+    const queued = asked ? await (await import('./queue.ts')).askArtist({ chat: into.id, prompt: asked, replace: '', forPerson: true }) : '';
+    // No artist, or none with a picture model: who draws and how. Refused by the queue (its words): said as it is.
+    const reply = !queued || /^Not queued:.*Tell the person/.test(queued) ? artistPointer() : queued.replace(/^Not queued: /, 'That picture was not queued: ');
     send('chat', { chat: into.id });
     const file0 = chats.file(into.id);
     await afterLiveAnswer(into.id, res);
@@ -244,7 +249,10 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
     const scope = cmd.team || !books.own ? 'team' : books.own;
     const r = await notebooks.add(scope, cmd.text, 'suggested', memory.INBOX_GROUP);
     const where = scope === 'team' ? 'the team memory' : `${books.name}'s memory`;
-    const reply = 'error' in r ? r.error : `Suggested for ${where}: "${r.text}". It waits in the Inbox there; nothing is read by a model until a person keeps it.`;
+    // A line already kept there (outside of the Inbox) is not suggested again: it is said so, not "waits in the Inbox".
+    const reply = 'error' in r ? r.error
+      : r.group !== memory.INBOX_GROUP ? `${where[0].toUpperCase()}${where.slice(1)} keeps this line already: "${r.text}". Nothing was added.`
+      : `Suggested for ${where}: "${r.text}". It waits in the Inbox there; nothing is read by a model until a person keeps it.`;
     await afterLiveAnswer(openId, res);
     const at = new Date().toISOString();
     await store.changeChat(file, lines => [...lines, { role: 'user', content: message, at, ...(from ? { from } : {}) }, { role: 'assistant', content: reply, at, ran: 'written by the app, no model' }]);
@@ -1068,7 +1076,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         const words = (toFiles ? fileCallWords(n, a) : callWords(n, a)).replace(/…$/, '');
         // A change by edit_file shows its lines on the card (taken out, put in).
         const detail = toFiles && n === 'edit_file' ? editDetail(a) : null;
-        if (!(await (toFiles && isSaveTool(n) ? gate.save(words, detail ? { detail } : undefined) : gate.permitted(kind, words)))) {
+        // A web call after the answer read a file and web text has its own card when it reaches out anew (SEC-01).
+        if (!(await (toFiles && isSaveTool(n) ? gate.save(words, detail ? { detail } : undefined) : toFiles ? gate.permitted(kind, words) : gate.web(words, turnWeb!.fresh(n, a))))) {
           // The model did ask for the web and was told no (on the card, or the card ran out of time, which is said
           // already): the note under the answer says that, and does not say the model made no use of it.
           if (!toFiles) {
@@ -1087,6 +1096,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         // is no such file.") go back bare: marked as a file, small models took them for the file's first line.
         if (toFiles) {
           const said = await files!.run(n, a);
+          if (files!.gaveData) gate.readLocal('this answer read a file on this PC');
           return files!.gaveData ? guard('a file', said) : guardWords('a file tool', said);
         }
         const got = guard('a web page', await turnWeb!.run(n, a, sig, round), true);
@@ -1188,6 +1198,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         };
         const { tools, lines, withFiles } = await assembleTools({ say, filesRoot, kitOk, webPerCall, webTotal, second: secondModel });
         const repeats = repeatWatch();
+        // A tool answer whose context still fills after compacting: the model here started again larger (src/jobrun/raise.ts).
+        const raise = tools ? raiseOn(runner, { pc: 'this PC', why: () => '', say }, p => {
+          runner = p;
+        }) : undefined;
         const lined = lines.reduce((all, line) => withLine(all, line), withFiles ? withFilesLine(turns, filesFolder, !info?.project, earlierFiles) : turns);
         return streamChat(runner.worker.base!, runner.view.model ?? '', lined, text => {
           const loop = repeats(text);
@@ -1201,7 +1215,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           // The working's last part in place of an empty answer: not put through the repeat watch (it repeats by nature).
           shown = fresh(text);
           show(shown);
-        }, thinkRoom,...(thinkSwitch !== null ? { thinkSwitch } : {}), ...(tools ? { tools } : {}), ...(pictures.length ? { pictures } : {}) });
+        }, thinkRoom,...(thinkSwitch !== null ? { thinkSwitch } : {}), ...(tools ? { tools } : {}), ...(raise ? { raise } : {}), ...(pictures.length ? { pictures } : {}) });
       };
       let r;
       try {

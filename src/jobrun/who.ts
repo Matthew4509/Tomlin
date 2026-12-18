@@ -17,6 +17,7 @@ import { totalmem } from 'node:os';
 import { expectFor, kindWords, warmNow } from '../loadwarm.ts';
 import { MARGIN } from '../loadeta.ts';
 import { liveLoadOf, liveLoadText, type LiveLoad } from '../loadline.ts';
+import { raiseOn } from './raise.ts';
 
 /** What a step says while it waits; a load also gives its live estimate (`load`), sent on to a PC that asked for it. */
 export type Stage = (text: string, load?: LiveLoad) => void;
@@ -42,6 +43,11 @@ export function localBrain(label: string, runner?: Pane): Brain {
     brain.thought = null;
     brain.drafts = null;
     brain.cut = false;
+    // A tool answer whose context still fills after compacting: the runner started again larger (src/jobrun/raise.ts),
+    // when the caller allowed it (raiseGate). The answer's later rounds then go to the runner it came back in.
+    const raise = opts.raise ?? (opts.tools ? raiseOn((runner ?? d.chat) as Pane, opts.raiseGate, p => {
+      if (runner) runner = p;
+    }) : undefined);
     try {
       const repeats = repeatWatch(opts.repeatSentences !== false);
       const ask = (t: ChatTurn[]) => streamChat(r.worker.base!, r.view.model ?? '', t, text => {
@@ -54,6 +60,7 @@ export function localBrain(label: string, runner?: Pane): Brain {
         }
       }, ac.signal, maxTokens, {
         ...opts,
+        ...(raise ? { raise } : {}),
         // The working's last part in place of an empty answer: not put through the repeat watch (it repeats by nature).
         onStandIn: text => {
           shown = text;

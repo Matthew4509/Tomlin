@@ -74,16 +74,24 @@ function todoAddWindow(project = null, zone = 'today') {
   const every = todoEvery(todoCheckOf(chosen));
   pick.addEventListener('change', () => { every.value = todoCheckOf(pick.value); });
   const fault = el('p', { class: 'hint todo-fault', role: 'alert', hidden: true });
+  // Once the row is made, pressing Add again only retries turning the quick check off, so a failed second step never
+  // makes a second row (outside audit I21, 17 Dec 2026).
+  /** @type {string | null} */
+  let addedTo = null;
   const go = el('button', { class: 'btn primary', type: 'button', text: 'Add', onclick: async () => {
-    const was = todoCheckOf(pick.value);
+    const project = addedTo ?? pick.value;
+    const was = todoCheckOf(project);
     go.disabled = true;
     try {
-      await api('/api/todo/add', { project: pick.value, zone: where.value, size: Number(size.value), note: note.value, ...(every.value !== 'off' ? { every: every.value } : {}) });
-      if (every.value === 'off' && was !== 'off') await api('/api/todo/check', { project: pick.value, every: 'off' });
+      if (!addedTo) {
+        await api('/api/todo/add', { project, zone: where.value, size: Number(size.value), note: note.value, ...(every.value !== 'off' ? { every: every.value } : {}) });
+        addedTo = project;
+      }
+      if (every.value === 'off' && was !== 'off') await api('/api/todo/check', { project, every: 'off' });
       todoDlg.close();
       app.homeTab?.('tab-home-todo');
     } catch (err) {
-      fault.textContent = err.message;
+      fault.textContent = addedTo ? `The row is added, but the quick check is still on: ${err.message} Press Add to try turning it off again.` : err.message;
       fault.hidden = false;
       go.disabled = false;
       return;

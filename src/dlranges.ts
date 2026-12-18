@@ -156,7 +156,10 @@ function gapsFree(file: string): Promise<boolean> {
 }
 
 /** The server does not answer ranges (or not of this file): the download goes on over one connection. */
-class NoRanges extends Error {}
+class NoRanges extends Error {
+  /** 416: the server has no such range, so the file there is not the one the notes are of. */
+  gone = false;
+}
 
 export interface RangeJob {
   url: string;
@@ -208,6 +211,8 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
   let saving: Promise<void> | null = null;
   const save = (): Promise<void> => (saving ??= writeAtomic(side, JSON.stringify(plan)).finally(() => (saving = null)));
   let notes: NodeJS.Timeout | undefined;
+  /** The server answered a range rightly in this run. */
+  let answered = false;
   try {
     if (!(await gapsFree(part))) {
       log.warn('download', `${dest}: this drive cannot hold a file with gaps, so it is downloaded over one connection.`);
@@ -237,7 +242,7 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
         if (res.status !== 206 || !res.body) {
           await res.body?.cancel().catch(() => undefined);
           // 200: the whole file, the range ignored. 416: it has no such range (the file changed).
-          if (res.status === 200 || res.status === 416) throw new NoRanges();
+          if (res.status === 200 || res.status === 416) throw Object.assign(new NoRanges(), { gone: res.status === 416 });
           throw new Error(`The download could not go on: the server answered ${res.status}. Try again later.`);
         }
         // An answer that does not say it starts where this range does, or is of a file of another size, is never
@@ -247,6 +252,7 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
           await res.body.cancel().catch(() => undefined);
           throw new NoRanges();
         }
+        answered = true;
         opened();
         const reader = res.body.getReader();
         try {
@@ -310,7 +316,12 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
         if (k) await gate;
         for (;;) {
           const p = all.aborted ? undefined : todo.shift();
-          if (!p) return;
+          // The gate is opened on the way out too: a Stop before the first range was asked left the others waiting on
+          // it for ever, and the whole download list with them (outside audit D1, 17 Dec 2026).
+          if (!p) {
+            opened();
+            return;
+          }
           try {
             await whole(p, all, opened);
           } catch (e) {
@@ -330,7 +341,14 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
     // is missing is fetched one range at a time, over one connection.
     if (fault && !signal?.aborted && !(fault instanceof NoRanges) && conns > 1) fault = await run(1);
     clearInterval(notes);
-    if (fault instanceof NoRanges && !signal?.aborted) return await toSingle();
+    // Going over to one connection cuts the .part back to its unbroken start. When ranges were answered rightly in this
+    // run and later ranges hold bytes, that would throw them away (the progress fell from 6.7 GB to 2.5 GB, and the
+    // throw-away bytes were fetched again): the download ends with a fault instead, the .part and its notes stay, and the
+    // next try carries on in ranges. A server that answers no range on that next try still goes over to one connection.
+    if (fault instanceof NoRanges && !signal?.aborted) {
+      if (!answered || fault.gone || planGot(plan) <= unbroken(plan)) return await toSingle();
+      fault = new Error(`The server stopped answering parts of the file (${got} of ${bytes} bytes are here), so the download was stopped. Press Download again to carry on from where it stopped.`);
+    }
     // A save on its way holds older counts: it is let finish, then the last counts are written.
     await (saving as Promise<void> | null)?.catch(() => undefined);
     await save();

@@ -349,7 +349,11 @@ export async function undoSave(root: string, rel: unknown): Promise<{ path: stri
 }
 
 /** Saves a file (new or changed). The file as it was is kept once as "name.ext.bak" next to it. */
-export async function save(root: string, given: unknown, text: unknown, mayCreate = true, keepOlder = false, person = false): Promise<{ path: string; created: boolean } | { error: string }> {
+/**
+ * `onlyNew`: a new file only (Files' New file): a name already taken is refused, never saved over with an empty file
+ * (outside audit DATA-04, 17 Dec 2026).
+ */
+export async function save(root: string, given: unknown, text: unknown, mayCreate = true, keepOlder = false, person = false, onlyNew = false): Promise<{ path: string; created: boolean } | { error: string }> {
   const rel = await longRel(root, given);
   const full = await inside(root, rel);
   if (!full) return { error: 'Use a plain file name with a text or code ending (.md, .txt, .html, .css, .js, .ts, .py, .php, .sql, .json, .java, .cs, .go and the like), inside the workspace.' };
@@ -358,6 +362,7 @@ export async function save(root: string, given: unknown, text: unknown, mayCreat
   if (Buffer.byteLength(text) > MAX_BYTES) return { error: 'That is over 1 MB, too big to save here.' };
   const exists = await stat(full).then(s => s.isFile(), () => false);
   if (!exists && !mayCreate) return { error: 'There is no such file.' };
+  if (exists && onlyNew) return { error: `There is already a file called ${cleanPath(rel)}. Open it from the list, or type another name.` };
   await mkdir(dirname(full), { recursive: true });
   if (exists && keepOlder && !person) await keepOriginal(full);
   // keepOlder (a model's save): the .bak the last save left is not lost to this one, it is kept under a time stamp.

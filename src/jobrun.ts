@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ToolUse } from './webtools.ts';
 import * as jobs from './jobs.ts';
 import type { Step } from './jobs.ts';
+import type { PictureLooker } from './redo.ts';
 import type { CheckResult } from './checks.ts';
 import * as firewall from './firewall.ts';
 import * as linkhelp from './linkhelp.ts';
@@ -98,7 +99,9 @@ export interface JobDeps {
   workspaceDir: () => Promise<string>;
   chatList: () => { id: string; name: string; bytes: number; trained?: number | null; memory?: boolean; reading?: { perSecond: number } | null }[];
   /** Starts loading a chat model in the runner `place` picks (returns at once; the runner's state shows progress). */
-  connectChat: (id: string, asked: Settings['chat']['asked'], threads: number) => Promise<{ ok: true; runner: Pane } | { error: string }>;
+  connectChat: (id: string, asked: Settings['chat']['asked'], threads: number, main?: boolean, tryRun?: RunOptions, want?: undefined, o?: { ctx?: number }) => Promise<{ ok: true; runner: Pane } | { error: string }>;
+  /** How many answers (chat, steps, a linked PC's) use `pane` now: an emergency context raise needs it to be one (src/jobrun/raise.ts). */
+  onPane?: (pane: Pane) => number;
   /** How the connected chat model was started. */
   runNow: () => RunOptions;
   runOf: (s: Settings, id: string) => RunOptions;
@@ -157,6 +160,11 @@ export interface JobDeps {
   /** When a model last answered or drew here (ms), told to linked PCs for Free up space; null when not recorded. */
   usedAt?: (id: string) => number | null;
   /** Whether picture model `id` fits in the memory free now (counting what the picture model loaded frees). */
+  /**
+   * A model on this PC that reads pictures, for the final check's picture review (src/jobrun/judge.ts); null when this PC
+   * has none. Unset: none (a test gives its own).
+   */
+  lookAt?: () => Promise<PictureLooker | null>;
   pictureFit: (id: string) => 'ok' | 'tight' | 'no';
   /** Whether picture model `id` fits on the graphics card beside the chat models loaded there now. */
   pictureRoom: (id: string) => boolean;

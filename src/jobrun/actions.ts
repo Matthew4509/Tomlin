@@ -19,6 +19,8 @@ import { acceptStep, doStep, reviewStep } from './steps.ts';
 import * as verify from '../verify.ts';
 import { pictureOnlyPlan, plainPictureAsk, tieUnmadeFiles } from '../picturestep.ts';
 import { drawsPictures } from '../staff.ts';
+import { judgeJob } from './judge.ts';
+import { MAX_REDOS } from '../redo.ts';
 
 let busy = false;
 /** A job action is running here (a step, Run the rest, a plan, tests, or a change to a plan being saved). */
@@ -249,7 +251,7 @@ async function verifyJob(id: string, send: Send, signal: AbortSignal): Promise<{
   const job = await loadJob(id);
   if (!job || signal.aborted) return { added: 0 };
   const root = await jobRoot(job);
-  const listed = (await ws.list(root)).map(f => f.path).filter(p => !p.startsWith('jobs/') && !p.endsWith('.bak'));
+  const listed = (await ws.list(root)).map(f => f.path).filter(p => !p.startsWith('jobs/') && !p.endsWith('.bak') && !folders.keptFromModels(p));
   const texts: Record<string, string> = {};
   for (const p of listed.filter(p => /\.(html?|py|m?js|cjs|ts|php|json)$/i.test(p)).slice(0, 80)) {
     const r = await ws.read(root, p);
@@ -324,7 +326,7 @@ async function runSteps(id: string, review: boolean, send: Send, signal: AbortSi
   const stops = new Map<number, string[][]>();
   try {
     await clearWaiting(id);
-    for (let guard = 0; guard < jobs.MAX_STEPS * (1 + jobs.KEEP_GOING_STOPS) + jobs.VERIFY_ROUNDS * 2; guard++) {
+    for (let guard = 0; guard < jobs.MAX_STEPS * (1 + jobs.KEEP_GOING_STOPS + MAX_REDOS) + jobs.VERIFY_ROUNDS * 2 + MAX_REDOS * 2; guard++) {
       const job = await loadJob(id);
       if (!job) return { kind: 'error', text: 'That project is not in this workspace any more.', saved };
       let i = jobs.nextIndex(job);
@@ -345,6 +347,16 @@ async function runSteps(id: string, review: boolean, send: Send, signal: AbortSi
           }
           if (v.added) continue;
         }
+        // Check and redo: the planner checks the finished work; what is badly wrong goes back to To do and runs again.
+        if (job.judge === true && !job.judged && job.steps.length && !signal.aborted) {
+          const j = await judgeJob(id, send, signal);
+          if (j.redone.length) continue;
+          if (j.stuck.length) {
+            const n = j.stuck[0];
+            send('stopped', { n, reason: j.said, ...(await jobView((await loadJob(id)) ?? job)) });
+            return { kind: 'stopped', n, reason: j.said, needs: true, saved };
+          }
+        }
         send('finished', await jobView((await loadJob(id)) ?? job));
         return { kind: 'finished', saved };
       }
@@ -355,7 +367,8 @@ async function runSteps(id: string, review: boolean, send: Send, signal: AbortSi
         if (queued) return { kind: 'picture', n: i, title: s.title, brief: s.brief, role: s.role, saved };
         const last = (await loadEvents(job.id)).at(-1);
         if (!(last?.type === 'picture' && last.n === i)) await addEvent(job.id, { type: 'picture', n: i, title: s.title, role: s.role });
-        send('stopped', { n: i, reason: `Step ${i + 1} is a picture: draw it in an artist's chat, press Mark done, then LETS GO!!! again.`, ...(await jobView(job)) });
+        const again = s.fault ? ` The final check sent it back (${s.fault.replace(/\.$/, '')}): draw it again from "${s.brief}".` : '';
+        send('stopped', { n: i, reason: `Step ${i + 1} is a picture: draw it in an artist's chat, press Mark done, then LETS GO!!! again.${again}`, ...(await jobView(job)) });
         return { kind: 'stopped', n: i, reason: `Step ${i + 1} is a picture.`, needs: true, saved };
       }
       const r = await doStep(job, i, send, signal);
@@ -514,6 +527,18 @@ async function changeNow(b: Record<string, unknown>): Promise<{ status: number; 
     if (to !== 'todo' && step.status !== 'todo') return { status: 409, body: { error: 'That step is already finished.' } };
     step.status = to;
     if (to === 'todo') job.notes = jobs.dropNote(job.notes, i + 1);
+    // Done again, or put back by the person: the final check looks at it afresh, and a Redo he chose has its redos again.
+    if (to !== 'skipped') {
+      delete job.judged;
+      delete step.minor;
+      delete step.checked;
+      delete step.stuck;
+      if (to === 'done') delete step.fault;
+      else {
+        delete step.keep;
+        if (step.redos) step.redos = 0;
+      }
+    }
     if (to === 'done') {
       step.summary = String(b.summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
       job.notes = jobs.addNote(job.notes, i + 1, step.title, step.summary || 'done by hand.');
@@ -534,6 +559,16 @@ async function changeNow(b: Record<string, unknown>): Promise<{ status: number; 
     // The job's Overview: the project manager, the three roles and the final audit's expectations.
     // The artist seat may name only a hire who draws (artists never chat, so they are not among chatHires).
     job.team = jobs.cleanTeam(b.team ?? {}, chatHires().map(m => m.id), teamOf(job), d.staff.list().filter(m => drawsPictures(m.role)).map(m => m.id));
+  } else if (b.action === 'judge') {
+    // The plan's Check and redo: once every item is done, the planner checks the work and sends back what is badly wrong.
+    if (b.on === true) job.judge = true;
+    else delete job.judge;
+  } else if (b.action === 'keep') {
+    // An item the final check still finds fault with after its redos: the person keeps it as it is.
+    if (!step) return { status: 404, body: { error: 'There is no such step.' } };
+    step.keep = true;
+    delete step.stuck;
+    delete step.fault;
   } else if (b.action === 'web') {
     // The job's Overview: Web on or off for its steps.
     if (b.on === true) job.web = true;

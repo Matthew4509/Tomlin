@@ -426,11 +426,12 @@ export function chatStage(event: string, data: Record<string, unknown>, was: str
  * on the artist's PC while its writer works on another (8 Dec 2026: they were drawn one at a time, the project waiting
  * for each, so the other PCs sat idle).
  */
-export function pictureSteps(q: Queue, project: string, steps: { status: string }[], isPicture: (n: number) => boolean): { done: { n: number; item: QItem }[]; failed: { n: number; item: QItem }[]; drawing: { n: number; item: QItem }[]; missing: number[] } {
+export function pictureSteps(q: Queue, project: string, steps: { status: string; redoAt?: string }[], isPicture: (n: number) => boolean): { done: { n: number; item: QItem }[]; failed: { n: number; item: QItem }[]; drawing: { n: number; item: QItem }[]; missing: number[] } {
   const out = { done: [] as { n: number; item: QItem }[], failed: [] as { n: number; item: QItem }[], drawing: [] as { n: number; item: QItem }[], missing: [] as number[] };
   steps.forEach((s, n) => {
     if (s.status !== 'todo' || !isPicture(n)) return;
-    const item = q.items.filter(x => x.kind === 'picture' && x.project === project && x.step === n).sort((a, b) => a.added.localeCompare(b.added)).at(-1);
+    // A step the final check sent back (src/redo.ts): a picture drawn for it before then is the one it rejected.
+    const item = q.items.filter(x => x.kind === 'picture' && x.project === project && x.step === n && !(s.redoAt && x.added < s.redoAt)).sort((a, b) => a.added.localeCompare(b.added)).at(-1);
     if (!item) out.missing.push(n);
     else if (item.state === 'done') out.done.push({ n, item });
     else if (item.state === 'waiting' || item.state === 'running') out.drawing.push({ n, item });

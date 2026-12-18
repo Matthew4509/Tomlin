@@ -40,7 +40,7 @@ export type Transport = (ask: TransportAsk) => Promise<TransportReply>;
  * - gone: that chat is not there any more
  * - busy: the chat is being answered already, or the home PC is answering two remote chats
  * - refused: the door turned the ask down (an empty or too long message)
- * - stopped: the person pressed Stop, or left the screen
+ * - stopped: the person pressed Stop, or left the screen (or it was asked on a session since replaced by a new PIN)
  * - fault: the home PC had a fault
  */
 export type DoorCode = 'pin' | 'paused' | 'nopin' | 'address' | 'network' | 'notdoor' | 'gone' | 'busy' | 'refused' | 'stopped' | 'fault';
@@ -220,7 +220,13 @@ export class DoorClient {
     if (!session) throw new DoorError('Type the PIN to open the home PC again.', 'pin', 401);
     this.session.touch();
     const r = await this.post(door, { ...body, session }, extra);
-    if (r.status === 401) this.session.clear();
+    if (r.status === 401) {
+      // A late answer to an old session (Lock, then the PIN typed again while this was on its way) leaves the new
+      // session alone, and does not send the person back to the PIN (outside audit I5, 17 Dec 2026).
+      const now = this.session.current();
+      if (now && now !== session) throw new DoorError('That was asked before the home PC was opened again. Ask again.', 'stopped', 401);
+      this.session.clear();
+    }
     return r;
   }
 
@@ -287,6 +293,7 @@ export class DoorClient {
     if (!message) throw new DoorError('Type a message first.', 'refused');
     if (message.length > MESSAGE_MOST) throw new DoorError('That message is too long.', 'refused');
     const end: ChatEnd = { chat: ask.chat ?? '', text: '', stopped: false, error: '' };
+    let started = false;
     let ended = false;
     const lines = new LineSplitter();
     const take = (line: string) => {
@@ -298,7 +305,10 @@ export class DoorClient {
       }
       if (!isObject(v) || typeof v.event !== 'string') return;
       const e = v as ChatEvent;
-      if (e.event === 'start' && typeof e.chat === 'string') end.chat = e.chat;
+      if (e.event === 'start' && typeof e.chat === 'string') {
+        started = true;
+        end.chat = e.chat;
+      }
       else if (e.event === 'text' && typeof e.text === 'string') end.text += e.text;
       else if (e.event === 'end') {
         ended = true;
@@ -319,6 +329,12 @@ export class DoorClient {
       // Left part way (Stop pressed with the stream cut, or the screen closed): what came is kept.
       if (e instanceof DoorError && e.code === 'stopped' && end.chat) {
         end.stopped = true;
+        return end;
+      }
+      // The network dropped once the answer had started: the home PC took the message and keeps what came, so that is
+      // given back as a cut-off answer, not thrown as "nothing was answered" (outside audit I20, 17 Dec 2026).
+      if (e instanceof DoorError && e.code === 'network' && started) {
+        end.error = 'The connection dropped part way. What came is kept in the chat on the home PC.';
         return end;
       }
       throw e;

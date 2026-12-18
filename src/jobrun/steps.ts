@@ -313,22 +313,37 @@ export async function acceptStep(job: Job, i: number, files: { path?: unknown; t
   }
   const wrote: string[] = [];
   for (const f of files) {
-    const r = await ws.save(root, f.path, f.text);
+    // A save that throws (a read-only file, one held by another program, a full disk) is put back like one that says
+    // why: the earlier files of the step were left changed and the step To do (outside audit M5, 17 Dec 2026).
+    const r = await ws.save(root, f.path, f.text).catch((e: unknown) => ({ error: `it could not be saved (${((e as Error).message || String(e)).split('\n')[0].slice(0, 160)}).` }));
     if ('error' in r) {
+      const stuck: string[] = [];
       for (const b of before.filter(x => wrote.includes(x.path))) {
-        if (b.text != null) await ws.save(root, b.path, b.text);
-        else {
-          const full = await ws.inside(root, b.path);
-          if (full) await rm(full, { force: true });
+        try {
+          if (b.text != null) {
+            const back = await ws.save(root, b.path, b.text);
+            if ('error' in back) stuck.push(b.path);
+          } else {
+            const full = await ws.inside(root, b.path);
+            if (full) await rm(full, { force: true });
+          }
+        } catch {
+          stuck.push(b.path);
         }
       }
-      return { status: 400, error: `${String(f.path)}: ${r.error}${wrote.length ? ` Nothing was kept: ${wrote.join(', ')} ${wrote.length > 1 ? 'were' : 'was'} put back as before.` : ''}` };
+      const back = wrote.filter(p => !stuck.includes(p));
+      return { status: 400, error: `${String(f.path)}: ${r.error}${back.length ? ` Nothing was kept: ${back.join(', ')} ${back.length > 1 ? 'were' : 'was'} put back as before.` : ''}${stuck.map(p => (before.find(b => b.path === p)?.text != null ? ` ${p} could not be put back: its text from before the step is in ${p}.bak.` : ` ${p} is new from this step and could not be removed.`)).join('')}` };
     }
     wrote.push(r.path);
   }
   step.status = 'done';
   step.summary = String(summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
   step.wrote = wrote;
+  // New work: the final check (Check and redo) looks at the project afresh, and what was wrong last time is told no more.
+  delete job.judged;
+  delete step.fault;
+  delete step.minor;
+  delete step.checked;
   job.notes = jobs.addNote(job.notes, i + 1, step.title, step.summary, files.map(f => jobs.factsOf(ws.cleanPath(f.path)!, String(f.text))));
   await saveJob(job);
   await addEvent(job.id, { type: 'saved', n: i, files: wrote, auto, left: left(job) });

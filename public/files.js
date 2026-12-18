@@ -58,10 +58,10 @@ async function openFile(path) {
   }
 }
 
-async function saveFile(path, text, create) {
+async function saveFile(path, text, create, newOnly = false) {
   fileFault(null);
   try {
-    const r = await api('/api/files/save', { path, text, create });
+    const r = await api('/api/files/save', { path, text, create, ...(newOnly ? { newOnly: true } : {}) });
     await loadFiles();
     return r;
   } catch (e) {
@@ -71,10 +71,13 @@ async function saveFile(path, text, create) {
 }
 
 $('#file-save').addEventListener('click', async () => {
-  const r = await saveFile(fileState.path, fileEditor.value, false);
+  // What was sent is what is saved: words typed while the save was on its way stay unsaved (outside audit DATA-05).
+  const sent = fileEditor.value;
+  const r = await saveFile(fileState.path, sent, false);
   if (r) {
-    fileState.saved = fileEditor.value;
-    fileNote.textContent = `Saved ${r.path}. The earlier version is kept as ${r.path}.bak.`;
+    fileState.saved = sent;
+    if (dirty()) fileNote.textContent = `Saved ${r.path}, but not what you typed since: save again. The earlier version is kept as ${r.path}.bak.`;
+    else fileNote.textContent = `Saved ${r.path}. The earlier version is kept as ${r.path}.bak.`;
   }
 });
 fileEditor.addEventListener('input', () => {
@@ -87,7 +90,7 @@ $('#file-new-form').addEventListener('submit', async e => {
     fileFault('Type a name for the new file first, for example notes.md.');
     return $('#file-new').focus();
   }
-  const r = await saveFile(name.includes('.') ? name : `${name}.md`, '', true);
+  const r = await saveFile(name.includes('.') ? name : `${name}.md`, '', true, true);
   if (r) {
     $('#file-new').value = '';
     await openFile(r.path);

@@ -3742,6 +3742,24 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 /* Help: the pages in public/help/ shown in a frame. */
 #help .help-frame-body { display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
 .help-frame { display: block; width: 100%; height: calc(100vh - 190px); min-height: 420px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+/* Ask Help (helpchat.js): beside the pages on a wide window, under them on a narrow one. */
+#help .page-body.help-frame-body { max-width: 1320px; }
+.help-split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+@media (max-width: 960px) { .help-split { grid-template-columns: minmax(0, 1fr); } }
+.help-chat { display: flex; flex-direction: column; gap: 8px; height: calc(100vh - 190px); min-height: 420px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 12px; font-size: var(--fs-sm); }
+@media (max-width: 960px) { .help-chat { height: auto; min-height: 0; } }
+.help-chat h3 { margin: 0; font-size: var(--fs-lg); }
+.help-chat select { max-width: 100%; font-size: var(--fs-sm); }
+.help-chat-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.help-chat-state { color: var(--ink-soft); }
+.help-chat-ask { border: 1px solid var(--warn); background: var(--warn-bg); color: var(--ink); border-radius: 8px; padding: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.help-chat-log { flex: 1 1 auto; min-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.help-chat-line { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; padding: 6px 8px; border-radius: 8px; }
+.help-chat-line.user { background: var(--user); align-self: flex-end; max-width: 90%; }
+.help-chat-line.assistant { background: transparent; }
+.help-chat-shown { color: var(--good); font-size: var(--fs-sm); }
+.help-chat-form { display: flex; flex-direction: column; gap: 6px; }
+.help-chat-form textarea { width: 100%; min-height: 64px; resize: vertical; font: inherit; font-size: var(--fs-sm); background: var(--field); color: var(--field-ink); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 6px 8px; box-sizing: border-box; }
 
 /* Optimize window (finder.js): the staff card while a test runs, the bar, and the right-hand button */
 .finder-right { margin-left: auto; }
@@ -4536,6 +4554,13 @@ dialog#board-dlg { background: var(--panel); color: var(--ink); width: min(1200p
 .side-changes .pp-point-line > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .side-changes .side-files { list-style: none; margin: 2px 0 0; padding: 0; font-size: var(--fs-sm); color: var(--ink-soft); overflow-wrap: anywhere; }
 .side-changes .snippet-btns { margin-top: 8px; }
+/* The open chat's pictures in the Tools tab (chatpics.js): a small picture beside its words, each opening full size. */
+.side-pics-body > .hint { margin: 0 0 8px; }
+.side-pics-body .side-pics { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.side-pics-body .side-pic { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-sm); }
+.side-pics-body .side-pic img { width: 56px; height: 56px; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; display: block; }
+.side-pics-body .side-pic-words { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.side-pics-body .snippet-btns { margin-top: 8px; }
 
 /* A linked PC's window, "Now" (pcs.js livePart): its meters and what it is doing for you, with Go to chat. */
 .pc-live { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-ctl); }
@@ -4710,6 +4735,7 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .planner-item-n { min-width: 2.2em; font-variant-numeric: tabular-nums; color: var(--ink-soft); }
 .planner-item-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .planner-state { font-size: var(--fs-sm); padding: 0 6px; border-radius: 4px; border: 1px solid var(--line); white-space: nowrap; }
+.planner-redos { white-space: nowrap; }
 .planner-state.st-done { border-color: var(--good); }
 .planner-state.st-running, .planner-state.st-waiting { border-color: var(--accent); font-weight: 600; }
 .planner-item-body { padding: 4px 0 6px 2.8em; }
@@ -4771,3 +4797,9 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .folder-row input.folder-drive { flex: 0 0 4em; }
 .folder-drive-box summary { cursor: pointer; }
 .folder-drive-box[open] { display: grid; gap: 8px; }
+
+/* Chat help's show_me (showme.js): the spot it points at glows for about 4 seconds, in the theme's own accent colour
+   (Day, Night and the rest). Nothing else changes; with reduced motion it is a steady glow, not a pulse. */
+.show-me { outline: 3px solid var(--accent); outline-offset: 3px; box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 6px; animation: show-me-pulse 1s ease-in-out 4; }
+@keyframes show-me-pulse { 50% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--accent) 12%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .show-me { animation: none; } }

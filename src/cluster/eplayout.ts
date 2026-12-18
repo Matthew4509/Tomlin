@@ -126,10 +126,13 @@ export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFa
   const each = p.expertLayer / m.experts;
   const perExpert = each * L;
   const pcs: EpPc[] = [host, ...lenders];
+  // What each PC's RAM can still take for experts; below 0 when what it already holds is over its cap. A way that puts
+  // a PC over its cap (this PC's own part included) is never used: it is refused instead (outside audit I13, 17 Dec 2026).
   const room = (i: number, tablesOn: number) => {
     const cap = i === 0 ? lendRamCap(host.ramFree) - cpuRest : lenderRamCap(lenders[i - 1].ramFree, lenders[i - 1].ramTotal, LEND_AIM_KEEP, lenders[i - 1].capRam ?? null);
-    return Math.max(0, cap - tablesOn);
+    return cap - tablesOn;
   };
+  if (room(0, 0) < 0) return { why: `this PC cannot hold its own part of ${m.name} (${gbText(cpuRest)}: the layers off its card and the token table) while it keeps its RAM free` };
   const known = pcs.every(x => x.ramSpeed > 0);
   const per = pcs.map(x => (x.ramSpeed > 0 ? (each / x.ramSpeed) * 1000 : 0));
   const wire = layerNetMs(m.hidden, net);
@@ -151,13 +154,15 @@ export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFa
     if (c === undefined) times.set(key, (c = expectedLayerMs(o, m.used, per, netMs)));
     return c;
   };
-  const roomy = pcs.map((_, i) => Math.min(m.experts, Math.floor(room(i, 0) / perExpert)));
+  const roomy = pcs.map((_, i) => Math.min(m.experts, Math.floor(Math.max(0, room(i, 0)) / perExpert)));
   const base = known && roomy.reduce((a, b) => a + b, 0) >= m.experts ? improveShares(startShares(roomy, m.experts, per), roomy, m.used, per, netMs, times) : null;
   const tried: { owned: number[]; at: number[]; caps: number[]; cost: number }[] = [];
   for (let w = 0; w < ways; w++) {
     const at = tables.map((_, t) => (t < 3 ? Math.floor(w / Math.pow(pcs.length, t)) % pcs.length : 0));
     const on = pcs.map((_, i) => at.reduce((n, a, t) => n + (a === i ? tables[t].bytes : 0), 0));
-    const caps = pcs.map((_, i) => Math.min(m.experts, Math.floor(room(i, on[i]) / perExpert)));
+    const left = pcs.map((_, i) => room(i, on[i]));
+    if (left.some(r => r < 0)) continue;
+    const caps = left.map(r => Math.min(m.experts, Math.floor(r / perExpert)));
     if (caps.reduce((a, b) => a + b, 0) < m.experts) continue;
     if (!known) {
       // Unknown speeds: the way with the most room left over.

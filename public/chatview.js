@@ -690,7 +690,8 @@ async function talk(url, body, out, message, from = '') {
       while ((i = buf.indexOf('\n\n')) >= 0) {
         const block = buf.slice(0, i);
         buf = buf.slice(i + 2);
-        const ev = /^event: (\w+)/m.exec(block)?.[1];
+        // Names with a dash are read whole: "permit-end" read as "permit" drew a second, empty card (outside audit I14, 17 Dec 2026).
+        const ev = /^event: ([\w-]+)/m.exec(block)?.[1];
         const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? '{}');
         if (ev && ['status', 'progress', 'reading', 'thinking', 'text', 'done', 'error'].includes(ev)) heard = true;
         if (['done', 'error', 'note', 'refused', 'impact', 'scan', 'queue', 'backup'].includes(ev ?? '')) ended = true;
@@ -998,6 +999,8 @@ async function talk(url, body, out, message, from = '') {
     // now anyway"): the chat the first try made is taken up first, so the message goes into it, not a second new chat.
     if (again === true || again === 'now' || scanned) {
       await app.afterSend?.(sentTo, chatId, who);
+      // Sent again only into the chat it was typed in: another opened meanwhile is not sent to (outside audit I9, 17 Dec 2026).
+      if ((app.chatId ?? '') !== sentTo || (!sentTo && hereKey() !== key)) return void app.chatNote(`Your message was not sent again, because another chat was opened meanwhile. Open the chat it was typed in and send it again: "${message.length > 80 ? message.slice(0, 80) + '…' : message}"`);
       send(message, from, again === true, again === 'now', scanned || body.scanOk === true, 0, null, body.picture ?? null);
     } else {
       if (again === 'reload') api(chatUrl(chatId)).then(r => { if (here()) showChat(r); }).catch(() => undefined);
@@ -1064,8 +1067,11 @@ $('#chat-form').addEventListener('submit', e => {
 /** Send with the picture waiting in the box: only when this chat's model can look at it; else why, and both stay. */
 async function sendWithPicture(message, card, who, remember) {
   const pic = /** @type {NonNullable<typeof pendingPic>} */ (pendingPic);
+  const typedIn = chatKey();
   const why = await picWhy();
   if (pendingPic !== pic) return;
+  // Another chat was opened during the check: nothing is sent into it, and its box is left alone (outside audit I8, 17 Dec 2026).
+  if (chatKey() !== typedIn) return app.chatNote(`Your message was typed in another chat, so it was not sent here. Open that chat and send it again: "${message.length > 80 ? message.slice(0, 80) + '…' : message}"`);
   if (why) {
     pic.why = why;
     drawPic();
@@ -1088,15 +1094,18 @@ async function sendWithPicture(message, card, who, remember) {
 async function connectThenSend(message, card = { from: '', asked: false }, pic = null) {
   const p = panes.chat;
   const state = app.status?.panes.chat.state;
-  if (state === 'loading' || state === 'unloading') return app.chatNote(`The chat model is ${state === 'loading' ? 'still loading' : 'unloading'}: send again once it says Connected.`);
+  // Not sent after all (still loading, no model, or Not now): the picture goes back in the box with the words, which
+  // were never taken out of it (outside audit I15, 17 Dec 2026).
+  const keep = (note = '') => { if (pic) putPicBack(pic.url, pic.name); if (note) app.chatNote(note); };
+  if (state === 'loading' || state === 'unloading') return keep(`The chat model is ${state === 'loading' ? 'still loading' : 'unloading'}: send again once it says Connected.`);
   const m = (app.models?.chat ?? []).find(x => x.id === p.model.value && x.installed !== false);
-  if (!m) return app.chatNote('No chat model is on this PC yet, so nobody can answer. Get one under Settings, Models, then press Connect beside it.');
+  if (!m) return keep('No chat model is on this PC yet, so nobody can answer. Get one under Settings, Models, then press Connect beside it.');
   const tight = m.fit?.level === 'no' ? ` It needs about ${gb(m.fit.need)} and only ${gb(m.fit.free)} is free, so it may make the PC very slow, or fail.` : '';
   // Max on in this chat and it can run: the load asks the linked PCs too, which takes minutes, so that is said and asked.
   const withMax = maxOn() && !maxWhy();
   const maxSaid = withMax ? ` Max is on in this chat, so it loads with the linked PCs lending when Max mode can use them for it (loads over the link took 3 to 16 minutes; else it loads as with Max off).` : '';
   // Send in the Send to card was the ask (it said a model loads first), unless the model does not fit or Max is on: that is asked.
-  if (!(card.asked && !tight && !withMax) && !(await askHere($('#chat-ask'), `No model is loaded for this chat yet (nothing loads by itself).${tight}${maxSaid} Load ${m.name} and send your message?`, `Load ${m.name} and send`, 'Not now', !!tight))) return;
+  if (!(card.asked && !tight && !withMax) && !(await askHere($('#chat-ask'), `No model is loaded for this chat yet (nothing loads by itself).${tight}${maxSaid} Load ${m.name} and send your message?`, `Load ${m.name} and send`, 'Not now', !!tight))) return keep();
   input.value = '';
   const typedIn = chatKey();
   await app.chatModelPicked?.(m.id);

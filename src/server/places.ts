@@ -1,5 +1,6 @@
 // Where work goes in the workspace (src/folders.ts): a chat's Save, a quick chat's files going into a project, a note
 // saved from the right panel, a picture kept in a project's chat, and the work handed in to a project.
+import { REJECTED } from '../rejects.ts';
 import { constants } from 'node:fs';
 import { exists, foundFirst } from './disk.ts';
 import { copyFile, mkdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises';
@@ -150,7 +151,7 @@ export function pictureToProject(project: string, p: Picture): Promise<PictureSa
     const name = await projectName(project);
     const r = await handInTo(project, p.prompt, await images.gallery.file(p.output), p.output);
     if ('error' in r) return { project, name, error: r.error };
-    if (p.icoFiles?.length) await handInIconSizes(p.icoFiles, r.path);
+    if (p.icoFiles?.length) await handInIconSizes(p.icoFiles, r.path, project);
     const was = (await images.gallery.get(p.id))?.savedTo ?? [];
     await images.gallery.update(p.id, { savedTo: [...was.filter(s => s.project !== project), { project, name, path: r.path }] }).catch(() => undefined);
     return { project, name, path: r.path };
@@ -164,8 +165,8 @@ export function pictureToProject(project: string, p: Picture): Promise<PictureSa
  * "<copy>-16.png" ... "<copy>.ico". One whose name is taken there is left (never written over); a fault in one never
  * stops the hand-in, which is in the project either way.
  */
-async function handInIconSizes(icoFiles: string[], copy: string): Promise<void> {
-  const root = await workspaceDir();
+async function handInIconSizes(icoFiles: string[], copy: string, project: string): Promise<void> {
+  const root = await rootOf(project);
   const at = await ws.inside(root, copy, false);
   if (!at) return;
   const stem = at.slice(0, at.length - extname(at).length);
@@ -184,14 +185,24 @@ async function handInIconSizes(icoFiles: string[], copy: string): Promise<void> 
  * The old picture itself stays in the gallery. When `old` is gone or cannot be written, the new copy stays as it is.
  */
 export async function replaceCopy(picId: string, got: { project: string; name: string; path: string }, old: string): Promise<PictureSaved> {
-  const root = await workspaceDir();
+  const root = await rootOf(got.project);
   const from = await ws.inside(root, got.path, false);
   const to = await ws.inside(root, old, false);
   if (!from || !to || from === to || !(await exists(to))) return got;
   try {
     await copyFile(from, to);
+    // The image source goes with the new picture, under the old copy's name: else the old one's prompt and seed would
+    // stay beside the new picture. With no source for the new one, the old one's goes (outside audit I24, 17 Dec 2026).
+    let s = null;
+    try {
+      s = cleanSource(JSON.parse(await readFile(sourceName(from), 'utf8')));
+    } catch {
+      // none beside the new copy, or not readable
+    }
+    if (s) await writeSource(dirname(to), { ...s, file: basename(to) });
+    else await rm(sourceName(to), { force: true });
     await rm(from, { force: true });
-    await rm(`${from}.source.json`, { force: true });
+    await rm(sourceName(from), { force: true });
   } catch {
     return got;
   }
@@ -200,11 +211,20 @@ export async function replaceCopy(picId: string, got: { project: string; name: s
   return { ...got, path: old };
 }
 
+/**
+ * The folder a project's handed-in paths are under: its existing folder when it has one, else the workspace (outside
+ * audit I22, 17 Dec 2026: these were looked for in the workspace only, so a project in an existing folder got a second
+ * copy and no icon sizes).
+ */
+async function rootOf(project: string): Promise<string> {
+  return (await projectWhere(project).catch(() => null))?.root ?? (await workspaceDir());
+}
+
 /** The copy this picture already has in that project, while its file is still there. */
 async function savedIn(p: Picture, project: string): Promise<{ project: string; name: string; path: string } | null> {
   const s = p.savedTo?.find(x => x.project === project);
   if (!s) return null;
-  const at = await ws.inside(await workspaceDir(), s.path, false);
+  const at = await ws.inside(await rootOf(project), s.path, false);
   return at && (await exists(at)) ? s : null;
 }
 
@@ -337,7 +357,8 @@ async function saveAnswer(c: ChatInfo, prompt: string, text: string): Promise<{ 
 }
 
 /** The folder a project page's Open folder opens, by part: the project's own, or one of its specialists folders. */
-const PART_DIRS: Record<string, string[]> = { '': [], pictures: [folders.SPECIALISTS, 'images'], writing: [folders.SPECIALISTS, 'writer'], videos: [folders.SPECIALISTS, 'videos'], chats: [folders.CHATS] };
+// rejected: the work the final check sent back (src/rejects.ts).
+const PART_DIRS: Record<string, string[]> = { '': [], pictures: [folders.SPECIALISTS, 'images'], writing: [folders.SPECIALISTS, 'writer'], videos: [folders.SPECIALISTS, 'videos'], chats: [folders.CHATS], rejected: [REJECTED] };
 
 export const placesGet: Routes = {
   '/api/project/work': async ({ res, url }) => {

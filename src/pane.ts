@@ -23,8 +23,8 @@ export interface ConnectRequest {
   build: (device: Device) => LaunchSpec;
   /** A second try on the same device with other settings, given the runner's last lines (null = no second try). */
   retry?: (device: Device, tail: string) => LaunchSpec | null;
-  /** Plain words for why it failed, from the runner's last lines. */
-  why: (tail: string) => string;
+  /** Plain words for why it failed, from the runner's last lines; `pin` is the runner build that start used. */
+  why: (tail: string, pin?: string) => string;
   /**
    * A fault of the file itself (unknown packing, unknown kind of model, damaged bytes), from the runner's last lines: no
    * other device would read the file either, so the next one is not tried (src/llama.ts fileFault).
@@ -277,7 +277,7 @@ export class Pane {
           if (this.view.state !== 'loading') return this.view;
         }
       }
-      const why = noCard ? `${noCard[0].toUpperCase()}${noCard.slice(1)}.` : req.why(tail);
+      const why = noCard ? `${noCard[0].toUpperCase()}${noCard.slice(1)}.` : req.why(tail, this.view.pin ?? undefined);
       // The file itself is at fault: CUDA, then Vulkan, then the CPU would each fail the same way (and a 100 GB file
       // read three times takes many minutes), so the first such fault is the answer.
       const fileAtFault = !noCard && !!req.fileFault?.(tail);

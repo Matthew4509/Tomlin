@@ -376,7 +376,7 @@ const settingsTile = b => {
   }
   if (b.dataset.setup === 'models') {
     return el('div', { class: 'settings-tile settings-tile-two' }, icon, name, about,
-      el('div', { class: 'tile-acts' }, tileButton('New', TILE_PLUS, () => app.openModels()), tileButton('Manage', TILE_LIST, () => openThisPc())));
+      el('div', { class: 'tile-acts' }, tileButton('New', TILE_PLUS, () => app.openModels()), tileButton('Model storage', TILE_LIST, () => app.openModelStore?.())));
   }
   // A line not ready yet (Allow remote connections) is greyed here too, and opens nothing.
   return el('button', { class: 'settings-tile', type: 'button', disabled: b.disabled, title: b.title || null, onclick: () => b.click() }, icon, name, about);

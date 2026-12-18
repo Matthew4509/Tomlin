@@ -218,6 +218,10 @@ async function runOneNow(runId: string, signal: AbortSignal, st: { stage: string
   if (!run) return { state: 'failed', error: 'That agent run is not listed any more.' };
   // Stopped already (at start, one TOMLIN was closed on before it reached the queue): its queue item does not run it after all.
   if (run.state === 'stopped') return { state: 'failed', error: run.line || 'That agent run was stopped.' };
+  // Ended already (its line in the queue runs again after a restart, or a Stop and Resume, between the run's last save
+  // and the queue's): how it ended is given back, and it is never run a second time over its result (outside audit D7,
+  // 17 Dec 2026).
+  if (run.state !== 'waiting' && run.state !== 'running') return run.state === 'failed' ? { state: 'failed', error: run.line || 'That agent run had failed already.' } : { state: 'done', result: run.line || 'That agent run had ended already.' };
   const j = jobOf(run.job);
   const finish = async (patch: Partial<Run>): Promise<Run> => {
     let out = run;

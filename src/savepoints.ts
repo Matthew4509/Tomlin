@@ -679,7 +679,10 @@ export function putBack(root: string, id: string, only: string[] | null, person 
     const changed = [...new Set([...now.keys(), ...before.keys()])].filter(p => now.get(p) !== before.get(p));
     const paths = only ? changed.filter(p => only.includes(p)) : changed;
     if (!paths.length) throw new Error(only ? 'That file was not changed in this save point.' : 'This save point changed no file.');
-    await savePoint(root, `${person}: the files as they were before putting back`);
+    // Refused (a folder grown past MAX_FILES, say): the files as they are now would be kept nowhere, so a put back
+    // would overwrite unsaved work and could not be undone. Nothing is touched (outside audit C1, 17 Dec 2026).
+    const safe = await savePoint(root, `${person}: the files as they were before putting back`);
+    if (!safe.made && safe.why) throw new Error(`${safe.why} A put back first keeps the files as they are now, so nothing is put back here.`);
     // What that save point kept: a file in the folder that is not in it has its newest text nowhere else.
     const kept = await stillInFolder(root);
     const done: string[] = [];
@@ -705,7 +708,7 @@ export function putBack(root: string, id: string, only: string[] | null, person 
         else await rm(full, { force: true });
         done.push(p);
       } catch (e) {
-        await rm(`${full}.part`, { force: true }).catch(() => undefined);
+        // blobToFile removes its own temp file; "<file>.part" is not ours to delete (outside audit C3, 17 Dec 2026).
         failed.push(`${p} (${((e as Error).message || '').split('\n')[0].replace(/^E[A-Z]+:\s*/, '').slice(0, 80)})`);
       }
     }

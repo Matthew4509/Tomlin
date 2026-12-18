@@ -101,7 +101,9 @@ if (process.platform === 'win32') {
     const size = await buildSetupExe(zip, setupExe);
     console.log(`Made ${setupExe} (${(size / 1048576).toFixed(0)} MB): the one file to hand out for a new install.`);
   } catch (e) {
-    console.error(`The one-file installer was NOT made: ${(e as Error).message}. The zip and its .sig are fine.`);
+    // A failed installer stops the pack (exit 1), so a release step that follows does not go on without it (outside audit S2, 17 Dec 2026).
+    console.error(`The one-file installer was NOT made: ${(e as Error).message}. The zip and its .sig are fine; pack again once that is put right.`);
+    process.exit(1);
   }
 }
 console.log(nextSteps(version, repoOf(pkg.repository)));

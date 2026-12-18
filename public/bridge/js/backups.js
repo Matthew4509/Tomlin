@@ -47,6 +47,7 @@ function backupChip(r) {
   if (b.busy) return on('◐', b.busy.state === 'waiting' ? 'Zip backup waiting' : 'Zipping ' + b.busy.pct + '%', 'l-none', 'A zip backup is running.');
   if (b.fault) return on('✕', 'Zip backup failed', 'l-down', faultWords(b.fault));
   if (b.last && b.changed) return on('▲', 'Changed since zip', 'l-unsure', 'Changed after its last zip backup, ' + bkAgo(b.last.at) + ' on ' + b.last.drive + '.');
+  if (b.last && b.last.skipped) return on('▲', 'Zipped ' + bkAgo(b.last.at) + ', not whole', 'l-unsure', 'Last zip backup ' + bkWhen(b.last.at) + ' on ' + b.last.drive + ': ' + bkPlural(b.last.skipped, 'file', 'files') + ' could not be read, so it is not whole. Close what holds them and back up again.');
   if (b.last) return on('●', 'Zipped ' + bkAgo(b.last.at), 'l-up', 'Last zip backup ' + bkWhen(b.last.at) + ' on ' + b.last.drive + ', read back and checked.');
   if (b.listed) return on('○', 'No zip backup yet', 'l-none', 'On the backup list, never backed up: Backups › Run backups now.');
   return null;
@@ -238,7 +239,7 @@ function drawPlan(note = '') {
   } }, 'Start');
   runDialog('Run backups now', [driveLine, said, list, sum,
     h('p', { class: 'muted' }, pl.full ? 'Full backup: the rebuildable folders (node_modules and the like) go in too.' : 'Rebuildable folders (node_modules and the like) are left out. Full backup on the Backups page takes them too.'),
-    h('p', { class: 'muted' }, 'Each zip is read back and every file checked before it counts. Backups are only added: nothing on the drive is deleted.')],
+    h('p', { class: 'muted' }, 'Each zip is read back and every file checked before it counts. ' + (pl.keepLast ? 'Once a new backup passes its check, only the last ' + pl.keepLast + ' of each project are kept on this drive and older ones are deleted (Keep, on the Backups page).' : 'Backups are only added: nothing on the drive is deleted.'))],
   [start, h('button', { class: 'btn', type: 'button', onclick: () => planAndDraw() }, 'Look again'), cancelBtn('Close')]);
 }
 
@@ -283,7 +284,9 @@ async function historyDialog(id) {
     b.changed ? h('p', { class: 'a-warn' }, '▲ ' + x.name + ' changed after its last backup (' + bkAgo(b.last.at) + ').') : null,
     x.history.length ? h('div', { class: 'card' }, ...x.history.map(e => h('div', { class: 'set-row' },
       h('div', { class: 'txt' }, h('b', null, bkWhen(e.at)), h('span', null, e.driveName + ' · ' + e.file)),
-      h('span', { class: e.checked ? 'a-ok' : 'a-warn' }, (e.checked ? '✓ checked' : 'not checked') + ' · ' + bkSize(e.bytes) + ' · ' + bkPlural(e.files, 'file', 'files')))))
+      // A zip with files that could not be read is checked but not whole: said so, never a plain "checked" (DATA-08).
+      h('span', { class: e.checked && !e.skipped ? 'a-ok' : 'a-warn', title: e.skipped ? bkPlural(e.skipped, 'file', 'files') + ' could not be read, so this backup is not whole and does not count toward Keep.' : '' },
+        (!e.checked ? 'not checked' : e.skipped ? '⚠ not whole, ' + bkPlural(e.skipped, 'file', 'files') + ' missing' : '✓ checked') + ' · ' + bkSize(e.bytes) + ' · ' + bkPlural(e.files, 'file', 'files')))))
       : h('p', { class: 'muted' }, 'No backup yet.'),
     h('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:12px' },
       h('input', { type: 'checkbox', checked: !!b.listed, onchange: e => setListed([id], e.target.checked) }),

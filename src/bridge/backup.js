@@ -62,7 +62,12 @@ async function walk(dir, { full = false } = {}) {
   try { items[0].mtimeMs = (await fs.promises.stat(dir)).mtimeMs; } catch (e) { throw Object.assign(new Error('The folder ' + dir + ' could not be read (' + (e.code || e.message) + ').'), { status: 400 }); }
   const look = async (abs, rel) => {
     let ents;
-    try { ents = await fs.promises.readdir(abs, { withFileTypes: true }); } catch (e) { out.unreadable.push({ name: top + '/' + rel, why: e.code || e.message }); return; }
+    // The project folder itself not listed: no backup at all (an empty zip would pass its check). A subfolder not
+    // listed is named with a / at the end, and the backup is then not whole (outside audit I1, 17 Dec 2026).
+    try { ents = await fs.promises.readdir(abs, { withFileTypes: true }); } catch (e) {
+      if (!rel) throw Object.assign(new Error('The folder ' + dir + ' could not be read (' + (e.code || e.message) + ').'), { status: 400 });
+      out.unreadable.push({ name: top + '/' + rel + '/', why: e.code || e.message }); return;
+    }
     const names = ents.map(e => e.name);
     const subs = [];
     await Promise.all(ents.map(async e => {
@@ -120,8 +125,9 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
   const FILE = path.join(dataDir, 'backups.json');
   const st = load();
   let job = null;
+  let starting = false; // a Start between its first check and job being set: a second Start is refused (outside audit I4, 17 Dec 2026)
   let rev = 0;
-  const walks = new Map(); // dir key -> { at, w }: a plan's read of the folders, used again by the Start that follows
+  const walks = new Map(); // dir key -> { at, w }: a plan's read of the folders, used again by the plan inside Start (each backup reads its folder again)
 
   function load() {
     const s = Settings.loadJson(FILE, {});
@@ -133,6 +139,8 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
       full: o.full === true, // off by default: the rebuildable folders are left out
       history: safeMap(o.history, records),
       faults: safeMap(o.faults, v => !!v && typeof v === 'object' && !Array.isArray(v)),
+      // The .zip.partial being written now: one still listed later was left by TOMLIN stopping hard, and goes then.
+      writing: Array.isArray(o.writing) ? o.writing.filter(f => typeof f === 'string' && f.endsWith('.zip.partial')) : [],
     };
   }
   const save = () => { Settings.saveJson(FILE, st); rev++; };
@@ -316,7 +324,7 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
     const ok = rows.filter(r => !r.error);
     const total = { files: ok.reduce((s, r) => s + r.files, 0), bytes: ok.reduce((s, r) => s + r.bytes, 0), zip: ok.reduce((s, r) => s + r.zip, 0), secs: drive ? ok.reduce((s, r) => s + r.secs, 0) : null };
     const fits = drive && drive.free != null ? drive.free - total.zip >= SPACE_MARGIN : null;
-    return { drives, drive: drive || null, choose: !drive && here.length > 1, full: st.full, rows, total, fits, freeAfter: drive && drive.free != null ? drive.free - total.zip : null, firstGuess: drive ? !drive.measured : null };
+    return { drives, drive: drive || null, choose: !drive && here.length > 1, full: st.full, keepLast: st.keepLast, rows, total, fits, freeAfter: drive && drive.free != null ? drive.free - total.zip : null, firstGuess: drive ? !drive.measured : null };
   }
 
   // ---- the run: one project at a time, in the background; TOMLIN keeps answering ----
@@ -326,6 +334,11 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
       items: job.items.map(i => ({ id: i.id, name: i.name, state: i.state, pct: i.pct, file: i.file || null, bytes: i.bytes || 0, files: i.files || 0, secs: i.secs || null, est: i.est || null, note: i.note || '', fault: i.fault || null })), rev };
   }
   async function start(projects, driveId) {
+    if (starting) return fault('A backup is already starting.', '', 'Wait a moment, then look at the Backups page.');
+    starting = true;
+    try { return await begin(projects, driveId); } finally { starting = false; }
+  }
+  async function begin(projects, driveId) {
     if (job && !job.finished) return fault('A backup is already running.', `${job.items.filter(i => ['waiting', 'zipping', 'checking'].includes(i.state)).length} still to go.`, 'Wait for it to finish, or Cancel it.');
     if (!projects.length) return fault('Nothing to back up.', 'No project was ticked.', 'Tick the projects to back up.');
     const pl = await plan(projects, driveId, { fresh: false });
@@ -386,7 +399,8 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
     const t0 = now();
     const k = it.key;
     let w;
-    try { w = await walkOf(it.dir, false, j.full); } catch (e) { return failed(it, k, e.message, '', 'Check the folder is there, then try again.'); }
+    // Read again here, not the plan's read (up to 2 minutes old): a file made since is in the backup too (outside audit I2, 17 Dec 2026).
+    try { w = await walkOf(it.dir, true, j.full); } catch (e) { return failed(it, k, e.message, '', 'Check the folder is there, then try again.'); }
     // Each project's own folder on the drive; two projects with the same folder name get a short tag on the second.
     const owner = Object.entries(st.history).find(([key, h]) => key !== k && h.some(x => x.drive === j.drive.id && x.file.split(/[\\/]/)[0] === it.folder));
     const sub = owner ? it.folder + '-' + crypto.createHash('sha1').update(k).digest('hex').slice(0, 6) : it.folder;
@@ -401,19 +415,22 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
       return failed(it, k, `${j.driveName} is full.`, `${gb(free)} free; ${it.name} needs about ${gb(need)}. Nothing was deleted: backups are never deleted to make room.`, 'Plug in another drive and add it on the Backups page, then run the rest.');
     }
     let base = `${it.folder}-${stamp(now())}`;
-    for (let n = 2; fs.existsSync(path.join(dir, base + '.zip')); n++) base = `${it.folder}-${stamp(now())}-${n}`;
+    // A .partial of that name (kept after a failed check, or another writer's) is not written over either.
+    for (let n = 2; fs.existsSync(path.join(dir, base + '.zip')) || fs.existsSync(path.join(dir, base + '.zip.partial')); n++) base = `${it.folder}-${stamp(now())}-${n}`;
     const zip = path.join(dir, base + '.zip'), partial = zip + '.partial';
     const total = Math.max(1, w.bytes);
     it.state = 'zipping'; it.pct = 0; rev++;
     let made;
     j.partial = partial; // removed if TOMLIN has to stop before this one is finished (stopNow)
+    st.writing = [...st.writing.filter(f => f !== partial), partial]; save(); // and next time, if TOMLIN stops hard
+    const settled = () => { st.writing = st.writing.filter(f => f !== partial); };
     try {
       made = await write(partial, w.items, { signal: j.cancel.signal, onBytes: n => { const p = Math.floor((n / total) * 60); if (p !== it.pct) { it.pct = p; rev++; } } });
     } catch (e) {
       if (j.stopped) return; // stopNow removed the zip and said what happened
       let written = 0; try { written = fs.statSync(partial).size; } catch {}
       try { fs.rmSync(partial, { force: true }); } catch {}
-      j.partial = null;
+      j.partial = null; settled();
       if (e.code === 'ABORT_ERR') { it.state = 'cancelled'; return; }
       // FAT32 answers "disk full" at its 4 GiB file limit, however much room is left: said as what it is, and the rest go on.
       if (e.code === 'ENOSPC' && isFat(j.fs) && written >= fatMax * 0.98) return failed(it, k, `The zip of ${it.name} is too big for ${j.driveName}.`, `${j.driveName} is formatted ${j.fs}, where a single file cannot reach 4 GB; this zip passed ${gb(written)}. The unfinished zip was removed; the backups already there are as they were.`, `Back it up to an exFAT or NTFS drive${j.full ? ', or turn Full backup off (on the Backups page)' : ''}.`);
@@ -429,13 +446,16 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
     } catch (e) {
       if (j.stopped) return;
       try { fs.rmSync(partial, { force: true }); } catch {}
-      j.partial = null;
+      j.partial = null; settled();
       if (e.code === 'ABORT_ERR') { it.state = 'cancelled'; return; }
       chk = { ok: false, fault: 'The zip could not be read back (' + (e.code || e.message) + ').' };
     }
     if (j.stopped) return;
-    j.partial = null; // from here the .partial is kept on purpose (a failed check) or becomes the zip
+    j.partial = null; settled(); // from here the .partial is kept on purpose (a failed check) or becomes the zip
     const unreadable = [...w.unreadable, ...made.skipped];
+    // Something could not be read: the zip is kept and listed, but it is not whole, so it never counts toward
+    // keep-last-N and no older backup is deleted after it (outside audit I1, 17 Dec 2026).
+    const whole = !unreadable.length;
     if (!chk.ok) {
       // Kept as .partial (never counted as a backup) so it can be looked at; the backups already there stay.
       return failed(it, k, `The backup of ${it.name} failed its check.`, chk.fault + ' It was left as ' + path.basename(partial) + ' and does not count as a backup; the earlier backups are as they were.', 'Run it again. If it fails again, try another drive: this one may be failing.');
@@ -452,13 +472,17 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
     st.history[k] = st.history[k].slice(-200);
     delete st.faults[k];
     if (rec.source > 50e6) { j.drive.speeds = [...(j.drive.speeds || []), Math.round(rec.source / secs)].slice(-10); }
-    try { tidy(j, k, dir); } catch {} // keep-last-N is tidying only: a drive gone now loses nothing
+    try { tidy(j, k, dir, whole); } catch {} // keep-last-N is tidying only: a drive gone now loses nothing
     save();
     writeIndex(j);
     const notes = [];
-    if (unreadable.length) notes.push(`${unreadable.length} ${unreadable.length === 1 ? 'file' : 'files'} could not be read (in use or locked)`);
+    const folders = unreadable.filter(u => u.name.endsWith('/')).length, files = unreadable.length - folders;
+    if (folders) notes.push(`${folders} ${folders === 1 ? 'folder' : 'folders'} could not be read (access refused), so nothing in ${folders === 1 ? 'it' : 'them'} is in this backup`);
+    if (files) notes.push(`${files} ${files === 1 ? 'file' : 'files'} could not be read (in use or locked)`);
     if (w.links.length) notes.push(`${w.links.length} ${w.links.length === 1 ? 'link or junction' : 'links or junctions'} not followed`);
-    Object.assign(it, { state: 'done', pct: 100, file: rec.file, bytes: rec.bytes, files: rec.files, secs: rec.secs, note: notes.length ? `${notes.join('; ')}: listed in ${base}.txt.` : '' });
+    const listed = notes.length ? `${notes.join('; ')}: listed in ${base}.txt.` : '';
+    const notWhole = whole ? '' : st.keepLast ? ` This backup is not whole, so it does not count toward keeping the last ${st.keepLast}, and no older backup was deleted.` : ' This backup is not whole.';
+    Object.assign(it, { state: 'done', pct: 100, file: rec.file, bytes: rec.bytes, files: rec.files, secs: rec.secs, note: listed + notWhole });
   }
   function failed(it, k, f, reason, wayOut) {
     it.state = 'failed';
@@ -468,12 +492,19 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
   }
 
   // Keep-last-N, when turned on: only zips this TOMLIN wrote (in its record, named <folder>-<date>), only on the drive
-  // just written, and only after the new one passed its check. Old .partial files of that project go too.
-  function tidy(j, k, dir) {
-    for (const n of fs.readdirSync(dir)) if (n.endsWith('.zip.partial')) { try { fs.rmSync(path.join(dir, n), { force: true }); } catch {} }
-    if (!st.keepLast) return;
+  // just written, and only after the new one passed its check and is whole (nothing unread). Only whole backups count
+  // toward N: one with something unread is kept beside them and goes only once N whole ones are newer.
+  // Of the .partial files, only one this TOMLIN was writing when it stopped hard goes. A .partial kept after a failed
+  // check (so it can be looked at), or another program's or PC's, is left alone (outside audit I3, 17 Dec 2026).
+  function tidy(j, k, dir, whole = true) {
+    for (const f of st.writing.filter(f => Settings.norm(path.dirname(f)) === Settings.norm(dir))) {
+      try { fs.rmSync(f, { force: true }); st.writing = st.writing.filter(x => x !== f); } catch {}
+    }
+    if (!st.keepLast || !whole) return;
     const mine = (st.history[k] || []).filter(h => h.drive === j.drive.id && h.checked).sort((a, b) => b.at - a.at);
-    for (const h of mine.slice(st.keepLast)) {
+    let wholeOnes = 0;
+    for (const h of mine) {
+      if (wholeOnes < st.keepLast) { if (!h.skipped) wholeOnes++; continue; }
       const f = path.join(j.dir, h.file);
       if (!/-\d{4}-\d\d-\d\d-\d{4}(-\d+)?\.zip$/.test(h.file) || !isUnder(f, j.dir)) continue;
       try { fs.rmSync(f, { force: true }); fs.rmSync(f.replace(/\.zip$/, '.txt'), { force: true }); } catch { continue; }

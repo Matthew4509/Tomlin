@@ -422,7 +422,7 @@
       <div class="set-block node-gated" hidden><details class="sub"><summary>Port, PIN and slots</summary>
         <div class="node-at-once-box" id="node-at-once-box">
           <label class="field node-at-once"><span>At once: answers one model writes together for other PCs</span><select id="node-at-once"><option value="1">1 (one at a time)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
-          <p class="hint" id="node-at-once-line">More than 1 starts a model with that many slots, each keeping its whole context, so it needs that much more memory; fewer are used when they do not fit. It takes effect when the model loads next. Whether it is faster on this PC has not been measured: tools/slotspeed.ts measures it.</p>
+          <p class="hint" id="node-at-once-line">More than 1 starts a model with that many slots, each keeping its whole context, so it needs that much more memory; fewer are used when they do not fit. It takes effect when the model loads next. Whether it is faster on this PC has not been measured.</p>
         </div>
         <div class="node-at-once-box" id="node-free-unused-box">
           <label class="field node-at-once"><span>Free a model loaded for another PC</span><select id="node-free-unused"><option value="10">When someone uses this PC and it has been unused for 10 minutes</option><option value="30">When someone uses this PC and it has been unused for 30 minutes</option><option value="60">When someone uses this PC and it has been unused for 60 minutes</option><option value="0">Never</option></select></label>
@@ -1033,7 +1033,11 @@
     <a class="btn quiet" href="help/index.html" target="_blank" rel="noopener">Open in its own tab</a>
   </div>
   <div class="help-body page-body help-frame-body">
-    <iframe id="help-frame" class="help-frame" title="TOMLIN Help"></iframe>
+    <div class="help-split">
+      <iframe id="help-frame" class="help-frame" title="TOMLIN Help"></iframe>
+      <!-- Ask Help: a small chat of its own, on this page only (helpchat.js, src/server/help.ts). -->
+      <aside class="help-chat" id="help-chat" aria-label="Ask Help"></aside>
+    </div>
     <p class="hint"><button class="link" type="button" id="log-open">Open the log</button> <span id="log-said" role="status"></span> · <button class="link" type="button" id="report-open">Report a problem</button></p>
   </div>
 </section>
@@ -1086,7 +1090,7 @@
                 <p class="hint"><strong>Why it matters.</strong> On Worker PC, Qwen 4 wrote new words at 10 to 14 tokens a second with lazy mode on, and 19 to 20 with it off (Dec 2026). The speed test did not show this, because its fixed prompt repeats words the model has already written.</p>
                 <p class="hint"><strong>Auto (the usual choice).</strong> Lazy mode is turned off when this PC's free RAM holds the whole file with 8 GB to spare; otherwise llama.cpp's own way is kept.</p>
                 <p class="hint"><strong>When to change it.</strong> Lazy mode off: chats write slower than the speed test said. Lazy mode on: the PC is short of RAM and other programs need it, or to compare the two. Whole file at the start: the file is on a slow hard drive; the start takes longer (the whole file is read at the drive's speed), then no answer waits on the drive.</p>
-                <p class="hint"><strong>How.</strong> Pick it here: it is saved at once and used from the model's next Connect (Reconnect now is offered when the model is loaded). The auto test checks it for you: after it picks a setup, it starts that setup again the way a chat does and, if a chat writes clearly slower than the test measured, it tries lazy mode on, off and the whole file, and recommends the one that keeps up. A runner build too old for the switch ignores lazy mode off.</p>
+                <p class="hint"><strong>How.</strong> Pick it here: it is saved at once and used from the model's next Connect (Reload now is offered when the model is loaded). The auto test checks it for you: after it picks a setup, it starts that setup again the way a chat does and, if a chat writes clearly slower than the test measured, it tries lazy mode on, off and the whole file, and recommends the one that keeps up. A runner build too old for the switch ignores lazy mode off.</p>
               </details></div>
             <div id="ctx-force-row"><label class="check"><input type="checkbox" id="ctx-force"> Load even if it does not seem to fit</label>
               <details class="net-more" id="ctx-force-help"><summary>(?) What this does</summary>
@@ -1405,6 +1409,11 @@
         <ul class="staff-overview" id="side-staff"></ul>
       </div>
       <div class="side-panel" role="tabpanel" id="panel-tools" aria-labelledby="tab-tools" hidden>
+          <!-- The pictures made in the open chat, newest first, each opening full size (chatpics.js). -->
+          <details class="side-fold" id="pics-fold" data-fold="pics" open>
+            <summary class="side-sum"><h2 id="pics-title">Pictures</h2><span class="hint side-state" id="pics-state" role="status"></span></summary>
+            <div class="side-body side-pics-body" id="pics-body"></div>
+          </details>
           <details class="side-fold" id="scratch-fold" data-fold="scratch" open>
             <summary class="side-sum"><h2 id="scratch-title">Scratch pad</h2><span class="hint side-state" id="scratch-state" role="status"></span></summary>
             <div class="side-body">
@@ -2653,6 +2662,8 @@
 <script src="lib/queuecols.js"></script>
 <script src="app.js"></script>
 <script src="chatview.js"></script>
+<script src="showme.js"></script>
+<script src="helpchat.js"></script>
 <script src="crash.js"></script>
 <script src="loading.js"></script>
 <script src="speed.js"></script>
@@ -2682,6 +2693,7 @@
 <script src="sendto.js"></script>
 <script src="notes.js"></script>
 <script src="recentside.js"></script>
+<script src="chatpics.js"></script>
 <script src="mute.js"></script>
 <script src="roles.js"></script>
 <script src="usb.js"></script>

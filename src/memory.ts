@@ -766,6 +766,15 @@ export class Notebooks {
     const g = group === undefined || group === null || group === '' ? (from === 'pin' ? PIN_GROUP : DEFAULT_GROUP) : cleanGroup(group);
     return this.change<NoteLine | { error: string }>(scope, b => {
       const same = b.entries.find(l => l.text.toLowerCase() === clean.toLowerCase());
+      // His own line (remember:, Add, a pin) that a model's suggestion already holds in the Inbox: kept now, as a new line
+      // of his is, so "will read it from now on" is true (outside audit N4, 17 Dec 2026).
+      if (same && same.group === INBOX_GROUP && g !== INBOX_GROUP) {
+        const full = fullFault(b.entries.filter(x => x !== same), clean.length, g);
+        if (full) return { out: { error: full } };
+        Object.assign(same, { text: clean, from, group: g, at: new Date().toISOString() });
+        const groups = b.groups.includes(g) ? b.groups : [...b.groups, g];
+        return { groups, entries: [...b.entries.filter(x => x !== same), same], out: same };
+      }
       if (same) return { out: same };
       const full = fullFault(b.entries, clean.length, g);
       if (full) return { out: { error: full } };
@@ -846,7 +855,8 @@ export class Notebooks {
     if (!isScope(scope) || !Array.isArray(ids)) return false;
     return this.change<boolean>(scope, b => {
       const by = new Map(b.entries.map(e => [e.id, e]));
-      const first = ids.map(id => by.get(String(id))).filter((e): e is BookEntry => !!e);
+      // An id named twice counts once: a repeat wrote the same entry twice (outside audit N6, 17 Dec 2026).
+      const first = [...new Set(ids.map(id => by.get(String(id))))].filter((e): e is BookEntry => !!e);
       const seen = new Set(first);
       const next = Array.isArray(groups) ? [...new Set([...groups.map(cleanGroup), ...b.groups])].filter(g => b.groups.includes(g)) : b.groups;
       return { groups: next, entries: [...first, ...b.entries.filter(e => !seen.has(e))], out: true };
@@ -865,6 +875,10 @@ export class Notebooks {
       if (!b.groups.includes(g)) return { out: { error: `There is no group called "${g}" any more.` } };
       if (action === 'rename') {
         const n = cleanGroup(to);
+        // The Inbox holds suggestions no model reads until Keep: renaming it would make them read unchecked, and a group
+        // renamed to it would stop its kept lines being read (outside audit N5, 17 Dec 2026).
+        if (g.toLowerCase() === INBOX_GROUP.toLowerCase()) return { out: { error: `The ${INBOX_GROUP} cannot be renamed: it holds suggestions waiting for Keep.` } };
+        if (n.toLowerCase() === INBOX_GROUP.toLowerCase()) return { out: { error: `"${INBOX_GROUP}" is kept for suggestions waiting for Keep: pick another name.` } };
         if (n.toLowerCase() !== g.toLowerCase() && b.groups.some(x => x.toLowerCase() === n.toLowerCase())) return { out: { error: `There is a group called "${n}" already.` } };
         const groups = b.groups.map(x => (x === g ? n : x));
         for (const e of b.entries) if (e.group === g) e.group = n;

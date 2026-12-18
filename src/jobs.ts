@@ -4,6 +4,7 @@
 // test/jobs.test.ts. Nothing here runs code or touches the disk: the server saves the plan as jobs/<id>/plan.json.
 import { AGENTS, firstWords, keptFromModels, RESERVED, SPECIALISTS, stamp } from './folders.ts';
 import { cleanPath } from './workspace.ts';
+import { faultNote, type Rejection } from './redo.ts';
 
 export const ROLE_IDS = ['coder', 'writer', 'artist', 'designer'] as const;
 /**
@@ -65,6 +66,25 @@ export interface Step {
   /** Two or three lines about what was done, kept for the later steps. */
   summary: string;
   wrote: string[];
+  // Reject and redo (src/redo.ts): set by the final check of a finished project; none on a step never checked.
+  /** How many times the final check sent it back to be done again. */
+  redos?: number;
+  /** Each time it was sent back: why, and the reject folder its files were set aside in. */
+  rejected?: Rejection[];
+  /** What was wrong the last time, told to the worker on the redo. */
+  fault?: string;
+  /** The planner's own brief, when a redo gave it a revised one. */
+  firstBrief?: string;
+  /** When it was last sent back (a picture drawn for it before then is not its picture any more). */
+  redoAt?: string;
+  /** Redone MAX_REDOS times and still a major fault: why, until the person decides. */
+  stuck?: string;
+  /** A minor fault the final check found: only reported. */
+  minor?: string;
+  /** A picture the picture check passed (not looked at again). */
+  checked?: true;
+  /** The person chose to keep it as it is: the final check leaves it alone. */
+  keep?: true;
 }
 
 export interface Job {
@@ -89,6 +109,10 @@ export interface Job {
   web?: boolean;
   /** Run and probe (src/verify.ts): the rounds used so far and the faults the last one found, so the same fault twice halts. */
   verify?: { rounds: number; last: string[] };
+  /** Check and redo (src/redo.ts): once every item is done, the planner checks each and sends back what is badly wrong. */
+  judge?: boolean;
+  /** The last final check, when no item was sent back by it: when, and what it said about the pictures. */
+  judged?: { at: string; pictures: string; minor: number };
 }
 
 /**
@@ -522,6 +546,9 @@ export const notedFacts = (notes: string) => notes.split('\n').filter(l => l.sta
 /** A drawn picture's file in its step's summary, from the project folder ("specialists/images/2026-12-08-2010 a gpu.png"). */
 const DRAWN = /specialists\/images\/[^\n]*?\.(?:png|jpe?g|webp|gif|svg|ico)\b/i;
 
+/** The picture file a picture step's summary names (from the project folder), or null. */
+export const drawnFile = (summary: string): string | null => DRAWN.exec(summary)?.[0] ?? null;
+
 /**
  * The pictures drawn for a job so far, one line per picture step that is done: its number, title and file. The job's
  * notes keep only their newest lines (MAX_NOTES), so with many pictures the first ones' names were gone by the time
@@ -547,6 +574,7 @@ export const ownerNote = (notes: string[]) => `Owner's note${notes.length > 1 ? 
 export function workerUser(step: Step, texts: Record<string, string | null>, notes = '', ownerNotes: string[] = [], edit: string[] = [], pictures: string[] = []): string {
   const facts = notedFacts(notes).filter(f => !step.files.some(p => f.startsWith(`${p}:`)));
   const parts = [`Your step: ${step.title}\n\n${step.brief}`];
+  if (step.fault) parts.push(faultNote(step));
   if (ownerNotes.length) parts.push(ownerNote(ownerNotes));
   if (pictures.length) parts.push(picturesNote(pictures));
   if (facts.length) parts.push(`Other files already made. Use exactly these names, do not invent new ones:\n${facts.map(f => `- ${f}`).join('\n')}`);

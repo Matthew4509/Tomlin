@@ -4,10 +4,10 @@
 // cross the network. It is a normal git repository (loose objects, refs/heads/main): git, GitHub Desktop or VS Code can
 // open or clone it, so the projects can be taken out on the node even if the host PC is gone.
 // Written here with Node's own zlib and SHA-1, no git program or package: blobs, trees, commits and one branch.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createDeflate, createInflate, deflateSync, inflateSync } from 'node:zlib';
@@ -145,10 +145,17 @@ export async function blobToFile(repo: string, id: string, dest: string): Promis
       done(null, rest);
     },
   });
-  const tmp = `${dest}.part`;
-  await pipeline(createReadStream(objPath(repo, id)), createInflate(), strip, createWriteStream(tmp));
-  await rm(dest, { force: true });
-  await rename(tmp, dest);
+  // A temp name nobody else uses, made new ('wx'): "<dest>.part" could be someone else's file beside it, such as a
+  // browser's half-done download, and a put back wrote through it and then renamed it away (outside audit C3, 17 Dec 2026).
+  const tmp = join(dirname(dest), `.${basename(dest)}.${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    await pipeline(createReadStream(objPath(repo, id)), createInflate(), strip, createWriteStream(tmp, { flags: 'wx' }));
+    await rm(dest, { force: true });
+    await rename(tmp, dest);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
+  }
   return bytes;
 }
 
@@ -493,15 +500,23 @@ export interface WorkFile {
   mtime: number;
 }
 
-/** Every file of the workspace a backup takes (not .git or node_modules folders, not links), at most `max`. */
-export async function workFiles(root: string, max = 100_000): Promise<{ files: WorkFile[]; more: boolean }> {
+/**
+ * Every file of the workspace a backup takes (not .git or node_modules folders, not links), at most `max`. `unread`:
+ * folders that are there but could not be listed (access refused, a drive faltering), '' for `root` itself. Their files
+ * are not in `files`, so a backup made from this would record them as deleted: the caller does not back up then
+ * (outside audit C4, 17 Dec 2026). A folder that is simply not there (gone meanwhile) is not counted.
+ */
+export async function workFiles(root: string, max = 100_000): Promise<{ files: WorkFile[]; more: boolean; unread: string[] }> {
   const files: WorkFile[] = [];
+  const unread: string[] = [];
   let more = false;
   const walk = async (dir: string, rel: string): Promise<void> => {
     let names: import('node:fs').Dirent[];
     try {
       names = await readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') unread.push(rel);
       return;
     }
     for (const n of names) {
@@ -525,7 +540,7 @@ export async function workFiles(root: string, max = 100_000): Promise<{ files: W
   };
   await walk(root, '');
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { files, more };
+  return { files, more, unread };
 }
 
 /** One line per file (path, size, time): the same when nothing in the workspace changed since. */

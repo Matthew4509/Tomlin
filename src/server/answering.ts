@@ -64,6 +64,11 @@ export function answeringBusy(pane?: Pane | null): boolean {
   return chats.some(a => a.pane === pane || a.waitFor === pane) || [...stepAnswers.values()].includes(pane);
 }
 
+/** How many answers use `pane` now (held, waiting for it, or a step on it). */
+export function answersOn(pane: Pane): number {
+  return [...chatAnswers.values()].filter(a => a.pane === pane || a.waitFor === pane).length + [...stepAnswers.values()].filter(p => p === pane).length;
+}
+
 /**
  * The runner an answer will use, known before it starts (a hire's model found or loaded): kept for it from now, so
  * placing another model never swaps it out in between. It still takes its turn there (takeTurn), in the order reserved.
