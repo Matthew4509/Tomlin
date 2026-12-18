@@ -7,6 +7,8 @@ home so they work together. Your chats, projects and models stay on your PCs.
 
 [Download](https://github.com/Matthew4509/Tomlin/releases) · [Source](https://github.com/Matthew4509/Tomlin) · [Report an issue](https://github.com/Matthew4509/Tomlin/issues)
 
+> **Note:** TOMLIN 2.3.17 is estimated 10%-50% faster for some models on our hardware, see [below](#then-and-now-the-same-models-on-the-same-pc-measured-again) for chart of models and toks.
+
 > **BETA: not ready for production.** Screens, features and the way data is stored can change from one version to the next,
 > and things will break. Try it on your own PCs and home network, keep your own backups, and do not use it for work or data
 > you cannot afford to lose. A stable version is planned for around February 2027 (not a promise).
@@ -244,13 +246,14 @@ speed). Same model files, same PC, same 8k context. Only rows that can be compar
 | Model (file size) | Before | Now, chat | Now, write | Change (chat) |
 |---|---:|---:|---:|---:|
 | Qwen3-Coder-30B-A3B Q4 (17.7 GB) | 19.36 (21 Nov) | **27.2** | 29.1 | **+40%** |
+| GLM-4.7-Flash Q4 (17.5 GB) | 16.10 (21 Nov) | **24.5** | 23.7 | **+52%** |
 | Qwen3.8-Flash-Next Q3 (89.5 GB) | 7.20 (21 Nov) | **8.9** | 9.2 | **+24%** |
 | Qwen3-Next-80B-A3B Q3 (33 GB) | 9.57 (1 Dec) | **10.5** | 10.1 | **+10%** |
 | Qwen 4 35B-A3B IQ4_XS (32 GB), 2.3.11 against 2.3.15, 64k | 26.0 (18 Dec) | **28.8** | 31.5 | **+11%** |
 
 - **Reading a prompt** got faster still: Qwen 4 reads **3.1 times** as fast as on 2.3.11 (485.9 against 158.6 tokens a
   second), because a model that fits in RAM is now read in whole instead of from the disk while it answers.
-- **How they were measured:** "Before" is from real chats in the app, many runs each (60, 10 and 16), except Qwen 4,
+- **How they were measured:** "Before" is from real chats in the app, many runs each (60, 76, 10 and 16), except Qwen 4,
   whose both figures come from TOMLIN's speed finder on the same day. "Now" is the speed finder, one run each (the middle
   of several prompts): "chat" asks the way a chat does, "write" is a plain request. Compare "chat" with "Before".
 - **The PC has less memory now** (about 224 GB against 256 GB: one memory stick was taken out), so the gain is not
