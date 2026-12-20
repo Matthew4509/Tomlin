@@ -339,6 +339,11 @@ export interface StaffMember {
   roleText?: string;
   /** "Allow files" (Edit staff): files are given to this hire's model even under 4B (src/filetools.ts FILES_MIN_B), at the owner's word. */
   files?: true;
+  /**
+   * Their model on a Bootable USB stick (src/stickmodel.ts): 'drive' saved to the stick's own drive, 'ram' streamed into
+   * its RAM (and loaded) when it says hello. Unset: streamed into its RAM when a chat needs it (the default).
+   */
+  stickModel?: 'drive' | 'ram';
 }
 
 /** Every model a hire may use on this PC, the default first: `model` and the group, without blanks, repeats or other PCs. */
@@ -639,6 +644,8 @@ function sound(m: StaffMember): StaffMember {
   // deleted model answered by another, as the same hire). One saved before is dropped; a first choice that cannot
   // answer is said, and the chat asks what to use instead (public/backup.js).
   if (out.fallback) out.fallback = null;
+  // Where their model lives on a USB stick: only the two set choices are kept (none is the default, Stream on demand).
+  if (out.stickModel !== 'drive' && out.stickModel !== 'ram') delete out.stickModel;
   return out;
 }
 
@@ -800,7 +807,7 @@ export class Staff {
     return m;
   }
 
-  async change(id: string, change: { name?: unknown; role?: unknown; roleDefault?: unknown; roleText?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown; files?: unknown }): Promise<StaffMember | null> {
+  async change(id: string, change: { name?: unknown; role?: unknown; roleDefault?: unknown; roleText?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown; files?: unknown; stickModel?: unknown }): Promise<StaffMember | null> {
     const m = this.get(id);
     if (!m) return null;
     if (typeof change.name === 'string' && change.name.trim()) m.name = change.name.trim().replace(/\s+/g, ' ').slice(0, 30);
@@ -834,6 +841,9 @@ export class Staff {
     if (change.initials === true) m.initials = true;
     if (change.files === true) m.files = true;
     else if (change.files !== undefined) delete m.files;
+    // Where their model lives on a USB stick (src/stickmodel.ts): 'demand' (or anything else) is the default, kept as none.
+    if (change.stickModel === 'drive' || change.stickModel === 'ram') m.stickModel = change.stickModel;
+    else if (change.stickModel !== undefined) delete m.stickModel;
     if (change.cover !== undefined) {
       const c = (change.cover && typeof change.cover === 'object' ? change.cover : {}) as { ref?: unknown; once?: unknown };
       m.cover = typeof c.ref === 'string' && c.ref ? { ref: c.ref, ...(c.once === true ? { once: true } : {}) } : null;

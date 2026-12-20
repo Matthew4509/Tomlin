@@ -31,6 +31,7 @@ import { knownHashes, modelSources } from './hf.ts';
 import { images } from './panes.ts';
 import { jobRoutes } from './jobs.ts';
 import { chooseModelsDrive, moveNow } from './modelhome.ts';
+import { diskSumRange } from '../diskread.ts';
 
 const store = new BackupStore(join(HOME.data, 'backup-drives.json'));
 const LISTS = join(HOME.data, 'backup-lists.json');
@@ -429,9 +430,21 @@ async function hashed(files: { rel: string; path: string; bytes: number }[], sum
 }
 
 /** Hugging Face's SHA-256 this PC knows for a chat model's files, by file name in lower case (none: {}). */
-async function sumsHere(kind: 'chat' | 'image', name: string, id: string): Promise<Record<string, string>> {
+export async function sumsHere(kind: 'chat' | 'image', name: string, id: string): Promise<Record<string, string>> {
   if (kind === 'image') return Object.fromEntries((images.registry.get(id)?.files ?? []).filter(f => f.sha256).map(f => [basename(images.registry.ownPath(images.registry.get(id)!, f)).toLowerCase(), String(f.sha256)]));
   return knownHashes(name).catch(() => ({} as Record<string, string>));
+}
+
+/**
+ * What this PC wrote down of a model when it was downloaded: Hugging Face's SHA-256 of each file (by file name in lower
+ * case) and the repo it came from (chat models; '' when not known). For a move's last check and its words (src/jobrun/copies.ts).
+ */
+export async function recordedHere(kind: 'chat' | 'image', name: string, id: string): Promise<{ repo: string; sums: Record<string, string> }> {
+  const sums = await sumsHere(kind, name, id);
+  if (kind !== 'chat') return { repo: '', sums };
+  const sources = await modelSources().catch(() => ({} as Awaited<ReturnType<typeof modelSources>>));
+  const s = sources[name] ?? sources[name.replace(/-\d{5}-of-\d{5}$/i, '')];
+  return { repo: typeof s?.repo === 'string' ? s.repo : '', sums };
 }
 
 /**
@@ -473,7 +486,7 @@ async function pullOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise<s
   };
   const got = await carry.pull(wire, { kind: w.kind, model: w.id, dest, progress, signal });
   s.now = `${w.name} (checking the copy against ${from.name})`;
-  const why = await carry.verifyPulled(wire, { kind: w.kind, model: w.id, paths: got.files, progress, signal });
+  const why = await carry.verifyPulled(wire, { kind: w.kind, model: w.id, paths: got.files, wrote: got.wrote, progress, signal });
   if (why) {
     await carry.dropPulled(got);
     return `the copy from "${from.name}" did not check out (${why}); it was deleted, so back it up again`;
@@ -1032,7 +1045,9 @@ async function pushDoor(b: Record<string, unknown>, who: { key: string; name: st
     if (!f || !Number.isSafeInteger(from) || !Number.isSafeInteger(len) || from < 0 || len <= 0 || len > carry.SUM_RANGE || from + len > f.bytes) return { status: 400, body: { error: 'that range is not part of the model.' } };
     const have = await carry.sizeOf(f.path);
     if (have !== f.bytes) return { status: 404, body: { error: `${f.name} is not whole on ${got.k.name} (${have} of ${f.bytes} bytes).` } };
-    return { status: 200, body: { sha256: await carry.sumRange(f.path, from, len), bytes: have } };
+    // Read back from the drive itself where this system allows, not from the memory kept of a file just written.
+    const s = await diskSumRange(f.path, from, len);
+    return { status: 200, body: { sha256: s.sha256, bytes: have, disk: s.disk } };
   }
   if (op === 'drop') {
     // A send that was stopped: its unfinished parts go. One that did not check out (`whole`): the files it made whole

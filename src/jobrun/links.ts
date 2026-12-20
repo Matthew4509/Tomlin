@@ -36,6 +36,7 @@ import type { AskNow } from '../updatebusy.ts';
 import { cleanProbe } from '../gpu.ts';
 import { noAnswerWords } from '../farfault.ts';
 import * as clock from '../clocksync.ts';
+import { cleanLoanEnded } from '../loanend.ts';
 
 /** A node's "running since" and how long that PC has been on, as it said (2.0.39 on). */
 function upOf(raw: unknown): Hello['up'] {
@@ -257,7 +258,7 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     // A guest pass there that ended (expired: its host may be asked) or was removed: kept, for Search and its staff.
     await notePassEnd(r, res.status, data).catch(() => undefined);
     for (const f of refusedHooks) f(r, res.status);
-    throw Object.assign(new Error(String(data.error ?? `it answered ${res.status}`)), { answered: true });
+    throw Object.assign(new Error(String(data.error ?? `it answered ${res.status}`)), { answered: true, status: res.status });
   }
   learnMac(r);
   const img = data.image && typeof data.image === 'object' ? (data.image as Record<string, unknown>) : null;
@@ -299,6 +300,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     drives: carry.cleanDrives(data.drives),
     modelsDrive: carry.cleanDriveLetter(data.modelsDrive),
     modelDrives: cleanModelDrives(data.modelDrives),
+    // The other drives holding a copy of a model too: absent from an older TOMLIN (each model is then shown on one drive).
+    ...(data.modelCopyDrives && typeof data.modelCopyDrives === 'object' ? { modelCopyDrives: cleanCopyDrives(data.modelCopyDrives) } : {}),
     driveMove: cleanDriveMove(data.driveMove),
     torrentDrives: Array.isArray(data.torrentDrives) ? (data.torrentDrives as unknown[]).filter((x): x is string => typeof x === 'string' && /^[A-Za-z]:$/.test(x)).map(x => x.toUpperCase()).slice(0, 26) : [],
     seeding: Array.isArray(data.seeding) ? (data.seeding as unknown[]).filter((x): x is string => typeof x === 'string' && /^(chat|image):.{1,300}$/.test(x)).slice(0, 2000) : [],
@@ -306,6 +309,9 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     ...(Array.isArray(data.backupDrives) ? { backupDrives: cleanBackupDrives(data.backupDrives) } : {}),
     modelsRoom: carry.cleanDisk(data.modelsRoom),
     memModels: carry.cleanDisk(data.memModels),
+    // A stick's persistence (src/stickmodel.ts driveWhy), and whom it lends to now: absent from an older TOMLIN.
+    ...(data.kept === 'live' || data.kept === 'file' || data.kept === 'none' ? { kept: data.kept } : {}),
+    lentTo: typeof data.lentTo === 'string' && data.lentTo ? data.lentTo.slice(0, 80) : null,
     // A chat model it is loading now (src/loadline.ts): null from an older TOMLIN, which does not say.
     loading: cleanLoading(data.loading),
     // An app's compute job running there (src/compute.ts), as it said last; null from an older TOMLIN or when none runs.
@@ -323,6 +329,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     cluster: cleanClusterHello(data.cluster),
     addrs: (Array.isArray(data.addrs) ? data.addrs : []).filter((x): x is string => typeof x === 'string' && share.isPrivateAddress(x)).slice(0, 8),
     hostPin: data.hostPin === true,
+    // How its last loan to this PC ended (src/loanend.ts): absent from an older TOMLIN, which cannot say.
+    ...('loanEnded' in data ? { loanEnded: cleanLoanEnded(data.loanEnded) ?? null } : {}),
     hostKey: hostpin.isKeyId(data.hostKey) ? data.hostKey : '',
     // Its switch "clock outdate sync [auto]" and whether it can set its clock (src/clocksync.ts); null from an older TOMLIN.
     clock: clock.cleanClockHello(data.clock),
@@ -426,7 +434,11 @@ async function remember(r: Remote, h: Hello): Promise<void> {
   const sameRole = role === r.role && (expires ?? null) === (r.expires ?? null) && !r.passEnd && !r.askOut;
   // A Bootable USB node says so: kept, so another system on its box (Windows, at the same address) is told apart from it.
   const usb = h.usb === true ? true : undefined;
-  if (name === r.name && computer === (r.computer ?? '') && JSON.stringify(models) === JSON.stringify(r.models ?? []) && sameRole && usb === r.usb) return;
+  // When it last answered, saved at most once an hour (not at every hello).
+  const seenOld = !r.seenAt || Date.now() - Date.parse(r.seenAt) > SEEN_SAVE_MS || Number.isNaN(Date.parse(r.seenAt));
+  if (name === r.name && computer === (r.computer ?? '') && JSON.stringify(models) === JSON.stringify(r.models ?? []) && sameRole && usb === r.usb && !seenOld) return;
+  const seenAt = seenOld ? new Date().toISOString() : r.seenAt;
+  r.seenAt = seenAt;
   const s = await d.store.settings();
   if (!s.remotes.some(x => x.id === r.id)) return;
   r.name = name;
@@ -437,8 +449,9 @@ async function remember(r: Remote, h: Hello): Promise<void> {
   r.askOut = null;
   r.usb = usb;
   if (computer) r.computer = computer;
-  await d.store.saveSettings({ remotes: s.remotes.map(x => (x.id === r.id ? { ...x, name, models, ...(computer ? { computer } : {}), role, expires, passEnd: null, askOut: null, usb } : x)) });
+  await d.store.saveSettings({ remotes: s.remotes.map(x => (x.id === r.id ? { ...x, name, models, ...(computer ? { computer } : {}), role, expires, passEnd: null, askOut: null, usb, seenAt } : x)) });
 }
+const SEEN_SAVE_MS = 60 * 60_000;
 
 /**
  * A linked PC's model as a brain: what it has loaded, or (`shared`) one of the models it lets linked PCs use, which it
@@ -1073,6 +1086,18 @@ function cleanModelDrives(x: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(x as Record<string, unknown>).slice(0, 2000)) {
     if (/^(chat|image):.{1,300}$/.test(k) && typeof v === 'string' && /^[A-Za-z]:$/.test(v)) out[k] = v.toUpperCase();
+  }
+  return out;
+}
+
+/** A hello's other drives per model: model keys as modelDrives, each a short list of drive letters (at most 26). */
+export function cleanCopyDrives(x: unknown): Record<string, string[]> {
+  if (!x || typeof x !== 'object') return {};
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(x as Record<string, unknown>).slice(0, 2000)) {
+    if (!/^(chat|image):.{1,300}$/.test(k) || !Array.isArray(v)) continue;
+    const drives = [...new Set(v.filter((y): y is string => typeof y === 'string' && /^[A-Za-z]:$/.test(y)).map(y => y.toUpperCase()))].slice(0, 26);
+    if (drives.length) out[k] = drives;
   }
   return out;
 }

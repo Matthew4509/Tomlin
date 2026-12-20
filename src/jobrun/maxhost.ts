@@ -12,7 +12,7 @@ import * as link from '../link.ts';
 import { joinWhenOpen, newNonce, streamKeys } from '../linkstream.ts';
 import type { Remote } from '../store.ts';
 import { log } from '../log.ts';
-import { backupsOnly, backupsOnlyWhy, lastHello, onHomeNetwork } from './links.ts';
+import { backupsOnly, backupsOnlyWhy, hello as askHello, lastHello, onHomeNetwork } from './links.ts';
 import { pickBuild, type Member, type Need, type Option } from '../runnermatch.ts';
 import type { RunnerHello } from '../runnerpush.ts';
 import { d } from './shared.ts';
@@ -24,13 +24,29 @@ import { hasCluster, type ClusterSet } from '../cluster/members.ts';
 import { loaderGaps, type ClusterHello, type LoaderFacts } from '../cluster/loader.ts';
 import { pcLabels } from '../brains.ts';
 import { plainNow } from './plainlinks.ts';
+import { peerHello } from './peercluster.ts';
+import { lenderEnd, theirWords, type LenderSaid, type LoanEnded } from '../loanend.ts';
 
 /** TOMLIN_MAX when it only switches Max mode on ("1", "on", "true", "yes") or is empty: it names no PC. */
 const namesNone = (said: string) => !said.trim() || /^(1|on|true|yes)$/i.test(said.trim());
 
 /** What Max mode reads of a linked PC's last hello: what it can do, its memory, and its owner's ticks. */
-export type HelloLook = { can: string[]; memory: unknown; allow?: { lend?: boolean } | null; away?: string | null; guest?: unknown; cluster?: ClusterHello | null } | null;
-const helloNow = (id: string): HelloLook => lastHello(id);
+export type HelloLook = { can: string[]; memory: unknown; allow?: { lend?: boolean } | null; away?: string | null; guest?: unknown; cluster?: ClusterHello | null; loanEnded?: LoanEnded | null } | null;
+const helloNow = (id: string): HelloLook => lastHello(id) ?? peerHello(id);
+/** A lender's runner facts: a linked PC's hello, or a node cluster member's peer hello. */
+const runnerOf = (id: string): RunnerHello | undefined => (lastHello(id)?.runner ?? (peerHello(id) as { runner?: RunnerHello } | null)?.runner) ?? undefined;
+
+/**
+ * The lenders of a cluster this PC hosts as a node (src/jobrun/peercluster.ts), set by src/jobrun/node.ts: `on` while
+ * the PC it works for has one switched on here. Then those PCs, reached directly, are the ones borrowed from.
+ */
+let nodeLenders: () => { on: boolean; lenders: Remote[]; read?: () => Promise<void> } = () => ({ on: false, lenders: [] });
+export const setNodeLenders = (f: typeof nodeLenders): void => void (nodeLenders = f);
+/** The PCs Max mode may borrow from by default: a node cluster's members while it is on, else the linked PCs. */
+function lendRemotes(): Remote[] {
+  const n = nodeLenders();
+  return n.on && !hasCluster(d?.store?.peek()?.cluster) ? n.lenders : (d?.store?.peek()?.remotes ?? []);
+}
 
 /** Whether linked PC `r` is borrowed from with no PC named: its owner allows it (its last hello) and it is not opted out or Backups only here. */
 export const lendsHere = (r: Remote, h: HelloLook): boolean => h?.allow?.lend === true && r.noBorrow !== true && r.backupsOnly !== true;
@@ -42,7 +58,7 @@ export const lendsInCluster = (r: Remote, h: HelloLook): boolean => h?.allow?.le
  * The linked PCs to borrow from: those named in TOMLIN_MAX (by name or id); else, with a saved cluster, its members that
  * can lend while it is on (and none while it is off); else every one that allows it (lendsHere).
  */
-export function maxPcs(said = process.env.TOMLIN_MAX ?? '', remotes: Remote[] = d.store.peek()?.remotes ?? [], hello: (id: string) => HelloLook = helloNow, cluster: ClusterSet | undefined = d?.store?.peek()?.cluster): Remote[] {
+export function maxPcs(said = process.env.TOMLIN_MAX ?? '', remotes: Remote[] = lendRemotes(), hello: (id: string) => HelloLook = helloNow, cluster: ClusterSet | undefined = d?.store?.peek()?.cluster): Remote[] {
   if (namesNone(said)) return maxCandidates(remotes, cluster).filter(r => hello(r.id)?.allow?.lend === true);
   const names = said.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
   return remotes.filter(r => names.includes(r.name.toLowerCase()) || names.includes(r.id.toLowerCase()));
@@ -299,6 +315,9 @@ const ports = new Map<string, { server: Server; port: number; last: string }>();
  * from it"). Its owner's tick is not read here: that is asked when a load starts.
  */
 function mayBorrow(id: string): boolean {
+  // A node cluster's member: borrowed from while that cluster is on here (and no Cluster of this PC's own is saved).
+  const n = nodeLenders();
+  if (n.on && !hasCluster(d?.store?.peek()?.cluster)) return n.lenders.some(x => x.id === id);
   const saved = d?.store?.peek();
   const remotes = saved?.remotes ?? [];
   if (!remotes.some(x => x.id === id)) return false;
@@ -341,8 +360,10 @@ async function portFor(r: Remote): Promise<number> {
       if (why) {
         entry.last = why;
         log.warn('max', `The stream to "${who}" ended: ${why}. If a model was loaded on it, it stops; load it again to use the PCs that lend now.`);
-        // A lender that stopped answering while it held layers in its RAM is given less from now on.
-        void lenderLost(now.id, who, why);
+        // A lender that stopped answering while it held layers in its RAM is given less from now on; one that ended the
+        // loan itself (its disk floor, its owner back, its tick taken off) is not, as its RAM did not fail it.
+        const at = Date.now();
+        void lendersSay([now.id]).then(said => (lenderChoseEnd(said, at) ? log.info('max', `"${who}" ended the loan itself (${theirWords(said[0].ended!.why)}), so what it is given in RAM stays as it was.`) : lenderLost(now.id, who, why)));
       }
     }, (e: Error) => {
       entry.last = e.message;
@@ -387,6 +408,48 @@ export function secondLoanWhy(model: string, holder: string, inUse: string[]): s
 /** Why `model` (its name) cannot borrow now, asked before anything is unloaded ('' when it can): as maxLoad checks it. */
 export const loanBusyWhy = (model: string): string => secondLoanWhy(model, lastBorrower, lendersInUse());
 
+/**
+ * After a runner here stopped on a lender's RPC server going away (src/loanend.ts RPC_GONE): each lender of that load (by
+ * id) is asked now how its last loan to this PC ended, by its hello (a node cluster's members by their peer hello).
+ * Never throws: a PC that cannot be reached is said as not answering. `ask`: a test puts a stand-in here.
+ */
+export async function lendersSay(ids: string[], ms = 4000, ask: (r: Remote, ms: number) => Promise<{ loanEnded?: LoanEnded | null }> = askHello): Promise<LenderSaid[]> {
+  const remotes = d?.store?.peek()?.remotes ?? [];
+  const n = nodeLenders();
+  let peersRead = false;
+  const out: LenderSaid[] = [];
+  for (const id of [...new Set(ids)]) {
+    const r = remotes.find(x => x.id === id);
+    if (r) {
+      const h = await ask(r, ms).catch(() => null);
+      out.push(h ? { name: labelOf(r), answered: true, ended: h.loanEnded } : { name: labelOf(r), answered: false });
+      continue;
+    }
+    const p = n.lenders.find(x => x.id === id);
+    if (!p) continue;
+    if (!peersRead) {
+      peersRead = true;
+      await n.read?.().catch(() => undefined);
+    }
+    const h = peerHello(id);
+    out.push(h ? { name: p.name, answered: true, ended: h.loanEnded } : { name: p.name, answered: false });
+  }
+  return out;
+}
+
+/**
+ * Whether the one lender asked (`said`, from lendersSay) ended its loan to this PC itself around `faultAt` (ms): a reason
+ * other than its RPC server stopping (src/maxlend.ts stoppedWords), which may be its RAM running out.
+ */
+export function lenderChoseEnd(said: LenderSaid[], faultAt: number): boolean {
+  const s = said[0];
+  if (!s?.answered || !s.ended || /^its RPC server /.test(s.ended.why)) return false;
+  return lenderEnd([s], faultAt).lender;
+}
+
+/** Whether a runner's stop at `faultAt` (ms) was a lender's, with the words (src/loanend.ts lenderEnd), its lenders asked now. */
+export const lenderEndOf = async (ids: string[], faultAt: number, ask?: Parameters<typeof lendersSay>[2]): Promise<{ lender: boolean; words: string }> => lenderEnd(await lendersSay(ids, 4000, ask), faultAt);
+
 /** Why the last stream to linked PC `id` failed or ended ('' when none did). */
 export const lastFault = (id: string) => ports.get(id)?.last ?? '';
 
@@ -416,14 +479,14 @@ export async function rpcFor(pcs = maxPcs(), host: Option[] = d.runner?.options?
   const notes: string[] = [];
   // One build for the whole set (src/runnermatch.ts): what each PC says it can run safely, this PC's own list too.
   const buildOfPin = (pin: string) => d.runner?.runtimes.buildOfPin(pin) ?? '';
-  const members: Member[] = [{ name: 'This PC', host: true, options: host }, ...pcs.map(r => ({ id: r.id, name: r.name, host: false, ...optionsOf(lastHello(r.id)?.runner, buildOfPin) }))];
+  const members: Member[] = [{ name: 'This PC', host: true, options: host }, ...pcs.map(r => ({ id: r.id, name: r.name, host: false, ...optionsOf(runnerOf(r.id), buildOfPin) }))];
   const chosen = pickBuild(members);
   lastMatch = { at: new Date().toISOString(), build: chosen.build, needs: chosen.needs, line: chosen.line };
   if (chosen.line) notes.push(`Max mode: ${chosen.line}`);
   if (chosen.needs.length) return { endpoints, lent, notes, ...(chosen.build ? { build: chosen.build } : {}), needs: chosen.needs };
   const mine = chosen.build ?? '';
   for (const r of pcs.filter(x => chosen.lenderIds.includes(x.id))) {
-    const clash = buildClash(mine, labelOf(r), lastHello(r.id)?.runner?.rpc);
+    const clash = buildClash(mine, labelOf(r), runnerOf(r.id)?.rpc);
     if (clash) {
       notes.push(`Max mode: ${clash}`);
       continue;
@@ -435,6 +498,8 @@ export async function rpcFor(pcs = maxPcs(), host: Option[] = d.runner?.options?
       // Said with the load, so a speed read from it is never taken for a sealed one.
       if (plain) notes.push(`Max mode: the link to "${labelOf(r)}" is NOT encrypted (both PCs chose an unencrypted cluster link): faster on the network, readable on the home network.`);
       else if (r.plainLink === true) notes.push(`Max mode: "${labelOf(r)}" did not allow an unencrypted cluster link, so its link is sealed as usual.`);
+      // In this PC's log too, every load: before, only the lender's log said which way a stream went.
+      log.info('max', plain ? `The link to "${labelOf(r)}" for this load is NOT encrypted (both PCs chose an unencrypted cluster link).` : `The link to "${labelOf(r)}" for this load is encrypted (sealed)${r.plainLink === true ? ': it did not allow an unencrypted cluster link' : ''}.`);
       endpoints.push(`127.0.0.1:${await portFor(r)}`);
       lent.push(labelOf(r));
       ids.push(r.id);
@@ -469,7 +534,9 @@ export const LEND_CARD_ROOM = 2 * 2 ** 30;
 export async function maxLoad(model: string, said = process.env.TOMLIN_MAX ?? '', pcs = maxPcs(said), ask: (pcs: Remote[], host?: Option[]) => Promise<MaxLoad> = rpcFor, host?: Option[], o: { alone?: AloneFacts; hello?: (id: string) => HelloLook; maxOff?: boolean; cluster?: ClusterSet } = {}): Promise<MaxLoad | null> {
   // Max off borrows nothing (L34: Mistral split over two linked PCs with the chat's Max switch off). Only a saved
   // Cluster, its own switch, or TOMLIN_MAX naming PCs borrows for a load the Max switch did not ask for.
-  if (o.maxOff && namesNone(said) && !hasCluster('cluster' in o ? o.cluster : d?.store?.peek()?.cluster)) {
+  // A cluster the PC this node works for switched on here (src/jobrun/peercluster.ts) borrows like a saved Cluster: the
+  // work sent here (chats, loads, agents) never carries a Max switch, and that PC may be off.
+  if (o.maxOff && namesNone(said) && !hasCluster('cluster' in o ? o.cluster : d?.store?.peek()?.cluster) && !nodeLenders().on) {
     if (pcs.length) log.info('max', `${model}: not borrowed, runs on this PC alone: Max mode is off for this load.`);
     return null;
   }

@@ -17,6 +17,8 @@ export const PICTURE_MEMORY_CAN = 'carry-memory-image';
 export const MOUNTED = '/run/tomlin-node/models';
 /** Every Linux has this one, writable by anyone, half the RAM by default. */
 export const SHM = '/dev/shm';
+/** Where a live (stick) system has its medium: a node installed onto a drive has none. */
+export const LIVE_MEDIUM = '/run/live/medium';
 
 const isDir = (dir: string): boolean => {
   try {
@@ -40,6 +42,10 @@ const writable = (dir: string): boolean => {
  * stick's start script mounted, else one inside /dev/shm.
  */
 export function memoryDir(o: { platform?: string; env?: Record<string, string | undefined>; isDir?: (dir: string) => boolean; writable?: (dir: string) => boolean; make?: (dir: string) => void } = {}): string | null {
+  // A node installed onto its own drive from a stick (TOMLIN_USB_NODE set, but no live system under it) keeps models on
+  // that drive: held in RAM they took what it could lend, and were sent again at each start for nothing.
+  const envNow = o.env ?? process.env;
+  if ((o.platform ?? process.platform) === 'linux' && envNow.TOMLIN_USB_NODE && !(envNow.TOMLIN_MEMORY_MODELS ?? '').trim() && !(o.isDir ?? isDir)(LIVE_MEDIUM)) return null;
   const env = o.env ?? process.env;
   const dirThere = o.isDir ?? isDir;
   const canWrite = o.writable ?? writable;

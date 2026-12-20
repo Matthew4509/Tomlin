@@ -42,7 +42,9 @@ import { callWords, inCallOrder, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROU
 import * as savePoints from '../savepoints.ts';
 import { ARTIST_LINE, ASK_ARTIST, artistArgs, artistCallWords } from '../artisttool.ts';
 import { FILES_HELD_NOTE, FILE_GROW, FILE_ROUNDS, FILE_TOOLS, FileTurn, NONE_SAVED_NOTE, asksChangeIn, changeClaimed, deniedFor, earlierFilesLine, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
-import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, type Kind, type Permit } from '../permits.ts';
+import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, tierOf, type Kind, type Permit } from '../permits.ts';
+import { runsOf } from '../helpers.ts';
+import { helperToolFor } from './helpertool.ts';
 import { cardTimer, followUpWords, lateCardWords, latePermits, notYetWords, skippedLine, waitingNote } from '../permitwait.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
@@ -1038,6 +1040,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     fileTurn = files;
     const turnKit = i.kitOk ? await kitFor({ perms, gate, perCall: i.webPerCall, root: i.filesRoot, web: !!turnWeb, webUses: () => turnWeb?.uses ?? [], page: u => turnWeb?.pageOf(u) ?? null, second: i.second, canQueue: true, saved: () => files?.saved ?? [] }) : null;
     kit = turnKit;
+    // Helpers (src/helpers.ts): other hires the lead may give a task to, on this PC's other runners or linked PCs.
+    const helpers = i.kitOk ? await helperToolFor({ chat: openId, lead: member?.id ?? '', leadPc: target && !target.here ? ((r: ReturnType<typeof brains.parseRef>) => (r.kind === 'remote' ? r.pc : 'here'))(brains.parseRef(target.ref)) : 'here', leadRunner: target && !target.here ? null : runner, gate, tier: tierOf(perms, 'subagent'), send, signal: ac.signal, web: webAsked && !webWhy ? { search, seed: webSeed } : null, guard, say: i.say }) : null;
     // A message that asks for no change (only to read, look or summarise): each save is asked on its own card.
     if (mode === 'message' && !asksChangeIn(message, history.filter(l => l.role === 'user' && !l.refused).map(l => l.content))) gate.readOnly('your message asked to read or look, not to change a file');
     // The web and files together: the web's rounds and two more for the saves, or FILE_ROUNDS when that is more. With six
@@ -1046,9 +1050,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     // alone keeps its own rounds.
     const webRounds = turnWeb ? (research ? RESEARCH_BUDGET.rounds : WEB_ROUNDS) : 0;
     const baseRounds = files && turnWeb ? Math.max(FILE_ROUNDS, webRounds + 2) : files ? FILE_ROUNDS : webRounds;
-    const tools = turnWeb || files || turnKit ? {
-      defs: [...(turnWeb ? WEB_TOOLS : []), ...(files ? [...FILE_TOOLS, ASK_ARTIST] : []), ...(turnKit?.defs ?? [])],
+    const tools = turnWeb || files || turnKit || helpers ? {
+      defs: [...(turnWeb ? WEB_TOOLS : []), ...(files ? [...FILE_TOOLS, ASK_ARTIST] : []), ...(turnKit?.defs ?? []), ...(helpers?.defs ?? [])],
       run: async (n: string, a: string, sig: AbortSignal, round: number) => {
+        // A helper's answer is read as any tool's is: it may hold what a page it read said.
+        if (helpers?.has(n)) return guard('a helper', await helpers.run(n, a, sig));
         // A picture from the artist through the queue: asked like a save, since it can write over a picture of the project.
         if (n === 'ask_artist' && files) {
           const got = artistArgs(a);
@@ -1105,16 +1111,20 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         return got;
       },
       // Web calls in one go run side by side: each site keeps its own pace, so pages on two sites take turns.
-      parallel: (n: string) => !isFileTool(n) && n !== 'ask_artist' && !turnKit?.has(n),
+      // Helpers too: each works on its own PC (src/helpers.ts keeps one a PC and three a chat).
+      parallel: (n: string) => !!helpers?.has(n) || (!isFileTool(n) && n !== 'ask_artist' && !turnKit?.has(n)),
       rounds: Math.max(baseRounds, turnKit?.rounds ?? 0),
       ...(files ? { grow: { ...FILE_GROW } } : {}),
       // A long research answer: older results are cut down and the working notes handed back (src/researchtools.ts).
       ...(turnKit?.fold ? { fold: turnKit.fold } : {}),
-      onCall: (n: string, a: string) => i.say(turnKit?.has(n) ? turnKit.words(n, a) : n === 'ask_artist' ? artistCallWords(a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a)),
+      onCall: (n: string, a: string) => i.say(helpers?.has(n) ? helpers.words(a) : turnKit?.has(n) ? turnKit.words(n, a) : n === 'ask_artist' ? artistCallWords(a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a)),
+      // A call that could not be read (broken JSON, a required argument missing): said, so the page shows the call was
+      // tried; the engine answers it with why and asks for it again once.
+      onBroken: (n: string) => i.say(`The ${helpers?.has(n) ? 'helper' : n.replace(/_/g, ' ')} call could not be read, so it is asked for again`),
       // A call written to a tool that was not offered (src/engine.ts): a web one, with Web off, is said under the answer.
       onMissing: (n: string) => { if (!turnWeb && webToolName(n)) webTried = true; },
     } : undefined;
-    return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(files ? [ARTIST_LINE] : []), ...(turnKit?.lines ?? [])], withFiles: !!i.filesRoot };
+    return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(files ? [ARTIST_LINE] : []), ...(turnKit?.lines ?? []), ...(helpers?.lines ?? [])], withFiles: !!i.filesRoot };
   };
   try {
     if (target && !target.here) {
@@ -1685,6 +1695,10 @@ export const chatGet: Routes = {
     const id = url.searchParams.get('id');
     const open = id === null ? await openChat() : await chats.get(id);
     return json(res, 200, { lines: open ? await chats.lines(open.id) : [], chat: open ? { ...open, here: chatPersonHere(open.who), large: largeOf(open), docs: await docStore.list(open.id), live: liveAnswers.has(open.id), saveTo: await saveToOf(open) } : null });
+  },
+  '/api/chat/helpers': async ({ res, url }) => {
+    // ?chat=<id>: that chat's helper runs (src/helpers.ts), with their whole text; kept in memory, the last 50.
+    return json(res, 200, { runs: runsOf(String(url.searchParams.get('chat') ?? '')) });
   },
   '/api/chat/pic': async ({ res, url }) => {
     // ?chat=<id>&file=<name>: a picture sent in that chat, shown in his message.

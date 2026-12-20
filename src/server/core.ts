@@ -22,7 +22,7 @@ import { crashedHere, cudaOrder, Runtimes } from '../runtimes.ts';
 import { hardwareKey, RunnerChecks } from '../runnercheck.ts';
 import { Models } from '../models.ts';
 import { memoryDir } from '../memmodels.ts';
-import { ModelsHome, drivesKnown } from '../modelhome.ts';
+import { ModelsHome, driveRank, drivesKnown } from '../modelhome.ts';
 import { torrentDirOf, torrentDrivesKept } from '../torrentdirs.ts';
 import * as driveJobs from '../drivejobs.ts';
 import { Store, type ChatLine, type Settings } from '../store.ts';
@@ -185,6 +185,8 @@ export const backupsHome = new ModelsHome(join(HOME.home, 'backups-home.txt'), j
 driveJobs.useFiles(join(HOME.home, 'drive-jobs.json'), join(HOME.home, 'drive-pools.json'));
 export const chatModels = new Models(join(modelsHome.dir(), 'chat'), HOME.modelsFile, process.env.TOMLIN_MODELS);
 chatModels.cacheMs = 2000;
+// The same model file on several drives is loaded from the fastest one (its kind, then its measured load speed).
+chatModels.speedOf = driveRank;
 // A walk the caller waited on that was slow (the models disk busy, or asleep) is said, with how long TOMLIN was held up.
 chatModels.slow = ms => log.warn('models', `Listing the models folders took ${(ms / 1000).toFixed(1)} s, and TOMLIN answered nobody meanwhile (the disk was slow to answer).`);
 // Models streamed here from a linked PC are held in RAM (a Linux node; src/memmodels.ts): listed with the rest.

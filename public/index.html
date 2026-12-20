@@ -115,6 +115,7 @@
   <div class="home-main">
   <section class="home-start" id="home-start" aria-labelledby="home-start-title">
     <h3 id="home-start-title">Getting started?</h3>
+    <p><button class="btn primary" type="button" id="home-start-guide">Open the getting started guide</button></p>
     <ol class="home-start-steps">
       <li><span class="home-start-n" aria-hidden="true">1</span><button class="btn" type="button" id="home-start-hire">Hire staff</button></li>
       <li><span class="home-start-n" aria-hidden="true">2</span><button class="btn" type="button" id="home-start-model">Install a model</button></li>
@@ -123,7 +124,7 @@
   </section>
   <div class="home-head">
     <button class="btn quiet back" type="button" data-back>&#8249; Chats and staff</button>
-    <div class="home-greet"><h2 id="home-title">Home</h2><span class="home-date" id="home-date"></span></div>
+    <div class="home-greet"><h2 id="home-title">Home</h2><span class="home-date-line"><span class="home-date" id="home-date"></span><button class="home-dot" type="button" id="home-dot" aria-label="Switch Home layout">.</button></span></div>
     <button class="btn quiet claude-open" type="button" id="claude-open" title="Copy and paste this prompt into Claude. It can then split tasks and manage your network">Connect Claude</button>
   </div>
   <div class="home-setup" id="home-setup" hidden></div>
@@ -359,9 +360,10 @@
     <h2 id="thispc-title">This PC</h2>
   </div>
   <div class="fault" id="thispc-fault" role="alert" hidden></div>
-  <section class="set-part" aria-label="What this PC is and where it keeps things">
-    <div class="set-card" id="thispc-roles"></div>
-  </section>
+  <div class="role-switch" role="radiogroup" aria-label="What this PC is">
+    <button type="button" role="radio" aria-checked="true" id="role-admin"><b>Admin</b><small>Uses its own and other PCs</small></button>
+    <button type="button" role="radio" aria-checked="false" id="role-node"><b>Node</b><small>Works for another PC</small></button>
+  </div>
   <section class="set-part node-switch" aria-labelledby="node-share-title">
     <h3 id="node-share-title">Node</h3>
     <div class="set-card">
@@ -373,7 +375,7 @@
       <p class="hint set-block" id="node-allow-why" role="status" hidden></p>
       <div class="hint set-block" id="node-pin-need" role="status" hidden>
         <p>A node must have the app lock, so it is still off. The PIN is set under Settings, Data and lock, or here. <button class="btn" type="button" id="node-pin-set">Set a PIN…</button></p>
-        <p class="node-nopin-risk">Without a PIN: anyone who sits at this PC can open TOMLIN and change it (its sharing, staff, guest passes and links) with nothing asked; a PC linked with this PC's setup code (not a guest pass) holds its admin key, so it can update it, turn it off, delete its models and change its permissions with nothing typed here; and its chats and files are as readable as they are with a PIN (they are not encrypted either way). The links to other PCs stay encrypted.</p>
+        <details class="hint"><summary>What happens without a PIN?</summary><p class="node-nopin-risk">Without a PIN:anyone who sits at this PC can open TOMLIN and change it (its sharing, staff, guest passes and links) with nothing asked; a PC linked with this PC's setup code (not a guest pass) holds its admin key, so it can update it, turn it off, delete its models and change its permissions with nothing typed here; and its chats and files are as readable as they are with a PIN (they are not encrypted either way). The links to other PCs stay encrypted.</p></details>
         <label class="check"><input type="checkbox" id="node-nopin-tick"> I refuse to have a PIN and acknowledge the risks</label>
         <button class="btn" type="button" id="node-nopin-go" disabled>Turn the node on without a PIN</button>
       </div>
@@ -405,12 +407,54 @@
         </div>
       </div>
       <details class="hint node-unattended" id="node-hibernate">
-        <summary><b>(!) Three Windows settings for a node that runs on its own</b></summary>
-        <ol>
-          <li><b>Turn off hibernation.</b> A hibernating node stops answering. Windows also keeps a hidden file for it about three quarters the size of this PC's RAM. In Command Prompt, run as administrator, type <code>powercfg /h off</code> (<code>powercfg /h /size</code> shows how big the file is).</li>
-          <li><b>Sign in automatically.</b> For a node with no screen or keyboard (headless). After a restart Windows waits at the password screen, and TOMLIN does not start until someone signs in. Press Windows + R, type <code>netplwiz</code>, untick <b>Users must enter a user name and password to use this computer</b>, and enter the password once. If that box is missing, turn off <b>Settings › Accounts › Sign-in options › For improved security, only allow Windows Hello sign-in</b> first. Anyone at the PC can then sign in, so use it only for a PC in a safe place.</li>
-          <li><b>Stop the "finish setting up your device" and backup reminders.</b> Windows can show a full-screen prompt after an update or start, and TOMLIN does not answer behind it. In <b>Settings › System › Notifications › Additional settings</b>, untick the options about suggesting ways to finish setting up this device and about tips and suggestions. Names differ a little between Windows versions.</li>
+        <summary><b>(!) Windows settings for a node that runs on its own</b></summary>
+        <p>Open PowerShell as administrator: Start menu, type <b>PowerShell</b>, right-click it, <b>Run as administrator</b>. Paste a box into it and press Enter. <b>Check</b> reads this PC's settings and changes nothing.</p>
+        <div class="node-code-row"><button class="btn" type="button" id="win-check">Check</button><span class="hint" id="win-said" role="status"></span></div>
+        <ol class="win-steps">
+          <li data-win="awake"><b>Stay awake on mains power</b> <span class="win-tick"></span>
+            <span class="win-why">A sleeping or hibernating node stops answering. This also deletes the hibernation file (about three quarters the size of the RAM).</span>
+            <div class="cmd-box"><code>powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0; powercfg /h off</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <span class="win-why">The screen may still turn off (optional, after 10 minutes):</span>
+            <div class="cmd-box"><code>powercfg /change monitor-timeout-ac 10</code><button class="btn" type="button" data-copy>Copy</button></div></li>
+          <li data-win="signin"><b>Sign in automatically after a restart</b> <span class="win-tick"></span>
+            <span class="win-why">Windows otherwise waits at the sign-in screen after an update, and TOMLIN does not start. Anyone at the PC can then use it: only for a PC in a safe place. It asks the account (Enter keeps the one you are signed in as; a Microsoft account: its email) and its password (not the PIN).</span>
+            <div class="cmd-box"><code>&amp; {
+  $u = Read-Host "Account to sign in as (Enter for $env:USERNAME; a Microsoft account: type its email)"
+  if (-not $u) { $u = $env:USERNAME }
+  $p = Read-Host "That account's password (not the PIN)" -AsSecureString
+  $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+  Set-ItemProperty $k AutoAdminLogon '1'
+  Set-ItemProperty $k DefaultUserName $u
+  Set-ItemProperty $k DefaultDomainName $(if ($u -like '*@*') { 'MicrosoftAccount' } else { $env:COMPUTERNAME })
+  Set-ItemProperty $k DefaultPassword ([Net.NetworkCredential]::new('', $p).Password)
+  'Done. Restart to check it signs in by itself.'
+}</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <span class="win-why">The password is kept in the registry, where anyone with administrator rights on this PC can read it. To turn it off again:</span>
+            <div class="cmd-box"><code>&amp; { $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; Set-ItemProperty $k AutoAdminLogon '0'; Remove-ItemProperty $k DefaultPassword -ErrorAction SilentlyContinue; 'Automatic sign-in is off.' }</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <details><summary>Or with Windows' own window (keeps the password encrypted)</summary>
+            <span class="win-why">Paste this first (on Windows 11 it brings back the box the next step needs):</span>
+            <div class="cmd-box"><code>reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device" /v DevicePasswordLessBuildVersion /t REG_DWORD /d 0 /f</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <span class="win-why">Then press Windows + R, paste this and press Enter. Untick <b>Users must enter a user name and password to use this computer</b>, press OK and type the password twice.</span>
+            <div class="cmd-box"><code>netplwiz</code><button class="btn" type="button" data-copy>Copy</button></div></details></li>
+          <li data-win="reminders"><b>No "finish setting up your device" screens</b> <span class="win-tick"></span>
+            <span class="win-why">Windows can show a full-screen prompt after an update, and TOMLIN does not answer behind it. This turns off those reminders and Windows' tips for this account.</span>
+            <div class="cmd-box"><code>&amp; {
+  foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager') { if (-not (Test-Path $k)) { New-Item $k | Out-Null } }
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' ScoobeSystemSettingEnabled 0 -Type DWord
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' SubscribedContent-338389Enabled 0 -Type DWord
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' SoftLandingEnabled 0 -Type DWord
+  'Setup reminders and tips are off.'
+}</code><button class="btn" type="button" data-copy>Copy</button></div></li>
+          <li data-win="updates"><b>Fewer surprise restarts</b>
+            <span class="win-why">Windows restarts for updates outside its active hours. This opens the page: set <b>Active hours</b> to the hours the node works.</span>
+            <div class="cmd-box"><code>start ms-settings:windowsupdate-options</code><button class="btn" type="button" data-copy>Copy</button></div></li>
+          <li data-win="remote"><b>Remote Desktop: disconnect, never sign out</b>
+            <span class="win-why">Close a Remote Desktop window with its X: TOMLIN keeps running. <b>Sign out</b> from the Start menu ends TOMLIN with the session.</span></li>
         </ol>
+        <details><summary>Let it sleep, and wake it over the network instead</summary>
+          <span class="win-why">This PC wakes a sleeping node with a wake-on-LAN message when work comes. Switch on <b>Wake on LAN</b> (often <b>Power On by PCI-E</b>) in the node's BIOS, use a network cable (not Wi-Fi), and paste this on the node so its network card wakes it only for that message:</span>
+          <div class="cmd-box"><code>Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Set-NetAdapterPowerManagement -WakeOnMagicPacket Enabled</code><button class="btn" type="button" data-copy>Copy</button></div>
+        </details>
       </details>
     </div>
       <div class="set-block node-gated" hidden>
@@ -437,6 +481,9 @@
       <p class="hint">The link is encrypted with no history, and no prompts stored. All work is saved on the hosts pc, if host if offline, work is stored temporarily for up to 72hours before vanishing.</p>
       </details></div>
     </div>
+  </section>
+  <section class="set-part" aria-label="What this PC is and where it keeps things">
+    <div class="set-card" id="thispc-roles"></div>
   </section>
   <section class="set-part" aria-labelledby="node-models-title">
     <h3 id="node-models-title">Models on this PC</h3>
@@ -924,6 +971,12 @@
       <label class="theme-tile"><input type="radio" name="colours" value="silly"><span class="tp-box" aria-hidden="true"><span class="tp tp-silly"><i class="tp-bar"></i><i class="tp-rail"></i><i class="tp-card"></i><i class="tp-btn"></i></span></span><span class="theme-tile-name">Vibe code</span><span class="theme-tile-about">Hot pink, and hot vibes</span></label>
     </fieldset>
     <p class="set-said" data-colours-today></p>
+    <!-- Home layout (public/althome.js): Classic, or Alt with Start the day; the full stop after Home's date switches it too. -->
+    <fieldset class="home-layout-pick" data-home-layout>
+      <legend>Home layout</legend>
+      <label class="check"><input type="radio" name="home-layout" value="classic"> Classic</label>
+      <label class="check"><input type="radio" name="home-layout" value="alt"> Alt: Start the day (load staff at the start of a day)</label>
+    </fieldset>
   </div>
 </section>
 
@@ -1030,6 +1083,7 @@
   <div class="home-head">
     <button class="btn quiet back" type="button" data-back>&#8249; Chats and staff</button>
     <h2 id="help-title">Help</h2>
+    <button class="btn" type="button" id="help-guide">Getting started guide</button>
     <a class="btn quiet" href="help/index.html" target="_blank" rel="noopener">Open in its own tab</a>
   </div>
   <div class="help-body page-body help-frame-body">
@@ -1120,9 +1174,17 @@
         <button class="btn quiet chat-whole chat-in-menu" type="button" id="chat-copy" title="Copy this whole chat" aria-label="Copy this whole chat"></button>
         <button class="btn quiet chat-whole" type="button" id="chat-find-open" hidden title="Find in this chat: bring back an older message, word for word" aria-label="Find in this chat"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
           <button class="btn quiet chat-whole chat-memory chat-in-menu" type="button" id="notebook-open" title="What this person and the team remember: see, change or delete each line" aria-label="Memory"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3M9 7h6M9 11h4"/></svg></button>
+        <!-- The helpers the lead gave tasks to (chathelpers.js): shown once this chat has helper runs. -->
+        <button class="btn quiet chat-helpers-open" type="button" id="chat-helpers-open" hidden aria-expanded="false" aria-controls="chat-helpers" title="The helpers this chat's lead gave tasks to: each one's PC, model, state and words"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="6" r="3"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M12 9v3M12 12l-5.5 4M12 12l5.5 4"/></svg><span id="chat-helpers-count">Subagents (0)</span></button>
         <button class="btn quiet" type="button" id="chat-menu-open" hidden title="Change their model, rename, empty or delete this chat" aria-label="This chat: change their model, rename, empty or delete">…</button>
       </div>
     </div>
+    <!-- Subagents: one row per helper run of this chat, opened from the button above (chathelpers.js). -->
+    <aside class="helpers-panel" id="chat-helpers" aria-labelledby="chat-helpers-title" hidden>
+      <div class="helpers-head"><h2 id="chat-helpers-title">Subagents</h2><button class="btn quiet" type="button" id="chat-helpers-close" title="Close Subagents" aria-label="Close Subagents">&#215;</button></div>
+      <p class="hint helpers-about">The helpers this chat's lead gave tasks to. Open a row to see its whole task and its words as they come.</p>
+      <div class="helpers-list" id="chat-helpers-list"></div>
+    </aside>
     <div class="pane-body">
             <div class="fit-note hint" hidden></div>
       <div class="progress" hidden><div class="p-track"><div class="p-fill"></div></div><div class="p-text"></div></div>
@@ -1577,10 +1639,18 @@
   </form>
 </dialog>
 
-<!-- A2: the 10 recovery codes, shown once (after the first lock, or New set); closes only once one is typed back. -->
+<!-- Getting started guide (startguide.js): six tiles, then the chosen one's steps. -->
+<dialog id="guide-dlg" class="guide-dlg" aria-labelledby="guide-title">
+  <div class="help-body">
+    <h2 id="guide-title">Getting started</h2>
+    <div id="guide-body"></div>
+  </div>
+</dialog>
+
+<!-- A2: the 10 recovery codes, shown once (after the first lock, or New set); closes with I've saved them (nothing typed back). -->
 <dialog id="codes-dlg" class="small-dlg" aria-labelledby="codes-title">
   <form class="help-body private-form" id="codes-form">
-    <!-- No Close bar (chatview.js adds one to an h2 that comes first): only a code typed back closes it. -->
+    <!-- No Close bar (chatview.js adds one to an h2 that comes first): only I've saved them closes it. -->
     <div><h2 id="codes-title">Your recovery codes</h2></div>
     <p class="hint">If you forget your PIN or password, one of these sets a new one (on the lock screen, <b>Use a recovery code</b>). Each code works once. Keep them somewhere safe, away from this PC: they are shown only now.</p>
     <ol class="codes-list" id="codes-list"></ol>
@@ -1590,8 +1660,6 @@
       <button class="btn" type="button" id="codes-print">Print</button>
     </div>
     <p class="hint" id="codes-said" role="status"></p>
-    <label class="field"><span>To show you kept them, type one of the codes</span><input id="codes-back" type="text" autocomplete="off" spellcheck="false" maxlength="16" placeholder="XXXXX-XXXXX"></label>
-    <div class="fault" id="codes-fault" role="alert" hidden></div>
     <p class="hint" id="codes-next" role="note" hidden></p>
     <div class="team-actions">
       <button class="btn primary" type="submit" id="codes-done">I've saved them</button>
@@ -2634,6 +2702,7 @@
 <script src="lib/chatfaces.js"></script>
 <script src="lib/chatproject.js"></script>
 <script src="lib/chatstreams.js"></script>
+<script src="lib/helperruns.js"></script>
 <script src="lib/chatwords.js"></script>
 <script src="lib/cleanupmath.js"></script>
 <script src="lib/codesave.js"></script>
@@ -2658,6 +2727,7 @@
 <script src="lib/sendqueue.js"></script>
 <script src="lib/setupcode.js"></script>
 <script src="lib/stafforder.js"></script>
+<script src="lib/stickchoice.js"></script>
 <script src="lib/plannerstages.js"></script>
 <script src="lib/queuecols.js"></script>
 <script src="app.js"></script>
@@ -2684,6 +2754,7 @@
 <script src="clusterextra.js"></script>
 <script src="netmap.js"></script>
 <script src="homeview.js"></script>
+<script src="startguide.js"></script>
 <script src="chats.js"></script>
 <script src="clips.js"></script>
 <script src="voice.js"></script>
@@ -2694,6 +2765,7 @@
 <script src="notes.js"></script>
 <script src="recentside.js"></script>
 <script src="chatpics.js"></script>
+<script src="chathelpers.js"></script>
 <script src="mute.js"></script>
 <script src="roles.js"></script>
 <script src="usb.js"></script>
@@ -2726,6 +2798,9 @@
 <script src="modelmove.js"></script>
 <script src="cleanup.js"></script>
 <script src="pcs.js"></script>
+<script src="driveinstall.js"></script>
+<script src="gpufix.js"></script>
+<script src="althome.js"></script>
 <script src="hire.js"></script>
 <script src="queue.js"></script>
 <script src="board.js"></script>

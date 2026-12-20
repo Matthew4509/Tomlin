@@ -24,9 +24,10 @@ import { cleanPin, hashSecret } from '../lock.ts';
 import { cleanBackupName, NUDGE_CHECKS } from '../owner.ts';
 import type { Remote } from '../store.ts';
 import { d, sleep } from './shared.ts';
-import { asksTo, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
+import { asksTo, clusterHeld, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
+import * as stick from '../stickmodel.ts';
 import { computeNow } from '../compute.ts';
-import { publishedSentence, shippedHashes, type HashIndex } from '../hfhashes.ts';
+import { checkPublished, publishedSentence, shippedHashes, withRecorded, type HashIndex } from '../hfhashes.ts';
 import { gpuNow } from '../gpu.ts';
 import * as ub from '../updatebusy.ts';
 import { keyIdHeld, keyUsable, ownPinTaken, pinTyped } from './hostpins.ts';
@@ -362,11 +363,70 @@ const GBs = (n: number) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `$
  * `sums`: each file's whole SHA-256, worked out by the check itself (no second read), for TOMLIN's list of published
  * files (src/hfhashes.ts); `published`: what that list says of them, in plain words.
  */
-export type Proof = { checked: true; sums: { name: string; bytes: number; sha256: string }[]; published: string } | { checked: false; why: string };
+export type Proof = { checked: true; sums: { name: string; bytes: number; sha256: string }[]; published: string; disk: boolean } | { checked: false; why: string };
 
 /** A proved check: its sums, and what TOMLIN's list of published files says of them (read from disk, never online). */
-function proved(sums: { name: string; bytes: number; sha256: string }[]): Proof {
-  return { checked: true, sums, published: publishedSentence(shippedHashes(), sums) };
+function proved(sums: { name: string; bytes: number; sha256: string }[], index: HashIndex = shippedHashes(), disk = false): Proof {
+  return { checked: true, sums, published: publishedSentence(index, sums), disk };
+}
+
+/**
+ * "Checked byte for byte", and whether the new copy was proved read back from its drive (src/diskread.ts). When it was
+ * not (an older TOMLIN on the other PC, or a drive or system that cannot be read directly), the bytes may have come
+ * from the memory the system keeps of a file just written, or from the drive: which is not known, so neither is claimed.
+ */
+export function checkedWords(disk: boolean): string {
+  return disk ? 'checked byte for byte, read back from its drive' : 'checked byte for byte (not proved read from its drive: it may have come from memory)';
+}
+
+/** What this PC wrote down of a model at download (src/server/backups.ts recordedHere): never throws. */
+async function recordedOf(kind: 'chat' | 'image', name: string, id: string): Promise<{ repo: string; sums: Record<string, string> }> {
+  const none = { repo: '', sums: {} as Record<string, string> };
+  return (await d.recordedSums?.(kind, name, id).catch(() => none)) ?? none;
+}
+
+/** TOMLIN's list of published files with this PC's download record of the model added (hfhashes withRecorded). */
+export async function publishedFor(kind: 'chat' | 'image', name: string, id: string): Promise<HashIndex> {
+  const r = await recordedOf(kind, name, id);
+  return withRecorded(shippedHashes(), r.repo, r.sums);
+}
+
+/**
+ * Before a move deletes the file a copy came from: each file's whole SHA-256 as the check read it, held against what
+ * this PC wrote down when it was downloaded (Hugging Face's) and against TOMLIN's list of published files. The check
+ * compares the two PCs' reads, and both reads on the sending PC usually come from the same memory: one bad memory bit
+ * there gives a wrong copy that still "matches". A hash known to be the file's catches that. '' when nothing says the
+ * file is wrong (or nothing is known of it); else why the file it came from must stay. `sums`: one per file, or fewer
+ * when a read was not steady (then it stays too).
+ */
+export async function removeRisk(kind: 'chat' | 'image', id: string, name: string, files: number, sums: { name: string; bytes: number; sha256: string }[], theirs: Record<string, string> = {}): Promise<string> {
+  if (sums.length < files) return 'a part of it read differently once on this PC, so its whole SHA-256 is not sure';
+  // `theirs`: the download record of the PC the file came from (a Move from a linked PC), which this PC may not have.
+  return sumsRisk(files, sums, { ...(await recordedOf(kind, name, id)).sums, ...theirs }, shippedHashes(), 'on this PC');
+}
+
+/**
+ * removeRisk's test, pure: each file's whole SHA-256 as read (`sums`, one per file; fewer when a read was not steady)
+ * against `recorded` (a download record: lower-case file name -> SHA-256) and, for a file with no record, TOMLIN's list
+ * of published files. '' when nothing says a file is wrong (or nothing is known of it); else why the file a copy came
+ * from must stay. `where`: where the read that was not steady happened, in words.
+ */
+export function sumsRisk(files: number, sums: { name: string; bytes: number; sha256: string }[], recorded: Record<string, string>, index: HashIndex, where: string): string {
+  if (sums.length < files) return `a part of it read differently once ${where}, so its whole SHA-256 is not sure`;
+  for (const s of sums) {
+    const want = recorded[basename(s.name).toLowerCase()];
+    if (want && want !== s.sha256) return `${basename(s.name)} as read now does not match the SHA-256 written down when it was downloaded (a memory slip, or a damaged file)`;
+    if (!want && checkPublished(index, { name: basename(s.name), bytes: s.bytes, sha256: s.sha256 }).kind === 'differs') return `${basename(s.name)} as read now matches no published version of it (a memory slip, or a damaged file)`;
+  }
+  return '';
+}
+
+/** A download record as another PC said it (carry-files with `sums`): lower-case file names to SHA-256s, nothing else. */
+export function cleanSums(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, x] of Object.entries(v as Record<string, unknown>).slice(0, 200)) if (typeof x === 'string' && /^[0-9a-f]{64}$/i.test(x) && k.length <= 300) out[basename(k).toLowerCase()] = x.toLowerCase();
+  return out;
 }
 
 /** Why a check could not finish, in plain words: Stop pressed, the link dropped, or what that PC answered (an older TOMLIN cannot check). */
@@ -422,13 +482,26 @@ export async function proveSent(w: carry.Wire, o: { kind: carry.CarryKind; model
   const onWhole = (k: number, sha256: string) => void sums.push({ name: o.files[k].name, bytes: o.files[k].bytes, sha256 });
   let which: carry.SentVerdict | null = null;
   const onWhich = (v: carry.SentVerdict) => void (which = v);
+  let disk = false;
+  const onDisk = (all: boolean) => void (disk = all);
   try {
-    bad = await carry.verifySent(w, { kind: o.kind, model: o.model, name: o.name, files: o.files, progress: o.progress, signal: o.signal, onBad, onWhole, onWhich, ...where, ...(o.range ? { range: o.range } : {}), ...(o.published ? { published: o.published } : {}) });
+    bad = await carry.verifySent(w, { kind: o.kind, model: o.model, name: o.name, files: o.files, progress: o.progress, signal: o.signal, onBad, onWhole, onWhich, onDisk, ...where, ...(o.range ? { range: o.range } : {}), ...(o.published ? { published: o.published } : {}) });
   } catch (e) {
     return { checked: false, why: uncheckedWhy(e, o.signal, o.pcName) };
   }
-  if (!bad) return proved(sums);
+  if (!bad) {
+    await sayChecked(w, { kind: o.kind, model: o.model, name: o.name, files: sentFiles, ...where });
+    return proved(sums, o.published, disk);
+  }
   throw new Error(failedWords({ pc: o.pcName, bad, aside, which, move: false }));
+}
+
+/**
+ * Tells the PC a model was sent to that its check passed, so it lists the files from now (src/checking.ts): until then
+ * it does not, and an older TOMLIN there lists them as soon as they are in (it does not know this door). Never throws.
+ */
+export async function sayChecked(w: carry.Wire, ask: Record<string, unknown>): Promise<void> {
+  await w.ask('/worker/carry-checked', ask).catch(() => undefined);
 }
 
 /**
@@ -442,14 +515,16 @@ export async function provePulled(w: carry.Wire, o: { kind: 'chat' | 'image'; mo
   let bad: string | null;
   const sums: { name: string; bytes: number; sha256: string }[] = [];
   const onWhole = (k: number, name: string, sha256: string) => void sums.push({ name: basename(o.got.files[k] ?? name), bytes: 0, sha256 });
+  let disk = false;
+  const onDisk = (all: boolean) => void (disk = all);
   try {
-    bad = await carry.verifyPulled(w, { kind: o.kind, model: o.model, paths: o.got.files, progress: o.progress, signal: o.signal, onWhole, ...(o.range ? { range: o.range } : {}) });
+    bad = await carry.verifyPulled(w, { kind: o.kind, model: o.model, paths: o.got.files, wrote: o.got.wrote, progress: o.progress, signal: o.signal, onWhole, onDisk, ...(o.range ? { range: o.range } : {}) });
   } catch (e) {
     return { checked: false, why: uncheckedWhy(e, o.signal, o.pcName) };
   }
   if (!bad) {
     for (const [k, x] of sums.entries()) x.bytes = await carry.sizeOf(o.got.files[k]);
-    return proved(sums);
+    return proved(sums, undefined, disk);
   }
   const dropped = await carry.dropPulled(o.got);
   throw new Error(`The copy here is not the same as the file on "${o.pcName}" (${bad}), so it is not used and not listed here. ${dropped ? 'The copy here was deleted: copy it again.' : 'Delete what is left of it here (Models), then copy it again.'}`);
@@ -487,14 +562,24 @@ async function copyPlan(b: Record<string, unknown>): Promise<Plan> {
       });
       d.carry.onInstalled();
       if (!proof.checked) return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}) from "${r.name}": ${notChecked(proof.why)} To prove it, delete it here and copy it again.`;
-      return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${r.name}" and checked byte for byte. ${proof.published} ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
+      return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${r.name}" and ${checkedWords(proof.disk)}. ${proof.published} ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
     }
     d.carry.onInstalled();
-    const bad = await carry.verifyPulled(w, { kind, model, paths: got.files, progress, signal });
+    const pulledSums: { name: string; bytes: number; sha256: string }[] = [];
+    const onPulled = (k: number, name: string, sha256: string) => void pulledSums.push({ name: basename(got.files[k] ?? name), bytes: 0, sha256 });
+    const bad = await carry.verifyPulled(w, { kind, model, paths: got.files, wrote: got.wrote, progress, signal, onWhole: onPulled });
     if (bad) {
       const dropped = await carry.dropPulled(got);
       d.carry.onInstalled();
       throw new Error(`The copy here did not check out against the file on "${r.name}" (${bad}), so nothing was deleted there. ${dropped ? 'The copy here was deleted: try again.' : 'Delete the copy here, then try again.'}`);
+    }
+    for (const [k, x] of pulledSums.entries()) x.bytes = await carry.sizeOf(got.files[k]);
+    // Held against the download record of the PC it came from too (an older TOMLIN there says none): this PC seldom has one.
+    const theirs = cleanSums(await w.ask('/worker/carry-files', { kind, model, sums: true }).then(a => a.sums).catch(() => null));
+    const risk = await removeRisk(kind, model, shared!.name, got.files.length, pulledSums, theirs);
+    if (risk) {
+      log.warn('carry', `Move of ${shared!.name} from ${r.name}: kept there: ${risk}`);
+      return `${shared!.name} is on this PC now and matched the file on "${r.name}" byte for byte, but it stays on "${r.name}": ${risk}. Check both before you delete either.`;
     }
     // Only the files copied and checked go there (an older PC there ignores the list: the copy here was whole, see pull).
     const gone = await removeModelOn({ pc: r.id, kind, id: model, files: got.files.map(f => basename(f)), ...(typeof b.nodePin === 'string' ? { nodePin: b.nodePin } : {}) });
@@ -576,14 +661,16 @@ async function sendPlan(b: Record<string, unknown>): Promise<Plan> {
     // even when nothing was sent (one left by an earlier send that was cut short, or one not proved then, is proved now).
     // Held in its memory already: that may be its drive's copy, which this send did not make, so it is left as it is.
     // A copy that fails its check throws here, before a hire is put on it.
-    const proof = memory && !sent ? null : await proveSent(w, { kind, model, name, files, pcName: r.name, progress, signal, ...(memory ? { where: 'memory' as const } : {}) });
+    // Held against this PC's download record of it as well as the list that ships with TOMLIN, so its words can say it is the published file.
+    const published = kind === 'chat' || kind === 'image' ? await publishedFor(kind, name, model) : undefined;
+    const proof = memory && !sent ? null : await proveSent(w, { kind, model, name, files, pcName: r.name, progress, signal, ...(memory ? { where: 'memory' as const } : {}), ...(published ? { published } : {}) });
     const moved = hire ? await moveHireThere(r, files[0].name, hire) : '';
     if (!proof) return moved ? `${name} is on "${r.name}" now.${moved}` : `${name} was on "${r.name}" already: nothing was sent.`;
     // Checked: said so. Not checked: said plainly first, with how to prove it last.
-    const said = proof.checked ? `checked byte for byte.${proof.published ? ` ${proof.published}` : ''}` : notChecked(proof.why);
+    const said = proof.checked ? `${checkedWords(proof.disk)}.${proof.published ? ` ${proof.published}` : ''}` : notChecked(proof.why);
     const tail = proof.checked ? '' : ' Press Copy file again to check it: nothing is sent again, both PCs read it through.';
     if (moved) return `${name} is on "${r.name}" now, ${said}${moved}${tail}`;
-    if (!sent) return proof.checked ? `${name} was on "${r.name}" already: nothing was sent, and it was checked byte for byte against this PC's file.${proof.published ? ` ${proof.published}` : ''}` : `${name} was on "${r.name}" already: nothing was sent, and it is NOT checked (${proof.why}).${tail}`;
+    if (!sent) return proof.checked ? `${name} was on "${r.name}" already: nothing was sent, and it was ${checkedWords(proof.disk)} against this PC's file.${proof.published ? ` ${proof.published}` : ''}` : `${name} was on "${r.name}" already: nothing was sent, and it is NOT checked (${proof.why}).${tail}`;
     if (memory) return proof.checked
       ? `${name} is in the memory of "${r.name}" now, ${said} Nothing was written to its drive. It is gone when "${r.name}" is turned off, and is copied again when next needed.`
       : `${name} is in the memory of "${r.name}" now, with nothing written to its drive: ${said} It is gone when "${r.name}" is turned off, and is copied again, and checked, when next needed.`;
@@ -731,13 +818,18 @@ export interface AheadDeps {
  * tried again at the next hello, so it is not lost for the rest of that start (1 Dec: Test Stick Two's model was never
  * streamed ahead, and why went only to the window). Returns the model sent, or ''.
  */
-export async function streamAheadRound(pc: { id: string; name: string; since: string }, models: string[], deps: AheadDeps): Promise<string> {
+export async function streamAheadRound(pc: { id: string; name: string; since: string }, models: string[], deps: AheadDeps, want: Record<string, 'memory' | 'drive'> = {}): Promise<string> {
   for (const model of models) {
     const key = `${pc.id} ${pc.since} ${model}`;
     if (aheadTried.has(key)) continue;
     const name = model.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, '');
-    const offer = await deps.offer(pc.id, name);
-    const why = !offer ? `this PC has no copy of it to send, or "${pc.name}" takes no models now` : offer.where !== 'memory' ? `it does not fit the memory free on "${pc.name}" now` : '';
+    const got = await deps.offer(pc.id, name);
+    // A hire set to "Save model to USB drive" (src/stickmodel.ts): copied to the stick's drive whatever its RAM has room for.
+    const offer: LoadBack | null = got && want[model] === 'drive' ? (({ roomWhy: _r, ...o }) => ({ ...o, where: 'drive' as const }))(got) : got;
+    // A node installed onto its own drive holds no models in memory (no roomWhy: it has no such folder): a copy on its
+    // drive, once, stays there for every start after. A hire set to "load to ram" is never copied to the drive instead.
+    const toDrive = !!offer && offer.where === 'drive' && !offer.roomWhy && want[model] !== 'memory';
+    const why = !offer ? `this PC has no copy of it to send, or "${pc.name}" takes no models now` : offer.where !== 'memory' && !toDrive ? `it does not fit the memory free on "${pc.name}" now` : '';
     if (why) {
       if (!aheadSaid.has(`${key} ${why}`)) {
         aheadSaid.add(`${key} ${why}`);
@@ -748,7 +840,7 @@ export async function streamAheadRound(pc: { id: string; name: string; since: st
     aheadTried.add(key);
     const sent = await deps.send(offer!);
     if (sent.status === 200) {
-      deps.say(`${offer!.name}: "${pc.name}" started without it, so it is streamed back into its memory now, before anyone asks (a hire works on it).`);
+      deps.say(toDrive ? `${offer!.name}: "${pc.name}" does not have it, so it is copied to its drive now, once (a hire works on it).` : `${offer!.name}: "${pc.name}" started without it, so it is streamed back into its memory now, before anyone asks (a hire works on it).`);
       return offer!.model;
     }
     // Refused (another stream there, the PC busy): tried again at a later hello.
@@ -772,20 +864,51 @@ export function forgetAhead(): void {
  * is wanted. Only on a stick, only into memory with room, once for each start of that stick (a model deleted there on
  * purpose during the same run is not brought back), and one at a time (streamAheadRound). Never throws.
  */
-export function streamAheadOnHello(r: Remote, h: Hello): void {
+export function streamAheadOnHello(r: Remote, h: Hello, deps: { round?: typeof streamAheadRound; load?: (pc: string, model: string) => Promise<unknown>; drop?: (pc: string, model: string) => Promise<unknown>; heldByCluster?: boolean } = {}): void {
   if (h.usb !== true || !h.up?.since || h.guest) return;
+  // A stick that lends its memory now: the models in its RAM no hire set to "load to ram" uses are given back, once each.
+  for (const id of stick.dropOnLend(r.id, h, d.staff.list())) {
+    const key = `${r.id} ${h.up.since} drop ${id}`;
+    if (aheadTried.has(key)) continue;
+    aheadTried.add(key);
+    log.info('stick', `${id}: let go from the RAM of "${r.name}" while it lends its memory (no hire has it set to load to ram there; it is streamed again when a chat needs it).`);
+    void (deps.drop ?? ((pc: string, model: string) => dropFromStick(r, model)))(r.id, id).catch(() => undefined);
+  }
   if (aheadBusy.has(r.id) || transfers.view().some(t => t.pc === r.id && t.state === 'working')) return;
-  const have = new Set(h.models.map(m => m.id.toLowerCase()));
-  const models = [...new Set(d.staff.list().flatMap(m => [m.model, m.fallback]).map(x => brains.parseRef(x ?? '')).filter(b => b.kind === 'remote' && b.pc === r.id && !!b.model).map(b => (b as { model: string }).model))].filter(m => !have.has(m.toLowerCase()));
-  if (!models.length) return;
+  // What each hire's choice wants there (src/stickmodel.ts): "Stream on demand" (the default) sends nothing now.
+  const plan = stick.aheadPlan(r.id, r.name, h, d.staff.list(), model => d.chatList().find(x => brains.sameModel(x.name, model.replace(/\.gguf$/i, '')))?.bytes ?? 0);
+  for (const s of plan.skipped) {
+    const key = `${r.id} ${h.up.since} ${s.model} ${s.why}`;
+    if (aheadSaid.has(key)) continue;
+    aheadSaid.add(key);
+    log.info('stick', `${s.model} was not saved to the drive of "${r.name}": ${s.why}. It is streamed into its RAM when a chat needs it.`);
+  }
+  // "Stream model, load to ram when pc is on": once it is there, it is loaded (once each start), never while the stick
+  // lends its memory or is busy.
+  const busy = stick.loadWhy(r.name, h, deps.heldByCluster ?? clusterHeld(r.id));
+  for (const model of busy ? [] : plan.load.slice(0, 1)) {
+    const key = `${r.id} ${h.up.since} load ${model}`;
+    if (aheadTried.has(key)) continue;
+    aheadTried.add(key);
+    log.info('stick', `${model}: loaded on "${r.name}" now, so the first chat does not wait (a hire has it set to load to ram there).`);
+    void (deps.load ?? ((pc: string, m: string) => loadOn({ pc, model: m })))(r.id, model).catch(() => undefined);
+  }
+  if (!plan.send.length) return;
+  const want: Record<string, 'memory' | 'drive'> = {};
+  for (const s of plan.send) if (s.where) want[s.model] = s.where;
   aheadBusy.add(r.id);
-  void streamAheadRound({ id: r.id, name: r.name, since: h.up.since }, models, {
+  void (deps.round ?? streamAheadRound)({ id: r.id, name: r.name, since: h.up.since }, plan.send.map(s => s.model), {
     offer: loadBackOffer,
-    send: o => sendTo({ pc: o.pc, kind: 'chat', model: o.model, where: 'memory' }),
+    send: o => sendTo({ pc: o.pc, kind: 'chat', model: o.model, where: o.where }),
     say: line => log.info('stick', line),
-  }).catch(() => '').finally(() => aheadBusy.delete(r.id));
+  }, want).catch(() => '').finally(() => aheadBusy.delete(r.id));
 }
 helloHooks.push(streamAheadOnHello);
+
+/** Deletes a model streamed into a stick's RAM (the stick's own check refuses one loaded or in use). */
+async function dropFromStick(r: Remote, id: string): Promise<void> {
+  await wireFor(r).ask('/worker/model-remove', { kind: 'chat', id });
+}
 
 /**
  * A hire's model was streamed into a Bootable USB stick's memory, and the stick was turned off or restarted since (its
@@ -899,12 +1022,24 @@ async function movePlan(b: Record<string, unknown>): Promise<Plan> {
     // files: the words say which side is damaged when that is known, and never to delete a file that is not proved so.
     let which: carry.SentVerdict | null = null;
     const onWhich = (v: carry.SentVerdict) => void (which = v);
-    const bad = await carry.verifySent(w, { kind, model, name, files, progress, signal, onBad, onWhich });
+    const sums: { name: string; bytes: number; sha256: string }[] = [];
+    const onWhole = (k: number, sha256: string) => void sums.push({ name: files[k].name, bytes: files[k].bytes, sha256 });
+    let disk = false;
+    const onDisk = (all: boolean) => void (disk = all);
+    const bad = await carry.verifySent(w, { kind, model, name, files, progress, signal, onBad, onWhich, onWhole, onDisk, published: await publishedFor(kind, name, model) });
     if (bad) throw new Error(failedWords({ pc: r.name, bad, aside, which, move: true }));
+    const risk = await removeRisk(kind, model, name, files.length, sums);
+    if (risk) {
+      log.warn('carry', `Move of ${name} to ${r.name}: kept on this PC: ${risk}`);
+      return `${name} is on "${r.name}" now and matched this PC's file byte for byte, but it stays on this PC: ${risk}. Check the copy on "${r.name}" before you delete either (Model storage, or a model check with --hash).`;
+    }
+    // Proved alike on both PCs, and nothing says this PC's read was wrong: listed there from now (with a risk it is
+    // not said, so the copy there is listed only once nothing has read it for a while, src/checking.ts).
+    await sayChecked(w, { kind, model, name, files: sentFiles });
     // Only the files sent and checked go here: when any other file of the model is here, none do.
     const gone = await d.removeModel!(kind, model, files.map(f => f.name));
     if (gone.status !== 200) return `${name} is on "${r.name}" now, copied and checked, but it stays on this PC: ${String(gone.body.error ?? 'it could not be removed')} Delete it here when you are ready.`;
-    return `${name} is on "${r.name}" now, checked byte for byte, and removed from this PC (${GBs(total)} freed).`;
+    return `${name} is on "${r.name}" now, ${checkedWords(disk)}, and removed from this PC (${GBs(total)} freed).`;
   } };
 }
 

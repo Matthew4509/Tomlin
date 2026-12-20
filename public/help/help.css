@@ -133,3 +133,12 @@ ol.steps > li::before { content: counter(step); position: absolute; left: 0; top
   .help-table tr { display: block; border-top: 1px solid var(--line); padding: 8px 0; }
   .help-table th, .help-table td { display: block; border: 0; padding: 2px 0; }
 }
+
+/* A command in a box with Copy at its right (app.js, help.js: [data-copy]). */
+.cmd-box { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; padding: 8px 8px 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.cmd-box code { flex: 1; min-width: 0; font: 13px/1.5 Consolas, ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 0; user-select: all; }
+.cmd-box .btn, .cmd-box button { flex: none; }
+.cmd-box button { font: inherit; font-size: 14px; padding: 4px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel, #fff); color: var(--ink); cursor: pointer; }
+.cmd-box button:hover { border-color: var(--accent); }
+.win-steps { display: grid; gap: 14px; padding-left: 22px; }
+.win-why { display: block; margin: 4px 0; }

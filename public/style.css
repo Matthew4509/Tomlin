@@ -857,6 +857,7 @@ dialog.preview-big { width: min(720px, calc(100vw - 32px)); }
 .mb { height: 100%; min-width: 0; }
 .mb-models, .mb-kept { background: var(--accent); }
 .mb-needed { background: repeating-linear-gradient(135deg, var(--accent) 0 5px, var(--accent-soft) 5px 10px); }
+.mb-inram { background: repeating-linear-gradient(90deg, var(--accent) 0 3px, var(--accent-soft) 3px 6px); }
 .mb-other { background: var(--ink-soft); opacity: .45; }
 .mb-free { background: transparent; }
 /* Linked PCs: tiles, as many across as fit at 280px or more (the Network page is at most --page-w wide);
@@ -1184,6 +1185,16 @@ dialog.look-pop h2 { margin: 0; font-size: var(--fs-lg); }
 
 dialog.small-dlg { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink); width: min(480px, 94vw); padding: 16px; }
 dialog.small-dlg::backdrop { background: rgba(0,0,0,.55); }
+/* Getting started guide (startguide.js): six tiles, then one tile's numbered steps. */
+dialog.guide-dlg { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink); width: min(760px, 96vw); max-height: 90vh; padding: 16px; }
+dialog.guide-dlg::backdrop { background: rgba(0,0,0,.55); }
+.guide-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 10px 0 4px; }
+.guide-tile { display: grid; gap: 6px; align-content: start; text-align: left; padding: 14px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; font: inherit; }
+.guide-tile:hover, .guide-tile:focus-visible { border-color: var(--accent); box-shadow: var(--shadow); }
+.guide-tile strong { font-size: var(--fs-md); }
+.guide-steps { display: grid; gap: 10px; margin: 10px 0 14px; padding: 0; list-style: none; }
+.guide-step { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.guide-step-txt { display: grid; gap: 2px; }
 dialog.finder-dlg { width: min(720px, 96vw); max-height: 92vh; overflow: auto; }
 .finder h3 { margin: 12px 0 4px; font-size: var(--fs-md); }
 .finder-done { margin: 12px 0 4px; font-size: var(--fs-lg); text-align: center; }
@@ -1503,6 +1514,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .node-card, .node-model { border-radius: var(--radius); }
 .mb-models, .mb-kept { background: var(--accent); }
 .mb-needed { background: repeating-linear-gradient(135deg, var(--ink-soft) 0 5px, var(--track) 5px 10px); }
+.mb-inram { background: repeating-linear-gradient(90deg, var(--ink-soft) 0 3px, var(--track) 3px 6px); }
 .mp-cat[aria-current="true"] { background: var(--panel); border-color: var(--line); box-shadow: var(--shadow-sm); }
 .mp-cat:hover { background: var(--track); }
 .mp-bar { background: var(--bg); }
@@ -1786,6 +1798,12 @@ body.app-locked > :not(#applock) { display: none !important; }
 .manage-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; max-width: var(--page-w); align-items: start; }
 /* Each tile as tall as its own words: one opened More does not stretch the others in its row. */
 .manage-none { margin: 0 0 14px; }
+/* Scan results (Manage): Connected, Not connected, Not seen for a week or more; a green tick or a red cross before each PC. */
+.manage-group + .manage-group { margin-top: 14px; }
+.manage-group h4 { margin: 0 0 6px; font-size: 13px; }
+.pc-mark { vertical-align: -4px; flex: none; }
+.pc-mark-on { color: var(--good); }
+.pc-mark-off { color: var(--bad); }
 @media (max-width: 1400px) { .manage-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 760px) { .manage-tiles { grid-template-columns: minmax(0, 1fr); } }
 .manage-name { font-size: var(--fs-md); }
@@ -3220,6 +3238,12 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .pc-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
 .pc-perms { flex-basis: 100%; }
 .pc-perms:empty { display: none; }
+/* A USB stick's hires and where each one's model lives there (lib/stickchoice.js), in its window and on the hire's page. */
+.pc-stick-models { flex-basis: 100%; }
+.pc-stick-models:empty { display: none; }
+.stick-choices { border: 1px solid var(--line); border-radius: 4px; margin: 8px 0; padding: 6px 10px; font-size: var(--fs-sm); }
+.stick-choices legend { font-weight: 600; padding: 0 4px; }
+.stick-choices .stick-choice { display: block; margin: 2px 0; }
 /* The models part's buttons share one row; the free-space words sit under them on a row of their own, so long words never push a button down. */
 .pc-free-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .pc-card-part > .pc-free-space { display: block; margin: 6px 0 0; font-size: 12px; }
@@ -3721,6 +3745,11 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .cluster-fold > summary { cursor: pointer; font-size: var(--fs-xs); font-weight: 600; padding: 6px 0; }
 .cluster-specs { list-style: none; margin: 8px 0 0; padding: 0; font-size: var(--fs-xs); }
 .cluster-specs li { padding: 3px 0; }
+.cluster-model-host .cluster-host-body { margin-top: 8px; }
+.cluster-host-where { list-style: none; margin: 4px 0 8px; padding: 0; font-size: var(--fs-xs); }
+.cluster-host-where li { padding: 3px 0; }
+.cluster-host-rec { margin: 8px 0 4px; }
+.cluster-host-go { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
 .cluster-llm { display: grid; gap: 6px; margin-top: 8px; }
 .cluster-llm-list { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
 .cluster-llm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 2px 6px; }
@@ -4045,6 +4074,10 @@ dialog.bk-dlg::backdrop { background: rgba(0,0,0,.55); }
 .usb-step h3 { display: flex; align-items: center; }
 .usb-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .usb-row input[type="text"] { min-width: 220px; }
+.usb-models { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.usb-model-list { list-style: none; margin: 6px 0; padding: 0; max-height: 320px; overflow-y: auto; font-size: var(--fs-xs); }
+.usb-model-list li { padding: 3px 0; }
+.usb-model-off { color: var(--ink-soft); }
 /* Settings, Allow remote connections (public/remote.js). */
 .remote-way-off { opacity: .55; }
 .remote-way-off:hover { box-shadow: var(--shadow-sm); }
@@ -4803,3 +4836,128 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .show-me { outline: 3px solid var(--accent); outline-offset: 3px; box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 6px; animation: show-me-pulse 1s ease-in-out 4; }
 @keyframes show-me-pulse { 50% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--accent) 12%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .show-me { animation: none; } }
+.usb-pop .help-body { display: grid; gap: 10px; }
+.usb-pop h2 { margin: 0; }
+.usb-pop p { margin: 0; }
+.usb-pop progress { width: 100%; height: 12px; }
+.usb-pop .usb-done { font-size: var(--fs-lg); }
+.usb-pop .usb-done-word { color: var(--good); font-weight: 600; }
+/* Graphics card check (gpufix.js): the found lines as a plain list; the warning's tick on its own line. */
+.gpu-dlg .help-body { display: grid; gap: 10px; }
+.gpu-dlg h2, .gpu-dlg p { margin: 0; }
+.gpu-lines { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.gpu-agree { display: flex; gap: 8px; align-items: flex-start; }
+.pc-gpu-fault { display: grid; gap: 6px; justify-items: start; margin-top: 8px; }
+/* Install onto a drive (driveinstall.js): the drives of a stick, each a plain button; a refused one greyed, with its
+   reason; the owner's warning in bold red; "Installed onto ..." large and in green in the progress pop-up. */
+.drive-dlg .help-body { display: grid; gap: 10px; }
+.drive-dlg h2, .drive-dlg p { margin: 0; }
+.drive-rows { display: grid; gap: 6px; max-height: 50vh; overflow-y: auto; }
+.drive-row { display: grid; gap: 2px; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+.drive-row:hover:not(:disabled) { border-color: var(--accent); }
+.drive-row.drive-off { opacity: 0.6; cursor: not-allowed; }
+.drive-row-why { color: var(--ink-soft); }
+.drive-warn { color: var(--bad); font-weight: 600; }
+.drive-word { font: inherit; padding: 6px 8px; }
+.drive-pop .drive-done { font-size: var(--fs-lg); }
+
+/* A command in a box with Copy at its right (app.js, help.js: [data-copy]). */
+.cmd-box { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; padding: 8px 8px 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.cmd-box code { flex: 1; min-width: 0; font-family: Consolas, ui-monospace, monospace; font-size: var(--fs-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 0; user-select: all; }
+.cmd-box .btn, .cmd-box button { flex: none; }
+
+/* This PC: the Admin / Node switch at the top (nodes.js roleSwitchShow; the same as Use this PC as a node). */
+.role-switch { flex: none; align-self: flex-start; width: auto; display: inline-flex; gap: 0; margin: 4px 0 18px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+.role-switch button { display: grid; gap: 2px; min-width: 170px; padding: 10px 18px; border: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.role-switch button + button { border-left: 1px solid var(--line); }
+.role-switch button b { font-size: var(--fs-md); }
+.role-switch button small { font-size: var(--fs-xs); color: var(--ink-soft, inherit); }
+.role-switch button[aria-checked="true"] { background: var(--accent); color: var(--panel); }
+.role-switch button[aria-checked="true"] small { color: inherit; opacity: .9; }
+
+/* Windows settings for a node (nodes.js winCheck): numbered steps, a line of why, then the boxes; Check marks each. */
+.win-steps { display: grid; gap: 14px; margin: 12px 0; padding-left: 22px; }
+.win-steps > li > b { font-size: var(--fs-md); }
+.win-why { display: block; margin: 4px 0; }
+.win-tick { margin-left: 8px; font-size: var(--fs-sm); }
+.win-tick.ok { color: var(--good); }
+.win-tick.no { color: var(--bad); }
+
+/* Model storage: PCs not answering, one folded line under the rest (modelstore.js offPart). */
+.ms-off { margin: 10px 0 0; }
+.ms-off > summary { cursor: pointer; color: var(--ink-soft, inherit); }
+
+/* ---- Subagents (chathelpers.js): the helpers the chat's lead gave tasks to, in a panel at the chat's right side, one row a run ---- */
+#pane-chat { position: relative; }
+.chat-helpers-open { display: inline-flex; align-items: center; gap: 6px; }
+.chat-helpers-open[hidden] { display: none; }
+.chat-helpers-open svg { flex: none; }
+.helpers-panel { position: absolute; right: 0; bottom: 0; top: 0; z-index: 5; width: min(560px, 100%); display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--panel); border-left: 1px solid var(--line); box-shadow: var(--shadow-lg); font-size: var(--fs-sm); }
+.helpers-panel[hidden] { display: none; }
+.helpers-panel .helpers-head { display: flex; align-items: center; gap: 8px; }
+.helpers-panel .helpers-head h2 { flex: 1; margin: 0; font-size: var(--fs-lg); }
+.helpers-panel .helpers-list { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 6px; }
+.helpers-panel .helper-run { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.helpers-panel .helper-run[open] { border-color: var(--accent); }
+.helpers-panel .helper-line { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr) auto auto auto; gap: 2px 10px; align-items: baseline; padding: 6px 10px; cursor: pointer; font-size: var(--fs-sm); }
+.helpers-panel .helper-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.helpers-panel .helper-name { font-weight: 600; }
+.helpers-panel .helper-pc, .helpers-panel .helper-model, .helpers-panel .helper-tps, .helpers-panel .helper-took { color: var(--ink-soft); }
+.helpers-panel .helper-task { grid-column: 1 / -1; color: var(--ink); }
+.helpers-panel .helper-state[data-state="working"] { color: var(--accent); font-weight: 600; }
+.helpers-panel .helper-state[data-state="waiting"] { color: var(--warn); }
+.helpers-panel .helper-state[data-state="done"] { color: var(--good); }
+.helpers-panel .helper-state[data-state="failed"] { color: var(--bad); font-weight: 600; }
+.helpers-panel .helper-state[data-state="stopped"] { color: var(--ink-soft); }
+.helpers-panel .helper-body { display: grid; gap: 4px; padding: 4px 10px 10px; border-top: 1px solid var(--line); }
+.helpers-panel .helper-part { margin: 4px 0 0; font-size: var(--fs-sm); }
+.helpers-panel .helper-whole, .helpers-panel .helper-words { margin: 0; padding: 6px 8px; max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-family: Consolas, ui-monospace, monospace; font-size: var(--fs-sm); }
+.helpers-panel .helper-whole { max-height: 8em; }
+.helpers-panel .helper-fault { margin: 0; }
+@media (max-width: 900px) { .helpers-panel { width: 100%; border-left: 0; } }
+
+/* ---- The alt Home, Start the day (public/althome.js) ----
+   The full stop after Home's date is a button that looks like the plain full stop (the date's own colour and size, no
+   tooltip) and switches the layout. Alt hides the classic parts above the project box and shows a strip of PC cards and
+   Start the day; the project box stays below it (both keep order -1, so the page's order puts them after the greeting).
+   Bars: used now in soft grey, what a load adds in the accent blue, what will not fit in the warning red. */
+.home-date-line { display: inline-flex; align-items: baseline; }
+.home-dot { background: none; border: 0; padding: 0 2px; margin: 0; font: inherit; color: var(--ink-soft); font-size: var(--fs-lg); line-height: inherit; cursor: default; border-radius: 4px; }
+.home-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.day-home { display: none; }
+#home.alt-home .home-main > :not(.home-head):not(#day-home):not(#home-ask) { display: none; }
+#home.alt-home .day-home { display: grid; gap: 16px; order: -1; }
+.day-pcs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.day-pc { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); display: grid; gap: 2px; font-size: var(--fs-sm); }
+.day-pc-off { opacity: .75; }
+.day-pc-head { display: flex; align-items: baseline; gap: 8px; }
+.day-pc-head .day-state { margin-left: auto; }
+.day-state { font-size: var(--fs-sm); font-weight: 600; }
+.day-ready, .day-plan-loaded { color: var(--good); }
+.day-loading, .day-busy, .day-plan-loading, .day-waiting { color: var(--warn); }
+.day-away, .day-not-answering, .day-failed, .day-plan-no { color: var(--bad); }
+.day-skipped, .day-plan-skip { color: var(--ink-soft); }
+.day-start { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); padding: 20px 20px 16px; display: grid; gap: 12px; }
+.day-start h3 { margin: 0; }
+.day-sets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.day-sets-label { font-size: var(--fs-sm); }
+.day-sets input[type="text"] { min-width: 0; width: 12em; }
+.day-groups { display: grid; gap: 14px; }
+.day-group { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg); display: grid; gap: 6px; }
+.day-group-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.day-bar { display: grid; grid-template-columns: 11em minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: var(--fs-xs); color: var(--ink-soft); }
+.day-track { height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; display: flex; }
+.day-track i { display: block; height: 100%; }
+.day-track .day-used { background: var(--ink-soft); opacity: .45; }
+.day-track .day-add { background: var(--accent); }
+.day-track .day-over { background: var(--bad); }
+.day-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.day-table th { text-align: left; font-weight: 600; color: var(--ink-soft); border-bottom: 1px solid var(--line); padding: 4px 6px; }
+.day-table td { border-bottom: 1px solid var(--line); padding: 6px; vertical-align: top; }
+.day-table tr:last-child td { border-bottom: 0; }
+.day-table .day-tick { width: 28px; }
+.day-table .hint { font-size: var(--fs-xs); }
+.day-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.day-sum { margin-right: auto; font-size: var(--fs-sm); color: var(--ink-soft); }
+.home-layout-pick { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px 16px 14px; margin: 16px 0 0; display: grid; gap: 8px; }
+.home-layout-pick legend { font-weight: 600; padding: 0 4px; }

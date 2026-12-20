@@ -8,7 +8,7 @@ const path = require('path');
 const cfg = require('./config');
 const { keyOf } = require('./projects');
 const { checkSite, isLocalHost, runByHost } = require('./live');
-const { state, refreshProjects, saveSettings } = require('./state');
+const { state, refreshProjectsAsync, saveSettings } = require('./state');
 
 const EVERY_CHOICES = [5, 10, 15];
 const everyMin = () => EVERY_CHOICES.includes(state.settings.liveEveryMin) ? state.settings.liveEveryMin : 15;
@@ -47,7 +47,9 @@ async function checkAllLive() {
   if (live.busy) return;
   live.busy = true; live.rev++;
   try {
-    const list = refreshProjects().filter(p => p.liveUrl);
+    // The async list: a round comes long after every folder's minute-long cache has run out, and the plain
+    // refreshProjects() would then walk every project folder with sync reads, the server answering nobody meanwhile.
+    const list = (await refreshProjectsAsync()).filter(p => p.liveUrl);
     // One queue per domain (paced 10 s apart, as before); up to 4 domains are asked at the same time.
     await runByHost(list, p => new URL(p.liveUrl).hostname.replace(/^www\./, ''), checkLive,
       { gapMs: cfg.DEMO ? 0 : 10000, parallel: 4, onError: (e, p) => console.error('Live check of ' + p.liveUrl + ' failed: ' + ((e && e.message) || e)) });

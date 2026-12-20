@@ -19,13 +19,54 @@
 <article>
 <h1>Windows settings for a node</h1>
 <p class="lead">Hibernation, automatic sign-in, setup reminders, sleep and waking, start with the PC.</p>
-<p>A node that runs on its own (no screen, no keyboard) needs three Windows settings, listed on the Network page under <b>(!) Three Windows settings for a node that runs on its own</b>.</p>
-<h2>The three settings</h2>
-<ol class="steps">
-          <li><b>Turn off hibernation.</b> A hibernating node stops answering. Windows also keeps a hidden file for it about three quarters the size of this PC's RAM. In Command Prompt, run as administrator, type <code>powercfg /h off</code> (<code>powercfg /h /size</code> shows how big the file is).</li>
-          <li><b>Sign in automatically.</b> For a node with no screen or keyboard (headless). After a restart Windows waits at the password screen, and TOMLIN does not start until someone signs in. Press Windows + R, type <code>netplwiz</code>, untick <b>Users must enter a user name and password to use this computer</b>, and enter the password once. If that box is missing, turn off <b>Settings › Accounts › Sign-in options › For improved security, only allow Windows Hello sign-in</b> first. Anyone at the PC can then sign in, so use it only for a PC in a safe place.</li>
-          <li><b>Stop the "finish setting up your device" and backup reminders.</b> Windows can show a full-screen prompt after an update or start, and TOMLIN does not answer behind it. In <b>Settings › System › Notifications › Additional settings</b>, untick the options about suggesting ways to finish setting up this device and about tips and suggestions. Names differ a little between Windows versions.</li>
+<p>A node that runs on its own (no screen, no keyboard) needs these Windows settings. They are on This PC under <b>(!) Windows settings for a node that runs on its own</b>, where <b>Check</b> marks which are done on that PC.</p>
+<h2>The settings</h2>
+<p>Open PowerShell as administrator: Start menu, type <b>PowerShell</b>, right-click it, <b>Run as administrator</b>. Paste a box into it and press Enter.</p>
+        <ol class="win-steps">
+          <li data-win="awake"><b>Stay awake on mains power</b>
+            <span class="win-why">A sleeping or hibernating node stops answering. This also deletes the hibernation file (about three quarters the size of the RAM).</span>
+            <div class="cmd-box"><code>powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0; powercfg /h off</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <span class="win-why">The screen may still turn off (optional, after 10 minutes):</span>
+            <div class="cmd-box"><code>powercfg /change monitor-timeout-ac 10</code><button class="btn" type="button" data-copy>Copy</button></div></li>
+          <li data-win="signin"><b>Sign in automatically after a restart</b>
+            <span class="win-why">Windows otherwise waits at the sign-in screen after an update, and TOMLIN does not start. Anyone at the PC can then use it: only for a PC in a safe place. It asks the account (Enter keeps the one you are signed in as; a Microsoft account: its email) and its password (not the PIN).</span>
+            <div class="cmd-box"><code>&amp; {
+  $u = Read-Host "Account to sign in as (Enter for $env:USERNAME; a Microsoft account: type its email)"
+  if (-not $u) { $u = $env:USERNAME }
+  $p = Read-Host "That account's password (not the PIN)" -AsSecureString
+  $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+  Set-ItemProperty $k AutoAdminLogon '1'
+  Set-ItemProperty $k DefaultUserName $u
+  Set-ItemProperty $k DefaultDomainName $(if ($u -like '*@*') { 'MicrosoftAccount' } else { $env:COMPUTERNAME })
+  Set-ItemProperty $k DefaultPassword ([Net.NetworkCredential]::new('', $p).Password)
+  'Done. Restart to check it signs in by itself.'
+}</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <span class="win-why">The password is kept in the registry, where anyone with administrator rights on this PC can read it. To turn it off again:</span>
+            <div class="cmd-box"><code>&amp; { $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; Set-ItemProperty $k AutoAdminLogon '0'; Remove-ItemProperty $k DefaultPassword -ErrorAction SilentlyContinue; 'Automatic sign-in is off.' }</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <details><summary>Or with Windows' own window (keeps the password encrypted)</summary>
+            <span class="win-why">Paste this first (on Windows 11 it brings back the box the next step needs):</span>
+            <div class="cmd-box"><code>reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device" /v DevicePasswordLessBuildVersion /t REG_DWORD /d 0 /f</code><button class="btn" type="button" data-copy>Copy</button></div>
+            <span class="win-why">Then press Windows + R, paste this and press Enter. Untick <b>Users must enter a user name and password to use this computer</b>, press OK and type the password twice.</span>
+            <div class="cmd-box"><code>netplwiz</code><button class="btn" type="button" data-copy>Copy</button></div></details></li>
+          <li data-win="reminders"><b>No "finish setting up your device" screens</b>
+            <span class="win-why">Windows can show a full-screen prompt after an update, and TOMLIN does not answer behind it. This turns off those reminders and Windows' tips for this account.</span>
+            <div class="cmd-box"><code>&amp; {
+  foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager') { if (-not (Test-Path $k)) { New-Item $k | Out-Null } }
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' ScoobeSystemSettingEnabled 0 -Type DWord
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' SubscribedContent-338389Enabled 0 -Type DWord
+  Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' SoftLandingEnabled 0 -Type DWord
+  'Setup reminders and tips are off.'
+}</code><button class="btn" type="button" data-copy>Copy</button></div></li>
+          <li data-win="updates"><b>Fewer surprise restarts</b>
+            <span class="win-why">Windows restarts for updates outside its active hours. This opens the page: set <b>Active hours</b> to the hours the node works.</span>
+            <div class="cmd-box"><code>start ms-settings:windowsupdate-options</code><button class="btn" type="button" data-copy>Copy</button></div></li>
+          <li data-win="remote"><b>Remote Desktop: disconnect, never sign out</b>
+            <span class="win-why">Close a Remote Desktop window with its X: TOMLIN keeps running. <b>Sign out</b> from the Start menu ends TOMLIN with the session.</span></li>
         </ol>
+        <details><summary>Let it sleep, and wake it over the network instead</summary>
+          <span class="win-why">This PC wakes a sleeping node with a wake-on-LAN message when work comes. Switch on <b>Wake on LAN</b> (often <b>Power On by PCI-E</b>) in the node's BIOS, use a network cable (not Wi-Fi), and paste this on the node so its network card wakes it only for that message:</span>
+          <div class="cmd-box"><code>Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Set-NetAdapterPowerManagement -WakeOnMagicPacket Enabled</code><button class="btn" type="button" data-copy>Copy</button></div>
+        </details>
 <h2>Start TOMLIN when this PC starts</h2>
 <p>On the node, <b>Start TOMLIN when this PC starts</b> (This PC; the same as <b>Start on start up</b> in the My PC window) starts TOMLIN with Windows, and <b>Start it again</b> starts it if it has stopped. It needs TOMLIN started by its installed program or by Start TOMLIN.cmd (see <a href="installing.html">Installing TOMLIN</a>).</p>
 <h2>Sleep and waking</h2>

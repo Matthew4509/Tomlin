@@ -13,6 +13,7 @@ import { dirname, join, parse, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { writeAtomicSync } from './atomic.ts';
+import { diskHashFile } from './diskread.ts';
 import { gbText } from './bytes.ts';
 
 const GB = 2 ** 30;
@@ -106,6 +107,45 @@ export class ModelsHome {
     const now = dir && !same(dir, this.usual) ? dir : null;
     const earlier = [...r.earlier, ...(r.dir ? [r.dir] : [])].filter((e, i, all) => !(now && same(e, now)) && all.findIndex(x => same(x, e)) === i);
     this.write(now, earlier);
+    // A found folder chosen by the owner is an ordinary choice from now on: later, Move may offer to empty it.
+    const found = this.found();
+    if (now && found.some(f => same(f, now))) writeAtomicSync(this.foundFile(), `${found.filter(f => !same(f, now)).join('\r\n')}\r\n`);
+  }
+
+  /**
+   * Folders read where they are, as folders used before: each drive's own TOMLIN\models that holds models but this file
+   * does not name (this PC set up again on a new C:, or a drive brought from another PC). Each once; the ones added.
+   */
+  adopt(dirs: string[]): string[] {
+    const r = this.read();
+    const known = [this.usual, ...(r.dir ? [r.dir] : []), ...r.earlier];
+    const added: string[] = [];
+    for (const d of dirs) if (d && !known.some(k => same(k, d)) && !added.some(a => same(a, d))) added.push(d);
+    if (!added.length) return added;
+    this.write(r.dir, [...r.earlier, ...added]);
+    // Named apart (models-found.txt beside this file): found, not left behind, so Move does not offer to bring them in.
+    const found = this.found();
+    writeAtomicSync(this.foundFile(), `${[...found, ...added.filter(a => !found.some(f => same(f, a)))].join('\r\n')}\r\n`);
+    return added;
+  }
+
+  private foundFile(): string {
+    return join(dirname(this.file), 'models-found.txt');
+  }
+
+  /** The folders adopt added: read where they are, never offered to Move. */
+  found(): string[] {
+    try {
+      return readFileSync(this.foundFile(), 'utf8').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  /** The folders used before whose models Move brings into the chosen one: others() without the found drive folders. */
+  movable(): string[] {
+    const found = this.found();
+    return this.others().filter(d => !found.some(f => same(f, d)));
   }
 
   /** A folder used before that holds no model any more is not read again. */
@@ -440,6 +480,19 @@ export function driveSpeed(kind: DriveKind | 'nvme' | undefined, read: number | 
   return kind === 'hdd' ? 'hdd' : null;
 }
 
+/**
+ * How fast the drive of `path` loads models, as one number (higher is faster; 0: nothing known): its kind first (NVMe,
+ * then another SSD, then a hard disk, then a very slow one), then its measured load speed among drives of one kind.
+ * For picking which of a model's copies is loaded (src/models.ts loadPath). Reads only what is already kept: no disk.
+ */
+export function driveRank(path: string): number {
+  const drive = driveOf(path);
+  const read = driveRatesNow()[drive];
+  const kind = driveSpeed(kindOfDrive(drive), read);
+  const step = kind === 'nvme' ? 4 : kind === 'ssd' ? 3 : kind === 'hdd' ? 2 : kind === 'very slow' ? 1 : 0;
+  return step * 1e10 + (typeof read === 'number' && read > 0 ? Math.min(read, 9e9) : 0);
+}
+
 /** Each drive's measured load speed (bytes a second), given by the code that keeps them (src/server/panes.ts). */
 let rates: () => Record<string, number> = () => ({});
 export const setDriveRates = (f: () => Record<string, number>): void => void (rates = f);
@@ -611,6 +664,31 @@ export function filesToMove(from: string[]): MoveFile[] {
   return out;
 }
 
+/** Whether a models folder holds a model file (in its chat/, image/, helpers/ or video/), stopping at the first one found. */
+export async function holdsModels(root: string): Promise<boolean> {
+  const look = async (dir: string, depth: number): Promise<boolean> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    if (entries.some(e => e.isFile() && !e.name.endsWith('.part'))) return true;
+    if (depth >= 5) return false;
+    for (const e of entries) if (e.isDirectory() && !e.name.startsWith('.') && (await look(join(dir, e.name), depth + 1))) return true;
+    return false;
+  };
+  for (const part of PARTS) if (await look(join(root, part), 0)) return true;
+  return false;
+}
+
+/** The TOMLIN\models folder of each drive in `letters` ("E:") that holds a model. */
+export async function driveModelFolders(letters: string[], holds: (dir: string) => Promise<boolean> = holdsModels): Promise<string[]> {
+  const out: string[] = [];
+  for (const l of letters) if (/^[A-Z]:$/i.test(l) && (await holds(driveModelsDir(l.toUpperCase())))) out.push(driveModelsDir(l.toUpperCase()));
+  return out;
+}
+
 /** filesToMove, read without holding up the rest of TOMLIN (a move walks folders that may hold thousands of files). */
 async function filesToMoveAsync(from: string[]): Promise<MoveFile[]> {
   const out: MoveFile[] = [];
@@ -684,6 +762,11 @@ export interface MoveOptions {
   free?: (dir: string) => Promise<number>;
   /** The move itself, for tests (another drive answers EXDEV). */
   rename?: (from: string, to: string) => Promise<void>;
+  /**
+   * A copy, not a move (Model storage's Copy between two drives of one PC): every file is copied and checked as a move
+   * does, then put in place, and nothing is ever removed or renamed from where it was. A model in use may be copied.
+   */
+  keep?: boolean;
 }
 
 /**
@@ -852,7 +935,7 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
   const there: boolean[] = [];
   for (const [k, f] of u.files.entries()) {
     s.now = fileName(f);
-    if (o.inUse?.(f.path) || !(await freeToMove(f.path))) return fail(IN_USE);
+    if (!o.keep && (o.inUse?.(f.path) || !(await freeToMove(f.path)))) return fail(IN_USE);
     const size = await sizeOf(dests[k]);
     // Its place in the new folder is this very file under another name (a junction or link between the folders): it is
     // not moved, and never removed, as that would remove the only copy (outside audit M2, 17 Dec 2026).
@@ -873,10 +956,13 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
     for (const k of renamed.reverse()) await rename(dests[k], u.files[k].path).catch(() => undefined);
     s.got = startGot;
   };
-  let across = false;
+  // A copy never renames: every file not there yet is copied.
+  let across = o.keep === true;
   for (const [k, f] of u.files.entries()) {
     if (there[k]) continue;
     if (across) {
+      // Its folder made first: only the rename above made it, so a copy (or a file after "another drive") had none.
+      await mkdir(dirname(dests[k]), { recursive: true }).catch(() => undefined);
       copies.push(k);
       continue;
     }
@@ -938,6 +1024,11 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
         return fail(`${u.files.length === 1 ? 'its copy' : `${partName(u, u.files[k])}`} could not be put in place (${why1(e)}). ${nothing}`);
       }
     }
+    // A copy is done once its copies are in place: nothing is removed.
+    if (o.keep) {
+      s.moved += u.files.length;
+      return 'moved';
+    }
     // Before any is removed: each is still free to take (a model loaded meanwhile). Else the copies go, and it stays.
     for (const k of copies) {
       const f = u.files[k];
@@ -948,6 +1039,10 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
         return fail(IN_USE);
       }
     }
+  }
+  if (o.keep) {
+    s.moved += u.files.length;
+    return 'moved';
   }
   // All of it is whole in the new folder: only now is it removed from where it was.
   const left: string[] = [];
@@ -1024,10 +1119,20 @@ export async function copyChecked(f: MoveFile, dest: string, s: MoveState, free:
     });
     await pipeline(createReadStream(f.path), hasher, counter, createWriteStream(part), { signal });
     if ((await sizeOf(part)) !== f.bytes) throw new Error('the copy did not come out whole');
+    // Written out to the drive before it is checked and put in place, so the file it came from is never removed while
+    // its copy is still only in memory (a power cut or crash then would leave neither).
+    const fh = await open(part, 'r+');
+    try {
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     const name = f.rel.split('/').pop()!;
     s.now = `${name} (checking the copy)`;
     sha256 = read.digest('hex');
-    const why = copyCheckWhy(sha256, await hashFile(part, signal), f.sha256);
+    // Read back from the drive itself, not from the memory kept of the file just written (src/diskread.ts); where the
+    // drive cannot be read directly, read the usual way.
+    const why = copyCheckWhy(sha256, (await diskHashFile(part, signal)).sha256, f.sha256);
     s.now = name;
     if (why) {
       s.got = before;

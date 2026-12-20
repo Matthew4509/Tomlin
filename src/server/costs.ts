@@ -163,6 +163,10 @@ async function pcView(id: string, quick = false): Promise<{ status: number; body
       // whether it is kept for backups only: the window offers "Free its memory" by the same rule as its Network card.
       loadedNames: here || !h ? [] : [h.model, h.image?.name ?? h.image?.model].filter((n): n is string => typeof n === 'string' && n !== ''),
       can: here || !h ? null : Array.isArray(h.can) ? h.can : null,
+      // A Bootable USB stick: its window offers its hires' model choices (src/stickmodel.ts) when it can hold models in RAM.
+      usb: !here && !!h && h.usb === true,
+      // Its NVIDIA card and why TOMLIN will not use CUDA there: the window's Graphics card fault line (public/pcs.js, gpufix.js).
+      runner: here || !h?.runner ? null : { nvidia: h.runner.nvidia === true, driver: h.runner.driver ?? null, why: typeof h.runner.why === 'string' ? h.runner.why : '' },
       backupsOnly: !here && r!.backupsOnly === true,
       ours: VERSION,
       ourBuild: update.shortBuild(BUILD),

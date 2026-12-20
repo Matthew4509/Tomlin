@@ -423,6 +423,23 @@ export const pinOfRunner = (r: string | undefined): string => (!r ? '' : (RUNNER
 /** The NVIDIA driver a CUDA 12.4 build needs on Windows: an older one cannot compile its code for a Pascal card. */
 export const CUDA_DRIVER_MIN = '551.61';
 
+/** The CUDA version of the Linux CUDA build a node runs (tools/usbnode/pins.json: llama-b11284-bin-ubuntu-cuda-12.8). */
+export const LINUX_CUDA = '12.8';
+/** The lowest sm level that Linux build has code made for (RTX 20 / GTX 16 and newer); older cards get its PTX only. */
+export const LINUX_CUDA_NATIVE = 75;
+
+/**
+ * The NVIDIA driver a CUDA build needs on Linux, by its CUDA version (NVIDIA's own table: Linux's numbers are not
+ * Windows'; 20 Dec 2026, a Debian node with 550.163 was refused the CUDA 12.4 runner for want of Windows' 551.61).
+ * null: not known, so not held against it.
+ */
+export function linuxDriverFor(version: string | undefined): string | null {
+  const v = String(version ?? '');
+  if (v.startsWith('13.')) return '580.65.06';
+  const known: Record<string, string> = { '12.0': '525.60.13', '12.1': '530.30.02', '12.2': '535.54.03', '12.3': '545.23.06', '12.4': '550.54.14', '12.5': '555.42.02', '12.6': '560.28.03', '12.8': '570.26', '12.9': '575.51.03' };
+  return known[v.split('.').slice(0, 2).join('.')] ?? null;
+}
+
 /** True when driver version `v` (e.g. "581.57") is `min` or newer, compared part by part as numbers. */
 export function driverAtLeast(v: string, min: string): boolean {
   const a = v.split('.').map(Number);
@@ -451,12 +468,16 @@ export interface GpuFacts {
  * Why a PC cannot use the `device` runner ('' when it can): a CUDA runner needs an NVIDIA card of its own and a driver
  * new enough (a driver that could not be read is not held against it). `pc` names the PC in the words.
  */
-export function runnerWhy(device: Device, gpus: GpuFacts[], driver: string | null, pc = 'This PC'): string {
+export function runnerWhy(device: Device, gpus: GpuFacts[], driver: string | null, pc = 'This PC', platform: string = process.platform): string {
   if (device !== 'cuda') return '';
   if (!gpus.some(g => g.vendor === 'nvidia' && !g.integrated)) return `"${pc}" has no NVIDIA card of its own, so the CUDA runner cannot help there.`;
-  if (driver && !driverAtLeast(driver, CUDA_DRIVER_MIN)) return `"${pc}" has NVIDIA driver ${driver}; the CUDA runner needs ${CUDA_DRIVER_MIN} or newer. Update the driver (from nvidia.com, or Windows Update) on that PC, then try again.`;
+  const min = platform === 'win32' ? CUDA_DRIVER_MIN : linuxDriverFor('12.4');
+  if (driver && min && !driverAtLeast(driver, min)) return `"${pc}" has NVIDIA driver ${driver}; the CUDA runner needs ${min} or newer. ${updateWords(platform)}`;
   return '';
 }
+
+/** How to get a newer NVIDIA driver, for the PC's own system. */
+const updateWords = (platform: string): string => platform === 'win32' ? 'Update the driver (from nvidia.com, or Windows Update) on that PC, then try again.' : 'Update the NVIDIA driver on that PC (on a Bootable USB stick: mint it again for a newer one), then try again.';
 
 /** A card's sm level from nvidia-smi's compute_cap ("8.6" is 86, "12.0" is 120); null when it is not one. */
 export function ccNumber(text: string | undefined): number | null {
@@ -533,10 +554,10 @@ const label = (pin: RuntimePin) => (pin.cuda ? `CUDA ${pin.cuda.version} runner`
  * the driver that compiles its PTX. A driver that could not be read is not held against it. `others`: the other
  * pinned builds, so the words can say which one works there instead.
  */
-export function pinWhy(pin: RuntimePin | undefined, gpus: GpuFacts[], driver: string | null, pc = 'This PC', others: RuntimePin[] = []): string {
+export function pinWhy(pin: RuntimePin | undefined, gpus: GpuFacts[], driver: string | null, pc = 'This PC', others: RuntimePin[] = [], platform: string = process.platform): string {
   if (!pin || pin.device !== 'cuda') return '';
   const c = pin.cuda;
-  if (!c) return runnerWhy('cuda', gpus, driver, pc);
+  if (!c) return runnerWhy('cuda', gpus, driver, pc, platform);
   const cards = gpus.filter(g => g.vendor === 'nvidia' && !g.integrated);
   if (!cards.length) return `"${pc}" has no NVIDIA card of its own, so the CUDA runner cannot help there.`;
   const fits = cards.map(g => ({ g, fit: codeFor(pin, g.cc) }));
@@ -547,8 +568,13 @@ export function pinWhy(pin: RuntimePin | undefined, gpus: GpuFacts[], driver: st
     const instead = others.find(o => o !== pin && o.engine === pin.engine && o.device === 'cuda' && cards.every(g => codeFor(o, g.cc) !== 'none'));
     return `"${pc}" has ${named}, and the ${label(pin)} has no code for ${cards.length === 1 ? 'it' : 'them'}: it needs ${generationOf(lowest)} or newer.${instead ? ` The ${label(instead)} works there instead.` : ''}`;
   }
-  const need = usable.every(f => f.fit === 'native') ? c.driver : c.jitDriver ?? c.driver;
-  if (driver && !driverAtLeast(driver, need)) return `"${pc}" has NVIDIA driver ${driver}; the ${label(pin)} needs ${need} or newer there. Update the driver (from nvidia.com, or Windows Update) on that PC, then try again.`;
+  // The pin's numbers are Windows'. On Linux the build is llama.cpp's own CUDA build (LINUX_CUDA, tools/usbnode/pins.json),
+  // with code made only for LINUX_CUDA_NATIVE and newer: that code runs on the Linux minimum for the pin's CUDA version (minor-version compatibility), but its
+  // PTX is compiled by the driver at the first start, and only a driver of that build's CUDA version or newer can: a
+  // Quadro K1200 (Maxwell, PTX only) with Debian 13's driver 550 crashed every load at once ("the provided PTX was
+  // compiled with an unsupported toolchain") and went to Vulkan.
+  const need = platform === 'win32' ? (usable.every(f => f.fit === 'native') ? c.driver : c.jitDriver ?? c.driver) : usable.every(f => f.fit === 'native' && (f.g.cc ?? 0) >= LINUX_CUDA_NATIVE) ? linuxDriverFor(c.version) : linuxDriverFor(LINUX_CUDA);
+  if (driver && need && !driverAtLeast(driver, need)) return `"${pc}" has NVIDIA driver ${driver}; the ${label(pin)} needs ${need} or newer there. ${updateWords(platform)}`;
   return '';
 }
 

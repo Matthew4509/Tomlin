@@ -68,7 +68,7 @@ export const FILE_TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'save_file',
-      description: 'Write a text or code file to the drive, in the folder you work in: a new file, or the whole of a changed one (the old one is kept as .bak). Folders in the path are made.',
+      description: 'Write a text or code file to the drive, in the folder you work in: a new file, or the whole of a changed one (the old one is kept as .bak). Folders in the path are made. Only for a file the person asked for: your answer itself goes in the chat, never into a file.',
       parameters: { type: 'object', properties: { path: { type: 'string', description: 'The file\'s path, for example src/app.js.' }, text: { type: 'string', description: 'The whole file, every line.' } }, required: ['path', 'text'] },
     },
   },
@@ -189,7 +189,7 @@ export const FILE_ROUNDS = 15;
 export const FILE_GROW = { step: 15, most: 60 } as const;
 
 /** Added to the system turn when the file tools are on. */
-export const FILES_LINE = 'You can work on the person\'s files yourself, in the folder this chat works in: list_files shows them, read_file reads one, save_file writes one to the drive. The person is asked to allow it the first time. Read a file before you change it, save the whole file (or, for a small change to a long file, edit_file with the exact lines to change), and say which files you saved. Do not bring up files or these tools unless the person asks for something that needs them.';
+export const FILES_LINE = 'You can work on the person\'s files yourself, in the folder this chat works in: list_files shows them, read_file reads one, save_file writes one to the drive. The person is asked to allow it the first time. Read a file before you change it, save the whole file (or, for a small change to a long file, edit_file with the exact lines to change), and say which files you saved. Do not bring up files or these tools unless the person asks for something that needs them, and never save your answer to a file unless the person asked for a file: the answer goes in the chat.';
 
 const DENIED = deniedWords('files');
 

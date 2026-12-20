@@ -6,7 +6,9 @@
 // showSettingsPage.
 
 /** `view` is the /api/usb answer and `kinds` the PC kinds read from a stick (server shapes). */
-const usbUi = { view: /** @type {any} */ (null), timer: 0, drive: '', said: '', kinds: /** @type {any[] | null} */ (null), kindsSaid: '', rate: {}, minting: false };
+const usbUi = { view: /** @type {any} */ (null), timer: 0, drive: '', said: '', kinds: /** @type {any[] | null} */ (null), kindsSaid: '', rate: {}, minting: false, starting: false, popShut: false, pop: /** @type {HTMLDialogElement | null} */ (null),
+  /** Copy model to USB: open for which drive, Text or Image, the rows last read, the ticked ids, its words. */
+  models: /** @type {{ drive: string, kind: 'text' | 'image', rows: any[] | null, free: number | null, picked: Set<string>, said: string, seen?: string } | null} */ (null) };
 
 const usbMb = n => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 const usbStep = (n, title, ...body) => el('section', { class: 'set-part usb-step', 'aria-label': `Step ${n}: ${title}` },
@@ -37,13 +39,80 @@ async function usbLoad() {
   const going = Object.values(usbUi.view?.tasks ?? {}).some(t => t && !t.done);
   if (homeUi.view === 'usb') usbUi.timer = setTimeout(usbLoad, going ? 1000 : 5000);
   usbDraw();
-  // A Mint this page watched run has finished well: said in a pop-up once, then the page as it is. Mint runs in the
-  // server's "stick" lane (src/server/usb.ts), shared with taking TOMLIN off a stick.
-  const mint = usbUi.view?.tasks?.stick?.kind === 'mint' ? usbUi.view.tasks.stick : null;
-  if (mint && !mint.done) usbUi.minting = true;
-  else if (usbUi.minting && mint?.done) {
+  // A Mint running shows its progress pop-up (unless closed for this run; Show progress opens it again). A Mint this page
+  // watched run opens it once more at its end, to say done or where it stopped. Mint runs in the server's "stick" lane
+  // (src/server/usb.ts), shared with taking TOMLIN off a stick.
+  const mint = usbMint();
+  if (mint && !mint.done) {
+    usbUi.minting = true;
+    if (!usbUi.popShut) usbPopShow();
+  } else if (usbUi.minting && mint?.done) {
     usbUi.minting = false;
-    if (!mint.error) alert('Usb has been updated\nit is now ready to be used');
+    usbPopShow();
+  }
+  if (usbUi.pop?.open) usbPopDraw();
+}
+
+/** The Mint in the stick lane (running, or the last one), or null. */
+const usbMint = () => (usbUi.view?.tasks?.stick?.kind === 'mint' ? usbUi.view.tasks.stick : null);
+
+/** Mint's share done overall: its steps, and the bytes done within the step it is on. Null before its first step. */
+function usbMintPct(t) {
+  if (t.done && !t.error) return 100;
+  if (!t.steps) return null;
+  const inStep = t.of ? Math.min(1, t.got / t.of) : 0;
+  return Math.min(100, Math.round(((t.step - 1 + inStep) / t.steps) * 100));
+}
+
+/** "Step 3 of 6: Copying Node.js and the chat runners onto the stick", or a word while it starts. */
+const usbStepWords = t => (t.steps ? `Step ${t.step} of ${t.steps}: ${t.stepName}` : 'Starting');
+
+/** Mint's progress pop-up: opened when Mint is pressed, and whenever a Mint is running as the page draws. */
+function usbPopShow() {
+  if (!usbUi.pop) {
+    const box = el('dialog', { class: 'small-dlg usb-pop', 'aria-labelledby': 'usb-pop-title' });
+    // Closed by its button or Esc: the Mint goes on, the small status stays on the page with Show progress beside it.
+    box.addEventListener('close', () => { usbUi.popShut = true; });
+    document.body.append(box);
+    usbUi.pop = box;
+  }
+  usbUi.popShut = false;
+  usbPopDraw();
+  if (!usbUi.pop.open) usbUi.pop.showModal();
+}
+
+function usbPopDraw() {
+  const box = usbUi.pop;
+  if (!box) return;
+  const t = (!usbUi.starting && usbMint()) || { done: false, error: '', step: 0, steps: 0, stepName: '', got: 0, of: 0, lines: [] };
+  const pct = usbMintPct(t);
+  const pace = !t.done && t.of ? usbPace(t) : '';
+  const close = el('button', { class: 'btn primary', type: 'button', text: 'Close', onclick: () => box.close() });
+  box.replaceChildren(el('div', { class: 'help-body' },
+    el('h2', { id: 'usb-pop-title', text: !t.done ? 'Minting the stick' : t.error ? 'Mint stopped' : 'Mint is done' }),
+    // Done: "done" in green. Stopped: the fault in red, with the step it stopped at.
+    t.done && !t.error ? el('p', { class: 'usb-done' }, 'Mint: ', el('span', { class: 'usb-done-word', text: 'done' }), '. The stick is ready to be used.')
+    : t.done ? el('p', { class: 'fault-line', role: 'alert', text: `It stopped at ${t.steps ? usbStepWords(t).replace(/^Step/, 'step') : 'the start'}. ${t.error}` })
+    : el('p', { class: 'usb-pop-now', role: 'status', 'aria-live': 'polite' }, el('strong', { text: usbStepWords(t) }), '…'),
+    !t.done || !t.error ? el('progress', { max: '100', value: String(pct ?? 0), 'aria-label': `Mint, ${pct ?? 0}% done` }) : null,
+    !t.done || !t.error ? el('p', { class: 'hint' }, `${pct ?? 0}% done`, !t.done && t.of ? ` · this step ${usbMb(t.got)} of ${usbMb(t.of)}` : '', pace ? ` · ${pace}` : '') : null,
+    !t.done ? el('p', { text: 'You can close this window, it will continue in the background.' }) : null,
+    el('div', { class: 'team-actions' }, close)));
+}
+
+/** Mint pressed: the progress pop-up opens at once (saying it is starting), then follows the Mint the server begins. */
+async function usbMintGo(body) {
+  usbUi.minting = false;
+  usbUi.starting = true;
+  usbPopShow();
+  await usbDo(body, r => {
+    usbUi.starting = false;
+    if (r?.started) usbUi.minting = true;
+  });
+  // Refused (said in red on the page): the pop-up closes, as no Mint started.
+  if (usbUi.starting) {
+    usbUi.starting = false;
+    usbUi.pop?.close();
   }
 }
 
@@ -118,15 +187,74 @@ function usbPace(t) {
 /** The download or Mint running now (or the last one): a bar, its speed and time left, and its lines. */
 function usbTaskBox(t) {
   if (!t) return null;
-  const pct = t.of ? Math.min(100, Math.round((t.got / t.of) * 100)) : null;
-  const pace = usbPace(t);
+  const mint = t.kind === 'mint';
+  // Mint's bar is overall (its steps, and the bytes within the step); a download's is its bytes.
+  const pct = mint ? usbMintPct(t) : t.of ? Math.min(100, Math.round((t.got / t.of) * 100)) : null;
+  const pace = mint ? '' : usbPace(t);
+  const show = mint ? el('button', { class: 'btn', type: 'button', text: 'Show progress', onclick: usbPopShow }) : null;
   return el('div', { class: 'usb-task', role: 'status', 'aria-live': 'polite' },
     // Finished well: said larger, with "done" in green, so it is seen above the lines.
     t.done && !t.error ? el('p', { class: 'usb-done' }, el('strong', { text: t.what }), ': ', el('span', { class: 'usb-done-word', text: 'done' }), '.')
-    : el('p', {}, el('strong', { text: t.what }), t.done ? ': stopped.' : pct !== null ? `: ${pct}% (${usbMb(t.got)} of ${usbMb(t.of)})${pace ? ` · ${pace}` : ''}` : ': working…'),
+    : el('p', {}, el('strong', { text: t.what }), t.done ? `: stopped${mint && t.steps ? ` at ${usbStepWords(t).replace(/^Step/, 'step')}` : ''}.`
+      : mint ? `: ${usbStepWords(t)}${pct !== null ? ` (${pct}%)` : ''}…`
+      : pct !== null ? `: ${pct}% (${usbMb(t.got)} of ${usbMb(t.of)})${pace ? ` · ${pace}` : ''}` : ': working…', show ? ' ' : null, show),
     pct !== null && !t.done ? el('progress', { max: '100', value: String(pct), 'aria-label': `${t.what}, ${pct}%` }) : null,
     t.error ? el('p', { class: 'fault-line', role: 'alert', text: t.error }) : null,
     t.lines.length ? el('pre', { class: 'usb-lines', text: t.lines.join('\n') }) : null);
+}
+
+/** Copy model to USB: this PC's chat models, each said to fit on the stick or not (src/usbmint.ts stickModelRows). */
+async function usbModelsLoad() {
+  const m = usbUi.models;
+  if (!m) return;
+  try {
+    const r = await api('/api/usb', { action: 'stick-models', drive: m.drive });
+    if (usbUi.models !== m) return;
+    m.rows = r.rows;
+    m.free = r.free;
+    m.said = '';
+    for (const id of [...m.picked]) if (!r.rows.some(x => x.id === id && x.state === 'fits')) m.picked.delete(id);
+  } catch (e) {
+    m.said = e.message;
+  }
+  usbDraw();
+}
+
+/**
+ * The window: Text and Image to switch between, a row a model with its size, ticked to copy; one that does not fit
+ * is greyed out with why. The total of the ticked ones is said against the stick's free space.
+ * @param {boolean} busy
+ * @param {any} task the stick's task (a copy that ended has its rows read again)
+ */
+function usbModelsBox(busy, task) {
+  const m = usbUi.models;
+  if (!m) return null;
+  const ended = task?.kind === 'models' && task.done ? `${task.lines.length}|${task.error}` : '';
+  if (ended && m.seen !== ended) {
+    m.seen = ended;
+    void usbModelsLoad();
+  }
+  const gbs = n => `${(n / 1e9).toFixed(1)} GB`;
+  const kindBtn = (kind, text) => el('button', { class: `btn${m.kind === kind ? ' primary' : ''}`, type: 'button', 'aria-pressed': String(m.kind === kind), text, onclick: () => { m.kind = kind; usbDraw(); } });
+  const head = el('div', { class: 'usb-row', role: 'group', 'aria-label': 'Which models' }, kindBtn('text', 'Text models'), kindBtn('image', 'Image models'));
+  if (m.kind === 'image') return el('div', { class: 'usb-models' }, head, el('p', { class: 'hint', text: 'Picture models are not read from the stick yet: a PC started from it keeps picture models on its own part. Send one to it once it is linked (Models, Send to a PC).' }));
+  if (!m.rows) return el('div', { class: 'usb-models' }, head, el('p', { class: 'hint', text: m.said || 'Reading this PC\'s models and the stick…' }));
+  const rows = m.rows;
+  const picked = rows.filter(r => m.picked.has(r.id));
+  const total = picked.reduce((s, r) => s + r.need, 0);
+  const room = m.free === null ? null : Math.max(0, m.free - 256 * 2 ** 20);
+  const over = room !== null && total > room;
+  const list = el('ul', { class: 'usb-model-list' }, ...rows.map(r => {
+    const can = r.state === 'fits';
+    const box = el('input', { type: 'checkbox', checked: m.picked.has(r.id), disabled: !can || busy, 'aria-label': r.name, onchange: e => { if (e.target.checked) m.picked.add(r.id); else m.picked.delete(r.id); usbDraw(); } });
+    return el('li', { class: can ? '' : 'usb-model-off' }, el('label', {}, box, ' ', el('b', { text: r.name }), ` · ${gbs(r.bytes)}`, r.why ? el('span', { class: 'hint', text: ` · ${r.why}` }) : null));
+  }));
+  const go = el('button', { class: 'btn primary', type: 'button', text: picked.length > 1 ? `Copy ${picked.length} to the stick` : 'Copy to the stick', disabled: busy || !picked.length || over, onclick: () => usbDo({ action: 'stick-models-copy', drive: m.drive, ids: [...m.picked] }, () => { m.picked.clear(); m.rows = null; void usbModelsLoad(); }) });
+  return el('div', { class: 'usb-models' }, head,
+    el('p', { class: 'hint', text: `${room === null ? 'The stick\'s free space could not be read.' : `${gbs(room)} free on the stick for models.`} Ticked: ${picked.length ? gbs(total) : 'none'}.${over ? ' That is more than the stick has: untick some.' : ''}` }),
+    rows.length ? list : el('p', { class: 'hint', text: 'No chat model is on this PC yet.' }),
+    m.said ? el('p', { class: 'fault-line', role: 'alert', text: m.said }) : null,
+    el('div', { class: 'usb-row' }, go));
 }
 
 function usbDraw() {
@@ -206,10 +334,15 @@ function usbDraw() {
     // your approval under Network, Find PCs on my network. Deactivate the stick to stop new ones.
     // Greyed until installing on a real Debian PC has been tested (src/installkey.ts INSTALL_STICKS_READY).
     tick('usb-install', `Also an install stick: it can install TOMLIN on PCs with Debian installed (each waits for your approval)${v.installReady ? '' : ` (${v.installNotReady || 'not available yet'})`}`, false, !v.installReady),
+    // Off unless ticked: the stick's start script plays it (tools/usbnode/tune.sh), so it is heard even when TOMLIN never starts.
+    tick('usb-melody', 'Melody on startup', false),
+    el('p', { class: 'hint', text: 'Plays a short tune when a PC started from this stick has started TOMLIN, or a low "uh oh" when it could not, so you can tell with no screen. Needs a PC speaker. A PC installed onto a drive from this stick does the same.' }),
     el('div', { class: 'usb-row' },
-      el('button', { class: 'btn primary', type: 'button', text: 'Mint', disabled: on('stick') || on('parts') || !v.key || !chosen || !!chosen.why || partsMissing.length > 0, title: 'Writes TOMLIN and a new identity for this stick onto it (never the admin key), and puts "TOMLIN node" first in its boot menu', onclick: () => usbDo({ action: 'mint', drive: usbUi.drive, name: $('#usb-name').value, cuda: $('#usb-cuda').checked, takeOver: $('#usb-take')?.checked === true, install: $('#usb-install')?.checked === true }) }),
+      el('button', { class: 'btn primary', type: 'button', text: 'Mint', disabled: on('stick') || on('parts') || !v.key || !chosen || !!chosen.why || partsMissing.length > 0, title: 'Writes TOMLIN and a new identity for this stick onto it (never the admin key), and puts "TOMLIN node" first in its boot menu', onclick: () => usbMintGo({ action: 'mint', drive: usbUi.drive, name: $('#usb-name').value, cuda: $('#usb-cuda').checked, takeOver: $('#usb-take')?.checked === true, install: $('#usb-install')?.checked === true, melody: $('#usb-melody')?.checked === true }) }),
       chosen?.minted ? el('button', { class: 'btn', type: 'button', text: 'Take TOMLIN off the stick', title: 'Takes TOMLIN and its boot menu entry off this stick. The stick stays plugged in, and the rest of what is on it is left alone.', disabled: on('stick'), onclick: () => usbDo({ action: 'remove', drive: usbUi.drive }) }) : null),
     !v.key ? el('p', { class: 'hint', text: 'Make the admin key first (above).' }) : partsMissing.length ? el('p', { class: 'hint', text: 'Download the extra parts first (step 2, B).' }) : null,
+    chosen?.minted ? el('div', { class: 'usb-row' }, el('button', { class: 'btn', type: 'button', 'data-key': 'usb-models-open', text: usbUi.models?.drive === usbUi.drive ? 'Close Copy model to USB' : 'Copy model to USB', disabled: on('stick'), title: 'Puts chat models from this PC on the stick, so a PC started from it has them with no network copy', onclick: () => { if (usbUi.models?.drive === usbUi.drive) usbUi.models = null; else { usbUi.models = { drive: usbUi.drive, kind: 'text', rows: null, free: null, picked: new Set(), said: '' }; void usbModelsLoad(); } usbDraw(); } })) : null,
+    chosen?.minted && usbUi.models?.drive === usbUi.drive ? usbModelsBox(on('stick'), tk.stick) : null,
     tk.stick ? usbTaskBox(tk.stick) : null,
     el('h4', { text: 'Then' }),
     el('ol', { class: 'usb-howto' },
@@ -217,7 +350,7 @@ function usbDraw() {
       el('li', {}, 'An NVIDIA card is found by itself at each start: the first start with a network cable builds its driver in the background (10 to 20 minutes, Secure Boot off) and keeps a copy on the stick, so later starts load it in seconds with no network. Until then the card is not used and the PC lends its processor and memory.'),
       el('li', {}, 'Here: Add another PC finds it on your network. A PC started from a stick minted here says "Made with your admin key": press Add.'),
       // An install stick is used differently (src/usbmint.ts INSTALL_WORDS): said here too, not only in Mint's lines.
-      el('li', {}, 'An install stick (Also an install stick ticked) also puts TOMLIN on a PC that already has Debian: start that PC from its own drive and start the installer by hand, or start it from the stick and pick "Install TOMLIN onto this PC\'s Debian" in its boot menu. The steps are in Help, Bootable USB, "Installing on a PC that has Debian", and on the stick in tomlin\\INSTALL-ON-DEBIAN.txt.')),
+      el('li', {}, 'An install stick (Also an install stick ticked) also puts TOMLIN on a PC that already has Debian: start that PC from its own drive and start the installer by hand, or start it from the stick and pick "Install TOMLIN onto this PC\'s Debian" in its boot menu. The steps are in Help, Bootable USB, "Installing on a PC that has Debian", and on the stick in tomlin\\INSTALL-ON-DEBIAN.txt. To put TOMLIN on an empty drive instead: start that PC from the stick, then use Install onto a drive in its window on this PC, which wipes the drive you pick.')),
     el('div', { class: 'usb-row' }, el('button', { class: 'btn primary', type: 'button', text: 'Add another PC', title: 'Opens Add another PC and scans your network', onclick: () => { app.openAddPc?.(); $('#node-scan')?.click(); } })),
     // What a minted stick takes later, and what it never does by itself: said before it is minted.
     el('h4', { text: 'Updates later' }),
@@ -281,6 +414,8 @@ async function usbTwins(kind, model) {
 
 app.openUsb = () => {
   showSettingsPage('usb', '#settings-usb');
+  // A Mint running as the page opens shows its pop-up again, even if it was closed before.
+  usbUi.popShut = false;
   usbDraw();
   void usbLoad();
 };

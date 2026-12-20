@@ -132,3 +132,22 @@
   const q = params.get('q');
   if (q) { input.value = q; show(q); }
 })();
+
+
+// A command in a box with Copy beside it (class cmd-box: the command in <code>, then a button with data-copy): Copy puts
+// exactly the command on the clipboard, and the button says Copied for a moment.
+document.addEventListener('click', async e => {
+  const b = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('[data-copy]'));
+  const code = b?.closest('.cmd-box')?.querySelector('code');
+  if (!b || !code) return;
+  const was = b.textContent;
+  try {
+    await navigator.clipboard.writeText(code.textContent ?? '');
+    b.textContent = 'Copied';
+  } catch {
+    // The browser did not let the page copy: the command is selected, for Ctrl+C.
+    getSelection()?.selectAllChildren(code);
+    b.textContent = 'Press Ctrl+C';
+  }
+  setTimeout(() => (b.textContent = was), 1500);
+});

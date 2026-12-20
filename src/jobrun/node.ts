@@ -57,12 +57,14 @@ import { actionBusy } from './actions.ts';
 import { comeBack, goAway } from './giveway.ts';
 import { awake, nodeBusy } from '../keepawake.ts';
 import { agentDoor } from '../agentdoor.ts';
-import { endLoan, lendingTo, lendView, lentTo, loanBusyNow, maxUpgrade } from './maxnode.ts';
-import { maxPcs } from './maxhost.ts';
+import { endLoan, lendingTo, lendView, lentTo, loanBusyNow, loanEndedFor, maxUpgrade } from './maxnode.ts';
+import { maxPcs, setNodeLenders } from './maxhost.ts';
+import { hasCluster } from '../cluster/members.ts';
+import * as peercluster from './peercluster.ts';
 import { clusterTestUpgrade, isClusterTest } from '../cluster/testdoor.ts';
 import { checkSpeed } from '../speedtest.ts';
 import { nodeTestDeps } from '../cluster/testdoornode.ts';
-import { CACHE_LIMIT as maxlendLimit, PresenceReader, cacheDirOf, cleanLendIdle, nobodyThere, presenceWords, pruneCache } from '../maxlend.ts';
+import { PresenceReader, cacheDirOf, cleanLendIdle, nobodyThere, presenceWords, pruneCache } from '../maxlend.ts';
 import { oncePerFile } from '../models.ts';
 import { VIDEO_MAKE, VIDEO_MAKE_BODY, VideoNode } from '../videolink.ts';
 import { DRAW_BODY, DRAW_REFS_CAN, cleanRefImages } from '../drawrefs.ts';
@@ -201,9 +203,16 @@ export function lanList(): { address: string; via: string }[] {
  * adapter the request came in on, so the host can tell a wired PC from one on Wi-Fi. A host that stays out of its
  * cluster needs both to pick this PC to load the model. A guest is never told.
  */
-function clusterHello(local: string | undefined): { borrows: string[]; via: string } {
+function clusterHello(local: string | undefined): { borrows: string[]; via: string; hosts: boolean } {
   const at = String(local ?? '').replace(/^::ffff:/, '');
-  return { borrows: maxPcs().map(r => r.id), via: lanList().find(n => n.address === at)?.via ?? '' };
+  // `hosts`: it can run a cluster the PC it works for sets here, over direct links that PC introduces
+  // (src/jobrun/peercluster.ts); then that PC sets it up and the work it sends here borrows. `borrows` stays the PCs
+  // linked here by hand that allow lending (the older way: work sent here with no Cluster saved here borrows nothing).
+  // Work sent here never carries a Max switch, so it borrows only through a Cluster switched on here (src/jobrun/maxhost.ts
+  // maxLoad): with none, the list is empty, and the PC picking a loader is told to switch one on here, not that it would.
+  const own = d.store.peek()?.cluster;
+  const borrows = hasCluster(own) && own.on && !own.out ? maxPcs().map(r => r.id) : [];
+  return { borrows, via: lanList().find(n => n.address === at)?.via ?? '', hosts: carry.cleanAllow(shareState.allow).peer === true };
 }
 
 /** True while the node port is open for other PCs (the link helper's checklist). */
@@ -677,10 +686,21 @@ function peersHereView() {
 }
 
 /**
+ * What a node hosting a cluster needs of a lender it reaches directly (a peer with the cluster scope): the same lending
+ * facts a linked PC's hello carries, and no more (no models, drives, meter or anything of its owner's work).
+ */
+export function peerClusterHello(hash?: string) {
+  const allow = carry.cleanAllow(shareState.allow);
+  // loanEnded: how this PC's last loan to that node ended, so its runner's stop is said with this PC's reason.
+  return { can: ['max'], memory: d.memory(), allow: { lend: allow.lend === true }, away: shareState.away ? shareState.away.since : null, runner: runnerHello(), lentTo: lentTo(), loanEnded: loanEndedFor(hash) };
+}
+
+/**
  * A request from a peer (src/peerlink.ts): a PC a host linked here introduced, found by its token's fingerprint. Sealed
  * with the peer keys both ways; one that does not open is refused. Then THE peer check, before anything is read or done:
  * the record, its host still linked here, the owner's tick, the home network, its end, and the door against its scopes.
- * Only the ping is answered so far: a door its scope allows but this TOMLIN does not carry for a peer yet says so.
+ * Ping (with the lending facts for a cluster peer), copy reads and the Max mode stream (src/jobrun/maxnode.ts) are
+ * answered; a door its scope allows but this TOMLIN does not carry for a peer yet says so.
  */
 async function peerDoor(req: IncomingMessage, res: ServerResponse, p: string, peer: peerlink.PeerIn): Promise<void> {
   const keys = link.keysOf(peer.key);
@@ -693,7 +713,7 @@ async function peerDoor(req: IncomingMessage, res: ServerResponse, p: string, pe
   const no = peerlink.peerRefusal({ id: shareState.id, name: shareState.name, allowPeers: carry.cleanAllow(shareState.allow).peer === true, paired: shareState.paired, passes: shareState.passes }, peer, p, req.socket.remoteAddress);
   if (no) return workerJson(res, no.status, no);
   if (peerlink.touchPeer(peer)) void saveShare().catch(() => undefined);
-  if (p === peerlink.PEER_HELLO) return workerJson(res, 200, { name: shareState.name, id: shareState.id, version: d.version, scopes: peer.scopes, expires: peer.expires });
+  if (p === peerlink.PEER_HELLO) return workerJson(res, 200, { name: shareState.name, id: shareState.id, version: d.version, scopes: peer.scopes, expires: peer.expires, ...(peer.scopes.includes('cluster') ? peerClusterHello(peer.hash) : {}) });
   // The read side of a copy (a model this PC shares: its "Sharing of models" tick is asked inside, as for a linked PC):
   // what the model's files are, a piece of one, and the sum of a range of one so the PC that pulled it can check the copy.
   // Never the sending side: nothing is ever written here by a peer.
@@ -1732,8 +1752,31 @@ const nodeSide = {
   loadedForPc, ownerSet, claimAsk, claimView, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, letGoHere, loadHere,
   usbAdminCheck, notOnPass, lineTurn, lineOld, lineNotStarted, workerDraw, modelChat, runFor, projectOf, webFor,
   hostToolsFor, callsTools, boxFor, askOpts, usedHere, toolWaits, loopWaits, guard, nodePairKey, usePairNonce,
+  readPeerHellos: readNodeClusterHellos,
 };
 export type NodeSide = typeof nodeSide;
+
+// ---- A cluster this node runs for the PC it works for (src/jobrun/peercluster.ts) ----
+
+/** Whether the admin link that set a node cluster is still linked here (it counts only while it is). */
+const adminHere = (by: string) => shareState.paired.some(l => l.role === undefined && keepOf(l) === by);
+/** Asks each member of this node's cluster for its lending facts now. */
+function readNodeClusterHellos(): Promise<void> {
+  return peercluster.readPeerHellos(shareState.nodeCluster, shareState.peers ?? peerlink.NO_PEERS, adminHere);
+}
+/**
+ * Max mode borrows from the members while the cluster is on (src/jobrun/maxhost.ts), and their facts are read again
+ * each minute while it is, so a load never waits on them. Hooked up when sharing starts (startShare), not as the module
+ * loads: maxhost.ts may still be loading then.
+ */
+let nodeClusterHooked = false;
+function hookNodeCluster(): void {
+  if (nodeClusterHooked) return;
+  nodeClusterHooked = true;
+  setNodeLenders(() => ({ on: peercluster.nodeClusterOn(shareState.nodeCluster, adminHere), lenders: peercluster.peerLenders(shareState.nodeCluster, shareState.peers ?? peerlink.NO_PEERS, adminHere), read: readNodeClusterHellos }));
+  setInterval(() => void readNodeClusterHellos().catch(() => undefined), 60_000).unref();
+  void readNodeClusterHellos().catch(() => undefined);
+}
 
 /** The worker side: pair, hello, run, draw. Home network only, no browser pages (no Origin), a paired token for all but pair. */
 async function workerRoute(req: IncomingMessage, res: ServerResponse) {
@@ -1936,6 +1979,9 @@ export async function startShare() {
     shareState.passGens = counts(shareState.passGens);
     // Peers as kept (src/peerlink.ts): one that is not whole is dropped.
     shareState.peers = peerlink.cleanPeers(shareState.peers);
+    shareState.nodeCluster = peercluster.cleanNodeCluster(shareState.nodeCluster);
+    if (!shareState.nodeCluster) delete shareState.nodeCluster;
+    hookNodeCluster();
     shareState.peerGens = counts(shareState.peerGens);
     shareState.intros = peerlink.cleanIntros(shareState.intros);
     shareState.introAcks = counts(shareState.introAcks);
@@ -2251,7 +2297,7 @@ export function startNode(): void {
   // (122.6 GB on one node, 17 Nov 2026). Not while a loan runs: the RPC server has its files open then.
   const tidyCache = () => {
     if (lentTo()) return;
-    void pruneCache(join(cacheDirOf(d.store.dir), 'rpc')).then(r => { if (r.files) log.info('max', `Weight cache: removed ${r.files} old file${r.files > 1 ? 's' : ''} (${(r.bytes / 2 ** 30).toFixed(1)} GB) to keep it under ${Math.round(maxlendLimit / 2 ** 30)} GB.`); });
+    void pruneCache(join(cacheDirOf(d.store.dir), 'rpc')).then(r => { if (r.files) log.info('max', `Weight cache: removed ${r.files} old file${r.files > 1 ? 's' : ''} (${(r.bytes / 2 ** 30).toFixed(1)} GB) to keep it under ${Math.round(r.limit / 2 ** 30)} GB.`); });
   };
   setTimeout(tidyCache, 20_000).unref();
   setInterval(tidyCache, 3600_000).unref();
@@ -2298,6 +2344,12 @@ export function startNode(): void {
     onSetAside: (name, aside) => {
       noted(`A linked PC's copy of ${name} did not match its own file, so it was set aside here as ${aside}.`);
       d.carry.onInstalled();
+    },
+    // This PC's download record of a model it shares, for a PC that pulls it to move it (src/jobrun/peercopy.ts).
+    recordedSums: async (kind, id) => {
+      if (!d.recordedSums) return {};
+      const name = kind === 'chat' ? d.chatList().find(m => m.id === id)?.name ?? id.replace(/\\/g, '/').split('/').pop()!.replace(/\.gguf$/i, '') : id;
+      return (await d.recordedSums(kind, name, id)).sums;
     },
   });
 

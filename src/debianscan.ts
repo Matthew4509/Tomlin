@@ -3,8 +3,8 @@
 // rule here is plain logic over what the drives say (lsblk's list, ext4's state, and the files of a drive mounted
 // read-only), so it is tested with fake trees (test/debianscan.test.ts); mounting and the install itself are in the tool.
 //
-// TOMLIN never formats or partitions: it only adds itself (/opt/tomlin-medium, /var/lib/tomlin-node and its service)
-// to a Debian that is there already. So a drive is offered only when all of these hold:
+// The install entry never formats: it only adds TOMLIN (/opt/tomlin-medium, /var/lib/tomlin-node and its service)
+// to a Debian that is there already (an empty drive is Install onto a drive's, src/driveinstall.ts, which wipes it). So a drive is offered only when all of these hold:
 //   - Debian 12 or 13 for amd64 (etc/os-release ID=debian, its version from VERSION_ID or etc/debian_version);
 //   - on ext4 (Debian's own choice), not encrypted, its file system clean (shut down properly, journal replayed);
 //   - at least about 10 GB free;
@@ -27,6 +27,13 @@ export interface Dev {
   label?: string;
   uuid?: string;
   partuuid?: string;
+  /** Set only when lsblk was asked for them (src/driveinstall.ts: MODEL,SERIAL,TRAN,RM,HOTPLUG,MOUNTPOINTS). */
+  model?: string;
+  serial?: string;
+  tran?: string;
+  rm?: boolean;
+  hotplug?: boolean;
+  mountpoints?: string[];
 }
 
 interface LsblkNode {
@@ -39,7 +46,28 @@ interface LsblkNode {
   label?: string | null;
   uuid?: string | null;
   partuuid?: string | null;
+  model?: string | null;
+  serial?: string | null;
+  tran?: string | null;
+  rm?: boolean | string | number | null;
+  hotplug?: boolean | string | number | null;
+  mountpoints?: (string | null)[] | null;
   children?: LsblkNode[];
+}
+
+/** lsblk's yes/no columns: true/false from util-linux 2.37 on, "1"/"0" before. */
+const yes = (v: unknown) => v === true || v === 1 || v === '1';
+
+/** The columns only the drive list asks for, each set only when lsblk gave it (so other callers' devices stay as they were). */
+function extra(n: LsblkNode): Partial<Dev> {
+  const o: Partial<Dev> = {};
+  if (typeof n.model === 'string' && n.model.trim()) o.model = n.model.trim();
+  if (typeof n.serial === 'string' && n.serial.trim()) o.serial = n.serial.trim();
+  if (typeof n.tran === 'string' && n.tran.trim()) o.tran = n.tran.trim();
+  if (n.rm !== undefined && n.rm !== null) o.rm = yes(n.rm);
+  if (n.hotplug !== undefined && n.hotplug !== null) o.hotplug = yes(n.hotplug);
+  if (Array.isArray(n.mountpoints)) o.mountpoints = n.mountpoints.filter((m): m is string => typeof m === 'string' && m !== '');
+  return o;
 }
 
 /** lsblk's JSON (a tree of disks, their parts, and volumes inside those) as one flat list, each with the disk it is on. */
@@ -49,7 +77,7 @@ export function flatDevices(json: string): Dev[] {
     const path = n.path ?? (n.name ? `/dev/${n.name}` : '');
     if (!path) return;
     const here = n.type === 'disk' || n.type === 'loop' || !disk ? path : disk;
-    out.push({ path, disk: here, type: n.type ?? '', fstype: (n.fstype ?? '').trim(), size: Number(n.size) || 0, label: n.label ?? undefined, uuid: n.uuid ?? undefined, partuuid: n.partuuid ?? undefined });
+    out.push({ path, disk: here, type: n.type ?? '', fstype: (n.fstype ?? '').trim(), size: Number(n.size) || 0, label: n.label ?? undefined, uuid: n.uuid ?? undefined, partuuid: n.partuuid ?? undefined, ...extra(n) });
     for (const c of n.children ?? []) walk(c, here);
   };
   let parsed: { blockdevices?: LsblkNode[] };

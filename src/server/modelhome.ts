@@ -8,7 +8,7 @@ import { driveAdvice } from '../driveadvice.ts';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { modelParts, partPaths } from '../carry.ts';
-import { type MoveFile, ModelsHome, SPARE, byDrive, clearMoveLeftovers, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, oneOnDisk, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
+import { type MoveFile, ModelsHome, SPARE, byDrive, clearMoveLeftovers, driveModelFolders, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, oneOnDisk, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
 import { isNetworkPath, NETWORK_WHY, overlaps } from '../workspace.ts';
 import { HOME, ROOT, type Routes, chatModels, json, modelsHome } from './core.ts';
 import { foundFirst } from './disk.ts';
@@ -38,6 +38,26 @@ images.registry.noHome = () => noHomeWhy();
 // This PC's drives and whether each is a hard disk or an SSD (the HDD mark on a model's row): asked now, as Windows is slow to say.
 void driveKinds().catch(() => undefined);
 void drives().catch(() => undefined);
+
+/**
+ * Each drive's own TOMLIN\models folder that holds models is read where it is, as a folder used before, when
+ * models-home.txt does not name it: after TOMLIN is set up again on a new C: (that file was on the old one), or with a
+ * drive brought from another PC. Not a folder connected as another program's. At the start and on Look again.
+ */
+export async function pickUpDriveFolders(): Promise<string[]> {
+  // A test copy never takes this PC's real drives' models (src/installer.ts tells a test copy the same way).
+  if (process.env.TOMLIN_DATA || process.env.NODE_TEST_CONTEXT || process.env.TOMLIN_TEST_START) return [];
+  const letters = (await drives().catch(() => [])).map(d => d.drive);
+  const outside = chatModels.namedAll().map(o => resolve(o).toLowerCase());
+  const found = (await driveModelFolders(letters)).filter(d => !outside.includes(resolve(d).toLowerCase()));
+  const added = modelsHome.adopt(found);
+  if (added.length) {
+    chatModels.forget();
+    void loadShapes().catch(() => undefined);
+  }
+  return added;
+}
+void pickUpDriveFolders().catch(() => undefined);
 
 /**
  * Every file a loaded model is using now (lower case, full paths): never moved. `listed` reads a folder's names; a route
@@ -129,7 +149,7 @@ async function view() {
   const all = await drivesHere();
   const dir = modelsHome.dir();
   const missing = modelsHome.missing();
-  const waiting = filesToMove(modelsHome.others());
+  const waiting = filesToMove(modelsHome.movable());
   const free = missing ? null : await freeOn(dir).then(n => (Number.isFinite(n) ? n : null));
   const drive = driveOf(dir);
   return {
@@ -142,7 +162,7 @@ async function view() {
     // Twice this PC's RAM free on the drive is suggested, less than its RAM warned about (src/driveadvice.ts); nothing is stopped.
     advice: missing ? '' : driveAdvice(totalmem(), free, drive, all.find(x => x.drive.toLowerCase() === drive.toLowerCase())?.total ?? null),
     // The models still in a folder used before, which Move brings into the chosen one.
-    toMove: { files: waiting.length, bytes: waiting.reduce((n, f) => n + f.bytes, 0), from: modelsHome.others().filter(d => filesToMove([d]).length) },
+    toMove: { files: waiting.length, bytes: waiting.reduce((n, f) => n + f.bytes, 0), from: modelsHome.movable().filter(d => filesToMove([d]).length) },
     byDrive: byDrive(modelsHere(), all),
     drives: all,
     move: move?.state ?? idleMove(),
@@ -226,7 +246,7 @@ export const modelHomePost: Routes = {
     if (downloading()) return json(res, 409, { error: 'A model is downloading now. Wait for it, or stop it, then move the models.' });
     const gone = noHomeWhy();
     if (gone) return json(res, 400, { error: gone });
-    const from = modelsHome.others();
+    const from = modelsHome.movable();
     const job = { state: idleMove(), ac: new AbortController(), id: newMoveId() };
     job.state.state = 'moving';
     job.state.to = modelsHome.dir();
@@ -267,7 +287,8 @@ export const modelHomePost: Routes = {
   '/api/storage/drives': async ({ res }) => {
     forgetDrives();
     await drives().catch(() => []);
-    return json(res, 200, await view());
+    const added = await pickUpDriveFolders().catch(() => [] as string[]);
+    return json(res, 200, { ...(await view()), ...(added.length ? { said: `Models found and now used where they are: ${added.join(', ')}.` } : {}) });
   },
   '/api/models/to-drive': async ({ res, b }) => {
     const r = await moveToDrive(b);
@@ -319,18 +340,21 @@ async function toSsd(res: Parameters<Routes[string]>[0]['res'], b: Record<string
  * Moves one chat model of this PC (all its parts) into the chosen models folder: every part copied and checked, then
  * all put in place, then removed (moveFiles). Its parts were found whole first (notWholeWhy).
  */
-async function startOne(m: { file: string }, path: string, name: string, said: string) {
+async function startOne(m: { file: string }, path: string, name: string, said: string, keep = false) {
   {
     // The model's files (all its parts), at the same place inside the new folder's chat/.
     const files = modelFiles(partPaths(path), ['chat', ...m.file.split('/').slice(0, -1)].join('/'));
     // Each file's SHA-256 from Hugging Face, when known: the copy is checked against it as well as against the bytes read.
     const sums = await knownHashes(name);
-    return startFiles(files.map(f => ({ ...f, ...(sums[f.rel.split('/').pop()!.toLowerCase()] ? { sha256: sums[f.rel.split('/').pop()!.toLowerCase()] } : {}) })), name, said);
+    return startFiles(files.map(f => ({ ...f, ...(sums[f.rel.split('/').pop()!.toLowerCase()] ? { sha256: sums[f.rel.split('/').pop()!.toLowerCase()] } : {}) })), name, said, keep);
   }
 }
 
-/** Moves `files` into the chosen models folder behind (copied, checked, then removed), as the move between drives. */
-function startFiles(files: MoveFile[], name: string, said: string) {
+/**
+ * Moves `files` into the chosen models folder behind (copied, checked, then removed), as the move between drives.
+ * `keep`: a copy (Model storage's Copy): copied, checked and put in place, never removed from where they were.
+ */
+function startFiles(files: MoveFile[], name: string, said: string, keep = false) {
   {
     const job = { state: idleMove(), ac: new AbortController(), id: newMoveId() };
     job.state.state = 'moving';
@@ -340,10 +364,10 @@ function startFiles(files: MoveFile[], name: string, said: string) {
       try {
         await cleared;
         // One model: all of its files move, or none (a part that fails leaves every part where it was).
-        await moveFiles(files, modelsHome.dir(), { whole: name, state: job.state, signal: job.ac.signal, inUse: p => inUseNow().has(resolve(p).toLowerCase()) });
+        await moveFiles(files, modelsHome.dir(), { whole: name, state: job.state, signal: job.ac.signal, inUse: p => inUseNow().has(resolve(p).toLowerCase()), keep });
       } catch (e) {
         job.state.state = 'failed';
-        job.state.said = `The move stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}. ${name} is still where it was.`;
+        job.state.said = `The ${keep ? 'copy' : 'move'} stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}. ${name} is still where it was.`;
       }
       forgetDrives();
       chatModels.forget();
@@ -359,20 +383,22 @@ function startFiles(files: MoveFile[], name: string, said: string) {
  */
 async function toDrive(b: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const wrap = (status: number, body: Record<string, unknown>) => ({ status, body });
-  if (downloading()) return wrap(409, { error: 'A model is downloading now. Wait for it, or stop it, then move this one.' });
+  // Copy (Model storage's Copy between two drives of one PC): the same checks and copy, and the model stays where it was.
+  const keep = b.keep === true;
+  if (downloading()) return wrap(409, { error: `A model is downloading now. Wait for it, or stop it, then ${keep ? 'copy' : 'move'} this one.` });
   const id = typeof b.id === 'string' ? b.id : '';
   const drive = String(b.drive ?? '').toUpperCase();
   if (!/^[A-Z]:$/.test(drive)) return wrap(400, { error: 'Choose a drive first.' });
-  if (b.kind === 'image' || b.kind === 'video') return pictureToDrive(id, drive);
+  if (b.kind === 'image' || b.kind === 'video') return pictureToDrive(id, drive, keep);
   const m = chatModels.list().find(x => x.id === id);
   const path = m ? chatModels.path(id) : null;
   if (!m || !path) return wrap(404, { error: 'That model is not on this PC any more.' });
   const name = basename(m.file).replace(/\.gguf$/i, '');
-  if (m.where !== 'own') return wrap(400, { error: `${name} is kept in another program's folder, so TOMLIN does not move it: that program would lose it.` });
+  if (m.where !== 'own' && !keep) return wrap(400, { error: `${name} is kept in another program's folder, so TOMLIN does not move it: that program would lose it.` });
   await heldRefresh();
-  if (seedingWhy(name, [path])) return wrap(409, { error: seedingWhy(name, [path]) });
+  if (!keep && seedingWhy(name, [path])) return wrap(409, { error: seedingWhy(name, [path]) });
   if (driveOf(path).toUpperCase() === drive) return wrap(400, { error: `${name} is on ${drive} already.` });
-  if ((await inUseRead()).has(resolve(path).toLowerCase())) return wrap(409, { error: `${name} is loaded now: press Drop in the top bar first, then move it.` });
+  if (!keep && (await inUseRead()).has(resolve(path).toLowerCase())) return wrap(409, { error: `${name} is loaded now: press Drop in the top bar first, then move it.` });
   const notWhole = await notWholeWhy(path, name);
   if (notWhole) return wrap(409, { error: notWhole });
   forgetDrives();
@@ -383,7 +409,9 @@ async function toDrive(b: Record<string, unknown>): Promise<{ status: number; bo
     const set = await chooseModelsDrive(drive, true);
     if (set.status !== 200) return set;
   }
-  return wrap(200, await startOne(m, path, name, `Moving ${name} to ${drive}. It stays where it is until the copy there is checked. New models on this PC go to ${modelsHome.dir()} from now on.`));
+  return wrap(200, await startOne(m, path, name, keep
+    ? `Copying ${name} to ${drive}, checked once it is there. It stays where it is too. New models on this PC go to ${modelsHome.dir()} from now on.`
+    : `Moving ${name} to ${drive}. It stays where it is until the copy there is checked. New models on this PC go to ${modelsHome.dir()} from now on.`, keep));
 }
 
 /** toDrive, one at a time (and not beside another move): for this PC's page and for a linked admin PC (Model storage). */
@@ -406,18 +434,18 @@ export async function moveToDrive(b: Record<string, unknown>): Promise<{ status:
  * yet goes to the same place in that drive's TOMLIN\models (image/, image/loras/, video/), copied, checked, then removed.
  * A file it shares with another model (a small decoder) moves too: the other model finds it in the new folder.
  */
-async function pictureToDrive(id: string, drive: string): Promise<{ status: number; body: Record<string, unknown> }> {
+async function pictureToDrive(id: string, drive: string, keep = false): Promise<{ status: number; body: Record<string, unknown> }> {
   const wrap = (status: number, body: Record<string, unknown>) => ({ status, body });
   const m = images.registry.get(id);
   if (!m || (m.kind !== 'image' && m.kind !== 'video') || !images.registry.installed(m)) return wrap(404, { error: 'That picture model is not on this PC any more.' });
   const name = m.name.replace(/\s*\(.*\)$/, '');
-  if (images.pane.view.model === id && (images.pane.view.state === 'connected' || images.pane.view.state === 'loading')) return wrap(409, { error: `${name} is loaded now: press Drop in the top bar first, then move it.` });
+  if (!keep && images.pane.view.model === id && (images.pane.view.state === 'connected' || images.pane.view.state === 'loading')) return wrap(409, { error: `${name} is loaded now: press Drop in the top bar first, then move it.` });
   const dir = images.registry.dir;
   const files: MoveFile[] = m.files.map(f => ({ path: images.registry.filePath(m, f, false), rel: relative(dir, images.registry.ownPath(m, f)).split(String.fromCharCode(92)).join('/'), bytes: f.bytes, ...(f.sha256 ? { sha256: f.sha256 } : {}) }))
     .filter(f => driveOf(f.path).toUpperCase() !== drive);
   if (!files.length) return wrap(400, { error: `${name} is on ${drive} already.` });
   await heldRefresh();
-  const seeding = seedingWhy(name, files.map(f => f.path));
+  const seeding = keep ? '' : seedingWhy(name, files.map(f => f.path));
   if (seeding) return wrap(409, { error: seeding });
   const need = files.reduce((n, f) => n + f.bytes, 0);
   forgetDrives();
@@ -428,5 +456,7 @@ async function pictureToDrive(id: string, drive: string): Promise<{ status: numb
     const set = await chooseModelsDrive(drive, true);
     if (set.status !== 200) return set;
   }
-  return wrap(200, startFiles(files, name, `Moving ${name} to ${drive}. Every file stays where it is until all of its copies there are checked. New models on this PC go to ${modelsHome.dir()} from now on.`));
+  return wrap(200, startFiles(files, name, keep
+    ? `Copying ${name} to ${drive}, every file checked once it is there. It stays where it is too. New models on this PC go to ${modelsHome.dir()} from now on.`
+    : `Moving ${name} to ${drive}. Every file stays where it is until all of its copies there are checked. New models on this PC go to ${modelsHome.dir()} from now on.`, keep));
 }

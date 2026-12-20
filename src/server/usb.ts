@@ -5,16 +5,18 @@
 import * as installkey from '../installkey.ts';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import { exists } from './disk.ts';
 import { homedir, hostname } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import * as adminkey from '../adminkey.ts';
 import * as usbadmin from '../usbadmin.ts';
-import { fetchPin, INSTALL_LINES, INSTALL_ROOT_LINE, INSTALL_ROOT_LINE_SU, inspect, mintStick, partsHere, readPins, removeFromStick, sha256File, wanted, type StickLook } from '../usbmint.ts';
+import { copyModelsToStick, fetchPin, INSTALL_LINES, INSTALL_ROOT_LINE, INSTALL_ROOT_LINE_SU, inspect, mintStick, partsHere, readPins, removeFromStick, sha256File, stickModelFiles, stickModelRows, wanted, type StickLook, type StickModelIn } from '../usbmint.ts';
+import { partsOf } from '../gguf.ts';
 import { STICK_ALLOW } from '../usbnode.ts';
 import { cleanAllow } from '../carry.ts';
 import { pcKey, hereKey } from '../speed.ts';
-import { HOME, VERSION, type Routes, json, speeds, store } from './core.ts';
+import { HOME, VERSION, type Routes, chatModels, json, speeds, store } from './core.ts';
 import { jobRoutes } from './jobs.ts';
 import { cpuHere, memoryNow } from './thispc.ts';
 import { chatList } from './panes.ts';
@@ -73,7 +75,8 @@ const adminName = () => (shareState.name && shareState.name !== 'Worker PC' ? sh
 // Three lanes: the ISO and the parts download side by side (each its own button and bar); Mint or Remove on the stick
 // is one at a time, and waits for the parts, which it copies.
 
-interface Task { kind: 'parts' | 'iso' | 'mint' | 'remove'; lines: string[]; got: number; of: number; done: boolean; error: string; at: number }
+/** `step` of `steps` and `stepName`: where Mint is (0 when the task has no steps); `got` of `of` are that step's bytes. */
+interface Task { kind: 'parts' | 'iso' | 'mint' | 'remove' | 'models'; lines: string[]; got: number; of: number; done: boolean; error: string; at: number; step: number; steps: number; stepName: string }
 type Lane = 'iso' | 'parts' | 'stick';
 const laneOf = (k: Task['kind']): Lane => (k === 'iso' ? 'iso' : k === 'parts' ? 'parts' : 'stick');
 const tasks: Record<Lane, Task | null> = { iso: null, parts: null, stick: null };
@@ -84,7 +87,7 @@ function begin(kind: Task['kind'], run: (t: Task) => Promise<void>): { status: n
   // Mint copies the parts: not while they are downloading, and they are not downloaded again under a Mint.
   if (kind === 'mint' && running('parts')) return { status: 409, body: { error: 'Wait for "Get the parts" to finish first: Mint copies them onto the stick.' } };
   if (kind === 'parts' && running('stick') && tasks.stick!.kind === 'mint') return { status: 409, body: { error: 'Wait for "Mint" to finish first: it is copying the parts onto the stick.' } };
-  const t: Task = { kind, lines: [], got: 0, of: 0, done: false, error: '', at: Date.now() };
+  const t: Task = { kind, lines: [], got: 0, of: 0, done: false, error: '', at: Date.now(), step: 0, steps: 0, stepName: '' };
   tasks[lane] = t;
   void run(t).catch(e => {
     t.error = (e as Error).message;
@@ -93,8 +96,8 @@ function begin(kind: Task['kind'], run: (t: Task) => Promise<void>): { status: n
   });
   return { status: 200, body: { started: kind } };
 }
-const taskView = (t: Task | null) => (t ? { kind: t.kind, what: taskWords(t.kind), lines: t.lines.slice(-40), got: t.got, of: t.of, done: t.done, error: t.error } : null);
-const taskWords = (k: Task['kind']) => (k === 'parts' ? 'Get the parts' : k === 'iso' ? 'Get the ISO' : k === 'mint' ? 'Mint' : 'Take TOMLIN off the stick');
+const taskView = (t: Task | null) => (t ? { kind: t.kind, what: taskWords(t.kind), lines: t.lines.slice(-40), got: t.got, of: t.of, done: t.done, error: t.error, step: t.step, steps: t.steps, stepName: t.stepName } : null);
+const taskWords = (k: Task['kind']) => (k === 'parts' ? 'Get the parts' : k === 'iso' ? 'Get the ISO' : k === 'mint' ? 'Mint' : k === 'models' ? 'Copy model to USB' : 'Take TOMLIN off the stick');
 
 // ---- The sticks plugged in ----
 
@@ -346,7 +349,9 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     // until deactivated; each PC it installs on its own Debian then waits here for the owner's approval.
     const install = b.install === true ? installkey.newInstallStick(String(b.installLabel ?? '') || `Install stick ${name}`) : null;
     return begin('mint', async t => {
-      await mintStick(root, { adminPub: key.pub, stick, ...(install ? { install: install.identity } : {}), admin: adminName(), name, allow, plainLinks: true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l) });
+      await mintStick(root, { adminPub: key.pub, stick, ...(install ? { install: install.identity } : {}), admin: adminName(), name, allow, plainLinks: true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l),
+        step: (n, of, name) => Object.assign(t, { step: n, steps: of, stepName: name, got: 0, of: 0 }),
+        progress: (got, of) => Object.assign(t, { got, of }) });
       const { records: next, replaced } = usbadmin.replaceStick(await records(), oldId, { id: stick.id, pub: stick.pub, at: new Date().toISOString(), drive: root, name });
       await saveRecords(next);
       if (replaced) t.lines.push(`Its old key (${adminkey.showId(replaced.id)}) is off this PC's list: a copy of the stick as it was links nothing.${next.sticks.at(-1)?.was ? ' Add my new sticks (Settings, Manage) links the PC it started as before, with its name and staff, under the new key.' : ''}`);
@@ -356,7 +361,7 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
         // Linux runs nothing from a stick by itself: the steps are said here and written on the stick (INSTALL-ON-DEBIAN.txt).
         t.lines.push(`It is also an install stick ("${install.record.label}"). To install TOMLIN on a PC with Debian installed: start that PC from its own drive, plug the stick in, log in, and type ${INSTALL_ROOT_LINE} with your password (if it says command not found, or not in the sudoers file, type ${INSTALL_ROOT_LINE_SU} and give the root password instead). Then type these three lines, each followed by Enter:`);
         for (const l of INSTALL_LINES) t.lines.push(`    ${l}`);
-        t.lines.push('The same steps are on the stick, in tomlin\\INSTALL-ON-DEBIAN.txt (open it here before you take the stick out). Each such PC then waits for your approval under Network, Find PCs on my network.');
+        t.lines.push('The same steps are on the stick, in tomlin\\INSTALL-ON-DEBIAN.txt (open it here before you take the stick out). Each such PC then waits for your approval under Network, Find PCs on my network. To put TOMLIN on an empty drive instead, start that PC from the stick and use Install onto a drive in its window here, which wipes the drive you pick.');
       }
     });
   }
@@ -367,9 +372,49 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
       for (const l of removeFromStick(root)) t.lines.push(l);
     });
   }
+  if (b.action === 'stick-models' || b.action === 'stick-models-copy') {
+    // Copy model to USB: this PC's chat models, each said to fit on the minted stick or not (and why), and the copy.
+    const root = await stickRoot(b.drive);
+    if (!root) return { status: 400, body: { error: 'Pick a stick from the list.' } };
+    const look = inspect(root);
+    if (!look.minted) return { status: 409, body: { error: 'Mint the stick first: its models go in the TOMLIN folder Mint makes.' } };
+    const models = stickModelsHere();
+    if (b.action === 'stick-models') return { status: 200, body: { drive: root, free: look.free, rows: stickModelRows(models, await stickModelFiles(root), look.free) } };
+    const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string') : [];
+    const picked = models.filter(m => ids.includes(m.id));
+    if (!picked.length) return { status: 400, body: { error: 'Tick the models to copy first.' } };
+    return begin('models', async t => {
+      await copyModelsToStick(root, picked, { say: l => t.lines.push(l), progress: (got, of) => Object.assign(t, { got, of }) });
+    });
+  }
   if (b.action === 'twins') return useOnTwins(b);
   return { status: 400, body: { error: 'Unknown action.' } };
 }
+
+/**
+ * This PC's chat models as Copy model to USB offers them: whole ones in its own folders (not Ollama's, not one held in
+ * memory, not a split model with a part missing), with every file of a split model.
+ */
+function stickModelsHere(): StickModelIn[] {
+  const out: StickModelIn[] = [];
+  for (const m of chatModels.list()) {
+    if (m.where === 'ollama' || m.memory || m.missing?.length) continue;
+    const first = chatModels.path(m.id);
+    if (!first) continue;
+    const paths = partsOf(first);
+    const files = paths.map(path => ({ path, bytes: statSize(path) }));
+    if (files.some(f => f.bytes < 0)) continue;
+    out.push({ id: m.id, name: basename(m.file).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, ''), files });
+  }
+  return out;
+}
+const statSize = (path: string): number => {
+  try {
+    return statSync(path).size;
+  } catch {
+    return -1;
+  }
+};
 
 /** For tests: forget the tasks. */
 export const resetTask = () => {

@@ -704,6 +704,7 @@ async function talk(url, body, out, message, from = '') {
           stepNow('Thinking it through first');
         } else if (ev === 'text') stepNow('Writing the answer');
         else if (ev === 'permit') stepNow('Waiting for your answer on a card');
+        else if (ev === 'helper' && (data.state === 'working' || data.state === 'waiting')) stepNow(`A helper is ${data.state === 'working' ? 'working' : 'waiting'}: ${data.staff?.name ?? 'helper'}${data.pc?.name ? ` on ${data.pc.name}` : ''} (Subagents)`);
         const live = streams.get(key);
         if (live) live.now = ev === 'status' ? data.text : ev === 'progress' ? progressText(data) : ev === 'reading' && !first && !thought ? readingText(data) || live.now : ev === 'text' || ev === 'thinking' ? '' : live.now;
         if (ev === 'thinking') {
@@ -955,6 +956,9 @@ async function talk(url, body, out, message, from = '') {
             if ((how === 'queued' || how === 'now') && here()) input.value = '';
             if (how === 'now' && here()) again = 'now';
           }
+        } else if (ev === 'helper') {
+          // A helper the lead gave a task to (ask_helper): its row in Subagents (chathelpers.js), kept with this chat.
+          app.onHelper?.(streams.get(key)?.liveId || chatId, data);
         } else if (ev === 'backup') {
           // Their PC is off: the message comes out of the chat until a backup is picked, then it is sent again.
           if (!message) return;

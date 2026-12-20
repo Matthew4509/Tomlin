@@ -27,6 +27,11 @@ export interface StickConfig {
   plainLinks: boolean;
   /** The link port (8741 unless changed). */
   port: number;
+  /**
+   * "Melody on startup", ticked at Mint: the start script (tools/usbnode/start.sh, tune.sh) plays a short tune when TOMLIN
+   * answers on the network, or a low "uh oh" when it could not start. Written only when on; absent is off.
+   */
+  melody?: true;
   /** When it was minted, and by which TOMLIN. */
   minted: string;
   version: string;
@@ -42,7 +47,7 @@ export interface StickConfig {
  * PCs may copy them, as from any PC), be tested, lend, be turned off, and let the PCs its admin introduces connect to it
  * directly (stick nodes copy models straight to each other).
  */
-export const STICK_ALLOW: Allow = { pull: true, backup: false, update: false, tune: true, lend: true, receive: true, give: false, off: true, peer: true };
+export const STICK_ALLOW: Allow = { pull: true, backup: false, update: false, tune: true, lend: true, receive: true, give: false, off: true, peer: true, compute: true, gpu: true };
 
 /** A stick config made safe: null when it is not one (no key, or a newer format). */
 export function cleanStick(raw: unknown): StickConfig | null {
@@ -62,6 +67,7 @@ export function cleanStick(raw: unknown): StickConfig | null {
     allow: o.allow && typeof o.allow === 'object' ? cleanAllow(o.allow) : { ...STICK_ALLOW },
     plainLinks: o.plainLinks === true,
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 8741,
+    ...(o.melody === true ? { melody: true as const } : {}),
     minted: text(o.minted, 40, ''),
     version: text(o.version, 20, ''),
     ...(cleanVoucher(o.voucher) ? { voucher: cleanVoucher(o.voucher)! } : {}),

@@ -1,7 +1,8 @@
 // Bootable USB, the install stick's second boot entry "Install TOMLIN onto this PC's Debian": run as root on the
 // stick's live system, on tty1, by tools/usbnode/stickinstall.sh (started by the boot hook on tomlin.install=1).
 //   node tools/stickinstall.ts
-// 1. Says what it does and does not do (adds TOMLIN to a Debian already on this PC; never formats or partitions) and
+// 1. Says what it does and does not do (adds TOMLIN to a Debian already on this PC; never formats, unlike Install onto
+//    a drive in the PC's window on the admin PC, which wipes the drive picked there) and
 //    goes on only when INSTALL is typed.
 // 2. Looks at every drive read-only (ext4 mounted with noload, so not even its journal is replayed) and lists each with
 //    its disk, size, Debian version, the PC's name and free space; the ones TOMLIN cannot go on say why
@@ -261,7 +262,8 @@ async function main(): Promise<number> {
   say('Install TOMLIN onto this PC\'s Debian');
   say('');
   say('This adds TOMLIN to a Debian 12 or 13 that is already installed on this PC, so the PC starts as a TOMLIN node');
-  say('from its own drive, with no stick. It never formats or partitions a drive, and changes nothing until you pick one.');
+  say('from its own drive, with no stick. It never formats, and changes nothing until you pick one. To put TOMLIN on an');
+  say('empty drive instead, use Install onto a drive in that PC\'s window on your main PC, which wipes the drive you pick.');
   say('It writes only /opt/tomlin-medium, /var/lib/tomlin-node, a user named tomlin-node and its service.');
   say('No Debian on this PC yet? Turn it off now: install Debian from a plain Debian USB first (that can wipe the drive');
   say('it goes on, so back up first), then boot this entry again.');

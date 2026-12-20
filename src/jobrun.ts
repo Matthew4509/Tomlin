@@ -10,6 +10,7 @@ import type { Step } from './jobs.ts';
 import type { PictureLooker } from './redo.ts';
 import type { CheckResult } from './checks.ts';
 import * as firewall from './firewall.ts';
+import * as nodewin from './nodewin.ts';
 import * as linkhelp from './linkhelp.ts';
 import * as netfacts from './netfacts.ts';
 import type { AskOpts, ChatTurn, ThoughtStop } from './engine.ts';
@@ -36,6 +37,8 @@ import { backupChoices, brainForRef, hireBrain } from './jobrun/who.ts';
 import { laneOfRef, nextLane, planLane, setup, strongestHire } from './jobrun/sizing.ts';
 import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, farSettings, ctxSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
 import { clockSetOn, startClockHost } from './jobrun/clockhost.ts';
+import { driveInstallOn, driveListOn } from './jobrun/drivehost.ts';
+import { gpuCheckOn, gpuFixOn } from './jobrun/nvfixhost.ts';
 import { jobView, listJobs, loadJob, loadWaiting, projectCards } from './jobrun/jobfiles.ts';
 import { hardwareScan } from './jobrun/hwscan.ts';
 import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, runQueued, runRest, step, tests, unplanned } from './jobrun/actions.ts';
@@ -49,7 +52,8 @@ import { applyShare, askHost, claimsWaiting, impactOf, lanList, linkedUse, nodeV
 import { remotes, startStickRelink } from './jobrun/linking.ts';
 import { goAway } from './jobrun/giveway.ts';
 import { clusterGaps, labelOf, membersFacts } from './jobrun/maxhost.ts';
-import { linksNeeded, loaderModelWhy, type ClusterHello } from './cluster/loader.ts';
+import { linksNeeded, loaderModelWhy, loaderWhy, type ClusterHello } from './cluster/loader.ts';
+import { modelHost } from './cluster/modelhost.ts';
 import type { GpuProbe } from './gpu.ts';
 
 /**
@@ -68,6 +72,18 @@ function clusterNow() {
   const models = (lastHello(c.loader)?.models ?? []).filter(m => m.kind === 'chat');
   const name = r ? labelOf(r) : c.loader;
   return { ...c, gaps: clusterGaps(), loaderName: name, loaderModels: models.map(m => ({ id: `remote:${c.loader}:${m.id}`, name: m.name })), loaderNoModel: loaderModelWhy(name, models) };
+}
+
+/**
+ * The Cluster page's Model host (src/cluster/modelhost.ts): where chat model `want` is on your PCs (Model storage's map)
+ * and the PC and drive the cluster should load it from. While this PC stays out, the nodes that could load are the
+ * members the loader choice finds nothing against now.
+ */
+async function modelHostNow(want: string) {
+  const c = d.store.peek()?.cluster ?? { on: false, members: [] as string[] };
+  const facts = membersFacts(c, d.store.peek()?.remotes ?? []);
+  const canLoad = c.out ? facts.filter(f => !loaderWhy(f, facts).length).map(f => f.id) : [];
+  return modelHost((await modelMap()).pcs, { want, out: c.out === true, loader: c.out ? c.loader : undefined, canLoad });
 }
 
 /** The main chat runner as the jobs see it (the one a step with no model of its own runs on). */
@@ -145,6 +161,12 @@ export interface JobDeps {
    * the file names the move copied and checked: only those may go, and when any other file of the model is here, none do.
    */
   removeModel?: (kind: string, id: string, proved?: string[]) => Promise<{ status: number; body: Record<string, unknown> }>;
+  /**
+   * The SHA-256 this PC wrote down for a model's files (Hugging Face's, from when it was downloaded), by file name in
+   * lower case ({} when none), and the repo it came from ('' when not known): a move holds each file's whole SHA-256, as its check read it, against these before the
+   * file it came from is deleted (src/server/backups.ts sumsHere).
+   */
+  recordedSums?: (kind: 'chat' | 'image', name: string, id: string) => Promise<{ repo: string; sums: Record<string, string> }>;
   /** Why a model of this PC cannot be deleted now (hidden, loaded, kept by Ollama, not here), or '' when it can: asked before a Move copies anything. */
   removeBlock?: (kind: string, id: string) => Promise<string>;
   /** Sets which of this PC's drives new models go to, for a linked admin PC (src/server/modelhome.ts chooseModelsDrive). */
@@ -278,6 +300,8 @@ export interface CarryDeps {
    * disk: for the hello, which a big load from the same disk held up when it read the folder for every model.
    */
   chatPaths?: (id: string) => string[] | null;
+  /** Every whole copy of a chat model's first file in the drive folders, as last listed (src/models.ts copiesOf): for Model storage. */
+  chatCopies?: (id: string) => string[];
   chatDir: string;
   /** The folder in RAM a model streamed here is kept in (src/memmodels.ts); null: this PC has none. */
   memDir?: () => string | null;
@@ -356,6 +380,8 @@ export interface Hello {
   modelsDrive: string;
   /** The drive each of its models is on ("chat:<id>" -> "D:"); absent from a TOMLIN before 2.2.66. */
   modelDrives?: Record<string, string>;
+  /** The other drives that hold a whole copy of a model too ("chat:<id>" -> ["E:"]); absent from an older TOMLIN. */
+  modelCopyDrives?: Record<string, string[]>;
   /** Its move between its own drives now or last (Model storage shows how far and why a file stayed); absent before 2.2.71. */
   driveMove?: DriveMove | null;
   /** Its drives with a torrents folder, and its models kept for seeding there ("chat:<id>"); absent before 2.2.67. */
@@ -367,6 +393,10 @@ export interface Hello {
   modelsRoom?: { total: number; free: number } | null;
   /** The room in the memory folder it keeps streamed models in (src/memmodels.ts); null: it has none, or an older TOMLIN. */
   memModels?: { total: number; free: number } | null;
+  /** A Bootable USB stick: what it keeps over a power-off, as its start script found it (src/memlog.ts KEPT_AS); absent from an older TOMLIN or another PC. */
+  kept?: 'live' | 'file' | 'none';
+  /** The PC it lends its card or RAM to now (Max mode, a cluster); null: none, or an older TOMLIN. */
+  lentTo?: string | null;
   /** A chat model it is loading now, with how long so far and how long expected (src/loadline.ts); null: none, or an older TOMLIN. */
   loading?: import('./loadline.ts').Loading | null;
   /** An app's compute job running there now (src/compute.ts); null: none, or an older TOMLIN. */
@@ -396,6 +426,8 @@ export interface Hello {
   addrs?: string[];
   /** It holds this PC's host PIN (src/hostpin.ts); false from one that does not, or from an older TOMLIN. */
   hostPin?: boolean;
+  /** How its last loan of its card or RAM to this PC ended (src/loanend.ts); null: none did; absent from an older TOMLIN. */
+  loanEnded?: import('./loanend.ts').LoanEnded | null;
   /** The short id of the host key it holds from this PC (empty for none or a typed PIN, src/hostpin.ts). */
   hostKey?: string;
 }
@@ -506,6 +538,7 @@ const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   // Every PC's drives with their jobs, and the Model store and Backups pools (src/jobrun/storage.ts).
   '/api/network/storage': async ({ res }) => void (d.json(res, 200, await storageView())),
   '/api/storage/map': async ({ res }) => void (d.json(res, 200, await modelMap())),
+  '/api/cluster/model-host': async ({ res, url }) => void (d.json(res, 200, await modelHostNow(url.searchParams.get('model') ?? ''))),
   // Every PC's downloads list (src/jobrun/downloads.ts).
   '/api/network/downloads': async ({ res }) => void (d.json(res, 200, await downloadsView())),
   '/api/network/transfers': async ({ res }) => void (d.json(res, 200, { transfers: transfers.view() })),
@@ -521,6 +554,11 @@ const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
     const known = adapters ?? lanList().map(n => ({ alias: n.via, address: n.address, prefix: 24, dhcp: null, gateway: null, gatewayAnswers: null }));
     const report = linkhelp.nodeChecklist({ on: shareState.on, listening: shareListening(), port: shareState.port, adapters: known, firewall: judged, others: facts?.others ?? [] });
     return void (d.json(res, 200, { ...report, fix: judged && !judged.ok ? judged.fix : '', run: judged && !judged.ok ? judged.run : '', port: shareState.port }));
+  },
+  // This PC's Windows settings for a node on its own (This PC, Check): read, never changed (src/nodewin.ts).
+  '/api/share/windows': async ({ res }) => {
+    const facts = await nodewin.read();
+    return void (d.json(res, 200, facts ? { steps: nodewin.judge(facts) } : { unknown: true }));
   },
   '/api/share/firewall': async ({ res }) => {
     const facts = await firewall.read(shareState.port, process.execPath);
@@ -583,6 +621,14 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/clock-set': async ({ res, b }) => { reply(res, await clockSetOn(b)); },
   // {pc, action: 'check' | 'install'}: Linux updates for a Bootable USB stick, through this PC (src/linuxupdate.ts).
   '/api/network/linux': async ({ res, b }) => { reply(res, await linuxOn(b)); },
+  // { pc }: a Bootable USB stick's drives, for installing TOMLIN onto one (src/jobrun/drivehost.ts, src/driveinstall.ts).
+  '/api/network/drive-list': async a => { const { res, b } = keyAsk(a); reply(res, await driveListOn(b)); },
+  // {pc, path, serial, word}: TOMLIN installed onto that drive of a Bootable USB stick's PC, wiping it; word must be eraseall (src/jobrun/drivehost.ts).
+  '/api/network/drive-install': async a => { const { res, b } = keyAsk(a); reply(res, await driveInstallOn(b)); },
+  // { pc }: a linked Linux node's NVIDIA card, driver and CUDA, and the fix when one helps there (src/nvfix.ts).
+  '/api/network/gpu-check': async ({ res, b }) => { reply(res, await gpuCheckOn(b)); },
+  // { pc, agree: true }: NVIDIA's driver put in on that node by its root helper, after the page's warning (src/jobrun/nvfixhost.ts).
+  '/api/network/gpu-fix': async a => { const { res, b } = keyAsk(a); reply(res, await gpuFixOn(b)); },
   '/api/network/perm-set': async a => { const { res, b } = keyAsk(a); reply(res, await permSetOn(b)); },
   // { action: view | set | check | give | off }: the host PIN, one PIN for the linked PCs (src/jobrun/hostpins.ts).
   '/api/network/host-pin': async a => { const { res, b } = keyAsk(a); reply(res, await hostPinOn(b)); },

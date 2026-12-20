@@ -21,7 +21,7 @@
 //   them take more than a tenth of the drive or 5 times the newest one; the newest 2 always stay. data\bridge\logs is
 //   not in them.
 // - Workspace ".bak" copies (src/workspace.ts save): the newest 5 time-stamped ones of each file stay.
-// - The weight cache (src/maxlend.ts): brought under 24 GB at every start, hourly and around each loan (src/jobrun/node.ts);
+// - The weight cache (src/maxlend.ts): brought under its limit (a quarter of its drive, at least 24 GB) at every start, hourly and around each loan (src/jobrun/node.ts);
 //   after a loan ended by force, the cache files it wrote in its last 5 minutes go (one cut short would load as wrong
 //   weights); after the disk floor ended a loan, the next loan runs without the cache until 44 GB is free.
 // - Old program copies (src/installer.ts) at start; restore points kept for a linked PC (src/carry.ts): its newest 3.

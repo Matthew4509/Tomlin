@@ -891,8 +891,14 @@
     const cards = m?.cards?.list ?? [];
     if (cards.length > 1) rows.push(['Graphics cards', cards.map((c, i) => `${c.name}, ${GBs(c.total)}${i ? '' : ' (used first)'}`).join('; ')]);
     if (v.disk) rows.push(['Disk free', `${GBs(v.disk.free)} of ${GBs(v.disk.total)} (the drive TOMLIN keeps its data on)`]);
+    // An NVIDIA card TOMLIN will not use with CUDA there (its hello's runner.why: src/runtimes.ts pinWhy) is a fault said
+    // here, with the check that says why and offers the driver fix where TOMLIN can do it (gpufix.js).
+    const cudaWhy = !v.here && v.runner?.nvidia && typeof v.runner.why === 'string' ? v.runner.why : '';
+    const gpuFault = cudaWhy ? el('div', { class: 'pc-gpu-fault' },
+      el('p', { class: 'fault-line', role: 'alert', text: `Graphics card fault: CUDA is not used there, so chats run through Vulkan or the processor. ${cudaWhy}` }),
+      v.usb === true ? el('button', { class: 'btn', type: 'button', text: 'Diagnose graphics card…', onclick: () => void app.gpuFix?.open(v.id, v.name) }) : null) : null;
     return el('section', { class: 'pc-specs' }, el('h3', { text: 'Specifications' }),
-      el('dl', {}, ...rows.flatMap(([k, x]) => [el('dt', { text: k }), el('dd', { text: x })])));
+      el('dl', {}, ...rows.flatMap(([k, x]) => [el('dt', { text: k }), el('dd', { text: x })])), gpuFault);
   }
 
   // ---- A linked PC's log (folded): a day of the 7 it keeps, newest line last, with a word to look for ----
@@ -1183,14 +1189,48 @@
           permsBox.replaceChildren(el('p', { class: 'fault-line', role: 'alert', text: e.message }));
         }
       };
-      const more = el('button', { class: 'btn pc-more', type: 'button', 'data-key': `pc-more:${v.id}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', text: 'More ▾', title: 'Its permissions, scan its hardware, free its memory, or remove it from this PC\'s list' });
+      // A Bootable USB stick that holds models in RAM: each hire working on it, with where their model lives there (the
+      // same three choices as on the hire's page, lib/stickchoice.js), and what its RAM holds now.
+      const stickBox = el('div', { class: 'pc-stick-models' });
+      const holdsInRam = v.usb === true && Array.isArray(v.can) && v.can.includes('carry-memory');
+      const showStick = async () => {
+        stickBox.replaceChildren(el('p', { class: 'hint', text: 'Reading its hires…' }));
+        try {
+          const hires = ((await api('/api/staff')).staff ?? []).filter((/** @type {any} */ m) => m.stick?.pc === v.id);
+          if (!current()) return;
+          const save = (/** @type {any} */ m) => async (/** @type {string} */ choice) => {
+            try {
+              await api('/api/staff', { action: 'change', id: m.id, stickModel: choice });
+              say(`Saved for ${m.name.split(/\s+/)[0]}: it takes effect when "${title}" next says hello.`);
+            } catch (e) {
+              say(e.message, true);
+            }
+            if (current()) void showStick();
+          };
+          stickBox.replaceChildren(el('h3', { text: 'Hires\' models on this stick' }),
+            el('p', { class: 'hint', text: hires[0]?.stick.ram ?? `No hire works on "${title}" now.` }),
+            ...(hires.length ? [el('p', { class: 'hint', text: 'Where each hire\'s model lives on this USB stick:' })] : []),
+            ...hires.map((/** @type {any} */ m) => stickChoices(m, save(m), undefined, true)));
+        } catch (e) {
+          stickBox.replaceChildren(el('p', { class: 'fault-line', role: 'alert', text: e.message }));
+        }
+      };
+      const more = el('button', { class: 'btn pc-more', type: 'button', 'data-key': `pc-more:${v.id}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', text: 'More ▾', title: 'Its permissions, scan its hardware, free its memory, install onto a drive (a stick), or remove it from this PC\'s list' });
       more.addEventListener('click', () => {
         const rows = [];
         // Scan and Free need that PC to answer; Remove does not.
         // Each keeps the keyboard on More (the item it was on goes with the menu), so it stays in the window.
         if (on) rows.push(['Permissions…', () => { more.focus(); void showPerms(); }]);
         if (on) rows.push(['Scan its hardware', () => { more.focus(); void scan(); }]);
+        if (on && holdsInRam) rows.push(['Hires\' models on this stick…', () => { more.focus(); void showStick(); }]);
         if (canFree) rows.push(['Free its memory', () => { more.focus(); void free(); }]);
+        // Install onto a drive (driveinstall.js): a stick whose root helper can do it says so in its hello's can. An
+        // install running for it (started from here, or found when the window opened) is shown again from here.
+        if (on && Array.isArray(v.can) && v.can.includes('drive-install')) rows.push(['Install onto a drive…', () => { more.focus(); void app.driveInstall?.open(v.id, title); }]);
+        if (app.driveInstall?.running(v.id)) rows.push(['Show install progress', () => { more.focus(); app.driveInstall.show(v.id); }]);
+        // Graphics card check (gpufix.js): a Linux node's NVIDIA card, why it is not used with CUDA, and the driver fix
+        // where TOMLIN can do it (a PC with Debian installed whose hello says nvidia-fix).
+        if (on && v.usb === true) rows.push(['Graphics card check…', () => { more.focus(); void app.gpuFix?.open(v.id, title); }]);
         if (rows.length) rows.push(null);
         rows.push([`Remove from this PC's list…`, async () => {
           if (await app.removePc({ id: v.id, name: title, ok: on }, removeAsk)) dlg.close();
@@ -1198,7 +1238,7 @@
         // Put inside the window: the page's body sits under a window open on top.
         railMenu(more, rows, dlg);
       });
-      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, offBtn ?? '', more, offAsk, removeAsk, permsBox);
+      actions = el('div', { class: 'pc-actions', role: 'group', 'aria-label': `Actions for ${title}` }, findBtn ?? '', upBtn, offBtn ?? '', more, offAsk, removeAsk, permsBox, stickBox);
     }
 
     // ---- The strip: TOMLIN, tokens, time worked, power cost ----
@@ -1466,6 +1506,8 @@
     body.replaceChildren(...(id && id !== 'here' ? [el('p', { class: 'hint', text: 'Reading…' })] : herePlaceholder()));
     if (!dlg.open) dlg.showModal();
     load(id || 'here', true);
+    // An install onto a drive running for that PC shows its progress pop-up (driveinstall.js).
+    if (id && id !== 'here') void app.driveInstall?.watch(id);
   };
   /**
    * Escape with a model's "…" menu open closes the menu only (focus back on its button); the next Escape closes the

@@ -4,6 +4,7 @@ import * as peerlink from '../../peerlink.ts';
 import { peerPing } from '../peercall.ts';
 import { peerCopy } from '../peercopy.ts';
 import type { Door } from './door.ts';
+import { nodeClusterFrom } from '../peercluster.ts';
 
 // A host's introductions for this PC (src/peerlink.ts mergePeers): which PCs may call it directly, and which it may
 // call. Only from a link with no role (a guest was refused above), kept as given by that link in a list of their own,
@@ -47,4 +48,20 @@ export const peerCopyDoor: Door = async (c, n) => {
   if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can order that.' });
   const a = await peerCopy(body, !!away, n.keepOf(who));
   return workerJson(res, a.status, a.body);
+};
+
+// The host this PC works for sets a cluster for it to run (src/jobrun/peercluster.ts): which of the PCs it introduced
+// here this PC borrows from when it runs a model, so the host need not take part. Only ids and a switch come: each must
+// be a PC introduced here by that host with the cluster scope. Kept here, so it holds while the host is off.
+export const clusterSetDoor: Door = async (c, n) => {
+  const { res, body, who } = c;
+  const { workerJson, saveShare, keepOf, noted } = n;
+  if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can set a cluster for it.' });
+  const set = nodeClusterFrom(body, n.shareState.peers ?? peerlink.NO_PEERS, keepOf(who), n.shareState.id);
+  if ('error' in set) return workerJson(res, 400, set);
+  n.shareState.nodeCluster = set;
+  await saveShare();
+  noted(set.on ? `"${who.name}" set this PC to run its cluster, borrowing from ${set.members.length} PC${set.members.length === 1 ? '' : 's'} it introduced here.` : `"${who.name}" switched this PC's cluster off.`);
+  void n.readPeerHellos?.();
+  return workerJson(res, 200, { ok: true, on: set.on, members: set.members });
 };

@@ -189,7 +189,7 @@ app.onStatus.push(s => {
 
 /** A call was refused as locked. A page that was open has chats on it: it starts again, so they leave the page too. */
 app.appLocked = () => {
-  // The first lock's codes are on screen (the lock shut at once): they stay until one is typed back.
+  // The first lock's codes are on screen (the lock shut at once): they stay until I've saved them is pressed.
   if (app.lockShown || appLockUi.showingCodes) return;
   if (appLockUi.booted && appLockUi.view?.open) {
     if (app.workHere.some(held => held())) return void lockKeepingWork();
@@ -314,7 +314,7 @@ $('#applock-new-form').addEventListener('submit', async e => {
     $('#applock-pin').value = '';
     $('#applock-pin2').value = '';
     appNew.close();
-    // A2: the first lock's recovery codes, shown once; the page locks once one is typed back, and the lock screen then
+    // A2: the first lock's recovery codes, shown once; the page locks once I've saved them is pressed, and the lock screen then
     // says the lock is on and which PIN opens it.
     store('applock-just-set', '1');
     if (r.recoveryCodes) await showCodes(r.recoveryCodes, newKind());
@@ -437,10 +437,10 @@ $('#applock-recover').addEventListener('submit', async e => {
   }
 });
 
-// ---- A2: the codes window: shown once, with Copy / Save as text file / Print; one typed back closes it ----
+// ---- A2: the codes window: shown once, with Copy / Save as text file / Print; I've saved them closes it ----
 
 /**
- * Shows the codes until one of them is typed back (Escape does not close it); ends once it is closed. `locks`: the kind
+ * Shows the codes until I've saved them is pressed (Escape does not close it); ends once it is closed. `locks`: the kind
  * of a lock just made (the first lock), which shuts TOMLIN once the window closes: the window says so first.
  */
 function showCodes(codes, locks) {
@@ -451,8 +451,6 @@ function showCodes(codes, locks) {
   const text = [`TOMLIN recovery codes (made ${new Date().toLocaleString()})`, 'Each code works once, to set a new PIN or password on the lock screen (Use a recovery code).', '', ...codes.map((c, i) => `${String(i + 1).padStart(2)}. ${c}`), ''].join(nl);
   const said = t => ($('#codes-said').textContent = t);
   $('#codes-list').replaceChildren(...codes.map(c => el('li', { text: c })));
-  $('#codes-back').value = '';
-  $('#codes-fault').hidden = true;
   said('');
   $('#codes-copy').onclick = async () => {
     try {
@@ -481,25 +479,18 @@ function showCodes(codes, locks) {
     w.focus();
     w.print();
   };
-  const plain = v => String(v).toUpperCase().replace(/[\s-]+/g, '');
   appLockUi.showingCodes = true;
   return new Promise(/** @param {(value?: void) => void} done */ done => {
     dlg.oncancel = e => e.preventDefault();
     $('#codes-form').onsubmit = e => {
       e.preventDefault();
-      const typed = plain($('#codes-back').value);
-      if (!codes.some(c => plain(c) === typed)) {
-        $('#codes-fault').textContent = typed ? 'That is not one of the codes above. Type one of them as you saved it.' : 'Type one of the codes above to show you kept them.';
-        $('#codes-fault').hidden = false;
-        return;
-      }
       $('#codes-list').replaceChildren();
       appLockUi.showingCodes = false;
       dlg.close();
       done();
     };
     dlg.showModal();
-    $('#codes-back').focus();
+    $('#codes-done').focus();
   });
 }
 

@@ -1,10 +1,11 @@
 // Test its tools (Models page): the tool test (src/tooltest.ts) run on one chat model file on this PC. The model is
-// loaded if it is not (one model at a time, as the runner test does), each of the eight parts is asked through the same
-// tool loop a chat uses, and the group it earns is kept for that file (data/tool-groups.json, src/toolgroups.ts), then
+// loaded if it is not (one model at a time, as the runner test does), each of the nine parts is asked through the same
+// tool loop a chat uses, and the group it earns is kept for that file (data/tool-groups.json, src/toolgroups.ts) with the
+// helper part and the tool calls counted over the test (its broken-call rate), then
 // the PC is put back as it was. Each part's answer counts as work on that runner, so nothing is swapped out under it.
 import { streamChat } from '../engine.ts';
 import { PART_NAME, recordOf, runToolTest, TASKS, type Part, type PartResult } from '../tooltest.ts';
-import { GROUP_NAME } from '../toolgroups.ts';
+import { brokenWords, GROUP_NAME, type CallCounts } from '../toolgroups.ts';
 import { startSeconds } from '../loadlimit.ts';
 import { chatModels, json, store, toolGroups, type Routes } from './core.ts';
 import { connectChat, main, runnerFor, runners } from './panes.ts';
@@ -50,6 +51,8 @@ export async function start(id: string): Promise<{ status: number; body: Record<
       if (pane.view.state !== 'connected' || !pane.worker.base) throw new Error(pane.view.error || 'the model did not load');
       const base = pane.worker.base;
       const ac = new AbortController();
+      // The calls of every part, counted by the chat's tool loop.
+      const stats: CallCounts = { calls: 0, retried: 0, failed: 0 };
       const results = await runToolTest(async (turns, box, signal) => {
         const one = new AbortController();
         answer = one;
@@ -68,12 +71,12 @@ export async function start(id: string): Promise<{ status: number; body: Record<
         me.now = `Part ${k + 1} of ${TASKS.length}: ${PART_NAME[p]}…`;
         // The parts done so far, as they come.
         me.results = me.results.slice(0, k);
-      }).then(r => r.map(x => ({ ...x, name: PART_NAME[x.part] })));
+      }, stats).then(r => r.map(x => ({ ...x, name: PART_NAME[x.part] })));
       me.results = results;
-      const rec = me.stop ? null : recordOf(results, entry.bytes);
+      const rec = me.stop ? null : recordOf(results, entry.bytes, new Date(), stats);
       if (rec) {
         await toolGroups.set(entry.file, rec);
-        me.said = `${me.name}: ${GROUP_NAME[rec.group]} (tested here), ${rec.note}.`;
+        me.said = `${me.name}: ${GROUP_NAME[rec.group]} (tested here), ${rec.note}. ${rec.helper ? (rec.helper.passed ? 'A good helper' : `Not a helper: ${rec.helper.note}`) : 'Helper part not run'}. ${brokenWords(rec.calls).label}.`;
         me.state = 'done';
       } else {
         me.state = 'stopped';

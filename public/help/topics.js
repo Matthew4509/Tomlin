@@ -17,6 +17,7 @@ globalThis.TOMLIN_HELP = {
   ],
   topics: [
     { id: 'first-steps', group: 'start', title: 'First steps', blurb: 'One PC first: a model, a hire, a project. Then your other PCs.' },
+    { id: 'common-questions', group: 'start', title: 'Common questions', blurb: 'Getting started, setting up a node and connecting to your other PCs.' },
     { id: 'installing', group: 'start', title: 'Installing TOMLIN', blurb: 'Unzip, Install TOMLIN.cmd, Repair install, start on start up.' },
 
     { id: 'models', group: 'models', title: 'Installing models', blurb: 'The Models page, what fits this PC, the model files you have and the runners.' },

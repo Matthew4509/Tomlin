@@ -121,7 +121,10 @@ async function linkPc(url, code, pin, fault, needPin, adminKey = false, asGuest 
     // The other PC told which code it was: its setup code links as its admin, a guest pass as a guest.
     const as = r?.linked?.role === 'guest' ? `${r.linked.claimed ? 'That PC said this one is its admin, but you said it is a guest pass: linked here as a guest all the same. ' : ''}Linked as a guest${r.linked.expires ? `, until ${new Date(r.linked.expires).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}. You can use the models its host picked for you; its owner can see what runs there.` : 'Linked as its admin.';
     // An old card of this PC (linked before under another id, not answering) was replaced: said.
-    fault.textContent = [as, r?.linked?.tookOver, r?.sameName].filter(Boolean).join(' ');
+    // A stick or installed PC on a box with a Windows card here: that card is kept, and said (Remove is on its card).
+    const kept = r?.linked?.otherKind ?? [];
+    const keptWords = kept.length ? `The old Windows card${kept.length === 1 ? '' : 's'} ${kept.map(c => `"${c.name}"`).join(' and ')} at the same address ${kept.length === 1 ? 'is' : 'are'} kept: remove ${kept.length === 1 ? 'it' : 'them'} under Network, Linked PCs, if Windows no longer runs on that PC.` : '';
+    fault.textContent = [as, r?.linked?.tookOver, keptWords, r?.sameName].filter(Boolean).join(' ');
     // The next step, under the link line: Hire staff opens with this PC picked.
     fault.parentNode?.querySelector('.node-start')?.remove();
     if (r?.linked?.id) fault.after(el('button', { class: 'link node-start', type: 'button', text: 'Get started - add staff', title: 'Opens Hire staff with this PC picked: then choose one of its models', onclick: () => app.openHire?.({ pc: r.linked.id }) }));
@@ -345,7 +348,7 @@ $('#node-scan').addEventListener('click', async () => {
         add.addEventListener('click', () => void add.onclickAdd());
       }
       // Installed on its own Debian with one of your install sticks (src/installkey.ts): it waits for your yes, one PC at
-      // a time. Approved, it is on your list by its own key and Add links it with no code.
+      // a time. Approve puts it on your list by its own key and links it at once with the admin key (no code).
       /** @type {HTMLElement | null} */
       let approve = null;
       if (f.install?.waiting) {
@@ -363,7 +366,10 @@ $('#node-scan').addEventListener('click', async () => {
           } catch (err) {
             said.textContent = err.message;
             yes.disabled = no.disabled = false;
+            return;
           }
+          // Approved: added now, in the same press.
+          if (await linkPc(f.url, '', '', fault, null, true)) said.replaceWith(el('span', { class: 'hint ok', text: '✓ Approved and added' }));
         });
         no.addEventListener('click', async () => {
           yes.disabled = no.disabled = true;
@@ -377,10 +383,12 @@ $('#node-scan').addEventListener('click', async () => {
       return el('article', { class: 'node-card' },
         el('div', { class: 'node-head' }, el('span', { class: 'set-tile node-pic', 'aria-hidden': 'true' }, clusterIcon(ICON_PC, 22)), el('strong', { text: f.name }), el('span', { class: 'hint', text: f.url.replace('http://', '') })),
         f.old ? el('span', { class: 'hint', text: f.old })
+          // Waiting for approval comes first: such a PC never needs its setup code, whatever card here has its old id.
+          : f.install?.waiting ? el('span', { class: 'hint', text: `Installed from your stick "${f.install.stick || 'Install stick'}": press Approve to add it.` })
           : f.moves ? el('span', { class: 'hint', text: f.moves.text })
           : f.fix ? el('span', { class: 'hint', text: f.fix })
           : f.broken ? el('span', { class: 'hint', text: 'Linked before, but that link no longer works. Type its setup code (shown on that PC under Network) and press Link again.' })
-          : f.install ? el('span', { class: 'hint', text: f.install.waiting ? 'Installed with your install stick: approve it to add it to your network.' : `Installed with an install stick, but not listed: ${f.install.why}.` })
+          : f.install ? el('span', { class: 'hint', text: `Installed with an install stick, but not listed: ${f.install.why}.` })
           : el('span', { class: `hint${f.state === 'admin' || f.state === 'guest' ? ' ok' : ''}`, text: f.mine && !f.linked ? (f.heals?.text ?? `Made with your admin key${f.usb ? ' (a Bootable USB stick)' : ''}: press Add`) : f.stateText ?? (f.linked ? 'You are already connected (admin)' : 'Network found: enter the code') }),
         // Another system on the box of a linked PC (Windows and a Bootable USB stick at one address): said, beside its own line.
         f.shares ? el('span', { class: 'hint', text: f.shares.text }) : null,

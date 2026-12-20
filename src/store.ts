@@ -190,6 +190,8 @@ export interface Remote {
   passEnd?: { state: 'expired' | 'removed'; at: string; canAsk?: boolean; ask?: { state: string; at: string; reason: string } | null } | null;
   /** A request to the host typed here while that PC did not answer: sent when it does. */
   askOut?: { text: string; at: string } | null;
+  /** When that PC last answered (ISO), saved at most once an hour: Manage's scan results list one not seen for a week. */
+  seenAt?: string;
 }
 
 export const DEFAULT_RUN: RunOptions = { ctx: 8192, cache: 'f16', place: 'auto' };

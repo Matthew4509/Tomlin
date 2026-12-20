@@ -570,19 +570,19 @@ export const worthHashing = (f: Found, known: Map<string, Known[]>, index: HashI
  * Hugging Face replaced in place still counts); a fault only when it matches neither and TOMLIN wrote one down for it, or
  * when the list holds every published version of it and it is none of them. Not on the list: never a fault.
  */
-export function hashVerdict(f: Found, sha256: string, known: Known[], index: HashIndex, repo?: string): { ok: boolean; published: HfVerdict; fault?: Fault } {
+export function hashVerdict(f: Found, sha256: string, known: Known[], index: HashIndex, repo?: string): { ok: boolean; recorded: boolean; published: HfVerdict; fault?: Fault } {
   const ks = known.filter(k => k.sha256);
   const recorded = ks.some(k => k.sha256 === sha256);
   const published = checkPublished(index, { name: f.name, bytes: f.bytes, sha256, ...(repo ? { repo } : {}) });
   const ok = recorded || published.kind === 'match';
-  if (ok) return { ok, published };
+  if (ok) return { ok, recorded, published };
   const base = { model: plainModelName(f.name), folder: f.dir, bad: true, paths: [f.path] };
   if (ks.length) {
     const also = published.kind === 'unlisted' ? '' : ` ${verdictWords(published)}.`;
-    return { ok, published, fault: { ...base, fault: `${f.name}: its SHA-256 is ${sha256.slice(0, 16)}..., ${ks[0].from} says ${ks[0].sha256!.slice(0, 16)}....${also}`, todo: 'The bytes are not the ones downloaded: damaged. Do not move or copy it on. Download that file again (or copy it from a copy that matches).' } };
+    return { ok, recorded, published, fault: { ...base, fault: `${f.name}: its SHA-256 is ${sha256.slice(0, 16)}..., ${ks[0].from} says ${ks[0].sha256!.slice(0, 16)}....${also}`, todo: 'The bytes are not the ones downloaded: damaged. Do not move or copy it on. Download that file again (or copy it from a copy that matches).' } };
   }
-  if (published.kind === 'differs') return { ok, published, fault: { ...base, fault: `${f.name}: ${verdictWords(published)}. Its SHA-256 is ${sha256.slice(0, 16)}....`, todo: 'Damaged, or a build that was never published there. Nothing was changed. If it should be that published file, download it again (or copy it from a copy that matches); a file you made or changed yourself is fine as it is.' } };
-  return { ok, published };
+  if (published.kind === 'differs') return { ok, recorded, published, fault: { ...base, fault: `${f.name}: ${verdictWords(published)}. Its SHA-256 is ${sha256.slice(0, 16)}....`, todo: 'Damaged, or a build that was never published there. Nothing was changed. If it should be that published file, download it again (or copy it from a copy that matches); a file you made or changed yourself is fine as it is.' } };
+  return { ok, recorded, published };
 }
 
 async function sha256Of(f: Found): Promise<{ hex: string; mbs: number }> {
@@ -727,7 +727,8 @@ async function main(): Promise<void> {
       else if (v.published.kind === 'differs') hashed.published.differs++;
       else if (v.published.kind === 'unproved') hashed.published.unproved++;
       else hashed.published.unlisted++;
-      console.log(`  ${verdictWords(v.published)}`);
+      // A file that matches what TOMLIN wrote down at download says so, not "not on the list" (the shipped list may not hold its repo).
+      console.log(`  ${v.recorded && v.published.kind !== 'match' ? `Matches the SHA-256 written down when it was downloaded (${(known.get(f.name.toLowerCase()) ?? []).find(k => k.sha256 === r.hex)?.from ?? 'the download record'})` : verdictWords(v.published)}`);
       if (v.ok) hashed.matched++;
       else if (v.fault) {
         hashed.differed++;

@@ -8,7 +8,10 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 MEDIUM=${TOMLIN_STICK_ROOT:-/run/live/medium}/tomlin
 RUN=/run/tomlin-install
-NODE=$RUN/node
+# Not in /run: the live system mounts it noexec, so Node.js unpacked there passed the -x test and was then refused
+# (line 46, "Permission denied", on a real install entry). The live root (its overlay in RAM) may run programs, as the
+# node entry's /opt/tomlin does.
+NODE=${TOMLIN_INSTALL_NODE:-/opt/tomlin-install/node}
 mkdir -p "$RUN"
 printf '\033[2J\033[H'
 

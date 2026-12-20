@@ -84,6 +84,11 @@ const WELL_AGAIN_MS = 10 * 60_000;
 export class Pane {
   /** Told of every chat runner fault on this PC (set by the server: src/server/faults.ts). */
   static onFault: ((f: PaneFault) => void) | null = null;
+  /**
+   * Told when a chat runner stopped because a PC lending to it went away (set by the server: src/server/faults.ts), so
+   * the lender's own reason can be said: `say` puts those words in place of MAX_STOPPED while the pane is still failed.
+   */
+  static onLenderStop: ((p: Pane, tail: string, say: (error: string) => void) => void) | null = null;
   /** Every chat pane, so an answer that came back whole can be put down to the runner that wrote it (by its address). */
   static readonly chats = new Set<Pane>();
   /** How long to wait before each restart of a chat runner that stopped on its own while loaded: two at most. */
@@ -119,7 +124,12 @@ export class Pane {
         // Its last lines arrive just after it ends: a PC lending its card for Max mode that took it back is said so.
         setTimeout(() => {
           const tail = this.worker.tail();
-          if (this.worker.view.state === 'failed' && maxFault(tail)) this.set({ error: MAX_STOPPED, detail: tail });
+          if (this.worker.view.state === 'failed' && maxFault(tail)) {
+            this.set({ error: MAX_STOPPED, detail: tail });
+            Pane.onLenderStop?.(this, tail, error => {
+              if (this.startNo === no && this.worker.view.state === 'failed') this.set({ error });
+            });
+          }
           // A runner crash (not a lending PC that left) is kept as a fault, with its last lines.
           else if (this.name === 'chat') {
             this.fault('crash', v, tail, 'The model stopped on its own.');

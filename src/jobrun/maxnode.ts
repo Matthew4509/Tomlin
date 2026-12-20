@@ -8,11 +8,13 @@ import * as link from '../link.ts';
 import * as guestpass from '../guestpass.ts';
 import * as carry from '../carry.ts';
 import * as maxlend from '../maxlend.ts';
+import * as peerlink from '../peerlink.ts';
 import { newNonce, plainPipe, sealedPipe, streamKeys } from '../linkstream.ts';
 import { log } from '../log.ts';
 import { loanEndWords } from '../runnerexit.ts';
+import { LOAN_END_CHARS, type LoanEnded } from '../loanend.ts';
 import { d } from './shared.ts';
-import { ownWorkNow, shareState, taken } from './node.ts';
+import { ownWorkNow, saveShare, shareState, taken } from './node.ts';
 import { keepWireAlive } from './maxhost.ts';
 
 export const MAX_DOOR = '/worker/max-open';
@@ -24,9 +26,23 @@ let lender: maxlend.Lender | null = null;
 const idleMinutes = () => maxlend.cleanLendIdle(shareState.lendIdle);
 const facts = () => ({ on: shareState.on, allow: carry.cleanAllow(shareState.allow), away: !!shareState.away });
 
+/** What peerRefusal reads of this PC. */
+const peerState = (): peerlink.PeerState => ({ id: shareState.id, name: shareState.name, allowPeers: carry.cleanAllow(shareState.allow).peer === true, paired: shareState.paired, passes: shareState.passes });
+/** The address each peer borrowing here last came from, so its loan is checked again as it was asked. */
+const peerAt = new Map<string, string>();
+
+/**
+ * The links a loan may go on with: the linked PCs, and each peer that may still open this door (asked again as the loan
+ * runs, so a peer revoked, its host removed or the owner's tick taken off ends the loan, as a removed link does).
+ */
+export function loanLinks(state: peerlink.PeerState & { peers?: peerlink.PeerTable }, at: (hash: string) => string | undefined): { hash: string }[] {
+  const peers = (state.peers ?? peerlink.NO_PEERS).in.filter(p => !!p.hash && peerlink.peerRefusal(state, p, MAX_DOOR, at(p.hash)) === null);
+  return [...(state.paired ?? []), ...peers.map(p => ({ hash: p.hash }))];
+}
+
 function theLender(): maxlend.Lender {
   // The lease is still there when onEnd is called: its start gives how long the loan (and its RPC server) ran.
-  lender ??= new maxlend.Lender(maxlend.cacheDirOf(d.store.dir), () => maxlend.loanEnds({ ...facts(), presence: presence.now(), lease: lender?.lease ?? null, paired: shareState.paired }), e => log.info('max', loanEndWords(e, lender?.lease?.since)), { read: () => ({ total: totalmem(), free: freemem() }), say: line => log.info('max', line) });
+  lender ??= new maxlend.Lender(maxlend.cacheDirOf(d.store.dir), () => maxlend.loanEnds({ ...facts(), presence: presence.now(), lease: lender?.lease ?? null, paired: loanLinks({ ...peerState(), peers: shareState.peers }, h => peerAt.get(h)) }), e => (keepLoanEnd(lender?.lease?.hash, e), log.info('max', loanEndWords(e, lender?.lease?.since))), { read: () => ({ total: totalmem(), free: freemem() }), say: line => log.info('max', line) });
   return lender;
 }
 
@@ -44,6 +60,23 @@ export const memoryLow = () => lender?.memory.low === true;
 
 /** For a linked PC's hello: lent to whom now (null: to nobody). */
 export const lentTo = () => lender?.lease?.name ?? null;
+
+/**
+ * How the last loan to each borrower ended (by its link's token fingerprint), for that PC's hello (loanEnded): its runner
+ * stops when a loan ends under it, and it says this PC's reason instead of calling it a crash of its own runner
+ * (src/loanend.ts). Only the borrower's own loan is told to it.
+ */
+const loanEnds = new Map<string, LoanEnded>();
+const LOAN_ENDS_KEPT = 16;
+export function keepLoanEnd(hash: string | undefined, e: maxlend.LoanEnd): void {
+  if (!hash) return;
+  loanEnds.delete(hash);
+  loanEnds.set(hash, { why: e.why.slice(0, LOAN_END_CHARS), at: e.at });
+  while (loanEnds.size > LOAN_ENDS_KEPT) loanEnds.delete(loanEnds.keys().next().value!);
+}
+
+/** For a borrower's hello: how this PC's last loan to it ended (null: none ended since TOMLIN started here). */
+export const loanEndedFor = (hash: string | undefined): LoanEnded | null => (hash ? loanEnds.get(hash) ?? null : null);
 
 /** Whether the link with token fingerprint `hash` is the one borrowing this PC's card now. */
 export const lendingTo = (hash: string) => lender?.lease?.hash === hash;
@@ -76,16 +109,27 @@ export async function maxUpgrade(req: IncomingMessage, socket: Duplex, head: Buf
     if (req.headers.origin) return no(403, 'Web pages cannot use this worker.');
     if (new URL(req.url ?? '/', 'http://worker').pathname !== MAX_DOOR || String(req.headers.upgrade).toLowerCase() !== MAX_UPGRADE) return no(404, 'There is no such door here.');
     const named = /^Link ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
-    const who = share.pairedByHash(shareState, named);
-    if (!who) return no(401, 'that PC no longer knows this one (it was removed there, or set up again)');
-    from = `"${who.name}", ${ip}`;
+    const paired = share.pairedByHash(shareState, named);
+    // A node hosting a cluster for the PC both are linked to (a peer with the cluster scope: src/peerlink.ts), so that PC
+    // need not take part. Asked only when no linked PC has that token; peerRefusal is THE check for every peer request.
+    const peer = paired ? undefined : peerlink.peerByHash(shareState.peers ?? peerlink.NO_PEERS, named);
+    if (!paired && !peer) return no(401, 'that PC no longer knows this one (it was removed there, or set up again)');
+    if (peer) {
+      const refused = peerlink.peerRefusal(peerState(), peer, MAX_DOOR, ip);
+      if (refused) return no(refused.status, refused.error);
+    }
+    const who = paired ?? { hash: peer!.hash, name: peer!.name, key: peer!.key };
+    from = `"${who.name}"${peer ? ' (a PC its host introduced)' : ''}, ${ip}`;
     const keys = link.keysOf(who.key);
     if (!keys) return no(401, 'this link was made before links were encrypted. Link this PC again from the main PC.');
     const opened = link.openRequest(keys, { box: String(req.headers['x-link'] ?? '') }, MAX_DOOR, taken);
     if ('error' in opened) return no(400, opened.error);
-    // A guest (src/guestpass.ts) never lends or borrows hardware: the same check as every other door.
-    const guestNo = guestpass.doorRefusal(shareState, who, MAX_DOOR);
+    // A guest (src/guestpass.ts) never lends or borrows hardware: the same check as every other door. A peer made for a
+    // guest pass was checked against that pass above.
+    const guestNo = paired ? guestpass.doorRefusal(shareState, paired, MAX_DOOR) : null;
     if (guestNo) return no(guestNo.status, guestNo.error);
+    if (peer && peerlink.touchPeer(peer)) void saveShare().catch(() => undefined);
+    if (peer) peerAt.set(peer.hash, ip);
     const hostNonce = Buffer.from(String(opened.body.nonce ?? ''), 'base64url');
     if (hostNonce.length !== 16) return no(400, 'a Max mode request was not in the expected form.');
     // The borrower's llama.cpp build: its RPC server only talks to the same build. Unset (an older TOMLIN): the first one.
@@ -99,15 +143,18 @@ export async function maxUpgrade(req: IncomingMessage, socket: Duplex, head: Buf
     if (why) return no(409, why);
     const fresh = !l.lease;
     let port: number;
+    let lent = '';
     try {
       const program = d.rpcProgram?.(want) ?? null;
+      // Only what is lent: a PC with no card lends its RAM and cores (src/maxlend.ts lentWords).
+      lent = maxlend.lentWords(program, all);
       // The borrower's build, or none: another build cannot talk to it (the host picks one every PC can run, src/runnermatch.ts).
       if (want && !program) return no(409, `"${shareState.name}" does not have the llama.cpp ${want} runner unpacked (it lends with ${d.rpcBuilds?.().join(' or ') || 'none'}). Install it there (Network, Runner) and load the model again.`);
       port = await l.open({ hash: who.hash, name: who.name }, program && all ? { ...program, all: true } : program);
     } catch (e) {
       return no(409, `"${shareState.name}" cannot lend now: ${(e as Error).message}.`);
     }
-    if (fresh && l.lease) log.info('max', `Lending this PC's ${all ? 'card, RAM and cores' : 'card memory'} to "${who.name}" (${p ? maxlend.presenceWords(p) : 'presence unknown'}).`);
+    if (fresh && l.lease) log.info('max', `Lending this PC's ${lent} to "${who.name}" (${p ? maxlend.presenceWords(p) : 'presence unknown'}).`);
     const rpc = await maxlend.reachRpc(port, () => socket.destroyed);
     if (!rpc || socket.destroyed) {
       rpc?.destroy();

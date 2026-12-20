@@ -101,6 +101,7 @@ export function startJobs(): void {
     isHidden: id => hidden.has(id),
     removeModel: async (kind, id, proved) => (await import('./thispc.ts')).deleteModelHere(kind, id, proved),
     removeBlock: async (kind, id) => (await import('./thispc.ts')).removeBlock(kind, id),
+    recordedSums: async (kind, name, id) => (await import('./backups.ts')).recordedHere(kind, name, id),
     modelsDrive: async drive => (await import('./modelhome.ts')).chooseModelsDrive(drive),
     toDrive: async b => (await import('./modelhome.ts')).moveToDrive(b),
     backupDrives: async () => (await import('./backups.ts')).helloDrives(),
@@ -208,6 +209,7 @@ export function startJobs(): void {
         const path = id.startsWith('ollama:') ? null : chatModels.path(id);
         return path ? carry.partPaths(path) : null;
       },
+      chatCopies: id => chatModels.copiesOf(id),
       // Read each time: the folder models are kept in can be changed while TOMLIN runs (src/server/modelhome.ts).
       get chatDir() { return chatModels.own; },
       memDir: () => chatModels.memory,

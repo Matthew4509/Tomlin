@@ -3,7 +3,7 @@
 // not):
 //   tomlin/tomlin-node.json  the admin's public key, this stick's own id and key pair, and the ticks a node starts with (src/usbnode.ts reads it on the node)
 //   tomlin/app/              this TOMLIN (src, public, registry, node_modules without other platforms' parts)
-//   tomlin/stick/            start.sh, pick.sh and the service (tools/usbnode/ in this folder)
+//   tomlin/stick/            start.sh, pick.sh, the service and the startup melody (tools/usbnode/ in this folder)
 //   tomlin/hook.sh           the boot hook named on the TOMLIN node entries
 //   tomlin/downloads/        Node.js and the llama.cpp builds for Linux (tools/usbnode/pins.json, checked by SHA-256)
 //   tomlin/models/           models to start with (optional; under 4 GB each on FAT32)
@@ -104,11 +104,18 @@ export function partsHere(cache: string, cuda: boolean, pins = readPins()): { fi
   return wanted(pins, cuda).map(p => ({ file: p.file, bytes: p.bytes, optional: p.optional === true, here: existsSync(join(cache, p.file)) && statSync(join(cache, p.file)).size === p.bytes }));
 }
 
-/** Copies under a .part name and renames: a copy cut short (the stick pulled) never has the real name, so it is redone. */
-async function copyWhole(from: string, to: string): Promise<void> {
+/**
+ * Copies under a .part name and renames: a copy cut short (the stick pulled) never has the real name, so it is redone.
+ * With `onBytes`, copied as a stream that counts what is written, for Mint's progress bar.
+ */
+async function copyWhole(from: string, to: string, onBytes?: (n: number) => void): Promise<void> {
   const part = `${to}.part`;
   await rm(part, { force: true });
-  await copyFile(from, part);
+  if (onBytes) {
+    const counted = createReadStream(from);
+    counted.on('data', d => onBytes(d.length));
+    await pipeline(counted, createWriteStream(part));
+  } else await copyFile(from, part);
   await rm(to, { force: true });
   await rename(part, to);
 }
@@ -261,7 +268,9 @@ export const INSTALL_LINES = [
 export const INSTALL_WORDS = [
   'TOMLIN: install it on a PC that has Debian installed (as a node of your admin PC)',
   '',
-  'TOMLIN never formats or partitions a drive. Installing Debian is yours to do, and it can wipe the drive it goes on: back up first.',
+  'This adds TOMLIN to a Debian already there and never formats. Installing Debian is yours to do, and it can wipe the',
+  'drive it goes on: back up first. To put TOMLIN on an empty drive instead, use Install onto a drive in that PC\'s window',
+  'on your main PC, which wipes the drive you pick.',
   '',
   '1. Start the PC from its own drive (its Debian), not from this stick. Then plug this stick in.',
   '2. Log in. On a desktop, open a terminal (Activities, type Terminal).',
@@ -276,7 +285,7 @@ export const INSTALL_WORDS = [
   '',
   'Or from the stick itself: start the PC from this stick and pick "Install TOMLIN onto this PC\'s Debian" in its boot menu.',
   'It warns first (type INSTALL), looks at the drives read-only, lists the Debian 12 or 13 ones it can use, and adds',
-  'TOMLIN to the one you pick; it never formats or partitions. Then take the stick out and restart, and do step 6.',
+  'TOMLIN to the one you pick; it never formats. Then take the stick out and restart, and do step 6.',
   '',
   'The stick can be taken out once the installer ends. To take TOMLIN off that PC again, as root:',
   '     sh /opt/tomlin-medium/stick/uninstall.sh',
@@ -298,6 +307,8 @@ export interface MintOptions {
   allow?: Allow;
   plainLinks?: boolean;
   port?: number;
+  /** "Melody on startup": a short tune from the PC speaker when TOMLIN is up, a low "uh oh" when it could not start (tools/usbnode/tune.sh). Off unless asked. */
+  melody?: boolean;
   version: string;
   cuda?: boolean;
   models?: string[];
@@ -308,6 +319,10 @@ export interface MintOptions {
   /** Skip the SHA-256 check of the downloads (tests). */
   trust?: boolean;
   say?: (line: string) => void;
+  /** Each step as it starts: its number, how many steps there are, and its name in plain words (mintSteps). */
+  step?: (n: number, of: number, name: string) => void;
+  /** Bytes done of the step's bytes, where they are known (checking and copying); a new step starts again from 0. */
+  progress?: (got: number, of: number) => void;
   /** How an npm part is unpacked (tests give their own). */
   unpack?: (tgz: string, dest: string) => Promise<void>;
 }
@@ -323,9 +338,35 @@ async function stickGone(root: string, e: unknown): Promise<unknown> {
 
 /** The config written on the stick. */
 export function stickConfig(o: MintOptions, now = new Date()): StickConfig {
-  const c = cleanStick({ v: 2, adminPub: o.adminPub, stick: o.stick, admin: o.admin, name: o.name ?? 'USB node', allow: o.allow ?? STICK_ALLOW, plainLinks: o.plainLinks === true, port: o.port ?? 8741, minted: now.toISOString(), version: o.version });
+  const c = cleanStick({ v: 2, adminPub: o.adminPub, stick: o.stick, admin: o.admin, name: o.name ?? 'USB node', allow: o.allow ?? STICK_ALLOW, plainLinks: o.plainLinks === true, port: o.port ?? 8741, melody: o.melody === true, minted: now.toISOString(), version: o.version });
   if (!c) throw new Error('This PC has no admin key yet: make one first.');
   return c;
+}
+
+/** Mint's steps in plain words, in order: the copy of models only when there are models to copy. */
+export const mintSteps = (models: boolean): string[] => [
+  'Checking the stick and the downloads',
+  'Copying TOMLIN onto the stick',
+  'Writing this stick\'s identity and start scripts',
+  'Copying Node.js and the chat runners onto the stick',
+  ...(models ? ['Copying the models onto the stick'] : []),
+  'Putting TOMLIN node in the boot menu',
+];
+
+/** The files under `dir` that go on the stick (leftOff counts from `app`), each with its size: Mint's bytes to copy. */
+async function appFiles(app: string, dir: string): Promise<Map<string, number>> {
+  const sizes = new Map<string, number>();
+  const s = await stat(dir).catch(() => null);
+  if (!s) return sizes;
+  if (s.isFile()) return leftOff(dir.slice(app.length)) ? sizes : sizes.set(dir, s.size);
+  for (const e of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    const path = join(e.parentPath, e.name);
+    if (leftOff(path.slice(app.length))) continue;
+    const size = await sizeAt(path);
+    if (size >= 0) sizes.set(path, size);
+  }
+  return sizes;
 }
 
 /** Mint: writes TOMLIN, the admin's public key and this stick's own identity onto the stick at `root` (a drive letter such as E:\). Returns the lines shown. */
@@ -335,6 +376,18 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     lines.push(l);
     o.say?.(l);
   };
+  const names = mintSteps((o.models ?? []).length > 0);
+  const step = (name: string) => o.step?.(names.indexOf(name) + 1, names.length, name);
+  /** Bytes of the step running now: `of` known up front, `got` counted as they go. */
+  const bytes = (of: number) => {
+    let got = 0;
+    o.progress?.(0, of);
+    return (n: number) => {
+      got = Math.min(of, got + n);
+      o.progress?.(got, of);
+    };
+  };
+  step(names[0]!);
   const look = inspect(root);
   if (look.why) throw new Error(look.why);
   const config = stickConfig(o);
@@ -356,8 +409,10 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
   if (look.free !== null && look.free < need) throw new Error(`The stick has ${(look.free / 2 ** 30).toFixed(1)} GB free on its first part; Mint needs ${(need / 2 ** 30).toFixed(1)} GB. In Rufus, make the persistent partition smaller, or leave models off.`);
 
   if (!o.trust) {
+    const sizes = await Promise.all(parts.map(p => sizeAt(join(o.cache, p.file))));
+    const checked = bytes(sizes.reduce((s, n) => s + Math.max(0, n), 0));
     for (const p of parts) {
-      if ((await sha256File(join(o.cache, p.file))) !== p.sha256) throw new Error(`${p.file} is not the pinned file (SHA-256 differs). Press "Get the parts" again: it is downloaded afresh.`);
+      if ((await sha256File(join(o.cache, p.file), checked)) !== p.sha256) throw new Error(`${p.file} is not the pinned file (SHA-256 differs). Press "Get the parts" again: it is downloaded afresh.`);
     }
     say(`Checked ${parts.length} downloads (SHA-256).`);
   }
@@ -369,21 +424,35 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     await mkdir(join(t, 'downloads'), { recursive: true });
     await mkdir(join(t, 'models'), { recursive: true });
     // TOMLIN itself, replaced whole each time (under app.part, then renamed: a stick pulled mid-copy keeps the old one).
+    step(names[1]!);
     say('Copying TOMLIN onto the stick (a few minutes on a slow stick)...');
     const appPart = join(t, 'app.part');
     await rm(appPart, { recursive: true, force: true });
+    // Sized first, so the bar moves as each file is copied (counted as cp reaches it).
+    const sizes = new Map<string, number>();
+    for (const p of APP_PARTS) for (const [f, n] of await appFiles(app, join(app, p))) sizes.set(f, n);
+    const copied = bytes([...sizes.values()].reduce((s, n) => s + n, 0));
     for (const p of APP_PARTS) {
       const from = join(app, p);
       if (!(await there(from))) continue;
-      await cp(from, join(appPart, p), { recursive: true, filter: src => !leftOff(src.slice(app.length)) });
+      await cp(from, join(appPart, p), {
+        recursive: true,
+        filter: src => {
+          if (leftOff(src.slice(app.length))) return false;
+          const n = sizes.get(src);
+          if (n) copied(n);
+          return true;
+        },
+      });
     }
     // sharp's Linux build (the picture tools: without it TOMLIN stops at its start on Linux).
     for (const p of parts.filter(x => x.npm)) await (o.unpack ?? unpackNpm)(join(o.cache, p.file), join(appPart, 'node_modules', ...p.npm!.split('/')));
     await rm(join(t, 'app'), { recursive: true, force: true });
     await rename(appPart, join(t, 'app'));
+    step(names[2]!);
     await mkdir(join(t, 'stick'), { recursive: true });
     // The scripts in Linux line ends (a Windows checkout may hold them with CRLF, which sh cannot run).
-    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh', 'stickinstall.sh']) await writeWholeSoon(join(t, 'stick', f), (await readFile(join(usb, f), 'utf8')).replace(/\r\n/g, '\n'));
+    for (const f of ['start.sh', 'pick.sh', 'tomlin-node.service', 'install.sh', 'uninstall.sh', 'stickinstall.sh', 'driveinstall.sh', 'tune.sh']) await writeWholeSoon(join(t, 'stick', f), (await readFile(join(usb, f), 'utf8')).replace(/\r\n/g, '\n'));
     await writeWholeSoon(join(t, 'hook.sh'), (await readFile(join(usb, 'hook.sh'), 'utf8')).replace(/\r\n/g, '\n'));
     await writeWholeSoon(join(t, 'tomlin-node.json'), JSON.stringify(o.install ? { ...config, install: o.install } : config, null, 2));
     // An install stick says how to install from it; a live stick minted again over one loses the steps with the key.
@@ -392,22 +461,36 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     say(`This stick is ${adminkey.showId(config.stick.id)}, for the admin with tag ${adminkey.keyTag(config.adminPub)} only. No admin secret is on it.`);
 
     // Downloads: copied when missing or a different size; old versions of the same part removed.
+    step(names[3]!);
     const files = parts.filter(p => !p.npm);
     const keep = new Set(files.map(p => p.file));
     for (const f of await readdir(join(t, 'downloads'))) if (!keep.has(f)) await rm(join(t, 'downloads', f), { force: true });
+    const toCopy: Array<{ file: string; from: string; dest: string; size: number; bytes: number }> = [];
     for (const p of files) {
       const dest = join(t, 'downloads', p.file);
       if ((await sizeAt(dest)) === p.bytes) continue;
-      say(`Copying ${p.file} (${(p.bytes / MB).toFixed(0)} MB)...`);
-      await copyWhole(join(o.cache, p.file), dest);
+      toCopy.push({ file: p.file, from: join(o.cache, p.file), dest, size: Math.max(0, await sizeAt(join(o.cache, p.file))), bytes: p.bytes });
     }
-    for (const m of o.models ?? []) {
-      const dest = join(t, 'models', basename(m));
-      const have = await sizeAt(dest);
-      if (have !== -1 && have === (await stat(m)).size) continue;
-      say(`Copying model ${basename(m)}...`);
-      await copyWhole(m, dest);
+    const sent = bytes(toCopy.reduce((s, c) => s + c.size, 0));
+    for (const c of toCopy) {
+      say(`Copying ${c.file} (${(c.bytes / MB).toFixed(0)} MB)...`);
+      await copyWhole(c.from, c.dest, sent);
     }
+    if (o.models?.length) {
+      step(names[4]!);
+      const models: Array<{ from: string; dest: string; size: number }> = [];
+      for (const m of o.models) {
+        const dest = join(t, 'models', basename(m));
+        const size = (await stat(m)).size;
+        if ((await sizeAt(dest)) !== size) models.push({ from: m, dest, size });
+      }
+      const modelSent = bytes(models.reduce((s, x) => s + x.size, 0));
+      for (const m of models) {
+        say(`Copying model ${basename(m.from)}...`);
+        await copyWhole(m.from, m.dest, modelSent);
+      }
+    }
+    step(names.at(-1)!);
     for (const f of patchMenus(root, undefined, !!o.install)) say(`Boot menu: ${f.slice(root.length).replace(/^[\\/]/, '')} has the TOMLIN node entry (the default)${o.install ? ` and "${INSTALL_LABEL}"` : ''}.`);
     if (!madeWithPersistence(menuFiles(root).map(m => readFileSync(m.path, 'utf8')))) say(NO_PARTITION_WORDS);
   } catch (e) {
@@ -439,4 +522,92 @@ export function removeFromStick(root: string): string[] {
   rmSync(join(root, 'tomlin'), { recursive: true, force: true });
   lines.push('The tomlin folder is gone from the stick.');
   return lines;
+}
+
+// ---- Copy model to USB: chat models put on a minted stick after Mint (Settings, Bootable USB) ----
+// A stick node reads its chat models from tomlin/models on the stick's first part (tools/usbnode/tomlin-node.service
+// TOMLIN_MODELS), which is FAT32: no file there can be 4 GB or more. Tested in test/stickmodels.test.ts.
+
+/** Room kept free on the stick's first part beyond the models (its config and logs are written there too). */
+export const STICK_SPARE = 256 * MB;
+
+/** A chat model on this PC as the copy sees it: each of its files (a split model has several). */
+export interface StickModelIn {
+  id: string;
+  name: string;
+  files: { path: string; bytes: number }[];
+}
+
+/** One row of the window: whether it can go on the stick now, and why not. */
+export interface StickModelRow {
+  id: string;
+  name: string;
+  bytes: number;
+  /** fits: can be copied; on-stick: there already; too-big: more than the stick's free space; over-4gb: a file FAT32 cannot hold. */
+  state: 'fits' | 'on-stick' | 'too-big' | 'over-4gb';
+  /** Bytes still to copy (0 when on the stick). */
+  need: number;
+  why: string;
+}
+
+const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+
+/** The models already in the stick's tomlin/models: file name (lower case) to size. */
+export async function stickModelFiles(root: string): Promise<Map<string, number>> {
+  const dir = join(root, 'tomlin', 'models');
+  const out = new Map<string, number>();
+  for (const f of await readdir(dir).catch(() => [] as string[])) {
+    if (!/\.gguf$/i.test(f)) continue;
+    const size = await sizeAt(join(dir, f));
+    if (size >= 0) out.set(f.toLowerCase(), size);
+  }
+  return out;
+}
+
+/** Each model as a row: on the stick already, over FAT32's 4 GB a file, more than the room left, or one that fits. */
+export function stickModelRows(models: StickModelIn[], onStick: Map<string, number>, free: number | null): StickModelRow[] {
+  const room = free === null ? null : Math.max(0, free - STICK_SPARE);
+  return models.map(m => {
+    const bytes = m.files.reduce((s, f) => s + f.bytes, 0);
+    const need = m.files.filter(f => onStick.get(basename(f.path).toLowerCase()) !== f.bytes).reduce((s, f) => s + f.bytes, 0);
+    const row = { id: m.id, name: m.name, bytes, need };
+    if (m.files.some(f => f.bytes > FAT32_MAX)) return { ...row, state: 'over-4gb' as const, why: `A file over 4 GB, which the stick's FAT32 part cannot hold. Send it to the node once it is linked instead (Models, Send to a PC).` };
+    if (!need) return { ...row, state: 'on-stick' as const, why: 'On the stick already.' };
+    if (room !== null && need > room) return { ...row, state: 'too-big' as const, why: `Needs ${gb(need)}; the stick has ${gb(room)} free for models.` };
+    return { ...row, state: 'fits' as const, why: room === null ? 'The stick\'s free space could not be read.' : '' };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Copies chat models onto a minted stick's tomlin/models, each file under a .part name first (a stick pulled mid-copy
+ * leaves no model that looks whole), a file already there at its size skipped. Checked again just before: the stick
+ * minted, each file under 4 GB, and room for all of them together.
+ */
+export async function copyModelsToStick(root: string, models: StickModelIn[], o: { say: (line: string) => void; progress?: (got: number, of: number) => void }): Promise<void> {
+  const look = inspect(root);
+  if (!look.minted) throw new Error(`${root} has no TOMLIN on it: mint it first.`);
+  const rows = stickModelRows(models, await stickModelFiles(root), look.free);
+  const bad = rows.find(r => r.state === 'over-4gb' || r.state === 'too-big');
+  if (bad) throw new Error(`${bad.name}: ${bad.why}`);
+  const need = rows.reduce((s, r) => s + r.need, 0);
+  const room = look.free === null ? null : look.free - STICK_SPARE;
+  if (room !== null && need > room) throw new Error(`Together they need ${gb(need)}; the stick has ${gb(Math.max(0, room))} free for models. Pick fewer.`);
+  const dir = join(root, 'tomlin', 'models');
+  await mkdir(dir, { recursive: true });
+  const onStick = await stickModelFiles(root);
+  let got = 0;
+  try {
+    for (const m of models) {
+      const todo = m.files.filter(f => onStick.get(basename(f.path).toLowerCase()) !== f.bytes);
+      if (!todo.length) {
+        o.say(`${m.name} is on the stick already.`);
+        continue;
+      }
+      o.say(`Copying ${m.name} (${gb(todo.reduce((s, f) => s + f.bytes, 0))})...`);
+      for (const f of todo) await copyWhole(f.path, join(dir, basename(f.path)), n => o.progress?.((got += n), need));
+    }
+  } catch (e) {
+    throw await stickGone(root, e);
+  }
+  o.say('Copied. A PC started from the stick lists them with its models at its next start.');
 }

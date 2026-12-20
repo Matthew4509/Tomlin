@@ -130,7 +130,8 @@
 
   function chip(p, x, m) {
     const key = keyOf(m);
-    const b = el('button', { type: 'button', class: `ms-model${st.sel === key ? ' on' : ''}${m.out?.move ? ' leaving' : ''}`, draggable: p.ok ? 'true' : null, title: `${m.name}, ${size(m.bytes)}${m.guess ? ' (that PC runs an older TOMLIN that does not say which drive: shown on its models drive)' : ''}` },
+    // Another copy of the same file on this drive: shown, never dragged (a move or copy acts on the copy on m.of).
+    const b = el('button', { type: 'button', class: `ms-model${st.sel === key ? ' on' : ''}${m.out?.move ? ' leaving' : ''}`, draggable: p.ok && !m.copy ? 'true' : null, title: `${m.name}, ${size(m.bytes)}${m.guess ? ' (that PC runs an older TOMLIN that does not say which drive: shown on its models drive)' : ''}${m.copy ? `: another copy of the same file. TOMLIN moves, copies and deletes the one on ${m.of}` : ''}` },
       el('span', { class: 'ms-model-name', text: m.name }), dot(m), el('span', { class: 'ms-model-size', text: size(m.bytes) }), outMark(m));
     b.addEventListener('click', e => { if (e.ctrlKey || e.shiftKey || e.metaKey) return pick({ pc: p, drive: x, m }); st.sel = st.sel === key ? '' : key; st.drag = null; draw(); });
     if (isPicked({ pc: p, drive: x, m })) b.classList.add('picked');
@@ -265,14 +266,25 @@
   }
 
   function drawRows() {
-    $('#ms-pcs').replaceChildren(...pcs().map(p => {
+    $('#ms-pcs').replaceChildren(...pcs().filter(p => p.ok).map(p => {
       const has = st.sel && holders(st.sel).some(h => h.pc.id === p.id);
       return el('section', { class: `set-card ms-pc${has ? ' ms-has' : ''}${p.ok ? '' : ' off'}` },
         el('h3', { class: 'storage-h' }, p.name, p.ok ? null : el('span', { class: 'set-about', text: `  ${p.why}` }), busyLine(p)),
         el('div', { class: 'ms-drives' }, ...p.drives.map(x => box(p, x))),
         p.lastMove ? el('p', { class: 'ms-dupes', text: p.lastMove }) : null,
         p.elsewhere.length ? el('p', { class: 'set-about', text: `Also on ${p.name}, on a drive not listed: ${p.elsewhere.map(m => m.name).join(', ')}.` }) : null);
-    }));
+    }), offPart());
+  }
+
+  /**
+   * The linked PCs that are not answering: one folded line under the rest, not a box each (they have no drives or
+   * models to show), with each one's name and why when opened. Nothing when every PC answers.
+   */
+  function offPart() {
+    const off = pcs().filter(p => !p.ok);
+    if (!off.length) return '';
+    return el('details', { class: 'ms-off' }, el('summary', { text: `Not answering now (${off.length}): ${off.map(p => p.name).join(', ')}` }),
+      ...off.map(p => el('p', { class: 'set-about' }, el('b', { text: p.name }), `: ${p.why || 'off'}`)));
   }
 
   // ---- Side by side: the PCs and their drives on the left, the models on the right ----
@@ -291,12 +303,14 @@
   /** The copy a drag from the list takes: the one on the drive shown, else this PC's, else the first. */
   function sourceOf(key) {
     const all = holders(key);
-    return all.find(h => h.pc.id === st.focus.pc && (!st.focus.drive || h.drive.drive === st.focus.drive)) ?? all.find(h => h.pc.here) ?? all[0] ?? null;
+    // Never another copy of the same file (m.copy): the page's moves and copies act on the listed one.
+    const own = all.filter(h => !h.m.copy);
+    return own.find(h => h.pc.id === st.focus.pc && (!st.focus.drive || h.drive.drive === st.focus.drive)) ?? own.find(h => h.pc.here) ?? own[0] ?? null;
   }
 
   function drawSide() {
     const sel = st.sel ? holders(st.sel) : [];
-    const side = el('aside', { class: 'ms-side' }, ...pcs().map(p => {
+    const side = el('aside', { class: 'ms-side' }, ...pcs().filter(p => p.ok).map(p => {
       const has = sel.some(h => h.pc.id === p.id);
       const count = p.drives.reduce((n, x) => n + x.models.length, 0);
       const head = el('button', { type: 'button', class: `ms-srv${has ? ' ms-has' : ''}${st.focus.pc === p.id && !st.focus.drive ? ' on' : ''}`, title: p.ok ? `Show the models on ${p.name}` : p.why, onclick: () => { st.focus = st.focus.pc === p.id && !st.focus.drive ? { pc: '', drive: '' } : { pc: p.id, drive: '' }; st.sel = ''; draw(); } },
@@ -310,7 +324,7 @@
         return f;
       });
       return el('div', { class: `ms-srv-box${p.ok ? '' : ' off'}` }, head, ...folders);
-    }));
+    }), offPart());
     $('#ms-pcs').replaceChildren(colourKey(), el('div', { class: 'ms-side-wrap' }, side, el('section', { class: 'set-card ms-list' }, ...listPart())));
   }
 
@@ -373,7 +387,7 @@
       ...(bks.length ? [el('p', { class: 'ms-use' }, backupMark(bks[0].m), ` On ${bks.map(h => `${h.pc.name} ${h.drive.drive} (${h.m.driveName})`).join(', ')}.`)] : []),
       ...(!all.length && bks.length ? [el('p', { class: 'ms-dupes', text: onlyBackups(bks) })] : []),
       ...all.flatMap(useLines),
-      el('div', { class: 'ms-acts' }, ...all.map(h => el('button', { class: 'btn quiet', type: 'button', disabled: !!h.m.seeding || !!h.m.use?.loaded, title: h.m.seeding ? 'Kept for seeding: remove the torrent in qBittorrent to delete it' : h.m.use?.loaded ? 'Loaded now: drop it first' : null, onclick: () => del(h, all.length, bks) }, `Delete from ${h.pc.name} ${h.drive.drive}`)),
+      el('div', { class: 'ms-acts' }, ...all.map(h => el('button', { class: 'btn quiet', type: 'button', disabled: !!h.m.copy || !!h.m.seeding || !!h.m.use?.loaded, title: h.m.copy ? `Another copy of the same file, beside the one on ${h.m.of}: TOMLIN deletes only that one. Delete this copy in File Explorer on ${h.pc.name}.` : h.m.seeding ? 'Kept for seeding: remove the torrent in qBittorrent to delete it' : h.m.use?.loaded ? 'Loaded now: drop it first' : null, onclick: () => del(h, all.length, bks) }, `Delete from ${h.pc.name} ${h.drive.drive}`)),
         ...bks.map(h => el('button', { class: 'btn quiet', type: 'button', onclick: () => delBackup(h) }, `Delete backup from ${h.pc.name} ${h.drive.drive}`)),
         el('button', { class: 'btn', type: 'button', onclick: () => { st.sel = ''; st.drag = null; $('#ms-ask').hidden = true; draw(); } }, 'Close')));
   }
@@ -488,7 +502,7 @@
     const givenLine = given.length ? el('p', { class: 'ms-use yellow' }, el('span', { class: 'ms-dot yellow', 'aria-hidden': 'true' }), given.map(x => `${x.m.name} is given to ${names(x.m.use.hires.map(h => h.name))}`).join('; '),
       takenFrom.length ? `. A move takes ${takenFrom.length === 1 ? 'it' : 'them'} off ${names([...new Set(takenFrom.map(x => x.pc.name))])}: they would need another model there. Change their model first, or Force move.` : '. They keep it after a move between drives of one PC.',
       ...[...new Map(takenFrom.flatMap(x => x.m.use.hires.filter(h => h.id)).map(h => [h.id, h])).values()].filter(() => app.editStaff).map(h => el('button', { class: 'btn quiet', type: 'button', onclick: () => app.editStaff(h.id) }, `Change ${h.name}'s model`))) : null;
-    const opOf = (src, move) => (src.pc.id === dst.pc.id ? 'drive' : src.pc.here ? (move ? 'move' : 'send') : dst.pc.here ? (move ? 'copyMove' : 'copy') : move ? 'peerMove' : 'peer');
+    const opOf = (src, move) => (src.pc.id === dst.pc.id ? (move ? 'drive' : 'driveCopy') : src.pc.here ? (move ? 'move' : 'send') : dst.pc.here ? (move ? 'copyMove' : 'copy') : move ? 'peerMove' : 'peer');
     const queueAll = move => run(ok.map(src => ({ op: opOf(src, move), pc: dst.pc.id, drive: dst.drive.drive, fromPc: src.pc.id, fromDrive: src.drive.drive, kind: src.m.kind, model: src.m.id, name: src.m.name, bytes: src.m.bytes })));
     const list = ok.length > 1 ? el('ul', { class: 'ms-steps' }, ...ok.map(x => el('li', { text: `${x.m.name} (${size(x.m.bytes)}) from ${x.pc.name} ${x.drive.drive}` }))) : null;
     const body = [el('p', { text: `${what} to ${dst.pc.name} ${dst.drive.drive}. About ${size(room - total)} is left there after the 5 GB kept for the system (${sum} before ${ok.length === 1 ? 'it' : 'them'}).${home} ${ok.length > 1 ? 'They go one at a time: the first starts now, the rest show "next" and "queued".' : 'If something else runs there, it waits its turn.'} A move removes each from where it was only after its copy is checked.` }), list,
@@ -496,7 +510,8 @@
     const btn = (label, move) => el('button', { class: 'btn', type: 'button', onclick: () => queueAll(move) }, label);
     const n = ok.length > 1 ? ` ${ok.length}` : '';
     const moveLabel = `${takenFrom.length ? 'Force move' : 'Move'}${n}`;
-    if (allSame) return tell(body, btn(moveLabel, true));
+    // Between drives of one PC: Copy (checked, and kept where it was too) or Move.
+    if (allSame) return tell(body, btn(`Copy${n}`, false), ...(canMove ? [btn(moveLabel, true)] : []));
     return tell(body, ...(canCopy ? [btn(`Copy${n}`, false)] : []), ...(canMove ? [btn(moveLabel, true)] : []),
       ...(!canMove && !allSame ? [el('span', { class: 'set-about', text: 'Move is not offered: a model in use now, or kept for seeding, is not moved (Copy leaves it where it is).' })] : []));
   }
@@ -516,7 +531,8 @@
     load();
   }
 
-  $('#ms-again').addEventListener('click', () => { say(''); load(); });
+  // This PC's drives read afresh first: a drive's own TOMLIN\models that holds models is then used where it is.
+  $('#ms-again').addEventListener('click', async () => { say(''); try { const r = await api('/api/storage/drives', {}); if (r.said) say(r.said); } catch { /* the map below still loads */ } load(); });
 
   /** Opens Model storage; `pc` (from a PC window's Manage storage): side by side, on that PC. */
   app.openModelStore = ({ pc = '' } = {}) => {

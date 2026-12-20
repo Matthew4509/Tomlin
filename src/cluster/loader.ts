@@ -13,16 +13,22 @@ export interface ClusterHello {
   borrows: string[];
   /** The name of its network adapter that this PC's request came in on ("Ethernet", "Wi-Fi"), '' when not known. */
   via: string;
+  /**
+   * It can run a cluster this PC sets on it, borrowing from the other members over direct links this PC introduces
+   * (src/jobrun/peercluster.ts): its TOMLIN has the door and its owner ticked "Let PCs my host introduces connect to this
+   * PC directly". Then the members need not be linked at it by hand.
+   */
+  hosts?: boolean;
 }
 
 /** A hello's cluster part read back: null when it sent none (a TOMLIN from before this) or it is not in the expected form. */
 export function cleanClusterHello(raw: unknown): ClusterHello | null {
   if (!raw || typeof raw !== 'object') return null;
-  const o = raw as { borrows?: unknown; via?: unknown };
+  const o = raw as { borrows?: unknown; via?: unknown; hosts?: unknown };
   if (!Array.isArray(o.borrows)) return null;
   const borrows = [...new Set(o.borrows.filter((x): x is string => typeof x === 'string' && /^[0-9a-f]{8}$/.test(x)))].slice(0, 64);
   const via = typeof o.via === 'string' ? o.via.replace(/[^\w .()#-]/g, '').trim().slice(0, 60) : '';
-  return { borrows, via };
+  return { borrows, via, ...(o.hosts === true ? { hosts: true } : {}) };
 }
 
 /** How a member reaches the network, read from its adapter's name: Windows calls a wireless one "Wi-Fi" or "Wireless". */
@@ -70,8 +76,9 @@ export function loaderWhy(m: LoaderFacts, members: LoaderFacts[]): string[] {
   const why: string[] = [];
   if (wireOf(m.cluster.via) === 'wifi') why.push(`it is on Wi-Fi ("${m.cluster.via}"), and the loader sends each member its part of the model, so it must be on a wired network`);
   const others = members.filter(x => x.id !== m.id);
-  const missing = others.filter(x => !m.cluster!.borrows.includes(x.id)).map(x => x.name);
-  if (missing.length) why.push(`it would not borrow from ${quoted(missing)}: on "${m.name}" itself, ${missing.length === 1 ? 'that PC' : 'each of them'} must be linked under Network with ${missing.length === 1 ? 'its' : 'its own'} setup code, ticked "Allow to be used as part of a cluster" there, and in "${m.name}"'s own cluster if it has one switched on`);
+  // A loader that runs a cluster this PC sets on it reaches the others over direct links this PC introduces then.
+  const missing = m.cluster.hosts ? [] : others.filter(x => !m.cluster!.borrows.includes(x.id)).map(x => x.name);
+  if (missing.length) why.push(`it would not borrow from ${quoted(missing)}: on "${m.name}" itself, ${missing.length === 1 ? 'that PC' : 'each of them'} must be linked under Network with ${missing.length === 1 ? 'its' : 'its own'} setup code, ticked "Allow to be used as part of a cluster" there, and in a Cluster switched on at "${m.name}" (work sent to it borrows only through its own Cluster), or tick "Let PCs my host introduces connect to this PC directly" on "${m.name}" so this PC can set the cluster up there`);
   return why;
 }
 

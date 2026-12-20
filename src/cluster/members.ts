@@ -95,6 +95,16 @@ export const isMember = (c: ClusterSet | undefined | null, id: string): boolean 
  */
 export const heldFor = (c: ClusterSet | undefined | null, id: string): boolean => !!c && c.on && c.members.includes(id) && !(c.out && c.loader === id);
 
+/**
+ * The set with linked PC `from` replaced by `to` (its old card taken over): in the same place among the members, and the
+ * loader when it was the loader. `to` already a member: it keeps its own place and `from` goes.
+ */
+export function swapMember(c: ClusterSet, from: string, to: string): ClusterSet {
+  if (!from || from === to || !c.members.includes(from)) return c;
+  const members = c.members.includes(to) ? c.members.filter(x => x !== from) : c.members.map(x => (x === from ? to : x));
+  return cleanCluster({ ...c, members, ...(c.loader === from ? { loader: to } : {}) });
+}
+
 /** The set kept to the PCs still linked (`ids`); off when nobody is left. Every save runs it, so no path can leave a dangling member. */
 export const onlyLinked = (c: ClusterSet, ids: string[]): ClusterSet => (c.members.every(x => ids.includes(x)) ? c : cleanCluster({ ...c, members: c.members.filter(x => ids.includes(x)) }));
 

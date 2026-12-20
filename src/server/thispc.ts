@@ -43,6 +43,12 @@ void readMake().catch(() => undefined);
 // ---- Nodes: this PC and the linked ones, their memory, and which models stay loaded ----
 
 /** This PC's memory now, from the sampler: RAM and the graphics card, and what each loaded model holds. */
+/** The chat model files kept in this PC's folder in RAM (src/memmodels.ts) and not loaded now (`loaded`: the ids that are), for the RAM bar. */
+function inRamModels(loaded: string[]): { name: string; bytes: number }[] {
+  if (!chatModels.memory) return [];
+  return chatModels.list().filter(m => m.memory === true && !loaded.includes(m.id)).map(m => ({ name: m.id.replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/i, ''), bytes: m.bytes }));
+}
+
 export function memoryNow() {
   // The sampler measures only the processes it is told to watch (a worker PC may have no page open to tell it).
   sampler.watch(watchedPids());
@@ -75,7 +81,7 @@ export function memoryNow() {
     computer: hostname().slice(0, 40),
     // Its maker and model ("HP EliteDesk 800 G1 SFF"), read once at start (src/pcmake.ts): a linked PC's suggested name.
     ...(makeNow() ? { make: makeNow() } : {}),
-    ram: { total: snap.ram.total, used: snap.ram.used, bar: memoryBar(snap.ram.total, snap.ram.used, held.map(h => ({ name: h.name, bytes: h.ram }))) },
+    ram: { total: snap.ram.total, used: snap.ram.used, bar: memoryBar(snap.ram.total, snap.ram.used, held.map(h => ({ name: h.name, bytes: h.ram })), process.platform, inRamModels(held.map(h => h.id))) },
     gpu: gpu ? { ...gpu, bar: memoryBar(gpu.total, gpu.used, held.map(h => ({ name: h.name, bytes: h.gpu }))) } : null,
     held,
     // Live load as last read (2.2.84), for an app's GET /app/v1/pcs: the CPU's use, the card's use, and whether another

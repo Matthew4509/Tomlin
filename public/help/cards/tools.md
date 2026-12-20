@@ -17,7 +17,7 @@ When hiring, Hire staff has the same Tools filter beside Choose a model.
 
 ## Test a model's tools
 Place: Settings > Models > List
-Under a chat model on this PC, press Test its tools. It gives the model eight short tasks with made-up files, a made-up web page, a command and a screen, then marks it Basic tools, Full tools or No tools. Nothing on this PC is changed. It takes a few minutes and loads the model if needed.
+Under a chat model on this PC, press Test its tools. Eight short tasks (made-up files, a web page, a command, a screen) mark it Basic tools, Full tools or No tools. A ninth, handed over as to a helper, marks it Good helper or Not a helper, with how often its calls broke. Nothing is changed. It takes a few minutes.
 
 ## My model is bad at tools
 1. Look at its mark. No tools or Tools not tested: run Test its tools, or pick a Full tools model.

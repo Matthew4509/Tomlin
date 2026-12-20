@@ -48,7 +48,8 @@ import { whoList } from './people.ts';
 import { alsoDrawing, paneJob } from './pictures.ts';
 import { readSpeedsNow } from './thispc.ts';
 import { jobRoutes } from './jobs.ts';
-import { labelOf, loanBusyWhy, maxCandidates, maxLent, maxLoad, optionsOf, shareAll } from '../jobrun/maxhost.ts';
+import { labelOf, lenderEndOf, loanBusyWhy, maxCandidates, maxLent, maxLoad, optionsOf, shareAll } from '../jobrun/maxhost.ts';
+import { LENDER_NOT_CRASH, RPC_GONE } from '../loanend.ts';
 import { lastHello } from '../jobrun/links.ts';
 import { hasCluster } from '../cluster/members.ts';
 import { fitsOnePc, type AloneFacts } from '../cluster/engine.ts';
@@ -825,9 +826,28 @@ function runtimeList() {
  * PC's ask and its line) lets it through alike.
  */
 export function chatPlace(id: string): runnersOf.Place {
+  return chatPlaceWith(id, []).at;
+}
+
+/**
+ * chatPlace for Start the day's plan (src/startday.ts): models planned before this one, not loaded yet, count as
+ * loading in a runner each (an empty one first, as they would go), and their memory as taken, so the answer is the
+ * place this model would get once they are in. `need`: what it needs with its context, for the plan's memory bars.
+ * With none planned it is chatPlace: the one place every load asks (it reads the model's own "load even if it does not
+ * seem to fit" setting).
+ */
+export function chatPlaceWith(id: string, planned: { model: string; name: string; need: number }[]): { at: runnersOf.Place; need: number } {
   const f = placeFacts(id);
-  if (!f) return { error: `The model ${id} is not in the models folder any more. Pick another.` };
-  return runnersOf.place(id, f.name, f.need, f.free, runnerLooks(), runnersOf.MAX_RUNNERS, f.force);
+  if (!f) return { at: { error: `The model ${id} is not in the models folder any more. Pick another.` }, need: 0 };
+  const looks = runnerLooks();
+  for (const p of planned) {
+    const look = { model: p.model, name: p.name, state: 'loading', ram: p.need, usedAt: Date.now(), busy: true, file: p.need };
+    const empty = looks.findIndex(r => !r.model || (r.state !== 'connected' && r.state !== 'loading'));
+    if (empty >= 0) looks[empty] = look;
+    else looks.push(look);
+  }
+  const free = f.free - planned.reduce((n, p) => n + p.need, 0);
+  return { at: runnersOf.place(id, f.name, f.need, free, looks, runnersOf.MAX_RUNNERS, f.force), need: f.need };
 }
 
 /**
@@ -909,13 +929,18 @@ function wantDevices(devices: Device[], want: Want | undefined, run: RunOptions)
 async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean; ctx?: number; keep?: boolean; manual?: boolean; side?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
   // Each step of a start that may wait on a disk is noted: a stop of TOMLIN's thread names it (src/loopwatch.ts).
   step(`a chat model's start: finding ${id}`);
-  const path = chatModels.path(id);
-  if (!path) {
+  const listedAt = chatModels.path(id);
+  if (!listedAt) {
     // A model from the other folder whose drive is not there now: the folder is named, so it is clear what to plug in.
     const gone = id.startsWith('*/') ? chatModels.otherMissing() : null;
     if (gone) return { error: `The model ${id.slice(2)} is kept in ${gone}, and that folder is not there now. Plug its drive in (or choose the folder again under Models, Import models), then try again.` };
     return { error: `The model ${id} is not in the models folder any more. Pick another.` };
   }
+  // The same file on a faster drive is loaded from there (src/models.ts loadPath), unless only the listed copy has the
+  // picture-reading file beside it.
+  const fast = chatModels.loadPath(id) ?? listedAt;
+  const path = fast !== listedAt && visionPathFor(listedAt) && !visionPathFor(fast) ? listedAt : fast;
+  if (path !== listedAt) log.info('models', `${id} loads from the copy on the faster drive ${driveOf(path)}: ${path} (listed at ${listedAt}).`);
   const entry = chatModels.list().find(m => m.id === id)!;
   const name = plainModelName(entry.file);
   // A split model with a part missing: llama.cpp would stop part-way through the load; said plainly instead.
@@ -1085,10 +1110,25 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   if (ep) started = { ...started, ...ep.run };
   // An expert-parallel start that failed on its runner (not a chat template the runner could not read): kept as a crash
   // with this model and build, so it is not tried again by itself (src/server/faults.ts keeps one once it was loaded).
+  // A runner that stopped on a lender's RPC server going away ("Remote RPC server crashed"): the lenders are asked how
+  // their loan to this PC ended (src/loanend.ts). A lender that ended it (its disk nearly full, its owner back) or fell
+  // away is said by name with its reason, in the load's note and the log, and nothing is kept against expert parallel.
+  let lendNote = '';
   const epFailed = (tail: string) => {
     if (!ep || TEMPLATE_FAULT.test(tail)) return;
-    const c = maxSpeeds.epCrashed(id, { name, build: max?.build || runtimes.buildOfPin(chatExe('cuda', held, run, want).id), stamp: runtimes.expertStamp(), when: 'loading' });
-    log.info('max', `${name}: ${MaxSpeeds.crashWords(c)}.`);
+    const mark = () => {
+      const c = maxSpeeds.epCrashed(id, { name, build: max?.build || runtimes.buildOfPin(chatExe('cuda', held, run, want).id), stamp: runtimes.expertStamp(), when: 'loading' });
+      log.info('max', `${name}: ${MaxSpeeds.crashWords(c)}.`);
+    };
+    if (!RPC_GONE.test(tail)) return mark();
+    void lenderEndOf(max?.ids ?? [], Date.now()).then(e => {
+      if (!e.lender) return mark();
+      lendNote = `${maxPath ? 'Max mode' : 'Cluster'}: ${e.words} ${LENDER_NOT_CRASH}`;
+      log.info('max', `${name}: ${lendNote}`);
+      // Started again on this PC alone (maxAlone): the line under its answers gives the lender's reason.
+      const m = runnerMax.get(runner);
+      if (m?.asked && !m.lent.length) m.words = lendNote;
+    }).catch(() => undefined);
   };
   // Max mode and expert parallel did not start (no patched runner, no plan, a card that is not CUDA): this PC alone, said
   // so. The layer split below is never used for Max mode: it was slower than one PC every time it was measured.
@@ -1105,7 +1145,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // Any other Max mode load: the layers dealt by each device's room, every PC keeping its free RAM (src/layersplit.ts).
   // A PC with no card plans on its processor's runner: the lenders still keep to the RAM policy.
   const splitDevice = cardDevice ?? (devices.includes('cpu') ? 'cpu' as const : undefined);
-  const spread = !ep && !placed?.maxPlace && splitDevice && max?.endpoints.length ? await maxSplit({ name, layers: shapes.get(id)?.layers ?? 0, bytes: entry.bytes, cache: contextBytes(id, run), exe: chatExe(splitDevice, held, run, want).exe, device: splitDevice, cards, max, path: chatModels.path(id), experts: shapes.get(id)?.experts ? { count: shapes.get(id)!.experts, used: shapes.get(id)!.expertsUsed ?? 0 } : null }) : null;
+  const spread = !ep && !placed?.maxPlace && splitDevice && max?.endpoints.length ? await maxSplit({ name, layers: shapes.get(id)?.layers ?? 0, bytes: entry.bytes, cache: contextBytes(id, run), exe: chatExe(splitDevice, held, run, want).exe, device: splitDevice, cards, max, path, experts: shapes.get(id)?.experts ? { count: shapes.get(id)!.experts, used: shapes.get(id)!.expertsUsed ?? 0 } : null }) : null;
   if (spread?.refuse) return { error: spread.refuse };
   if (spread?.maxPlace) started = { ...started, maxPlace: spread.maxPlace };
   else if (!ep && max?.endpoints.length && !started.maxPlace) {
@@ -1302,7 +1342,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
       return why;
     },
     note: notes.join(' ') || undefined,
-    noteLater: () => [cardNote, moeNote].filter(Boolean).join(' ') || undefined,
+    noteLater: () => [cardNote, moeNote, lendNote].filter(Boolean).join(' ') || undefined,
   });
   // The program each device starts from (the same choice build makes), kept once it connects: a runner installed,
   // updated or picked for this model later is then said to be newer than the one it runs on (src/oldrunner.ts).

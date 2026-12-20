@@ -8,6 +8,7 @@ import { writeAtomicSync } from './atomic.ts';
 import { listModels, listModelsAsync, splitPart, type ModelFile } from './llama.ts';
 import { listOllama, listOllamaAsync, ollamaDir, type OllamaModel } from './ollama.ts';
 import { uncheckedTorrentFiles } from './torrentdirs.ts';
+import { checkingFiles } from './checking.ts';
 
 const OTHER = '*/';
 /** A walk of the models folders the caller waited this long for is said in the log (the disk was slow to answer). */
@@ -29,6 +30,9 @@ export interface ModelEntry {
   /** An other folder's model: the folder it was found in. */
   folder?: string;
 }
+
+/** sameFiles' rule as one key: the same file name (letter case aside) and the same size. */
+const copyKey = (file: string, bytes: number): string => `${basename(file).toLowerCase()}|${bytes}`;
 
 /** The same folder, written two ways (letter case, a closing slash). */
 export const sameDir = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase();
@@ -122,14 +126,28 @@ export class Models {
   copies: () => string[] = () => [];
   /** A folder in RAM that models streamed here are kept in (src/memmodels.ts); null: none. Its files count as this copy's own. */
   memory: string | null = null;
-  /** Files never listed (lower case, whole paths): a torrent's files not yet checked against their SHA-256 (src/torrentdirs.ts). */
-  unchecked: () => Set<string> = uncheckedTorrentFiles;
+  /**
+   * Files never listed (lower case, whole paths): a torrent's files not yet checked against their SHA-256
+   * (src/torrentdirs.ts), and files copied here from another PC whose check has not passed yet (src/checking.ts).
+   */
+  unchecked: () => Set<string> = () => {
+    const copying = checkingFiles();
+    if (!copying.size) return uncheckedTorrentFiles();
+    return new Set([...uncheckedTorrentFiles(), ...copying]);
+  };
   /**
    * How long a listing is reused, in ms (0: every call walks the folders). The server keeps it a moment, so a big or
    * slow "other folder" (a network drive) is walked once a few seconds, not on every status and search call.
    */
   cacheMs = 0;
-  private listed: { at: number; list: ModelEntry[]; dirs: Map<string, string> } | null = null;
+  private listed: { at: number; list: ModelEntry[]; dirs: Map<string, string>; alts: Map<string, string[]> } | null = null;
+  /** The last walk's whole copies of each file (see alts below), kept also when listings are not (cacheMs 0). */
+  private lastAlts = new Map<string, string[]>();
+  /**
+   * How fast the drive a folder is on loads models: higher is faster, 0 when not known (set by the server from the
+   * drive kinds and measured load speeds, src/modelhome.ts driveRank). With nothing known, loadPath gives path().
+   */
+  speedOf: (dir: string) => number = () => 0;
   /** A walk in the background (one at a time), and which forget() it started after: one from before is thrown away. */
   private walking: Promise<void> | null = null;
   private forgotten = 0;
@@ -283,10 +301,12 @@ export class Models {
     }
     const t0 = Date.now();
     const dirs = new Map<string, string>();
-    const all = this.walk(listModels, this.others(), () => (this.ollama ? listOllama(this.ollama) : []), dirs);
+    const alts = new Map<string, string[]>();
+    const all = this.walk(listModels, this.others(), () => (this.ollama ? listOllama(this.ollama) : []), dirs, alts);
     const took = Date.now() - t0;
     if (took >= SLOW_WALK_MS) this.slow?.(took);
-    if (this.cacheMs > 0) this.listed = { at: Date.now(), list: all, dirs };
+    this.lastAlts = alts;
+    if (this.cacheMs > 0) this.listed = { at: Date.now(), list: all, dirs, alts };
     return [...all];
   }
 
@@ -304,8 +324,9 @@ export class Models {
       for (const dir of this.folders(other)) found.set(dir, await listModelsAsync(dir));
       const ollama = this.ollama ? await listOllamaAsync(this.ollama) : [];
       const dirs = new Map<string, string>();
-      const all = this.walk(dir => found.get(dir) ?? [], other, () => ollama, dirs);
-      if (since === this.forgotten) this.listed = { at: Date.now(), list: all, dirs };
+      const alts = new Map<string, string[]>();
+      const all = this.walk(dir => found.get(dir) ?? [], other, () => ollama, dirs, alts);
+      if (since === this.forgotten) (this.listed = { at: Date.now(), list: all, dirs, alts }), (this.lastAlts = alts);
     })()
       .catch(() => undefined)
       .finally(() => {
@@ -319,9 +340,21 @@ export class Models {
   }
 
   /** `dirs`: filled with the folder each of this copy's own models was found in (its id -> the folder). */
-  private walk(readAll: (dir: string) => ModelFile[], others: string[], ollamaModels: () => OllamaModel[], dirs = new Map<string, string>()): ModelEntry[] {
+  /**
+   * `alts`: filled with every whole copy of each model file found in the drive folders (TOMLIN's own, older copies' and
+   * the other folders, never the memory folder), by sameFiles' rule (file name and size): the key -> each full path.
+   */
+  private walk(readAll: (dir: string) => ModelFile[], others: string[], ollamaModels: () => OllamaModel[], dirs = new Map<string, string>(), alts = new Map<string, string[]>()): ModelEntry[] {
     const no = this.unchecked();
-    const read = no.size ? (d: string) => readAll(d).filter(m => !no.has(resolve(d, ...m.file.split('/')).toLowerCase())) : readAll;
+    // A split model is held back while ANY of its parts waits for its check, not only its first one (a first part can
+    // be whole from an earlier send while a later part has just come).
+    const readOnce = no.size ? (d: string) => readAll(d).filter(m => !partPaths(m.file, m.parts).some(f => no.has(resolve(d, ...f.split('/')).toLowerCase()))) : readAll;
+    const read = (d: string) => {
+      const got = readOnce(d);
+      // A split model with a part missing is no copy to load from.
+      if (d !== this.memory) for (const m of got) if (!m.missing?.length) alts.set(copyKey(m.file, m.bytes), [...(alts.get(copyKey(m.file, m.bytes)) ?? []), resolve(d, ...m.file.split('/'))]);
+      return got;
+    };
     // A split model's part count and missing parts go with it (src/llama.ts listModels).
     const split = (m: { parts?: number; missing?: number[] }) => ({ ...(m.parts ? { parts: m.parts } : {}), ...(m.missing?.length ? { missing: m.missing } : {}) });
     const own: ModelEntry[] = read(this.own).map(m => (dirs.set(m.file, this.own), { id: m.file, file: m.file, bytes: m.bytes, where: 'own' as const, ...split(m) }));
@@ -367,6 +400,53 @@ export class Models {
     return [this.own, ...this.copies(), ...(this.memory ? [this.memory] : [])].map(dir => join(dir, ...m.file.split('/'))).find(p => existsSync(p)) ?? null;
   }
 
+  /**
+   * The copy a model is LOADED from: of every whole copy of the same file (name and size) in the drive folders, the one
+   * on the fastest drive (speedOf); path()'s own copy when no other is faster, or nothing is known of the drives. Only
+   * loading uses it: a move, delete or backup acts on path()'s copy, so it never takes a file from another program's
+   * folder. Chosen from the last listing (made when models come, go or move), so a load costs no walk: one look at the
+   * disk checks the pick is still there, and a copy gone since (deleted outside TOMLIN) gives the next fastest.
+   */
+  loadPath(id: string): string | null {
+    const base = this.path(id);
+    if (!base || id.startsWith(OLLAMA)) return base;
+    const m = this.list().find(x => x.id === id);
+    if (!m) return base;
+    const alts = (this.listed?.alts ?? this.lastAlts).get(copyKey(m.file, m.bytes)) ?? [];
+    const rank = (p: string) => {
+      try {
+        return this.speedOf(p);
+      } catch {
+        return 0;
+      }
+    };
+    const own = rank(base);
+    // Faster than path()'s own copy, fastest first (a tie keeps the order found); path()'s copy stays the last word.
+    const faster = [...new Set(alts.map(p => resolve(p)))].filter(p => p.toLowerCase() !== resolve(base).toLowerCase()).map(p => ({ p, r: rank(p) })).filter(x => x.r > own).sort((a, b) => b.r - a.r);
+    for (const { p } of faster) if (existsSync(p)) return p;
+    return base;
+  }
+
+  /**
+   * Every whole copy of a model's (first) file in the drive folders, by sameFiles' rule, from the last listing: path()'s
+   * own copy first, then the others as found. For Model storage, which shows the model on each drive that holds it.
+   * No look at the disk; [] for an Ollama model or one not listed.
+   */
+  copiesOf(id: string): string[] {
+    const base = this.path(id);
+    if (!base || id.startsWith(OLLAMA)) return [];
+    const m = this.list().find(x => x.id === id);
+    const alts = m ? (this.listed?.alts ?? this.lastAlts).get(copyKey(m.file, m.bytes)) ?? [] : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of [base, ...alts].map(x => resolve(x))) {
+      if (seen.has(p.toLowerCase())) continue;
+      seen.add(p.toLowerCase());
+      out.push(p);
+    }
+    return out;
+  }
+
   /** True when a file of this name is already in either folder (so a pinned model is "installed"). */
   has(fileName: string): boolean {
     const name = basename(fileName).toLowerCase();
@@ -380,4 +460,11 @@ export class Models {
   target(fileName: string): string {
     return join(this.own, basename(fileName));
   }
+}
+
+/** Every part's file of a model listed by its first part (`file`, "Big-00001-of-00003.gguf"; `parts`, its count); one file when it is not split. */
+export function partPaths(file: string, parts?: number): string[] {
+  const m = /^(.*)-00001-of-(\d{5})\.gguf$/i.exec(file);
+  if (!m || !parts || parts < 2) return [file];
+  return Array.from({ length: parts }, (_, i) => `${m[1]}-${String(i + 1).padStart(5, '0')}-of-${m[2]}.gguf`);
 }

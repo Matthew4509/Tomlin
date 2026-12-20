@@ -802,6 +802,15 @@ function filesLine(m) {
 }
 
 /**
+ * Where their model lives on a Bootable USB stick (lib/stickchoice.js): only for a chat hire whose model is on a stick
+ * that holds models in RAM (`m.stick`, src/stickmodel.ts). Moved to another PC, it is not shown.
+ */
+function stickLine(m) {
+  if (notChat(m) || !m.stick || typeof stickChoices !== 'function') return null;
+  return stickChoices(m, choice => teamAct({ action: 'change', id: m.id, stickModel: choice }));
+}
+
+/**
  * Tone for writing, on one line with its list, under Role (Edit staff, Who). Only where it is used: a chat hire with a
  * role (a Default hire is sent no instructions, so a tone would do nothing). Used when they write a letter, article,
  * post or message.
@@ -1164,6 +1173,7 @@ function drawEdit() {
       toneLine(m), filesLine(m), roleAsk),
     section('Works on',
       pcs,
+      stickLine(m),
       models.parentNode ? null : sub('Models', models),
       // How fast their model answers: one line, opened for the figures, the chart, Test speed and Find the fastest setup.
       image ? null : el('details', { class: 'sub profile-speed-fold' },

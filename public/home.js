@@ -851,6 +851,66 @@ async function changeCluster(change, box) {
   return ok;
 }
 
+/**
+ * The Cluster page's "Model host" (src/cluster/modelhost.ts, /api/cluster/model-host): for one chat model, where its file
+ * is on your PCs (each PC and drive, fastest first) and the PC and drive the cluster should load it from, with the one
+ * press that gets it there: Copy to it (Model storage's queue), Make it the loader, or Let this PC take part.
+ * Drawn from the last answer at once and asked again when it is older than 20 s or another model is chosen.
+ */
+function clusterHostCard(cl, ask) {
+  const body = el('div', { class: 'cluster-host-body', 'data-key': 'cluster-host-body' });
+  const card = el('div', { class: 'set-card cluster-model-host', 'data-key': 'cluster-model-host' }, el('div', { class: 'set-row' },
+    el('span', { class: 'set-tile' }, clusterIcon(ICON_DISK, 18)),
+    el('span', { class: 'set-txt' }, el('b', { text: 'Model host' }), el('span', { class: 'set-about', text: cl.out
+      ? 'The node that loads the model reads it from its own drive. Where each model is, and the PC and drive to keep it on, fastest first.'
+      : 'This PC loads the model from its own drive and sends each node its part. Where each model is, and the drive to keep it on, fastest first.' }), body)));
+  const SPEED = { nvme: 'NVMe SSD', ssd: 'SSD', hdd: 'hard disk', 'very slow': 'very slow hard disk' };
+  const speedOf = s => SPEED[s] ?? 'speed not known yet';
+  const gb = n => `${(n / 1e9).toFixed(1)} GB`;
+  const opOf = (from, to) => (from.pc === to.pc ? 'driveCopy' : from.here ? 'send' : to.here ? 'copy' : 'peer');
+  const fill = a => {
+    if (!a) return body.replaceChildren(el('p', { class: 'hint', text: 'Reading where your models are…' }));
+    if (!a.models.length) return body.replaceChildren(el('p', { class: 'hint', text: a.why }));
+    const pick = el('select', { 'data-key': 'cluster-host-model', 'aria-label': 'Model' }, ...a.models.map(m => el('option', { value: m.key, text: `${m.name} (${gb(m.bytes)})` })));
+    pick.value = a.model?.key ?? '';
+    pick.addEventListener('change', () => { homeUi.hostModel = pick.value; void load(true); });
+    const where = el('ul', { class: 'cluster-host-where' }, ...a.where.map(w => el('li', {}, el('b', { text: `${w.here ? `${w.pcName} (this PC)` : w.pcName} ${w.drive}` }), ` · ${speedOf(w.speed)}${w.read ? ` · loads at ${Math.round(w.read / 1e6)} MB/s` : ''}`)));
+    const p = a.pick;
+    const go = (label, f) => el('button', { class: 'btn', type: 'button', onclick: async e => {
+      e.currentTarget.disabled = true;
+      try { await f(); } catch (err) { sayHere(ask, err.message); }
+      void load(true);
+    } }, label);
+    const copy = p?.from ? go(`Copy to ${p.pcName} ${p.drive}`, async () => {
+      const r = await api('/api/storage/queue', { items: [{ op: opOf(p.from, p), pc: p.pc, drive: p.drive, fromPc: p.from.pc, fromDrive: p.from.drive, kind: 'chat', model: p.from.model, name: a.model.name, bytes: a.model.bytes }] });
+      sayHere(ask, r.said || `Queued: ${a.model.name} to ${p.pcName} ${p.drive}. Its progress shows under Models, Model storage.`);
+    }) : null;
+    const loader = p && cl.out && !p.loaderNow && p.state === 'ready' ? go(`Make ${p.pcName} the loader`, () => changeCluster({ loader: p.pc }, ask)) : null;
+    const takePart = p?.state === 'takePart' ? go('Let this PC take part', () => changeCluster({ takesPart: true }, ask)) : null;
+    body.replaceChildren(
+      el('label', { class: 'cluster-host-pick' }, el('span', { class: 'hint', text: 'Model ' }), pick),
+      ...(a.where.length ? [el('p', { class: 'hint', text: 'Where it is:' }), where] : []),
+      p ? el('p', { class: 'cluster-host-rec', role: 'status' }, el('b', { text: `Recommended: ${p.here ? `${p.pcName} (this PC)` : p.pcName} ${p.drive}, ${speedOf(p.speed)}. ` }), p.why) : el('p', { class: 'hint', role: 'status', text: a.why }),
+      ...(a.notes ?? []).map(n => el('p', { class: 'hint', text: n })),
+      ...(copy || loader || takePart ? [el('p', { class: 'cluster-host-go' }, ...[copy, loader, takePart].filter(Boolean))] : []));
+  };
+  const load = async force => {
+    const want = homeUi.hostModel ?? '';
+    const was = homeUi.hostAns;
+    if (!force && was && was.want === want && Date.now() - was.at < 20_000) return;
+    try {
+      const a = await api(`/api/cluster/model-host?model=${encodeURIComponent(want)}`);
+      homeUi.hostAns = { ...a, want, at: Date.now() };
+    } catch (err) {
+      homeUi.hostAns = { models: [], why: `Where your models are could not be read: ${err.message}`, want, at: Date.now() };
+    }
+    if (card.isConnected) fill(homeUi.hostAns);
+  };
+  fill(homeUi.hostAns && homeUi.hostAns.want === (homeUi.hostModel ?? '') ? homeUi.hostAns : null);
+  void load(false);
+  return card;
+}
+
 /** Short names for someone hired from the Cluster page's Start chat: the first one nobody has yet. */
 const CLUSTER_NAMES = ['Ada', 'Ben', 'Cleo', 'Dan', 'Eve', 'Finn', 'Gus', 'Hana', 'Ivy', 'Jon', 'Kit', 'Lena', 'Max', 'Nia', 'Otto', 'Pia'];
 
@@ -871,6 +931,7 @@ function clusterIcon(d, size = 16) {
 const ICON_POWER = 'M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0';
 const ICON_PC = 'M4 5h16v10H4zM9 19h6M12 15v4';
 const ICON_BOLT = 'M13 2 4 14h7l-1 8 9-12h-7z';
+const ICON_DISK = 'M3 7h18v10H3zM7 12h.01M11 12h6';
 
 /** GB in plain words for a PC's tile ("64 GB"), '' when not known. */
 /** @param {number} n */
@@ -1149,6 +1210,7 @@ function drawCluster(pcs, cl) {
       el('div', { class: 'cluster-side' }, host, joins,
         zone(true, 'The cluster', cl.out ? 'Its nodes, strongest first. The one marked "Loads the model" starts it from its own disk and borrows from the others.' : 'Its nodes, strongest first. They lend their card and RAM to this PC, which loads the model.', [members.length ? el('ul', { class: 'cluster-list' }, ...members.map((p, k) => tile(p, true, k))) : el('p', { class: 'hint cluster-empty', text: 'Drag a PC here, or press Add on its tile.' })])),
       zone(false, 'Available', 'Linked PCs not in the cluster: they work as usual. Strongest first.', [others.length ? el('ul', { class: 'cluster-list' }, ...others.map(p => tile(p, false, -1))) : el('p', { class: 'hint cluster-empty', text: usable.length ? 'Every linked PC is in the cluster.' : 'No linked PC yet: link one under Network first.' })])),
+    cl.members.length ? clusterHostCard(cl, ask) : null,
     start,
     gaps || three || offAll ? el('div', { class: 'cluster-under' }, ...[gaps, three, offAll].filter(Boolean)) : null,
   ]);

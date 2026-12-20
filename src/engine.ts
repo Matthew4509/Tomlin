@@ -192,22 +192,25 @@ function objectEnd(text: string, from: number): number {
 /**
  * The tool calls a Mistral model wrote as text, name[ARGS]{…} (one after another when there are several, each with or
  * without [TOOL_CALLS] before it and a [CALL_ID] inside), read as calls: only for a tool that was offered (`names`), with
- * arguments that are a whole JSON object. `before`: the words written ahead of the first call.
+ * arguments that are a whole JSON object. `before`: the words written ahead of the first call. A call to an offered tool
+ * whose arguments are not whole JSON (never closed, or broken inside) is `broken`, so it is answered "could not be read"
+ * and asked for again, as a Qwen model's is (qwenCalls), not left as words in the answer.
  */
-export function argsCalls(text: string, names: string[]): { calls: { id: string; name: string; args: string }[]; before: string } {
+export function argsCalls(text: string, names: string[]): { calls: { id: string; name: string; args: string }[]; before: string; broken?: { id: string; name: string; args: string }[] } {
   const calls: { id: string; name: string; args: string }[] = [];
+  const broken: { id: string; name: string; args: string }[] = [];
   const mark = /([\w.-]+)(?:\[CALL_ID\](\w*))?\[ARGS\]\s*(?=\{)/g;
   let first = -1;
   for (let m = mark.exec(text); m; m = mark.exec(text)) {
+    if (!names.includes(m[1])) continue;
     const end = objectEnd(text, mark.lastIndex);
-    if (end < 0 || !names.includes(m[1])) continue;
-    const args = text.slice(mark.lastIndex, end);
-    if (!jsonObject(args)) continue;
+    const args = text.slice(mark.lastIndex, end < 0 ? text.length : end);
     if (first < 0) first = m.index;
-    calls.push({ id: m[2] ?? '', name: m[1], args });
+    (jsonObject(args) ? calls : broken).push({ id: m[2] ?? '', name: m[1], args: jsonObject(args) ? args : args.trim() });
+    if (end < 0) break;
     mark.lastIndex = end;
   }
-  return { calls, before: first < 0 ? text : text.slice(0, first).replace(/\[TOOL_CALLS\]\s*$/, '').trimEnd() };
+  return { calls, before: first < 0 ? text : text.slice(0, first).replace(/\[TOOL_CALLS\]\s*$/, '').trimEnd(), ...(broken.length ? { broken } : {}) };
 }
 
 /**
@@ -218,7 +221,7 @@ export function argsCalls(text: string, names: string[]): { calls: { id: string;
  * there rather than lost. `before`: the words written ahead of the first call of either kind. Used when the tools go to
  * the chat template only (toolsInTemplate), so llama.cpp does no tool work of its own for every word.
  */
-export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string; name: string; args: string }[]; before: string; missing?: { id: string; name: string; args: string }[] } {
+export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string; name: string; args: string }[]; before: string; missing?: { id: string; name: string; args: string }[]; broken?: { id: string; name: string; args: string }[] } {
   const schema = new Map(defs.flatMap(d => {
     const fn = (d as { function?: { name?: unknown; parameters?: { properties?: Record<string, { type?: unknown }> } } } | null)?.function;
     return typeof fn?.name === 'string' ? [[fn.name, fn.parameters?.properties ?? {}] as const] : [];
@@ -238,6 +241,7 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
   };
   const calls: { id: string; name: string; args: string }[] = [];
   const missing: { id: string; name: string; args: string }[] = [];
+  const broken: { id: string; name: string; args: string }[] = [];
   let first = -1;
   for (const m of text.matchAll(/<tool_call>([\s\S]*?)(?:<\/tool_call>|$)|(<function=[\w.-]+>[\s\S]*?(?:<\/function>|$))/g)) {
     const body = (m[1] ?? m[2] ?? '').trim();
@@ -249,7 +253,16 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
         const a = o.arguments ?? o.parameters ?? {};
         if (typeof o.name === 'string') call = { name: o.name, args: typeof a === 'string' ? a : JSON.stringify(a) };
       } catch {
-        // Not a whole call: left as words.
+        // Not a whole call: left as words, unless it names an offered tool. Then it is a broken call (`broken`), with
+        // what was written after "arguments", so the model is told it could not be read and writes it again.
+        const named = /"name"\s*:\s*"([\w.-]+)"/.exec(body);
+        if (named && schema.has(named[1])) {
+          const at = /"(?:arguments|parameters)"\s*:\s*/.exec(body);
+          const rest = at ? body.slice(at.index + at[0].length) : '';
+          const close = rest.startsWith('{') ? objectEnd(rest, 0) : -1;
+          if (first < 0) first = m.index ?? 0;
+          broken.push({ id: '', name: named[1], args: (close > 0 ? rest.slice(0, close) : rest).trim() });
+        }
       }
     } else {
       const fn = /<function=([\w.-]+)>([\s\S]*?)(?:<\/function>|$)/.exec(body);
@@ -265,12 +278,88 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
     if (first < 0) first = m.index ?? 0;
     (schema.has(call.name) ? calls : missing).push({ id: '', ...call });
   }
-  return { calls, before: first < 0 ? text : text.slice(0, first).trimEnd(), ...(missing.length ? { missing } : {}) };
+  return { calls, before: first < 0 ? text : text.slice(0, first).trimEnd(), ...(missing.length ? { missing } : {}), ...(broken.length ? { broken } : {}) };
 }
 
 /** Told to a model that called a tool it was not given, as that call's result: it goes on with what it has. */
 export const noSuchTool = (name: string, offered: string[]): string =>
   `There is no tool called "${name.slice(0, 60)}" here, so nothing was done.${offered.length ? ` The tools you have: ${offered.join(', ')}.` : ''} Carry on with those, or answer in words, and say plainly what you could not do.`;
+
+type ParamDef = { type?: unknown };
+/** A tool's parameters from its definition (OpenAI's form): each by name with its JSON type, and the required ones. */
+function paramsOf(defs: unknown[], name: string): { props: Record<string, ParamDef>; required: string[] } | null {
+  for (const d of defs) {
+    const fn = (d as { function?: { name?: unknown; parameters?: { properties?: unknown; required?: unknown } } } | null)?.function;
+    if (fn?.name !== name) continue;
+    const props = fn.parameters?.properties && typeof fn.parameters.properties === 'object' ? (fn.parameters.properties as Record<string, ParamDef>) : {};
+    const required = Array.isArray(fn.parameters?.required) ? fn.parameters.required.filter((r): r is string => typeof r === 'string') : [];
+    return { props, required };
+  }
+  return null;
+}
+
+/** A parameter's JSON types as its definition gives them (one, or a list); empty when it says none. */
+const typesOf = (p: ParamDef | undefined): string[] => (typeof p?.type === 'string' ? [p.type] : Array.isArray(p?.type) ? p.type.filter((t): t is string => typeof t === 'string') : []);
+
+/**
+ * Whether `value` will do for a parameter of these JSON types. A number or yes/no written in quotes is taken where a
+ * number or yes/no is asked (the tools read it as one, and small models often quote them); anything else must be the
+ * type itself. A parameter with no type takes anything.
+ */
+function fits(value: unknown, types: string[]): boolean {
+  if (!types.length) return true;
+  return types.some(t => {
+    if (t === 'string') return typeof value === 'string';
+    if (t === 'integer') return (typeof value === 'number' && Number.isInteger(value)) || (typeof value === 'string' && /^\s*-?\d+\s*$/.test(value));
+    if (t === 'number') return (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value));
+    if (t === 'boolean') return typeof value === 'boolean' || (typeof value === 'string' && /^\s*(true|false)\s*$/i.test(value));
+    if (t === 'array') return Array.isArray(value);
+    if (t === 'object') return !!value && typeof value === 'object' && !Array.isArray(value);
+    if (t === 'null') return value === null;
+    return true;
+  });
+}
+
+/** A tool's parameters in a line, for a model that wrote a call to it that could not be read. */
+export function paramLine(defs: unknown[], name: string): string {
+  const p = paramsOf(defs, name);
+  const keys = Object.keys(p?.props ?? {});
+  if (!p || !keys.length) return `${name} takes no arguments: write its arguments as {}.`;
+  const one = (k: string) => `${k} (${typesOf(p.props[k]).join(' or ') || 'any'}${p.required.includes(k) ? ', required' : ''})`;
+  return `${name} takes a JSON object with: ${keys.map(one).join(', ')}.`;
+}
+
+/**
+ * Why a call to an offered tool cannot be read, in a few words, or '' when it can: its arguments are not a JSON object,
+ * a required argument is missing, or an argument is of the wrong JSON type. Empty arguments count as {} (a call to a
+ * tool with nothing to give). A tool with no definition here is not checked.
+ */
+export function callProblem(defs: unknown[], name: string, args: string): string {
+  const p = paramsOf(defs, name);
+  if (!p) return '';
+  let a: unknown;
+  try {
+    a = JSON.parse(args.trim() || '{}');
+  } catch {
+    return 'its arguments are not JSON';
+  }
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return 'its arguments are not a JSON object';
+  const o = a as Record<string, unknown>;
+  const lacking = p.required.filter(k => o[k] === undefined || o[k] === null);
+  if (lacking.length) return `${lacking.length === 1 ? 'the required argument' : 'the required arguments'} ${lacking.join(', ')} ${lacking.length === 1 ? 'is' : 'are'} missing`;
+  // null is taken for an argument that is not required: small models write it for one they leave out.
+  const wrong = Object.keys(o).filter(k => k in p.props && o[k] !== null && !fits(o[k], typesOf(p.props[k])));
+  if (wrong.length) return wrong.map(k => `${k} should be ${typesOf(p.props[k]).join(' or ')}`).join(', ');
+  return '';
+}
+
+/** Told to a model whose call could not be read, the first time: it writes the call again. */
+export const unreadCall = (name: string, why: string, defs: unknown[]): string =>
+  `The call to ${name.slice(0, 60)} could not be read: ${why}, so nothing was done. ${paramLine(defs, name)} Write the call again, whole.`;
+
+/** Told to a model whose call to the same tool could not be read again: it is not asked a third time. */
+export const unreadAgain = (name: string, why: string, defs: unknown[]): string =>
+  `The call to ${name.slice(0, 60)} could not be read again: ${why}, so nothing was done. ${paramLine(defs, name)} Do not try it that way again. Carry on with the other tools, or answer in words, and say plainly what you could not do.`;
 
 /**
  * The tools go to the chat template only (chat_template_kwargs.tools), not as llama.cpp's own tools: the model is told
@@ -813,6 +902,8 @@ export interface AskOpts {
   round?: number;
   /** The calls made so far, for a tool box that grows (src/rounds.ts): those of the blocks before, and of this block (set by streamChat). */
   callsSeen?: { before: CallSeen[]; block: CallSeen[] };
+  /** The tools whose last call could not be read and was asked for again: a second broken one is not asked again (set by streamChat). */
+  retrying?: string[];
   /** The timings of each round of this answer, kept as the rounds go by (set by streamChat; src/speedline.ts). */
   tally?: AnswerTally;
   /** Pictures for a model here started with its vision add-on, each on the message it came with (src/askpics.ts). */
@@ -845,6 +936,8 @@ export interface ToolBox {
   run: (name: string, args: string, signal: AbortSignal, round: number) => Promise<string>;
   /** Told as each call starts, with its name and the arguments as the model wrote them. */
   onCall?: (name: string, args: string) => void;
+  /** Told of a call that could not be read (answered with why, and asked for again once), with its name and why. */
+  onBroken?: (name: string, why: string) => void;
   /** Told of a call written to a tool that was not offered (answered "no tool called …"), with its name. */
   onMissing?: (name: string) => void;
   /** Whether a call by this name may run beside the others in its round (unset: one after another). */
@@ -857,6 +950,11 @@ export interface ToolBox {
    * block read or saved a file it had not before and did not loop, never past `most`. Unset: `rounds` is the end.
    */
   grow?: Grow;
+  /**
+   * Counts, added to by the engine when set: every call made (`calls`, broken ones too), every call answered with the
+   * could-not-be-read error and asked for again (`retried`), and every call still broken on its second try (`failed`).
+   */
+  stats?: { calls: number; retried: number; failed: number };
 }
 
 /**
@@ -1333,10 +1431,12 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     // written afresh), until it answers in words or the rounds are used up.
     // A Mistral model's call written as text (name[ARGS]{…}) is run as the call it is, when the runner gave no call itself.
     const mistral = opts.tools && !why && !calls.some(c => c?.name) ? argsCalls(visibleText(raw), toolNames(opts.tools.defs)) : null;
-    const written = mistral && !mistral.calls.length && opts.tools ? qwenCalls(visibleText(raw), opts.tools.defs) : mistral;
+    const written = mistral && !mistral.calls.length && !mistral.broken?.length && opts.tools ? qwenCalls(visibleText(raw), opts.tools.defs) : mistral;
     // A written call to a tool it was not offered is answered "no tool called …" (below), not taken out with the answer.
     const notOffered = (written as { missing?: { id: string; name: string; args: string }[] } | null)?.missing ?? [];
-    const writtenAll = [...(written?.calls ?? []), ...notOffered];
+    // A written call to an offered tool that is not whole JSON is answered "could not be read" (below), not left as words.
+    const brokenWritten = (written as { broken?: { id: string; name: string; args: string }[] } | null)?.broken ?? [];
+    const writtenAll = [...(written?.calls ?? []), ...notOffered, ...brokenWritten];
     const asked = writtenAll.length ? writtenAll : calls.filter(c => c?.name);
     if (asked.length && opts.tools && round < opts.tools.rounds && !why && !signal.aborted) {
       // The words before the calls ("I will look that up", or a first try it then checks) are not the answer: the next
@@ -1345,16 +1445,35 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       onText('');
       const ids = asked.map((c, i) => c.id || `call_${round}_${i}`);
       // Arguments that are not a JSON object (cut by the length limit, or a small model's broken JSON) are sent back as
-      // {}: llama-server refuses the whole next ask over them (a 500, measured). The tool itself still gets what was written.
+      // {}: llama-server refuses the whole next ask over them (a 500, measured). The call is not run (below).
       const said: Record<string, unknown>[] = [{ role: 'assistant', content: writtenAll.length ? written!.before : visibleText(raw), tool_calls: asked.map((c, i) => ({ id: ids[i], type: 'function', function: { name: c.name, arguments: jsonObject(c.args) ? c.args : '{}' } })) }];
       // Calls the tools say may run side by side (web pages: each site keeps its own pace, so two sites take turns) start
       // at once; the others run one after another, in order. The results go back in the order they were asked.
       const tools = opts.tools;
-      const one = async (c: (typeof asked)[number]): Promise<string> => {
-        if (notOffered.includes(c)) {
-          tools.onMissing?.(c.name);
-          return noSuchTool(c.name, toolNames(tools.defs));
+      // A call that cannot be read (not offered, arguments not a JSON object, a required argument missing, one of the
+      // wrong type) is not run: it is answered with why and the tool's parameters, so the model writes it again. Once
+      // per tool: still broken on its next try, it is answered with the error and counted as failed, never asked again.
+      const before = new Set(opts.retrying ?? []);
+      const retrying = new Set(before);
+      const answers = new Map<(typeof asked)[number], string>();
+      for (const c of asked) {
+        if (tools.stats) tools.stats.calls++;
+        const missing = notOffered.includes(c);
+        const why = missing ? '' : callProblem(tools.defs, c.name, c.args);
+        if (!missing && !why) {
+          retrying.delete(c.name);
+          continue;
         }
+        const again = before.has(c.name);
+        if (tools.stats) tools.stats[again ? 'failed' : 'retried']++;
+        retrying.add(c.name);
+        if (missing) tools.onMissing?.(c.name);
+        else tools.onBroken?.(c.name, why);
+        answers.set(c, missing ? noSuchTool(c.name, toolNames(tools.defs)) : (again ? unreadAgain : unreadCall)(c.name, why, tools.defs));
+      }
+      const one = async (c: (typeof asked)[number]): Promise<string> => {
+        const answer = answers.get(c);
+        if (answer !== undefined) return answer;
         tools.onCall?.(c.name, c.args);
         try {
           return await tools.run(c.name, c.args, signal, round);
@@ -1382,7 +1501,7 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
           }
         }
       }
-      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : await foldNow(opts.raise?.base ?? base, turns, [...(opts.toolTurns ?? []), ...said], maxTokens), round: round + 1 });
+      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), retrying: [...retrying], toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : await foldNow(opts.raise?.base ?? base, turns, [...(opts.toolTurns ?? []), ...said], maxTokens), round: round + 1 });
       const drafts = [draft, ...(next.drafts ?? [])].filter(Boolean);
       return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds, ...(drafts.length ? { drafts } : {}) };
     }

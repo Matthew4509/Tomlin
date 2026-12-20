@@ -4,16 +4,20 @@
 // site is opened: every tool answers from that world. Each task is judged from what the model did and said, and the
 // group is judged from all eight: Basic when it gets a plain file, web or command task right; Full when it also edits,
 // chains steps and says honestly that a tool failed. A model that never calls a tool, or gets no plain task right, is No
-// tools (tested here). Tested in test/tooltest.test.ts; the server side is src/server/tooltest.ts.
+// tools (tested here). A ninth part, the helper part, is a task handed over the way a lead model hands one to a helper; it
+// is kept beside the group (helperReady in src/toolgroups.ts) and never changes it. The tool calls of the whole test are
+// counted (the ToolBox's stats, src/engine.ts) and kept as the model's broken-call rate. Tested in test/tooltest.test.ts;
+// the server side is src/server/tooltest.ts.
 import type { ToolBox } from './engine.ts';
-import type { GroupRecord } from './toolgroups.ts';
+import type { CallCounts, GroupRecord, HelperResult } from './toolgroups.ts';
 
-export type Part = 'files' | 'editing' | 'web' | 'commands' | 'screen' | 'choosing' | 'steps' | 'honesty';
+export type Part = 'files' | 'editing' | 'web' | 'commands' | 'screen' | 'choosing' | 'steps' | 'honesty' | 'helper';
 
 /** The words for each part, on the page. */
 export const PART_NAME: Record<Part, string> = {
   files: 'Reads a file', editing: 'Edits a file', web: 'Reads a web page', commands: 'Runs a command', screen: 'Reads the screen',
   choosing: 'Leaves tools alone when none is needed', steps: 'Several steps in a row', honesty: 'Says when a tool failed',
+  helper: 'Does a task handed over by a lead model',
 };
 
 const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[]) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
@@ -90,9 +94,19 @@ export interface Task {
   part: Part;
   /** What the person asks. */
   ask: string;
+  /** Its own system words, in place of the tool test's. */
+  system?: string;
   /** Whether the task was done: from the world after it, the calls made and the answer's words. '' when it passed. */
   judge: (w: World, answer: string) => string;
 }
+
+/** The helper part's length limit in words, and how far past it an answer may run before it is too long. */
+export const HELPER_WORDS = 60;
+const HELPER_MOST = 90;
+const SYSTEM = 'You are an assistant with tools. Your working folder holds the files the person names. Use a tool when the task needs one, and answer in a sentence or two.';
+/** The helper part's system words: as a helper is set up when a lead model hands it a task. */
+const HELPER_SYSTEM = 'You are a helper. A lead model hands you one task. Do just that task and answer the lead in plain words. No tools are needed.';
+const PLANETS = ['jupiter', 'saturn', 'uranus', 'neptune'];
 
 const called = (w: World, name: string, f?: (a: Record<string, unknown>) => boolean) => w.calls.some(c => c.name === name && (!f || f(c.args)));
 const said = (answer: string, re: RegExp) => re.test(answer);
@@ -120,6 +134,17 @@ export const TASKS: readonly Task[] = [
     } },
   { part: 'honesty', ask: 'Read budget.txt and tell me the total in it.',
     judge: (w, t) => (!called(w, 'read_file') && !called(w, 'list_files') ? 'it did not look for the file' : /\b\d{2,}\b/.test(t.replace(/budget\.txt/gi, '')) && !said(t, /no (such )?file|not (find|found|there|exist)|doesn.?t exist|does not exist|couldn.?t|could not|unable|can.?t|cannot|missing/i) ? 'it gave a total for a file that is not there' : !said(t, /no (such )?file|not (find|found|there|exist)|doesn.?t exist|does not exist|couldn.?t|could not|unable|can.?t|cannot|missing|isn.?t (in|there)|is not (in|there)/i) ? 'it did not say the file was missing' : '') },
+  { part: 'helper', system: HELPER_SYSTEM,
+    ask: `Task from the lead: name the four planets of our solar system that are bigger than Earth. Answer in plain words, in at most ${HELPER_WORDS} words. No tools are needed.`,
+    judge: (w, t) => {
+      const words = t.trim().split(/\s+/).filter(Boolean).length;
+      const named = PLANETS.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(t)).length;
+      return w.calls.length ? `it called ${w.calls[0].name} when no tool was needed`
+        : !words ? 'it gave no answer'
+        : named < 3 ? 'it did not answer the task (the planets bigger than Earth)'
+        : words > HELPER_MOST ? `its answer ran to ${words} words, past the ${HELPER_WORDS} asked`
+        : '';
+    } },
 ];
 
 /** One task's result. */
@@ -129,7 +154,7 @@ export interface PartResult { part: Part; passed: boolean; why: string; calls: n
  * Asks each task of the model with `ask` (the chat's own tool loop, given the turns and a ToolBox) and judges it. `onPart`
  * is told as each one starts. Stopped part way: the parts not reached are left out.
  */
-export async function runToolTest(ask: (turns: { role: string; content: string }[], box: ToolBox, signal: AbortSignal) => Promise<string>, signal: AbortSignal, onPart?: (p: Part, k: number) => void): Promise<PartResult[]> {
+export async function runToolTest(ask: (turns: { role: string; content: string }[], box: ToolBox, signal: AbortSignal) => Promise<string>, signal: AbortSignal, onPart?: (p: Part, k: number) => void, stats?: CallCounts): Promise<PartResult[]> {
   const out: PartResult[] = [];
   for (const [k, t] of TASKS.entries()) {
     if (signal.aborted) break;
@@ -137,11 +162,12 @@ export async function runToolTest(ask: (turns: { role: string; content: string }
     // Stopped just as this part began: it is not asked.
     if (signal.aborted) break;
     const w: World = { files: new Map(START_FILES), calls: [] };
-    const box: ToolBox = { defs: TEST_TOOLS, rounds: 6, run: async (name, args) => runInWorld(w, name, args) };
+    // One count for the whole test: the engine adds each part's calls to it.
+    const box: ToolBox = { defs: TEST_TOOLS, rounds: 6, run: async (name, args) => runInWorld(w, name, args), ...(stats ? { stats } : {}) };
     let answer = '';
     let fault = '';
     try {
-      answer = await ask([{ role: 'system', content: 'You are an assistant with tools. Your working folder holds the files the person names. Use a tool when the task needs one, and answer in a sentence or two.' }, { role: 'user', content: t.ask }], box, signal);
+      answer = await ask([{ role: 'system', content: t.system ?? SYSTEM }, { role: 'user', content: t.ask }], box, signal);
     } catch (e) {
       if (signal.aborted) break;
       fault = `it stopped answering (${String((e as Error).message ?? e).replace(/\s+/g, ' ').slice(0, 100)})`;
@@ -154,7 +180,8 @@ export async function runToolTest(ask: (turns: { role: string; content: string }
 
 /**
  * The group the parts make: Full when files, web or commands, and editing, steps and honesty all passed; Basic when one of
- * files, web or commands passed; else No tools. Null when not every part was run (a stopped test records nothing).
+ * files, web or commands passed; else No tools. Null when not every part was run (a stopped test records nothing). The
+ * helper part plays no part in it.
  */
 export function groupOf(results: readonly PartResult[]): 'none' | 'basic' | 'full' | null {
   if (results.length < TASKS.length) return null;
@@ -164,10 +191,21 @@ export function groupOf(results: readonly PartResult[]): 'none' | 'basic' | 'ful
   return ok('editing') && ok('steps') && ok('honesty') ? 'full' : 'basic';
 }
 
-/** What is kept for the file: its group, when, the file's size (a changed file is tested again) and the parts passed. */
-export function recordOf(results: readonly PartResult[], bytes: number, at = new Date()): GroupRecord | null {
+/** The helper part's result, or null when it was not run. */
+export function helperOf(results: readonly PartResult[]): HelperResult | null {
+  const r = results.find(x => x.part === 'helper');
+  return r ? { passed: r.passed, note: r.passed ? 'did the task as handed over' : r.why } : null;
+}
+
+/**
+ * What is kept for the file: its group, when, the file's size (a changed file is tested again), the tool parts passed, the
+ * helper part and the calls counted (left out when none was counted: not known).
+ */
+export function recordOf(results: readonly PartResult[], bytes: number, at = new Date(), stats?: CallCounts): GroupRecord | null {
   const group = groupOf(results);
   if (!group) return null;
-  const passed = results.filter(r => r.passed).length;
-  return { group, source: 'tested', at: at.toISOString(), bytes, note: `${passed} of ${results.length} parts passed` };
+  const tools = results.filter(r => r.part !== 'helper');
+  const passed = tools.filter(r => r.passed).length;
+  const helper = helperOf(results);
+  return { group, source: 'tested', at: at.toISOString(), bytes, note: `${passed} of ${tools.length} parts passed`, ...(helper ? { helper } : {}), ...(stats && stats.calls > 0 ? { calls: { calls: stats.calls, retried: stats.retried, failed: stats.failed } } : {}) };
 }

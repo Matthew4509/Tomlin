@@ -18,7 +18,12 @@ import type { DriveMove } from '../jobrun.ts';
 import { storageView } from './storage.ts';
 import { log } from '../log.ts';
 
-export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; bytes: number; guess?: boolean; seeding?: boolean; out?: { move: boolean; to: string; done: number | null; queued?: number }; use?: ModelUse }
+/**
+ * `copy`: another whole copy of the same file on this drive (the same name and size), beside the one TOMLIN lists, moves,
+ * deletes and backs up, which is on drive `of`. Shown so each drive's box says what it holds; a load may use it (the
+ * fastest copy is loaded, src/models.ts loadPath), but nothing on the page acts on it.
+ */
+export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; bytes: number; guess?: boolean; seeding?: boolean; out?: { move: boolean; to: string; done: number | null; queued?: number }; use?: ModelUse; copy?: true; of?: string }
 /**
  * Who a model is for, for Model storage's dots: `loaded` (in that PC's memory now: its files are in use, red), and the
  * hires it is given to (yellow when not loaded). `id`: one of this PC's hires (their chat can be opened, their model
@@ -42,6 +47,24 @@ export function drivesOfModels(models: { kind: string; id: string }[]): Record<s
   return out;
 }
 
+/**
+ * The other drives that hold a whole copy of each chat model's first file too, keyed as drivesOfModels (a model on one
+ * drive only is left out): from the last listing of the models folders, no look at the disk. A server without
+ * chatCopies gives none, and each model is shown on its one drive as before.
+ */
+export function copyDrivesOfModels(models: { kind: string; id: string }[], main: Record<string, string> = drivesOfModels(models)): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!d.carry.chatCopies) return out;
+  for (const m of models) {
+    if (m.kind !== 'chat') continue;
+    const key = `chat:${m.id}`;
+    const first = (main[key] ?? '').toUpperCase();
+    const others = [...new Set(d.carry.chatCopies(m.id).map(p => driveOf(p).toUpperCase()).filter(x => /^[A-Z]:$/.test(x) && x !== first))];
+    if (others.length) out[key] = others;
+  }
+  return out;
+}
+
 /** The models kept for seeding (a file in a torrents folder), keyed "chat:<id>" / "image:<id>". */
 export function seedingOf(models: { kind: string; id: string }[]): string[] {
   return models.filter(m => (m.kind === 'image' || m.kind === 'chat' ? pathsOf(m) : null)?.some(f => inTorrents(f))).map(m => `${m.kind}:${m.id}`);
@@ -59,12 +82,17 @@ function pathsOf(m: { kind: string; id: string }): string[] | null {
 
 /** Marks each drive that has a torrents folder, and each model kept for seeding. */
 function withTorrents(p: Pick<MapPc, 'drives' | 'elsewhere'>, drives: string[], seeding: string[]): Pick<MapPc, 'drives' | 'elsewhere'> {
-  const seed = (m: MapModel): MapModel => (seeding.includes(`${m.kind}:${m.id}`) ? { ...m, seeding: true } : m);
+  // Said of the listed copy only: another copy of the file on another drive is not the torrent's.
+  const seed = (m: MapModel): MapModel => (!m.copy && seeding.includes(`${m.kind}:${m.id}`) ? { ...m, seeding: true } : m);
   return { drives: p.drives.map(x => ({ ...x, torrents: drives.includes(x.drive.toUpperCase()), models: x.models.map(seed) })), elsewhere: p.elsewhere.map(seed) };
 }
 
-/** Puts each model in its drive's box; a drive not in the PC's list (unplugged, or a Linux path) goes in `elsewhere`. */
-export function placeModels(drives: { drive: string; label: string; total: number; free: number; kind?: DriveKind | 'nvme'; read?: number }[], home: string, models: MapModel[], where: Record<string, string>, sure: boolean): Pick<MapPc, 'drives' | 'elsewhere'> {
+/**
+ * Puts each model in its drive's box; a drive not in the PC's list (unplugged, or a Linux path) goes in `elsewhere`.
+ * `also`: the other drives that hold a whole copy of a model too (copyDrivesOfModels, or a linked PC's hello): the model
+ * is shown in each of their boxes as well, marked `copy` (the copy TOMLIN acts on stays the one in `where`).
+ */
+export function placeModels(drives: { drive: string; label: string; total: number; free: number; kind?: DriveKind | 'nvme'; read?: number }[], home: string, models: MapModel[], where: Record<string, string>, sure: boolean, also: Record<string, string[]> = {}): Pick<MapPc, 'drives' | 'elsewhere'> {
   const boxes: MapDrive[] = drives.map(x => {
     // NVMe, SSD, hard disk or very slow (src/modelhome.ts driveSpeed); a PC before 2.3.2 says neither, and gets no word.
     const speed = driveSpeed(x.kind, x.read);
@@ -77,6 +105,15 @@ export function placeModels(drives: { drive: string; label: string; total: numbe
     const box = boxes.find(b => b.drive.toUpperCase() === drive.toUpperCase());
     if (box) box.models.push(said ? m : { ...m, guess: true });
     else elsewhere.push(m);
+    // Its other copies: only beside a drive that is known for sure, each drive's box once.
+    if (!said) continue;
+    for (const x of also[`${m.kind}:${m.id}`] ?? []) {
+      const other = boxes.find(b => b.drive.toUpperCase() === x.toUpperCase());
+      if (!other || other === box || other.models.some(y => y.kind === m.kind && y.id === m.id)) continue;
+      // What is under way for the listed copy (a move, a copy out) is not this copy's.
+      const { out: _out, ...rest } = m;
+      other.models.push({ ...rest, copy: true, of: said.toUpperCase() });
+    }
   }
   for (const b of boxes) b.models.sort((a, z) => a.name.localeCompare(z.name));
   return { drives: boxes, elsewhere };
@@ -136,13 +173,18 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
     let state = there ? 'done' : 'working';
     let moved = false;
     let checked = false;
+    let hashed = false;
     let said = '';
     if (g.via === 'transfer') {
       const t = ts.find(x => x.id === g.ref);
       if (t) ({ state, said } = t), (done = t.bytes > 0 ? Math.round((t.done / t.bytes) * g.bytes) : 0);
+      // A transfer that ended well is finished even when the model is not on that drive: that PC had it already on
+      // another drive (checked byte for byte, nothing sent). Held as "working" until it showed on the drive, it stopped
+      // the queue behind it for hours (19 Dec 2026).
+      if (t && state === 'done' && !there) moved = true;
     } else if (g.via === 'peer') {
       const r = await peerHooks.copy({ from: g.from, to: g.pc, action: 'state', copy: g.ref }).catch(() => null);
-      const pc = (r?.body as { peerCopy?: { transfer?: { done?: number; bytes?: number; state?: string; said?: string; copy?: string } | null; checked?: { copy?: string; files?: unknown } | null } } | undefined)?.peerCopy;
+      const pc = (r?.body as { peerCopy?: { transfer?: { done?: number; bytes?: number; state?: string; said?: string; copy?: string } | null; checked?: { copy?: string; files?: unknown; hashed?: unknown } | null; kept?: { copy?: string; risk?: unknown } | null } } | undefined)?.peerCopy;
       const t = pc?.transfer;
       // Only an answer for this very copy counts (an older PC answers with its latest copy, whichever it was).
       if (t && (!t.copy || t.copy === g.ref)) {
@@ -151,11 +193,23 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
         done = t.bytes ? Math.round(((t.done ?? 0) / t.bytes) * g.bytes) : 0;
       }
       checked = !!g.ref && pc?.checked?.copy === g.ref;
+      // L6: the PC it went to held each file's whole SHA-256 against the first PC's download record (and the published
+      // files) before it said checked. An older TOMLIN there does not: its word alone deletes nothing.
+      hashed = checked && pc?.checked?.hashed === true;
+      const kept = !!g.ref && pc?.kept?.copy === g.ref ? String(pc.kept.risk ?? '').slice(0, 300) : '';
       // The files that copy proved, by name: the first PC deletes only those (an older PC there does not say them).
       if (checked && Array.isArray(pc?.checked?.files)) g.proved = (pc.checked.files as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, 64);
       if (g.move) {
+        const toName = pcs.find(p => p.id === g.pc)?.name ?? 'the PC it went to';
+        const fromName = pcs.find(p => p.id === g.from)?.name ?? 'the first PC';
+        if (kept && !g.failedAt) {
+          Object.assign(g, { failedAt: now, failed: `copied, and it matched the file on ${fromName} range by range, but it was not deleted from ${fromName}: ${kept}. Check both before you delete either.` });
+          log.warn('storage', `Move of ${g.name || g.model}: kept on ${fromName}: ${kept}`);
+        } else if (checked && !hashed && !g.failedAt) {
+          Object.assign(g, { failedAt: now, failed: `copied and checked range by range, but ${toName} runs an older TOMLIN that does not hold the copy against the SHA-256 written down at download, so nothing was deleted from ${fromName}. Update TOMLIN on ${toName}, or delete the first copy by hand once you have checked it.` });
+        }
         // A move deletes from the first PC: it is done only when the PC it went to says this copy came in checked.
-        if (checked) state = 'done';
+        if (checked && hashed) state = 'done';
         else if (state === 'done' || (state === 'working' && !t)) {
           // Listed there, or no word of it: held, and after a while said, never taken as done.
           if (now - g.at > UNCONFIRMED_MS && !g.failedAt) Object.assign(g, { failedAt: now, failed: `copied, but ${pcs.find(p => p.id === g.pc)?.name ?? 'the PC it went to'} has not said it came in whole and checked, so nothing was deleted from ${pcs.find(p => p.id === g.from)?.name ?? 'the first PC'}. Check it there, then delete the first copy by hand.` });
@@ -187,7 +241,7 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
     }
     // A move between two linked PCs: copied straight across and checked there, then deleted from the PC it came from.
     // Held on show (still "working") until that delete has answered.
-    if (g.via === 'peer' && g.move && checked && state === 'done' && !g.removed && !g.failedAt) {
+    if (g.via === 'peer' && g.move && checked && hashed && state === 'done' && !g.removed && !g.failedAt) {
       if (!g.removing) {
         g.removing = true;
         const fromName = pcs.find(p => p.id === g.from)?.name ?? 'the first PC';
@@ -208,7 +262,9 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
     // Finished and checked: said once in the log, as the start and a failure are (outside audit G6, 17 Dec 2026).
     if (!g.failedAt && !g.logged && (there || moved) && state !== 'working') {
       g.logged = true;
-      log.info('storage', `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pc?.name ?? "its PC"} ${g.drive} done and checked.`);
+      log.info('storage', there || g.via !== 'transfer'
+        ? `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pc?.name ?? "its PC"} ${g.drive} done and checked.`
+        : `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pc?.name ?? "its PC"} ${g.drive}: ${said || 'done'}`);
     }
     // A failed one stays on show, with its reason, until Retry or Cancel (or 12 hours): it went after 2 minutes, unseen.
     if (g.failedAt ? now - g.failedAt > GOING_MS : ((there || moved) && state !== 'working') || now - g.at > GOING_MS) {
@@ -261,7 +317,7 @@ export async function modelMap(): Promise<{ pcs: MapPc[] }> {
     const n = (place.get(q.lane) ?? 0) + 1;
     place.set(q.lane, n);
     const k = `${q.pc}|${q.drive}`;
-    on.set(k, [...(on.get(k) ?? []), { id: q.id, kind: q.kind, key: keyOfModel(q.kind, q.model), name: q.name, bytes: q.bytes, done: null, failed: '', via: q.op === 'drive' ? 'move' : 'transfer', queued: n }]);
+    on.set(k, [...(on.get(k) ?? []), { id: q.id, kind: q.kind, key: keyOfModel(q.kind, q.model), name: q.name, bytes: q.bytes, done: null, failed: '', via: q.op === 'drive' || q.op === 'driveCopy' ? 'move' : 'transfer', queued: n }]);
     const fk = `${q.fromPc}|${q.fromDrive}|${keyOfModel(q.kind, q.model)}`;
     if (!from.has(fk)) from.set(fk, { move: q.op === 'drive' || q.op === 'move' || q.op === 'copyMove' || q.op === 'peerMove', to: q.fromPc === q.pc ? q.drive : `${pcs.find(p => p.id === q.pc)?.name ?? 'another PC'} ${q.drive}`, done: null, queued: n });
   }
@@ -331,7 +387,8 @@ async function placedMap(): Promise<MapPc[]> {
         const use = useOf({ loaded, mine: mineOn([m.id]) });
         return use ? { ...m, use } : m;
       });
-      out.push({ id: 'here', name: p.name, here: true, ok: true, why: '', torrentWhy: '', ...withTorrents(placeModels(p.drives, p.modelsDrive, models, drivesOfModels(models), true), torrentDrives(p.drives), seedingOf(models)) });
+      const main = drivesOfModels(models);
+      out.push({ id: 'here', name: p.name, here: true, ok: true, why: '', torrentWhy: '', ...withTorrents(placeModels(p.drives, p.modelsDrive, models, main, true, copyDrivesOfModels(models, main)), torrentDrives(p.drives), seedingOf(models)) });
       continue;
     }
     const h = lastHello(p.id);
@@ -342,7 +399,7 @@ async function placedMap(): Promise<MapPc[]> {
     });
     const where = h?.modelDrives ?? {};
     const torrentWhy = !p.ok ? 'Not answering now' : !h?.can.includes('torrent-folder') ? 'Runs an older TOMLIN: update it to make a torrents folder from here' : p.modelsWhy;
-    out.push({ id: p.id, name: p.name, here: false, ok: p.ok, why: p.ok ? p.modelsWhy : 'Not answering now', torrentWhy, ...withTorrents(placeModels(p.drives, p.modelsDrive, models, where, Object.keys(where).length > 0), h?.torrentDrives ?? [], h?.seeding ?? []) });
+    out.push({ id: p.id, name: p.name, here: false, ok: p.ok, why: p.ok ? p.modelsWhy : 'Not answering now', torrentWhy, ...withTorrents(placeModels(p.drives, p.modelsDrive, models, where, Object.keys(where).length > 0, h?.modelCopyDrives ?? {}), h?.torrentDrives ?? [], h?.seeding ?? []) });
   }
   return out;
 }
@@ -385,9 +442,12 @@ export async function moveOnPc(b: Record<string, unknown>) {
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more.' } };
   if (r.role === 'guest') return { status: 403, body: { error: "You are a guest on that PC: its drives are its owner's." } };
   if (!lastHello(r.id)?.can.includes('model-to-drive')) return { status: 409, body: { error: `"${r.name}" runs an older TOMLIN: update it to 2.2.68 or later to move its models between its drives from here.` } };
+  // A copy is asked only of a PC that says it copies (drive-copy): an older one would take it for a move and remove the model.
+  const keep = b.keep === true;
+  if (keep && !lastHello(r.id)?.can.includes('drive-copy')) return { status: 409, body: { error: `"${r.name}" runs an older TOMLIN: update it to 2.3.22 or later to copy its models between its drives from here (nothing was copied or moved).` } };
   try {
-    const a = await wireFor(r).ask('/worker/model-to-drive', { id: String(b.id ?? ''), drive: String(b.drive ?? ''), kind: b.kind === 'image' ? 'image' : 'chat' });
-    return { status: 200, body: { said: `${r.name}: ${String(a.said || 'moving it.')}`.replace(/\bthis PC\b/g, `"${r.name}"`), ...(typeof a.moveId === 'string' ? { moveId: a.moveId.slice(0, 80) } : {}) } };
+    const a = await wireFor(r).ask('/worker/model-to-drive', { id: String(b.id ?? ''), drive: String(b.drive ?? ''), kind: b.kind === 'image' ? 'image' : 'chat', ...(keep ? { keep: true } : {}) });
+    return { status: 200, body: { said: `${r.name}: ${String(a.said || (keep ? 'copying it.' : 'moving it.'))}`.replace(/\bthis PC\b/g, `"${r.name}"`), ...(typeof a.moveId === 'string' ? { moveId: a.moveId.slice(0, 80) } : {}) } };
   } catch (e) {
     const { status, said } = e as { status?: number; said?: string };
     return { status: status === 403 || status === 404 || status === 400 ? status : 409, body: { error: said ?? (e as Error).message } };
@@ -397,7 +457,7 @@ export async function moveOnPc(b: Record<string, unknown>) {
 // ---- The queue: several models dropped at once (or one dropped while another runs) wait their turn ----
 
 /** What a queued one does: a move between one PC's drives, a send or move from this PC, a copy (or move) to this PC, a direct copy between two linked PCs. */
-type QueueOp = 'drive' | 'send' | 'move' | 'copy' | 'copyMove' | 'peer' | 'peerMove';
+type QueueOp = 'drive' | 'driveCopy' | 'send' | 'move' | 'copy' | 'copyMove' | 'peer' | 'peerMove';
 interface Queued { id: string; lane: string; op: QueueOp; pc: string; drive: string; fromPc: string; fromDrive: string; kind: 'chat' | 'image'; model: string; name: string; bytes: number; at: number }
 const queue: Queued[] = [];
 /** How many were dropped for each PC since it was last idle (for "File transfer 2 of 7"). */
@@ -427,7 +487,7 @@ let pumpTimer: ReturnType<typeof setInterval> | null = null;
 function laneOf(via: string, pc: string, from: string): string {
   return via === 'move' ? `pc:${from || pc}` : via === 'peer' ? `pc:${pc}` : 'here';
 }
-const viaOf = (op: QueueOp) => (op === 'drive' ? 'move' : op === 'peer' || op === 'peerMove' ? 'peer' : 'transfer');
+const viaOf = (op: QueueOp) => (op === 'drive' || op === 'driveCopy' ? 'move' : op === 'peer' || op === 'peerMove' ? 'peer' : 'transfer');
 
 /** Puts one on the queue (its lane: where it runs). */
 function enqueue(x: Omit<Queued, 'id' | 'lane' | 'at'>): void {
@@ -476,7 +536,7 @@ export async function queueAsk(b: Record<string, unknown>) {
     return { status: 200, body: { said: `${g.name || 'It'} is queued again: it starts when nothing else runs there.` } };
   }
   const items = Array.isArray(b.items) ? b.items.slice(0, 100) : [];
-  const ops: QueueOp[] = ['drive', 'send', 'move', 'copy', 'copyMove', 'peer', 'peerMove'];
+  const ops: QueueOp[] = ['drive', 'driveCopy', 'send', 'move', 'copy', 'copyMove', 'peer', 'peerMove'];
   let n = 0;
   let full = 0;
   for (const x of items as Record<string, unknown>[]) {
@@ -521,7 +581,7 @@ async function pump(pcs: MapPc[]): Promise<void> {
         continue;
       }
       const body = r.body as { transfer?: { id?: string }; peerCopy?: { transfer?: { id?: string; copy?: string } }; moveId?: string; error?: unknown };
-      const added = goingAdd({ pc: q.pc, drive: q.drive, kind: q.kind, model: q.model, name: q.name, bytes: q.bytes, via: viaOf(q.op), from: q.fromPc, fromDrive: q.fromDrive, move: q.op !== 'send' && q.op !== 'copy' && q.op !== 'peer', ref: body.moveId ?? body.transfer?.id ?? body.peerCopy?.transfer?.copy ?? body.peerCopy?.transfer?.id ?? '' });
+      const added = goingAdd({ pc: q.pc, drive: q.drive, kind: q.kind, model: q.model, name: q.name, bytes: q.bytes, via: viaOf(q.op), from: q.fromPc, fromDrive: q.fromDrive, move: q.op !== 'send' && q.op !== 'copy' && q.op !== 'peer' && q.op !== 'driveCopy', ref: body.moveId ?? body.transfer?.id ?? body.peerCopy?.transfer?.copy ?? body.peerCopy?.transfer?.id ?? '' });
       // What it was, so a failed one can be put back on the queue as it was (Retry).
       const g = going.find(x => x.id === (added.body as { id?: string }).id);
       if (g) g.op = q.op;
@@ -540,6 +600,8 @@ async function startQueued(q: Queued, pcs: MapPc[]): Promise<{ status: number; b
     if (locked) return { status: 409, body: { error: locked } };
   }
   if (q.op === 'drive') return q.pc === 'here' ? (d.toDrive ? d.toDrive({ id: q.model, drive: q.drive, kind: q.kind }) : { status: 409, body: { error: 'This PC cannot move its models between drives.' } }) : moveOnPc({ pc: q.pc, id: q.model, drive: q.drive, kind: q.kind });
+  // A copy between two drives of one PC: the same, kept where it was too.
+  if (q.op === 'driveCopy') return q.pc === 'here' ? (d.toDrive ? d.toDrive({ id: q.model, drive: q.drive, kind: q.kind, keep: true }) : { status: 409, body: { error: 'This PC cannot copy its models between drives.' } }) : moveOnPc({ pc: q.pc, id: q.model, drive: q.drive, kind: q.kind, keep: true });
   const dst = pcs.find(p => p.id === q.pc);
   if (dst && !dst.drives.find(x => x.drive.toUpperCase() === q.drive)?.home) {
     const set = q.pc === 'here' ? await modelsDriveHere({ drive: q.drive }) : await modelsWhereOn({ pc: q.pc, drive: q.drive });

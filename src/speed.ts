@@ -206,6 +206,26 @@ export class Speeds {
     return this.get(key)?.expect ?? null;
   }
 
+  /**
+   * A linked PC's figures (pc:<from>|...) moved to another id (its old card taken over): a model the new id has figures
+   * for already keeps both, the old ones first. Gives how many were moved.
+   */
+  movePc(from: string, to: string): number {
+    if (!from || !to || from === to) return 0;
+    const start = pcKey(from, '');
+    let moved = 0;
+    for (const k of Object.keys(this.all).filter(x => x.startsWith(start))) {
+      const t = this.all[k];
+      const key = pcKey(to, k.slice(start.length));
+      const have = this.all[key];
+      this.all[key] = have ? { name: have.name || t.name, where: have.where || t.where, answers: [...t.answers, ...have.answers].slice(-KEEP_ANSWERS), tests: [...t.tests, ...have.tests].slice(-KEEP_TESTS) } : t;
+      delete this.all[k];
+      moved++;
+    }
+    if (moved) this.saving = this.saving.then(() => writeAtomic(this.file, JSON.stringify(this.all))).catch((e: Error) => console.warn(`Speed figures could not be saved (${this.file}): ${e.message}.`));
+    return moved;
+  }
+
   /** Waits for the last write (tests). */
   flush(): Promise<void> {
     return this.saving;

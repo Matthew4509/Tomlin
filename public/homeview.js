@@ -168,6 +168,8 @@ function setupCards() {
   const u = homeUi.data.setup;
   // Getting started? goes once there is a hire, a model (here, or a linked PC's) and one chat a model answered.
   $('#home-start').hidden = !!(u.staff && (u.chatModels || u.imageModels || u.pcs) && u.answered);
+  // A new install: the getting started guide opens by itself, once (startguide.js).
+  if (!$('#home-start').hidden && !u.staff && !u.chatModels) app.guideFirstTime?.();
   const box = $('#home-setup');
   const sig = JSON.stringify(u);
   if (sig === homeUi.drawn.setup) return;

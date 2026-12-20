@@ -1,11 +1,14 @@
 // The staff: the roster, Home, waking someone, speed tests and auditions.
 import { readdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import type { Asked } from '../worker.ts';
 import { log } from '../log.ts';
 import { exists } from './disk.ts';
 import { askText } from '../share.ts';
 import { join } from 'node:path';
 import { streamChat, type ChatTurn } from '../engine.ts';
 import * as brains from '../brains.ts';
+import { stickView } from '../stickmodel.ts';
 import sharp from 'sharp';
 import { nickname } from '../nicknames.ts';
 import { LEVEL_CHOICES, LEVELS, ROLES, IMAGE_TIERS, levelOfSize, paramsB, sizeB, modelsOf, modelLeft, nowModel, staffSystem, rolePreview, hasRoleText, cleanAnswer, levelOfHire, roleOf, drawAsChange, isPlain, makesVideo, workKind, matchModel, matchImageModel, runChecks, type Audition, type StaffMember } from '../staff.ts';
@@ -19,7 +22,7 @@ import { onShow, sameFiles } from '../models.ts';
 import { HOME, HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, withQuant, staff, staffId, store } from './core.ts';
 import { gbShort as gb } from '../bytes.ts';
 import { shownName } from '../pcprofile.ts';
-import { toolGroupOf, chat, chatList, chatPlace, connectChat, images, lastUsed, main, runOf, runnerFor, runners } from './panes.ts';
+import { toolGroupOf, chat, chatList, chatLetGo, chatPlace, chatPlaceWith, connectChat, images, lastUsed, main, runOf, runnerFor, runners } from './panes.ts';
 import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats, stopOn, takeChat } from './answering.ts';
 import { answeringNow, hireModelOf, offHost, setWho, whoList } from './people.ts';
 import { fileStem, hireModelShort, sameFileHere } from '../hiremodel.ts';
@@ -41,7 +44,10 @@ async function pictureLeft(left: string | null, who: string): Promise<void> {
   console.log(`Unloading ${left}: ${who} no longer draws with it and nobody else does.`);
   await images.pane.disconnect();
 }
-import { freeOn, letGoOn } from '../jobrun/copies.ts';
+import { freeOn, letGoOn, loadOn } from '../jobrun/copies.ts';
+import { MAX_RUNNERS } from '../runners.ts';
+import { runsOf } from '../helpers.ts';
+import * as day from '../startday.ts';
 import { officeFeed } from './notices.ts';
 import { queueHome } from './queue.ts';
 import { agentHome } from './agents.ts';
@@ -76,6 +82,14 @@ async function staffView(o: { known?: boolean } = {}) {
   const marked = (name: string, x: { incomplete?: string }) => (x.incomplete ? `${name}, not complete` : name);
   // Two linked PCs with one name ("Worker PC") are told apart (src/brains.ts pcLabels).
   const labels = brains.pcLabels(s.remotes);
+  // A chat hire on a USB stick that holds models in RAM: where their model lives there (src/stickmodel.ts), and the
+  // stick's RAM line. None on any other PC (a node installed onto its own drive keeps its models on that drive).
+  const stickFor = (m: StaffMember) => {
+    const b = brains.parseRef(m.model);
+    if (b.kind !== 'remote' || !b.model) return null;
+    const here = models.find(x => brains.sameModel(x.name, b.model!.replace(/\.gguf$/i, '')));
+    return stickView(m, b.pc, labels[b.pc] ?? s.remotes.find(r => r.id === b.pc)?.name ?? 'that PC', jobRoutes.lastHello(b.pc), here?.bytes ?? 0);
+  };
   const pcBrains = (image: boolean) => pcs.flatMap(r => {
     // A "Backups only" PC takes no staff: it is not offered at all.
     if (r.backupsOnly || r.heldByCluster) return [];
@@ -198,6 +212,7 @@ async function staffView(o: { known?: boolean } = {}) {
         pcBrains: pcBrains(false).map(b => ({ ...b, audition: summary(done[`${roleOf(m.role).id}:${b.id}`]) })),
         speed: speedOfRef(nowModel(m) ?? m.model),
         usage: usage[m.id],
+        stick: stickFor(m),
         models: models.filter(x => onShow(x.id, twins, [m.model, m.fallback, nowModel(m)])).map(x => ({ id: x.id, name: marked(x.name, x), bytes: x.bytes, fit: x.fit.level, hidden: hidden.has(x.id), toolGroup: toolGroupOf(x.id), unit: 'B', ...matchModel(m, x), audition: summary(done[roleOf(m.role).id + ':' + x.id]) }))
           .sort((a, b) => b.rank - a.rank || a.bytes - b.bytes),
       }),
@@ -529,7 +544,8 @@ async function homeView() {
 
 const waking = new Map<string, { at: number; expect: number; model: string; name: string; pc: string; failed?: string }>();
 
-async function wake(who: string, model: string): Promise<{ status: number; body: unknown }> {
+/** `o.keep` (Start the day): no loaded model is let go for this one; it is refused instead (src/server/panes.ts connectChat). */
+async function wake(who: string, model: string, o: { keep?: boolean } = {}): Promise<{ status: number; body: unknown }> {
   const m = staffId(who) ? staff.get(who.slice(6)) : undefined;
   if (!m) return { status: 404, body: { error: 'There is no such person on the team.' } };
   if (makesVideo(m.role)) return { status: 409, body: { error: `${m.name}'s video model loads when a clip is made: there is nothing to wake.` } };
@@ -547,7 +563,7 @@ async function wake(who: string, model: string): Promise<{ status: number; body:
     const at = chatPlace(pick);
     if ('error' in at) return { status: 409, body: { error: at.error } };
     if (!at.already && at.replaces && answeringBusy(runnerFor(at.replaces))) return { status: 409, body: { error: 'The chat model is answering something. Wait for it to finish (or press Stop), then wake them.' } };
-    const r = await connectChat(pick, s.chat.asked, s.chat.threads);
+    const r = await connectChat(pick, s.chat.asked, s.chat.threads, false, undefined, undefined, o.keep ? { keep: true } : {});
     if (r && typeof r === 'object' && 'error' in r) return { status: 400, body: { error: String((r as { error: unknown }).error) } };
   }
   if (pick !== m.model) await staff.change(m.id, { active: pick });
@@ -571,6 +587,148 @@ async function wakeView(who: string) {
   // Just after Wake up the pane may still show the model before; only later does another model mean it was replaced.
   if (pane.model !== w.model && pane.state !== 'loading') return elapsed < 6 ? { ...base, state: 'loading' } : { ...base, state: 'failed', text: 'Another model was loaded instead.' };
   return { ...base, state: 'loading' };
+}
+
+// ---- Start the day (the alt Home, public/althome.js; plain parts in src/startday.ts) ----
+// A dry run plans the ticked chat staff (fits, loaded, refused and why) and loads nothing; a real run loads one model
+// per PC at a time, PCs side by side: this PC through wake (with keep: nothing loaded is let go), a linked PC through
+// loadOn (POST /api/network/load), followed as the page follows a move. Runs are kept in memory only, the last few.
+
+const dayRuns = new Map<string, { at: number; rows: day.RunRow[]; stopped: boolean }>();
+const DAY_KEEP = 5;
+/** The longest a load is followed: a big model read from a slow disk (the load goes on after; only the following ends). */
+const DAY_FOLLOW_MS = 30 * 60_000;
+const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/** The hires and PCs as they are now. `fresh`: each linked PC asked now (a real run); else as each said last (a dry run, asked often). */
+async function dayFacts(fresh: boolean): Promise<{ hires: day.DayHire[]; pcs: day.DayPc[] }> {
+  const s = await store.settings();
+  const status = s.remotes.length ? await jobRoutes.remoteStatus({ known: !fresh }) : [];
+  const labels = brains.pcLabels(s.remotes);
+  // A helper (src/helpers.ts) working now, by its PC: the lead is whoever answers in that chat (cheap: both in memory).
+  const helping = new Map<string, string[]>();
+  for (const a of await answeringNow()) for (const run of runsOf(a.chat)) if (run.state === 'working') helping.set(run.pc.id, [...(helping.get(run.pc.id) ?? []), a.name]);
+  const mem = memoryNow();
+  const live = runners.filter(p => p.view.model && (p.view.state === 'connected' || p.view.state === 'loading'));
+  const here: day.DayPc = {
+    id: day.HERE, name: 'This PC', state: live.some(p => p.view.state === 'loading') ? 'loading' : answeringBusy() ? 'busy' : 'on',
+    ram: { total: mem.ram.total, used: mem.ram.used }, card: mem.gpu ? { total: mem.gpu.total, used: mem.gpu.used } : mem.cards.total ? { total: mem.cards.total, used: 0 } : null,
+    runners: live.length, max: MAX_RUNNERS, freeUnused: null, stick: false, takesNone: '',
+    loaded: live.filter(p => p.view.state === 'connected').map(p => shortName(p.view.modelName ?? p.view.model ?? '')), helping: [...new Set(helping.get('here') ?? [])],
+  };
+  const pcs: day.DayPc[] = [here, ...status.map(r => {
+    const m = (r.ok ? r.memory : null) as { ram?: { total?: number; used?: number }; gpu?: { total?: number; used?: number; shared?: boolean } | null; cards?: { total?: number }; held?: { pane?: string }[] } | null;
+    const card = m?.gpu && !m.gpu.shared && m.gpu.total ? { total: m.gpu.total, used: m.gpu.used ?? 0 } : m?.cards?.total ? { total: m.cards.total, used: 0 } : null;
+    const shared = (r.ok ? r.models ?? [] : []).filter(x => x.kind !== 'image');
+    // Its free-unused minutes, when its hello says them (none does yet: the default, 10, is said then).
+    const unused = (jobRoutes.lastHello(r.id) as { freeUnused?: unknown } | null)?.freeUnused;
+    const state: day.PcState = !r.ok ? 'off' : r.away ? 'away' : r.role === 'guest' ? 'guest' : r.loadWord ? 'loading' : shared.some(x => x.busy) ? 'busy' : 'on';
+    return {
+      id: r.id, name: labels[r.id] ?? r.name, state, ram: { total: m?.ram?.total ?? 0, used: m?.ram?.used ?? 0 }, card,
+      runners: m?.held ? m.held.filter(x => x.pane === 'chat').length : shared.filter(x => x.loaded).length, max: MAX_RUNNERS,
+      freeUnused: typeof unused === 'number' ? unused : null, stick: r.ok && r.usb === true,
+      takesNone: r.backupsOnly ? 'is set to Backups only: it takes no staff' : r.heldByCluster ? 'is held by the cluster now' : '',
+      loaded: shared.filter(x => x.loaded).map(x => shortName(x.name)), helping: [...new Set(helping.get(r.id) ?? [])],
+    };
+  })];
+  const hires = staff.list().map((m): day.DayHire => {
+    const kind = makesVideo(m.role) ? 'video' : roleOf(m.role).kind ? 'image' : 'chat';
+    const base = { id: m.id, name: m.name, role: m.role, kind, pc: null, model: '', modelName: '', need: 0, loaded: false, loading: false, gone: '' } satisfies day.DayHire;
+    if (kind !== 'chat') return base;
+    const ref = nowModel(m) ?? (m.model?.startsWith('remote:') ? m.model : null);
+    const b = brains.parseRef(ref);
+    if (b.kind === 'here') {
+      const entry = chatList().find(x => x.id === b.id);
+      const st = runnerFor(b.id)?.view.state;
+      return { ...base, pc: day.HERE, model: b.id, modelName: shortName(entry?.name ?? b.id), need: entry ? chatPlaceWith(b.id, []).need : 0, loaded: st === 'connected', loading: st === 'loading', gone: entry ? '' : `Their model ${b.id} is not on this PC any more.` };
+    }
+    if (b.kind !== 'remote') return base;
+    if (!b.model) return { ...base, gone: 'They use whatever their PC has loaded: there is nothing to load.' };
+    const r = status.find(x => x.id === b.pc);
+    const sm = r?.ok ? r.models?.find(x => x.kind !== 'image' && x.id === b.model) : undefined;
+    const name = labels[b.pc] ?? r?.name ?? 'that PC';
+    return { ...base, pc: b.pc, model: b.model, modelName: shortName(sm?.name ?? b.model.replace(/\.gguf$/i, '')), need: sm?.bytes ? Math.round(chatNeed(sm.bytes)) : 0, loaded: !!sm?.loaded, gone: r?.ok && !sm ? `"${name}" does not share this model now.` : '' };
+  });
+  return { hires, pcs };
+}
+
+/** This PC's fit for the plan: beside what is loaded and what is planned before it; never in a loaded model's place. */
+function dayFitHere(asked: Asked): day.HereFit {
+  return (model, planned) => {
+    const { at } = chatPlaceWith(model, planned);
+    if ('error' in at) return { ok: false, why: at.error };
+    if (at.already) return { ok: true };
+    if (at.replaces) return { ok: false, why: `It would take the place of ${shortName(chatList().find(x => x.id === at.replaces)?.name ?? at.replaces)}, which is loaded, and Start the day never lets a loaded model go. Drop it first, or untick someone.` };
+    // The graphics card's room: idle models a load would let go for it (src/runners.ts cardRoomFor), counted for the first only.
+    const go = planned.length ? '' : chatLetGo(model, asked);
+    if (go) return { ok: false, why: `It would let go of ${go}, which is loaded, to make room on the graphics card, and Start the day never lets a loaded model go.` };
+    return at.level === 'tight' ? { ok: true, note: 'A tight fit.' } : { ok: true };
+  };
+}
+
+async function dayPlan(ids: string[], fresh: boolean) {
+  const f = await dayFacts(fresh);
+  const want = new Set(ids);
+  return { people: day.peopleOf(f.hires, f.pcs), ...day.planDay(f.hires.filter(h => want.has(h.id)), f.pcs, dayFitHere((await store.settings()).chat.asked)) };
+}
+
+/** One PC's loads, one after another. A hire sharing another's model takes its state (mirrorSame). */
+async function dayQueue(run: { rows: day.RunRow[]; stopped: boolean }, pc: string, list: day.PlanRow[]): Promise<void> {
+  const set = (row: day.RunRow, v: Partial<day.RunRow>) => {
+    Object.assign(row, v);
+    if (v.state && v.state !== 'loading' && v.state !== 'waiting') row.ended = Date.now();
+    day.mirrorSame(run.rows);
+  };
+  for (const p of list) {
+    const row = run.rows.find(r => r.id === p.id);
+    if (!row || row.state !== 'waiting') continue;
+    if (run.stopped) { set(row, { state: 'skipped', said: 'Stopped before it started.' }); continue; }
+    set(row, { state: 'loading', said: 'Loading…', started: Date.now() });
+    try {
+      if (pc === day.HERE) {
+        const w = await wake(`staff:${row.id}`, row.model, { keep: true });
+        if (w.status !== 200) { set(row, { state: 'failed', said: String((w.body as { error?: unknown }).error ?? 'It did not load.') }); continue; }
+        for (let v = day.fromWake(await wakeView(`staff:${row.id}`)); ; v = day.fromWake(await wakeView(`staff:${row.id}`))) {
+          set(row, v);
+          if (v.state !== 'loading') break;
+          if (Date.now() - row.started! > DAY_FOLLOW_MS) { set(row, { state: 'failed', said: 'Still loading after 30 minutes: it goes on, but it is not followed here any more.' }); break; }
+          await pause(1000);
+        }
+      } else {
+        for (let a = await loadOn({ pc, model: row.model }); ; a = await loadOn({ pc, model: row.model, only: 'state' })) {
+          const v = day.fromLinked(a as { status: number; body: { state?: string; error?: string } }, row.pcName);
+          set(row, v);
+          if (v.state !== 'loading') break;
+          if (Date.now() - row.started! > DAY_FOLLOW_MS) { set(row, { state: 'failed', said: 'Still loading after 30 minutes: it goes on there, but it is not followed here any more.' }); break; }
+          await pause(2000);
+        }
+      }
+    } catch (e) {
+      set(row, { state: 'failed', said: faultWords(e) });
+    }
+  }
+  // A linked PC makes room as it does for an answer: one loaded earlier in this run that it let go for a later one is said.
+  if (pc === day.HERE) return;
+  for (const row of run.rows.filter(r => r.pc === pc && r.state === 'ready' && r.started && !r.same)) {
+    const a = await loadOn({ pc, model: row.model, only: 'state' }).catch(() => null);
+    if (a?.status === 200 && (a.body as { state?: string }).state === 'none') Object.assign(row, { state: 'failed', said: `"${row.pcName}" let it go again, to make room for a later one.` });
+  }
+  day.mirrorSame(run.rows);
+}
+
+async function startDay(b: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(String))].slice(0, 200) : [];
+  if (b.dry === true) return { status: 200, body: await dayPlan(ids, false) };
+  if (!ids.length) return { status: 400, body: { error: 'Tick someone first.' } };
+  if ([...dayRuns.values()].some(r => !day.runView(r.rows, Date.now()).done)) return { status: 409, body: { error: 'Start the day is loading already: wait for it to finish, or press Stop following.' } };
+  const plan = await dayPlan(ids, true);
+  const id = randomUUID().slice(0, 8);
+  const run = { at: Date.now(), rows: day.startRows(plan.rows), stopped: false };
+  dayRuns.set(id, run);
+  while (dayRuns.size > DAY_KEEP) dayRuns.delete(dayRuns.keys().next().value!);
+  for (const [pc, list] of day.loadOrder(plan.rows)) void dayQueue(run, pc, list).catch(e => log.warn('staff', `Start the day: ${faultWords(e)}`));
+  // `plan`: the plan's rows; `rows`: the run's (as GET ?id= gives them), so the page draws both from one answer.
+  return { status: 200, body: { id, people: plan.people, pcs: plan.pcs, plan: plan.rows, ...day.runView(run.rows, Date.now()) } };
 }
 
 let auditing = false;
@@ -811,6 +969,11 @@ export const teamGet: Routes = {
   // answered Not found and the window never moved (outside audit I6, 17 Dec 2026).
   '/api/speed/live': async ({ res }) => json(res, 200, { live: speedLive ? { ...speedLive, seconds: Math.round((Date.now() - speedLive.startedAt) / 1000) } : null }),
   '/api/staff/wake': async ({ res, url }) => json(res, 200, await wakeView(url.searchParams.get('who') ?? '')),
+  '/api/staff/start-day': async ({ res, url }) => {
+    // ?id=<run>: how a Start the day run stands, row by row (kept in memory, the last few).
+    const run = dayRuns.get(url.searchParams.get('id') ?? '');
+    return run ? json(res, 200, { ...day.runView(run.rows, Date.now()), stopped: run.stopped }) : json(res, 404, { error: 'That run is not known (TOMLIN was restarted, or it is an old one).' });
+  },
   '/api/home': async ({ res, url }) => {
     notifier.seen(url.searchParams.get('front') === '1');
     return json(res, 200, { ...(await homeView()), mute: mute.view(await mutes.get()), notify: { ...notifier.recent(), settings: await notifier.settings() } });
@@ -1005,6 +1168,18 @@ export const teamPost: Routes = {
   '/api/staff/wake': async ({ res, b }) => {
     const r = await wake(String(b.who ?? ''), String(b.model ?? ''));
     return json(res, r.status, r.body);
+  },
+  '/api/staff/start-day': async ({ res, b }) => {
+    const r = await startDay(b);
+    return json(res, r.status, r.body);
+  },
+  '/api/staff/start-day/stop': async ({ res, b }) => {
+    // Stop following: the loads not started yet are not started; one under way goes on.
+    const run = dayRuns.get(String(b.id ?? ''));
+    if (!run) return json(res, 404, { error: 'That run is not known (TOMLIN was restarted, or it is an old one).' });
+    run.stopped = true;
+    day.stopRows(run.rows);
+    return json(res, 200, { ...day.runView(run.rows, Date.now()), stopped: true });
   },
   '/api/staff/backup': async ({ res, b }) => {
     // "Backup when a PC is off": once, until the first choice answers again, or always (it becomes their first choice:

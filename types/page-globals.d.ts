@@ -16,6 +16,7 @@ interface PageIds {
   'usb-name': HTMLInputElement;
   'usb-take': HTMLInputElement;
   'usb-install': HTMLInputElement;
+  'usb-melody': HTMLInputElement;
 }
 
 // ---- Every page script is turned on now (4 Dec 2026): each file's own names come from the file itself. ----

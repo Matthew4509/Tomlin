@@ -77,6 +77,26 @@ export function indexHashes(list: HfHashesFile): HashIndex {
   return { byName, bySha, built: list.built, files };
 }
 
+/**
+ * The list with what this PC wrote down when it downloaded a model added (Hugging Face's SHA-256 of each file, from
+ * data/model-sources.json), so a file that matches its download record is said to match its published file even when
+ * the shipped list does not hold its repo. Added as one version only (a file differing from it proves nothing alone).
+ */
+export function withRecorded(index: HashIndex, repo: string, sums: Record<string, string>): HashIndex {
+  if (!repo) return index;
+  const add = Object.entries(sums).filter(([, sha]) => isSha(sha) && !index.bySha.has(sha.toLowerCase()));
+  if (!add.length) return index;
+  const byName = new Map(index.byName);
+  const bySha = new Map(index.bySha);
+  for (const [name, sha] of add) {
+    const version: HfVersion = { sha256: sha.toLowerCase(), bytes: 0 };
+    const entry: Entry = { repo, path: name, allRevisions: false, versions: [version] };
+    byName.set(baseOf(name), [...(byName.get(baseOf(name)) ?? []), entry]);
+    bySha.set(version.sha256, { entry, version });
+  }
+  return { byName, bySha, built: index.built, files: index.files + add.length };
+}
+
 let shipped: HashIndex | null = null;
 /** The list that ships with TOMLIN, read once (from disk only). */
 export function shippedHashes(file = HF_HASHES_FILE): HashIndex {

@@ -905,7 +905,7 @@ function mpTestLine(x) {
   const parts = mine && j.results?.length ? el('ul', { class: 'mp-test-parts' }, ...j.results.map(r => el('li', { class: r.passed ? 'ok' : 'warn-line', text: `${r.passed ? '✓' : '✕'} ${r.name}${r.passed ? '' : `: ${r.why}`}` }))) : null;
   return el('div', { class: 'mp-test' },
     mine && running ? el('button', { class: 'link', type: 'button', text: 'Stop the test', onclick: async () => { await api('/api/tool-test/stop', {}).catch(() => {}); void mpTestPoll(); } })
-      : el('button', { class: 'link', type: 'button', disabled: running, title: 'Asks it eight short tasks with made-up files, a made-up web page, a command and a screen (nothing on this PC is changed), and marks it Basic tools, Full tools or No tools from what it does. A few minutes; it loads the model if it is not loaded, then puts this PC back as it was.', text: 'Test its tools', onclick: () => mpTestStart(id) }),
+      : el('button', { class: 'link', type: 'button', disabled: running, title: 'Asks it eight short tasks with made-up files, a made-up web page, a command and a screen (nothing on this PC is changed), and marks it Basic tools, Full tools or No tools from what it does. A ninth task is handed over as a lead model hands one to a helper, and marks it Good helper or Not a helper; how often its tool calls broke is kept too. A few minutes; it loads the model if it is not loaded, then puts this PC back as it was.', text: 'Test its tools', onclick: () => mpTestStart(id) }),
     mine ? el('span', { class: 'hint', role: 'status', text: running ? j.now : j.said }) : null,
     mine && !running && mpTest.said ? el('span', { class: 'warn-line', text: mpTest.said }) : null,
     parts);

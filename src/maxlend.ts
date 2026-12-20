@@ -7,7 +7,7 @@
 // there (it is asked again on what is left). Plain rules and the parts that run it; tested in test/maxlend.test.ts.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { mkdir, readdir, rm, stat, statfs } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { connect, createServer, type Socket } from 'node:net';
 import { availableParallelism, freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
@@ -85,15 +85,27 @@ export const RPC_START_MS = 15_000;
 export const RPC_REACH_MS = 5_000;
 /** The weight cache is used only with this much disk free (it keeps a copy of the lent part of each model). */
 export const CACHE_DISK = 20 * 2 ** 30;
-/** The most the weight cache keeps once a loan is over (it grew to 122.6 GB in 689 files on a 256 GB drive, 17 Nov 2026). */
+/**
+ * The least the weight cache may keep once a loan is over (it grew to 122.6 GB in 689 files on a 256 GB drive, 17 Nov
+ * 2026). On a bigger drive it may keep CACHE_SHARE of the drive (cacheLimitOf): a lent part of 65 GB never fit 24 GB, so
+ * each load sent it again, the cache wrote it, and the prune removed 41.2 GB of it.
+ */
 export const CACHE_LIMIT = 24 * 2 ** 30;
+/** The share of the drive the cache is on that the weight cache may keep, at least CACHE_LIMIT. */
+export const CACHE_SHARE = 0.25;
+/** The most the weight cache keeps on a drive of `drive` bytes (not known: CACHE_LIMIT). The CACHE_DISK spare is kept besides (cacheToDelete). */
+export const cacheLimitOf = (drive: number): number => (Number.isFinite(drive) && drive > 0 ? Math.max(CACHE_LIMIT, Math.floor(drive * CACHE_SHARE)) : CACHE_LIMIT);
+/** The same, for the drive folder `dir` is on. Never throws. */
+export const cacheLimitAt = (dir: string): Promise<number> => statfs(dir).then(s => cacheLimitOf(s.blocks * s.bsize), () => CACHE_LIMIT);
 /** A loan ends when the disk has less than this free: a full drive stops everything on the PC, not only the loan. */
 export const DISK_FLOOR = 6 * 2 ** 30;
 /**
  * After the disk floor ended a loan, the next loans run without the cache until this much is free: with 20 to 36 GB free
  * the cache was used, grew to the floor, the loan ended, the next one pruned and grew it again, and no loan could finish.
+ * The spare and the cache's own limit on that drive (CACHE_AGAIN: with the least limit).
  */
-export const CACHE_AGAIN = CACHE_DISK + CACHE_LIMIT;
+export const cacheAgain = (limit = CACHE_LIMIT): number => CACHE_DISK + limit;
+export const CACHE_AGAIN = cacheAgain();
 /** After a loan ended by force, the cache files it wrote this recently go: one cut short by the stop would load as wrong weights. */
 export const CUT_SHORT_MS = 5 * 60_000;
 /** Why a loan ends when the borrower is done (an end that cuts nothing short). */
@@ -119,6 +131,45 @@ export async function dropCutShort(dir: string, since: number): Promise<{ files:
   } catch {
     return { files: 0, bytes: 0 };
   }
+}
+
+/**
+ * The bytes of the cache files under `dir` written or changed at or after `since` (ms): what a loan that used the cache
+ * had to keep there. Read as the loan ends, before any file of it is deleted. Never throws (0 when nothing can be read).
+ */
+export async function cacheWrittenSince(dir: string, since: number): Promise<number> {
+  try {
+    return (await cacheFiles(dir)).reduce((n, f) => (f.at >= since ? n + f.size : n), 0);
+  } catch {
+    return 0;
+  }
+}
+
+/** A borrower's part found too big for the cache is tried with it again this long after (a smaller model since, a cleared cache). */
+export const PART_KEEP_MS = 30 * 24 * 60 * 60_000;
+
+/** What a loan to one borrower wrote to the cache, when more than the cache keeps, and when (ms). */
+export interface PartSeen { bytes: number; at: number }
+
+/**
+ * Whether the next loan to a borrower runs without the cache: its last loan with the cache wrote more than `limit`,
+ * less than PART_KEEP_MS before `now`. A bigger limit since (a bigger drive) or the time run out: the cache is tried again.
+ */
+export const partTooBig = (p: PartSeen | undefined, limit: number, now: number): boolean => !!p && p.bytes > limit && now - p.at < PART_KEEP_MS;
+
+/**
+ * parts.json read back. A number per borrower (the form before 20 Dec 2026) counted every byte the borrower sent during
+ * the loan, chats included, not what the cache held: it is dropped, and the next loan with the cache measures again.
+ */
+export function partsFrom(read: unknown): Map<string, PartSeen> {
+  const parts = new Map<string, PartSeen>();
+  if (!read || typeof read !== 'object' || Array.isArray(read)) return parts;
+  for (const [k, v] of Object.entries(read)) {
+    if (!/^[0-9a-z]{1,128}$/i.test(k) || !v || typeof v !== 'object') continue;
+    const { bytes, at } = v as { bytes?: unknown; at?: unknown };
+    if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 && typeof at === 'number' && Number.isFinite(at)) parts.set(k, { bytes, at });
+  }
+  return parts;
 }
 
 /** One file of the weight cache. */
@@ -158,14 +209,20 @@ async function cacheFiles(dir: string): Promise<CacheFile[]> {
   return out;
 }
 
-/** Deletes the cache files that `cacheToDelete` names. Returns how many went and how many bytes. Never throws. */
-export async function pruneCache(dir: string, free?: number, limit = CACHE_LIMIT, spare = CACHE_DISK): Promise<{ files: number; bytes: number }> {
+/**
+ * Deletes the cache files that `cacheToDelete` names. Returns how many went, how many bytes, and the limit it kept to
+ * (unset: by the size of the drive `dir` is on, cacheLimitOf). Never throws.
+ */
+export async function pruneCache(dir: string, free?: number, limit?: number, spare = CACHE_DISK): Promise<{ files: number; bytes: number; limit: number }> {
+  let keep = limit ?? CACHE_LIMIT;
   try {
     const files = await cacheFiles(dir);
-    if (!files.length) return { files: 0, bytes: 0 };
+    if (!files.length) return { files: 0, bytes: 0, limit: keep };
     // Free space that cannot be read is not taken as none (that emptied a small cache): only the size limit then applies.
-    const room = free ?? (await statfs(dir).then(s => s.bavail * s.bsize, () => Infinity));
-    const doomed = new Set(cacheToDelete(files, room, limit, spare));
+    const disk = await statfs(dir).then(s => ({ free: s.bavail * s.bsize, size: s.blocks * s.bsize }), () => ({ free: Infinity, size: NaN }));
+    const room = free ?? disk.free;
+    keep = limit ?? cacheLimitOf(disk.size);
+    const doomed = new Set(cacheToDelete(files, room, keep, spare));
     let n = 0;
     let bytes = 0;
     for (const f of files) {
@@ -175,9 +232,9 @@ export async function pruneCache(dir: string, free?: number, limit = CACHE_LIMIT
         bytes += f.size;
       }
     }
-    return { files: n, bytes };
+    return { files: n, bytes, limit: keep };
   } catch {
-    return { files: 0, bytes: 0 };
+    return { files: 0, bytes: 0, limit: keep };
   }
 }
 
@@ -477,6 +534,12 @@ export const lendThreads = (logical: number): number => Math.max(2, Math.floor(l
 /** The device names llama.cpp's RPC server takes in -d for a card runner ("CUDA0", "Vulkan0"); '' for the CPU runner. */
 const cardDevice = (d: RpcProgram['device']): string => (d === 'cuda' ? 'CUDA0' : d === 'vulkan' ? 'Vulkan0' : '');
 
+/** What a loan with `p` lends, for the log: only what its RPC server takes (a PC with no card lends RAM and cores, never "card"). */
+export function lentWords(p: RpcProgram | null, all: boolean): string {
+  if (!p || p.device === 'cpu' || p.cpuOnly === true) return 'RAM and cores';
+  return all || p.all === true ? 'card, RAM and cores' : 'card memory';
+}
+
 export function rpcArgs(port: number, p: RpcProgram, cache: boolean, logicalCores = availableParallelism()): string[] {
   // "all": the card and the CPU (RAM and cores) as one lender. With no card the CPU is the only device already.
   const both = p.all === true && p.device !== 'cpu';
@@ -587,10 +650,16 @@ export class Lender {
   /** One more for every end(): a start that sees it change stops before it lends anything. */
   private ends = 0;
   private cacheDir: string;
-  /** The disk floor ended a loan: the next ones run without the cache until CACHE_AGAIN is free. */
+  /** The disk floor ended a loan: the next ones run without the cache until cacheAgain(limit) is free. */
   private noCache = false;
   /** The loan running now uses the cache, and since when (ms): what an end by force may have cut short. */
   private cacheSince: number | null = null;
+  /** The cache limit read as the loan running now started (0: none running). */
+  private loanLimit = 0;
+  /** By borrower: what its last loan with the cache wrote there, kept only when more than the cache limit (parts.json in the cache folder). */
+  private parts: Map<string, PartSeen> | null = null;
+  /** The tidy after the last loan (its cache measured, then pruned): a new loan waits for it, so its prune cannot come first. */
+  private tidying: Promise<void> | null = null;
   private check: () => string;
   /** Told each time a loan ends, and why (for the log). */
   private onEnd: (e: LoanEnd) => void;
@@ -627,7 +696,7 @@ export class Lender {
     if (this.starting) return this.starting;
     if (!program) throw new Error('it has no model runner that can lend (its RPC server is missing). Update TOMLIN there.');
     this.lease = { hash: by.hash, name: by.name, since: new Date().toISOString() };
-    this.starting = this.start(program).finally(() => (this.starting = null));
+    this.starting = this.start(program, by).finally(() => (this.starting = null));
     try {
       return await this.starting;
     } catch (e) {
@@ -636,19 +705,27 @@ export class Lender {
     }
   }
 
-  private async start(program: RpcProgram): Promise<number> {
+  private async start(program: RpcProgram, by: { hash: string; name: string }): Promise<number> {
     const ends = this.ends;
     const port = await freePort();
     await mkdir(this.cacheDir, { recursive: true }).catch(() => undefined);
+    // The last loan's cache is measured before this one's prune can delete any of it.
+    await this.tidying?.catch(() => undefined);
     // Old cache files go first, so a cache left by earlier loans never fills the drive (17 Nov: 122.6 GB, 3.2 GB free).
     await this.prune();
     const room = await this.cacheRoom();
+    const limit = await this.cacheLimit();
+    const part = (await this.partsSeen()).get(by.hash);
     // Ended while the port and the disk were read (sharing turned off, someone came back): nothing is started.
     if (this.ends !== ends) throw new Error('the loan ended as it started');
-    if (this.noCache && room >= CACHE_AGAIN) this.noCache = false;
-    const cache = room >= CACHE_DISK && !this.noCache;
-    if (this.noCache) this.mem?.say(`Weight cache: not used for this loan, as the last one ended with the disk nearly full. It is used again once ${(CACHE_AGAIN / 2 ** 30).toFixed(0)} GB is free (${(room / 2 ** 30).toFixed(1)} GB now).`);
+    if (this.noCache && room >= cacheAgain(limit)) this.noCache = false;
+    // A lent part bigger than the cache keeps would be written and then removed by the prune: it is not written at all.
+    const tooBig = partTooBig(part, limit, Date.now());
+    const cache = room >= CACHE_DISK && !this.noCache && !tooBig;
+    if (this.noCache) this.mem?.say(`Weight cache: not used for this loan, as the last one ended with the disk nearly full. It is used again once ${(cacheAgain(limit) / 2 ** 30).toFixed(0)} GB is free (${(room / 2 ** 30).toFixed(1)} GB now).`);
+    else if (tooBig && part) this.mem?.say(`Weight cache: not used for this loan, as the last loan to "${by.name}" that used it wrote ${gbText(part.bytes)} of cache files here, more than the ${Math.round(limit / 2 ** 30)} GB the cache keeps on this drive: it would be written and then removed. The model's part comes over the network each time instead. The cache is tried again from ${new Date(part.at + PART_KEEP_MS).toISOString().slice(0, 10)}, or sooner once it may keep that much.`);
     this.cacheSince = cache ? Date.now() : null;
+    this.loanLimit = limit;
     const child = this.spawnRpc(program, port, cache);
     keepTrack(child);
     leftovers.started(child.pid, program.exe);
@@ -686,6 +763,45 @@ export class Lender {
     if (!this.streams.size) this.idleSince = Date.now();
   }
 
+  /** The cache's limit on the drive it is on (a test puts a stand-in here). */
+  protected async cacheLimit(): Promise<number> {
+    return cacheLimitAt(this.cacheDir);
+  }
+
+  private partsFile(): string {
+    return join(this.cacheDir, 'parts.json');
+  }
+
+  /** What each borrower's last loan with the cache wrote there, when more than the cache keeps (read once from the cache folder). */
+  private async partsSeen(): Promise<Map<string, PartSeen>> {
+    if (this.parts) return this.parts;
+    const read = await readFile(this.partsFile(), 'utf8').then(t => JSON.parse(t) as unknown, () => null);
+    return (this.parts ??= partsFrom(read));
+  }
+
+  /** The bytes of cache files written or changed since `since` (ms), read as a loan with the cache ends (a test puts a stand-in here). */
+  protected async cacheWritten(since: number): Promise<number> {
+    return cacheWrittenSince(join(this.cacheDir, 'rpc'), since);
+  }
+
+  /**
+   * After a loan that used the cache: `bytes`, what it wrote there (the lent part it had to keep). More than the cache
+   * limit: the borrower's loans run without the cache until partTooBig says otherwise (PART_KEEP_MS, or a bigger limit).
+   * Not more says nothing of the next load (a probe, a runner that stopped early), so it clears nothing. A loan without
+   * the cache cannot measure and never comes here.
+   */
+  private async notePart(by: { hash: string; name: string }, bytes: number, limit: number): Promise<void> {
+    if (limit <= 0 || bytes <= limit) return;
+    const parts = await this.partsSeen();
+    const now = Date.now();
+    for (const [k, p] of parts) if (now - p.at >= PART_KEEP_MS) parts.delete(k);
+    parts.delete(by.hash);
+    parts.set(by.hash, { bytes, at: now });
+    this.mem?.say(`Weight cache: this loan to "${by.name}" wrote ${gbText(bytes)} of cache files here, more than the ${Math.round(limit / 2 ** 30)} GB the cache keeps on this drive, so its loans run without the cache for the next ${PART_KEEP_MS / 86_400_000} days, or until the cache may keep that much (nothing written to be removed again).`);
+    while (parts.size > 64) parts.delete(parts.keys().next().value as string);
+    await writeFile(this.partsFile(), JSON.stringify(Object.fromEntries(parts))).catch(() => undefined);
+  }
+
   private watchMemory(start = false): void {
     if (!this.mem) return;
     const r = this.mem.read();
@@ -695,8 +811,8 @@ export class Lender {
   /** The cache folder brought down to its limit; what went is said in the log. A test puts a stand-in here. */
   protected async prune(): Promise<void> {
     // Only the "rpc" folder the RPC server makes inside the cache folder: nothing else there is touched.
-    const r = await pruneCache(join(this.cacheDir, 'rpc'));
-    if (r.files) this.mem?.say(`Weight cache: removed ${r.files} old file${r.files > 1 ? 's' : ''} (${(r.bytes / 2 ** 30).toFixed(1)} GB) to keep it under ${Math.round(CACHE_LIMIT / 2 ** 30)} GB.`);
+    const r = await pruneCache(join(this.cacheDir, 'rpc'), undefined, await this.cacheLimit());
+    if (r.files) this.mem?.say(`Weight cache: removed ${r.files} old file${r.files > 1 ? 's' : ''} (${(r.bytes / 2 ** 30).toFixed(1)} GB) to keep it under ${Math.round(r.limit / 2 ** 30)} GB.`);
   }
 
   /** What the disk the cache is on has free (a test puts a stand-in here). */
@@ -726,11 +842,13 @@ export class Lender {
     this.watchMemory();
     // Every 5 seconds, and every second once less than twice the floor is free: the cache grows while a loan runs (a
     // lent part of a model is written once, up to its size), as fast as the link carries it. At 30 seconds apart a
-    // fast link could take the disk from above the floor to full between two looks.
-    if (this.diskLow || ++this.diskTicks % 5 === 0) {
+    // fast link could take the disk from above the floor to full between two looks. A loan without the cache writes
+    // nothing to the disk, so the floor is not its to keep: a Bootable USB stick has about 2 GB free on its root and
+    // ended every loan after 5 s, with 24.7 GB of RAM to lend (19 Dec 2026).
+    if (this.cacheSince !== null && (this.diskLow || ++this.diskTicks % 5 === 0)) {
       void this.diskFree().then(free => {
         this.diskLow = free < 2 * DISK_FLOOR;
-        if (this.lease && free < DISK_FLOOR) void this.end(`this PC's disk is nearly full (${(free / 2 ** 30).toFixed(1)} GB free): lending stops so it does not fill`, 'floor');
+        if (this.lease && this.cacheSince !== null && free < DISK_FLOOR) void this.end(`this PC's disk is nearly full (${(free / 2 ** 30).toFixed(1)} GB free): lending stops so it does not fill`, 'floor');
       });
     }
     const why = this.check();
@@ -747,33 +865,50 @@ export class Lender {
   async end(why: string, how: 'idle' | 'floor' | 'force' = 'force'): Promise<void> {
     this.ends++;
     if (how === 'floor') this.noCache = true;
-    const since = this.cacheSince === null ? null : Math.max(this.cacheSince, Date.now() - CUT_SHORT_MS);
+    const began = this.cacheSince;
+    const since = began === null ? null : Math.max(began, Date.now() - CUT_SHORT_MS);
     this.cacheSince = null;
-    // Run once the RPC server is gone (its files closed), before the cache is brought down to its limit.
+    const by = this.lease ? { hash: this.lease.hash, name: this.lease.name } : null;
+    const limit = this.loanLimit;
+    this.loanLimit = 0;
+    // Run once the RPC server is gone (its files closed). A loan that used the cache is measured first (what it wrote
+    // there, not what came over the network: chats send far more than the part), then the files it may have cut short
+    // go, then the cache is brought down to its limit.
+    const before = this.tidying;
     const tidy = async () => {
+      await before;
+      if (began !== null && by) await this.cacheWritten(began).then(bytes => this.notePart(by, bytes, limit)).catch(() => undefined);
       if (since !== null && how !== 'idle') await this.dropCutShort(since).catch(() => undefined);
       await this.prune();
     };
-    if (this.lease) {
-      this.ended = { to: this.lease.name, why, at: new Date().toISOString() };
-      this.onEnd(this.ended);
+    // Set now, not once the RPC server is gone: a loan opened while it is ended waits for the measure too.
+    let run = (): void => undefined;
+    const t: Promise<void> = new Promise<void>(r => (run = () => void tidy().catch(() => undefined).then(() => r())));
+    this.tidying = t;
+    void t.then(() => { if (this.tidying === t) this.tidying = null; });
+    try {
+      if (this.lease) {
+        this.ended = { to: this.lease.name, why, at: new Date().toISOString() };
+        this.onEnd(this.ended);
+      }
+      this.lease = null;
+      this.port = 0;
+      this.memory.reset();
+      if (this.watch) clearInterval(this.watch);
+      this.watch = null;
+      for (const s of this.streams) s.destroy();
+      this.streams.clear();
+      const c = this.child;
+      this.child = null;
+      if (!c?.pid || c.exitCode !== null) return;
+      c.kill();
+      for (let i = 0; i < 25 && alive(c.pid); i++) await new Promise(r => setTimeout(r, 200));
+      if (alive(c.pid) && process.platform === 'win32') await new Promise(r => execFile('taskkill.exe', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true }, () => r(null)));
+      else if (alive(c.pid)) c.kill('SIGKILL');
+    } finally {
+      // The loan is over: the cache it grew is measured and brought down to the limit now, not at the next loan.
+      run();
     }
-    this.lease = null;
-    this.port = 0;
-    this.memory.reset();
-    if (this.watch) clearInterval(this.watch);
-    this.watch = null;
-    for (const s of this.streams) s.destroy();
-    this.streams.clear();
-    const c = this.child;
-    this.child = null;
-    if (!c?.pid || c.exitCode !== null) return void tidy().catch(() => undefined);
-    c.kill();
-    for (let i = 0; i < 25 && alive(c.pid); i++) await new Promise(r => setTimeout(r, 200));
-    if (alive(c.pid) && process.platform === 'win32') await new Promise(r => execFile('taskkill.exe', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true }, () => r(null)));
-    else if (alive(c.pid)) c.kill('SIGKILL');
-    // The loan is over: the cache it grew is brought down to the limit now, not at the next loan.
-    void tidy().catch(() => undefined);
   }
 }
 

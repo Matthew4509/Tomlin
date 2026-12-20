@@ -60,9 +60,11 @@ export const modelToDrive: Door = async (c, n) => {
   if (away) return workerJson(res, 503, { error: `${n.shareState.name} is being used by its owner for now. Try again later.` });
   if (!carry.cleanAllow(n.shareState.allow).receive) return workerJson(res, 403, { error: `${carry.receiveRefused(n.shareState.name)}.` });
   if (!d.toDrive) return workerJson(res, 400, { error: `${n.shareState.name} cannot move a model between its drives for another PC.` });
-  const a = await d.toDrive({ id: String(body.id ?? '').slice(0, 300), drive: String(body.drive ?? ''), kind: body.kind === 'image' ? 'image' : 'chat' });
+  // keep: a copy between this PC's drives (said as "drive-copy" in the hello): copied and checked, never removed.
+  const keep = body.keep === true;
+  const a = await d.toDrive({ id: String(body.id ?? '').slice(0, 300), drive: String(body.drive ?? ''), kind: body.kind === 'image' ? 'image' : 'chat', keep });
   if (a.status !== 200) return workerJson(res, a.status, { error: String(a.body.error ?? 'It was refused.') });
-  noted(`"${who.name}" moved a model here to ${String(body.drive ?? '')}.`);
+  noted(`"${who.name}" ${keep ? 'copied' : 'moved'} a model here to ${String(body.drive ?? '')}.`);
   // The move's own id: the admin takes only a hello report naming it as this move's.
   return workerJson(res, 200, { said: String(a.body.said ?? ''), ...(typeof a.body.moveId === 'string' ? { moveId: a.body.moveId } : {}) });
 };

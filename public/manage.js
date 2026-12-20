@@ -7,25 +7,195 @@
 'use strict';
 
 {
-  /** @type {{ pcs: any[]; read: boolean; offSaid: string; linuxSaid: string; linuxWait: any[]; results: { title: string; at: number; said?: string; rows: { pc: string; status: string; kind?: string }[] } | null }} */
+  /** @typedef {{ pc: string; status: string; kind?: string; id?: string; state?: 'here' | 'on' | 'off'; seenAt?: string | null; oldCards?: { id: string; name: string; url: string }[] }} ResultRow */
+  /**
+   * A PC the hardware scan found on the network that is not linked here (addsticks.js newOnNetwork): how it is added, and
+   * what became of it once Add now or Add all was pressed.
+   * @typedef {{ f: any; way: 'stick' | 'install' | 'code'; result?: ResultRow; busy?: boolean }} FreshRow
+   */
+  /** @type {{ pcs: any[]; read: boolean; offSaid: string; linuxSaid: string; linuxWait: any[]; results: { title: string; at: number; said?: string; rows: ResultRow[]; fresh?: FreshRow[] | null; freshSaid?: string; adding?: boolean } | null }} */
   const mg = { pcs: [], read: false, offSaid: '', linuxSaid: '', linuxWait: [], results: null };
 
   /**
+   * Asked in `box` before Add all: the words, every PC it will add (one line each), and the one button that adds them.
+   * @param {HTMLElement} box
+   * @param {{ text: string; items: string[]; yes: string; no: string }} a
+   * @returns {Promise<boolean>}
+   */
+  const askList = (box, a) => new Promise(done => {
+    const end = ok => {
+      box.replaceChildren();
+      box.hidden = true;
+      done(ok);
+    };
+    const go = el('button', { class: 'btn primary', type: 'button', text: a.yes, 'data-key': 'manage-add-these', onclick: () => end(true) });
+    app.askFor?.(box, () => end(false));
+    box.classList.add('page-ask');
+    box.setAttribute('role', 'alert');
+    box.replaceChildren(el('p', { text: a.text }), el('ul', { class: 'manage-add-list' }, ...a.items.map(t => el('li', { text: t }))), el('div', { class: 'team-actions' }, go, el('button', { class: 'btn quiet', type: 'button', text: a.no, onclick: () => end(false) })));
+    box.hidden = false;
+    go.focus();
+  });
+
+  /** The page's names for addsticks.js, with the confirm asked in `box`. */
+  const pageFor = box => ({ api, $, app, refreshPcs, refreshOthers, ask: a => askList(box, a) });
+
+  /**
+   * "Remove old Windows card" for each card of the other kind on the box of a PC just added (kept until the owner says):
+   * asked first, then removed as Remove does (a card with staff on it asks what becomes of them).
+   * @param {ResultRow} x
+   * @param {HTMLElement} box
+   */
+  const oldCardButtons = (x, box) => (x.oldCards ?? []).map(c => el('button', { class: 'btn', type: 'button', 'data-key': `manage-remove-old:${c.id}`, text: 'Remove old Windows card',
+    title: `Takes the old card "${c.name}" off this PC's list of linked PCs (asked first).`,
+    onclick: async () => {
+      if (!(await askHere(box, `Remove the old Windows card "${c.name}" (${String(c.url).replace(/^https?:\/\//, '')})? Do this only when Windows no longer runs on that PC: to link its Windows again you would need its setup code.`, 'Remove old Windows card', 'Keep it'))) return;
+      try {
+        const { hires } = await api('/api/remotes', { action: 'on-it', id: c.id });
+        if (hires.length) {
+          if (!(await app.removePc({ id: c.id, name: c.name, ok: false }, box))) return;
+        } else await api('/api/remotes', { action: 'remove', id: c.id, forGood: true });
+        x.oldCards = (x.oldCards ?? []).filter(y => y !== c);
+        x.status = `${x.status.replace(/ The old Windows cards? .* kept: remove (it|them) if Windows no longer runs on that PC\.$/, '')} Removed the old Windows card "${c.name}".`;
+      } catch (e) {
+        sayHere(box, e.message);
+        return;
+      }
+      await load();
+    } }));
+
+  /** A linked PC not heard from for this long is listed under "Not seen for a week or more", with Disconnect. */
+  const WEEK_MS = 7 * 24 * 60 * 60_000;
+  /**
+   * Which group a scan row goes in: connected, not connected, or not seen for a week or more. One with no last-seen time
+   * (linked before TOMLIN kept it) is "not connected": it may have been on yesterday.
+   */
+  const groupOf = (/** @type {ResultRow} */ x, now = Date.now()) =>
+    x.state !== 'off' ? 'on' : x.seenAt && now - Date.parse(x.seenAt) >= WEEK_MS ? 'gone' : 'off';
+  // A tick (green) for a PC that answered, a cross (red) for one that did not.
+  const stateMark = on => {
+    const svg = mark(on ? 'M5 12.5l4.5 4.5L19 7.5' : 'M6.5 6.5l11 11M17.5 6.5l-11 11');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('stroke-width', '2.6');
+    svg.setAttribute('class', on ? 'pc-mark pc-mark-on' : 'pc-mark pc-mark-off');
+    svg.setAttribute('aria-hidden', 'true');
+    return svg;
+  };
+  const seenWords = iso => iso ? `Last seen ${new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Last seen: not known';
+
+  /**
    * Results, under the tiles: the last Scan for hardware changes or Add my new sticks, one row a PC (its name, and what
-   * became of it). Kept when the page draws itself again after the run, until the page is opened again.
+   * became of it). A scan's rows (each with a state) are in three groups: Connected (a green tick), Not connected (a red
+   * cross), and Not seen for a week or more (a red cross and Disconnect, linking.js removePc, which asks first).
+   * Kept when the page draws itself again after the run, until the page is opened again.
    */
   function resultsPart() {
     const r = mg.results;
     if (!r) return null;
     const time = new Date(r.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    return el('section', { class: 'set-part', 'aria-labelledby': 'manage-results-title', 'data-manage': 'results' },
-      el('h3', { id: 'manage-results-title', text: `Results: ${r.title}, ${time}` }),
+    const head = el('h3', { id: 'manage-results-title', text: `Results: ${r.title}, ${time}` });
+    const part = (...kids) => el('section', { class: 'set-part', 'aria-labelledby': 'manage-results-title', 'data-manage': 'results' }, head, ...kids.filter(Boolean));
+    if (r.rows.length && r.rows.every(x => x.state)) {
+      const now = Date.now();
+      const table = (key, title, rows, words, gone) => rows.length
+        ? el('div', { class: 'manage-group', 'data-group': key },
+          el('h4', { text: `${title} (${rows.length})` }),
+          el('table', { class: 'set-table manage-results' },
+            el('thead', {}, el('tr', {}, el('th', { text: 'PC' }), el('th', { text: 'Status' }), gone ? el('th', {}, el('span', { class: 'sr-only', text: 'Disconnect' })) : null)),
+            el('tbody', {}, ...rows.map(x => {
+              const ask = el('div', { hidden: true });
+              return el('tr', { 'data-kind': x.kind ?? '', 'data-state': x.state },
+                el('td', {}, stateMark(x.state !== 'off'), ' ', el('strong', { text: x.pc })),
+                el('td', {}, words(x), ask),
+                gone ? el('td', {}, el('button', { class: 'btn', type: 'button', 'data-key': `manage-disconnect:${x.id}`, text: 'Disconnect', title: `Takes "${x.pc}" off this PC's list of linked PCs (asked first). To use it again you will need its setup code.`,
+                  onclick: async () => {
+                    if (!x.id || typeof app.removePc !== 'function') return;
+                    if (!(await app.removePc({ id: x.id, name: x.pc, ok: false }, ask))) return;
+                    if (mg.results) mg.results.rows = mg.results.rows.filter(y => y !== x);
+                    await load();
+                  } })) : null);
+            }))))
+        : null;
+      const on = r.rows.filter(x => groupOf(x, now) === 'on');
+      const off = r.rows.filter(x => groupOf(x, now) === 'off');
+      const gone = r.rows.filter(x => groupOf(x, now) === 'gone');
+      return part(
+        table('on', 'Connected', on, x => x.status),
+        table('off', 'Not connected', off, x => `${x.status}. ${seenWords(x.seenAt)}.`),
+        table('gone', 'Not seen for a week or more', gone, x => `${seenWords(x.seenAt)}.`, true),
+        freshPart(r));
+    }
+    const ask = el('div', { hidden: true });
+    return part(
       r.said ? el('p', { class: 'hint', text: r.said }) : null,
       r.rows.length
         ? el('table', { class: 'set-table manage-results' },
           el('thead', {}, el('tr', {}, el('th', { text: 'PC' }), el('th', { text: 'Status' }))),
-          el('tbody', {}, ...r.rows.map(x => el('tr', { 'data-kind': x.kind ?? '' }, el('td', {}, el('strong', { text: x.pc })), el('td', { text: x.status })))))
-        : r.said ? null : el('p', { class: 'hint', text: 'Nothing to list.' }));
+          el('tbody', {}, ...r.rows.map(x => el('tr', { 'data-kind': x.kind ?? '' }, el('td', {}, el('strong', { text: x.pc })), el('td', {}, x.status, ...oldCardButtons(x, ask).flatMap(b => [' ', b]))))))
+        : r.said ? null : el('p', { class: 'hint', text: 'Nothing to list.' }),
+      ask);
+  }
+
+  /**
+   * The scan's "New PCs on the network": every PC the network scan found that is not linked here (or refuses its link,
+   * or waits for approval), with Add now (a stick minted here, or an installed PC: approved and added in one press), or,
+   * for any other node (Windows always), "Needs its setup code" and a button that opens Find PCs for it. Add all (N)
+   * takes the sticks and installed PCs only, after a confirm that lists them.
+   */
+  function freshPart(r) {
+    if (r.fresh === undefined) return null;
+    if (r.fresh === null) return el('div', { class: 'manage-group', 'data-group': 'new' }, el('h4', { text: 'New PCs on the network' }), el('p', { class: 'hint', text: r.freshSaid || 'The home network could not be scanned just now.' }));
+    const fresh = r.fresh;
+    const ask = el('div', { hidden: true });
+    const page = pageFor(ask);
+    const one = async x => {
+      x.busy = true;
+      draw();
+      const rows = await addAllFound(page, [x]);
+      x.result = rows[0];
+      x.busy = false;
+      await load();
+    };
+    const open = x => {
+      app.openAddPc?.();
+      const addr = /** @type {HTMLInputElement | null} */ ($('#node-addr'));
+      if (addr && !addr.value) addr.value = x.f.url.replace('http://', '');
+      /** @type {HTMLButtonElement | null} */ ($('#node-scan'))?.click();
+    };
+    const left = addAllOf(fresh.filter(x => !x.result || x.result.kind === 'failed'));
+    const all = left.length > 1 ? el('button', { class: 'btn primary', type: 'button', 'data-key': 'manage-add-all', disabled: !!r.adding || fresh.some(x => x.busy), text: `Add all (${left.length})`,
+      onclick: async () => {
+        if (!(await askList(ask, addAllAsk(left)))) return;
+        r.adding = true;
+        draw();
+        await addAllFound(page, left, line => { r.freshSaid = line; draw(); }, (x, row) => { /** @type {FreshRow} */ (x).result = row; draw(); });
+        r.adding = false;
+        r.freshSaid = '';
+        await load();
+        if (typeof refreshPcs === 'function') refreshPcs();
+        if (typeof refreshOthers === 'function') refreshOthers();
+      } }) : null;
+    const words = x => x.result ? x.result.status
+      : x.busy ? 'Adding…'
+      : x.way === 'code' ? `Needs its setup code (shown on that PC, on This PC).${x.f.install?.why ? ` Installed with an install stick, but not listed: ${x.f.install.why}.` : ''}`
+      : x.way === 'install' ? `Installed from your stick "${x.f.install.stick || 'Install stick'}": press Add now to approve and add it.`
+      : `${(x.f.from || 'Made with your admin key').replace(/^./, c => c.toUpperCase())}: press Add now${x.f.heals ? ` (${x.f.heals.text.replace(/: press Add .*$/, '')})` : ''}.`;
+    const act = x => x.result && x.result.kind !== 'failed' ? oldCardButtons(x.result, ask)
+      : x.way === 'code' ? [el('button', { class: 'btn', type: 'button', 'data-key': `manage-fresh-find:${x.f.url}`, text: 'Open Find PCs', onclick: () => open(x) })]
+      : [el('button', { class: 'btn primary', type: 'button', 'data-key': `manage-fresh-add:${x.f.url}`, text: 'Add now', disabled: !!r.adding || !!x.busy, onclick: () => void one(x) })];
+    return el('div', { class: 'manage-group', 'data-group': 'new' },
+      el('h4', { text: `New PCs on the network (${fresh.length})` }),
+      fresh.length ? null : el('p', { class: 'hint', text: 'None: every PC with "Use this PC as a node" on that answered is linked here already.' }),
+      all,
+      r.freshSaid ? el('p', { class: 'hint', role: 'status' }, el('span', { class: 'net-spin', 'aria-hidden': 'true' }), r.freshSaid) : null,
+      ask,
+      fresh.length ? el('table', { class: 'set-table manage-results' },
+        el('thead', {}, el('tr', {}, el('th', { text: 'PC' }), el('th', { text: 'Status' }), el('th', {}, el('span', { class: 'sr-only', text: 'Add' })))),
+        el('tbody', {}, ...fresh.map(x => el('tr', { 'data-kind': x.result?.kind ?? x.way, 'data-way': x.way },
+          el('td', {}, el('strong', { text: x.result?.pc ?? x.f.name }), ' ', el('span', { class: 'hint', text: x.f.url.replace('http://', '') })),
+          el('td', { text: words(x) }),
+          el('td', {}, ...act(x)))))) : null);
   }
 
   /**
@@ -156,10 +326,14 @@
       scan.disabled = true;
       // While it runs: the button says Scanning…, and a spinning ring sits before the line.
       scan.textContent = 'Scanning…';
-      scanSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), 'Reading the hardware of this PC and each linked PC…');
+      scanSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), 'Reading the hardware of this PC and each linked PC, and looking for new PCs on the home network…');
+      // The network scan is the one Find PCs on my network uses: the PCs found that are not linked here are listed under
+      // "New PCs on the network", each with Add now (nothing is added without a press).
+      const net = api('/api/remotes', { action: 'scan', port: Number(/** @type {HTMLInputElement | null} */ ($('#node-scan-port'))?.value) || 8741 }).then(x => ({ fresh: newOnNetwork(x.found ?? []), said: '' }), e => ({ fresh: null, said: `The home network could not be scanned just now: ${e.message}` }));
       try {
         const r = await api('/api/network/hardware-scan', {});
-        mg.results = { title: 'Scan for hardware changes', at: Date.now(), rows: (r.rows ?? []).map(x => ({ pc: x.pc, status: x.status, kind: x.changed ? 'changed' : '' })), said: r.rows ? '' : r.said };
+        const n = await net;
+        mg.results = { title: 'Scan for hardware changes', at: Date.now(), rows: (r.rows ?? []).map(x => ({ pc: x.pc, status: x.status, kind: x.changed ? 'changed' : '', id: x.id, state: x.state, seenAt: x.seenAt ?? null })), said: r.rows ? '' : r.said, fresh: n.fresh, freshSaid: n.said };
         if (!r.rows) scanSaid.textContent = r.said;
       } catch (e) {
         scanSaid.textContent = e.message;
@@ -178,7 +352,7 @@
       const step = t => sticksSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), t);
       try {
         const rows = [];
-        const said = await addMySticks(step, undefined, rows);
+        const said = await addMySticks(step, pageFor(ask), rows);
         sticksSaid.textContent = said;
         mg.results = { title: 'Add my new sticks', at: Date.now(), rows, said };
       } catch (e) {
@@ -235,7 +409,7 @@
           scan, scanSaid),
         row('sticks', mark(ICON_STICK), 'Add my new sticks',
           'Links sticks minted here.',
-          'Finds every PC started from a stick minted here that is not linked yet, a stick minted again included, and adds it with this PC\'s admin key: no code. Then Update all takes the ones that are behind.',
+          'Finds every PC started from a stick minted here that is not linked yet, a stick minted again included, and every PC installed from one of your install sticks that waits for your approval. It lists them all first, then adds each with this PC\'s admin key at one press (an installed PC is approved first): no code. Then Update all takes the ones that are behind.',
           sticks, sticksSaid),
         row('off', mark(ICON_OFF), 'Shut down all',
           checking ? checkingLine('Checking which linked PCs can be shut down…') : canOff.length ? `${canOff.length} linked PC${canOff.length === 1 ? '' : 's'} can be shut down.` : 'None can be shut down now.',

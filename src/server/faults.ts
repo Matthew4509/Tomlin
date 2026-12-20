@@ -21,6 +21,7 @@ import { finderBusy } from './finder.ts';
 import { answeringBusy } from './answering.ts';
 import { chatList, connectChat, main, maxRunOf, maxSpeeds, runOf, runnerFor, runners } from './panes.ts';
 import { MaxSpeeds } from '../maxmode.ts';
+import { lenderEndOf } from '../jobrun/maxhost.ts';
 
 export const history = new RunHistory(join(HOME.data, 'run-history.json')).loadSync();
 // Successes are written a few seconds late, together: those still waiting are written as TOMLIN closes (a restart
@@ -109,10 +110,25 @@ export function epCrashKept(p: Pick<PaneFault, 'model' | 'pin'>, name: string, p
   return words;
 }
 
+/**
+ * A loaded model whose runner stopped because a PC lending to it went away (src/pane.ts Pane.onLenderStop): the lenders
+ * (`ids`) are asked how their loan to this PC ended (src/loanend.ts), and the words to show say which PC stopped lending
+ * and why, or that it fell away. '' when every lender answered and none ended its loan (the general words stay). Never
+ * a crash of this PC's runner: nothing is kept against it or against expert parallel.
+ */
+export async function lenderStopWords(ids: string[], name: string, at = Date.now(), ask?: Parameters<typeof lenderEndOf>[2]): Promise<string> {
+  if (!ids.length) return '';
+  const e = await lenderEndOf(ids, at, ask);
+  if (!e.lender) return '';
+  log.info('max', `${name || 'A model'} stopped: ${e.words}`);
+  return `The model stopped: ${e.words} This PC's runner did not crash. Press Connect to load it again on the PCs that lend now.`;
+}
+
 /** Set once, when the server starts: faults and whole answers on this PC go to the run history. */
 export function watchRunners(): void {
   faultHook.find = (model, since) => faultFor(model, since);
   Pane.onFault = p => void keepFault(p).catch(e => console.error('Could not keep the runner fault:', e));
+  Pane.onLenderStop = (p, _tail, say) => void lenderStopWords(maxRunOf(p)?.ids ?? [], p.view.modelName ?? '').then(w => w && say(w)).catch(() => undefined);
   answered.on = (base, perSecond) => {
     const pane = [...Pane.chats].find(x => x.worker.base === base);
     const v = pane?.view;

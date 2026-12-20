@@ -143,10 +143,10 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/runner-offer', '/worker/runner-put', '/worker/runner-state', '/worker/runner-drop', '/worker/runner-remove',
   '/worker/run-set', '/worker/model-remove', '/worker/ctx-set', '/worker/free', '/worker/let-go', '/worker/load',
   '/worker/update-offer', '/worker/update-put', '/worker/update-finish', '/worker/update-drop', '/worker/update-pin',
-  '/worker/carry-files', '/worker/carry-get', '/worker/carry-offer', '/worker/carry-put', '/worker/carry-drop', '/worker/carry-sum', '/worker/carry-aside',
+  '/worker/carry-files', '/worker/carry-get', '/worker/carry-offer', '/worker/carry-put', '/worker/carry-drop', '/worker/carry-sum', '/worker/carry-aside', '/worker/carry-checked',
   '/worker/backup-list', '/worker/backup-get', '/worker/backup-put',
   '/worker/git-files', '/worker/git-get', '/worker/git-have', '/worker/git-log', '/worker/git-commit', '/worker/git-put',
-  '/worker/max-open', '/worker/cluster-test', '/worker/passes-put', '/worker/peer-put', '/worker/peer-hello', '/worker/peer-ping', '/worker/peer-copy', '/worker/pass-ask', '/worker/pass-answer', '/worker/power-off', '/worker/perm-set', '/worker/compute', '/worker/compute-stop', '/worker/gpu-compute',
+  '/worker/max-open', '/worker/cluster-test', '/worker/passes-put', '/worker/peer-put', '/worker/cluster-set', '/worker/peer-hello', '/worker/peer-ping', '/worker/peer-copy', '/worker/pass-ask', '/worker/pass-answer', '/worker/power-off', '/worker/perm-set', '/worker/compute', '/worker/compute-stop', '/worker/gpu-compute',
   '/worker/host-pin-set', '/worker/host-pin-drop', '/worker/drive-jobs', '/worker/models-where', '/worker/torrent-folder', '/worker/model-to-drive', '/worker/hardware-rescan',
   // Backup drives on this PC for a linked admin PC (src/jobrun/doors/backups.ts).
   '/worker/backups-drive', '/worker/backups-copy', '/worker/backups-stop', '/worker/backups-text', '/worker/backups-push', '/worker/backups-put',
@@ -156,6 +156,9 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/agents',
   // Linux updates sent to a Bootable USB stick by its admin PC (src/linuxupdate.ts).
   '/worker/linux-state', '/worker/linux-put', '/worker/linux-plan', '/worker/linux-install', '/worker/linux-drop',
+  // A Bootable USB stick's drives, and installing TOMLIN onto one, for its admin PC only (src/driveinstall.ts).
+  '/worker/drive-list', '/worker/drive-install', '/worker/drive-state',
+  '/worker/nvfix-check', '/worker/nvfix-start',
   // The answer to "possible loop detected - end now?" in a host's watched chat (src/jobrun/loopask.ts); a guest is never asked.
   '/worker/loop',
   // The admin PC sets this PC's clock to its own time (src/clocksync.ts CLOCK_DOOR); a guest never may.

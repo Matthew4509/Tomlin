@@ -205,6 +205,8 @@ export interface ShareState {
   passGens?: Record<string, number>;
   /** This PC's peers (src/peerlink.ts): the PCs its hosts introduced it to. Never in `paired`: a peer is not a linked PC. */
   peers?: PeerTable;
+  /** A cluster the PC it works for set for this node to run (src/jobrun/peercluster.ts). */
+  nodeCluster?: import('./jobrun/peercluster.ts').NodeCluster;
   /** The last generation of peers taken from each host (by its link's keep id). */
   peerGens?: Record<string, number>;
   /** This PC as a host: the pairs of linked PCs it introduced to each other (src/jobrun/peersync.ts), live ones only. */

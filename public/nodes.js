@@ -88,6 +88,7 @@ function drawNodeSwitch(n) {
   // refresh before, a box could show the opposite of the server after the PIN window, and the next click undid the change.
   const saving = homeUi.nodeSaving > 0;
   if (!saving) $('#node-on').checked = sh.on;
+  roleSwitchShow();
   $('#node-on-line').textContent = sh.error ? `Not shared: ${sh.error}`
     : sh.on && sh.listening ? 'Enter the setup code into the other PCs to allow them remote access.'
     : 'Off. Turn on to let your main PC use this PC\'s models (home network only).';
@@ -1184,7 +1185,49 @@ $('#applock-cancel').addEventListener('click', () => store('node-on-after-lock',
 // nodeShare (saves a change to this node; true when it was saved): public/lib/nodepage.js.
 $('#node-autostart').addEventListener('change', e => nodeShare({ autostart: /** @type {HTMLInputElement} */ (e.target).checked }));
 $('#node-back-btn').addEventListener('click', () => nodeShare({ back: true }));
-$('#node-on').addEventListener('change', e => nodeShare({ on: /** @type {HTMLInputElement} */ (e.target).checked }));
+$('#node-on').addEventListener('change', e => { roleSwitchShow(); nodeShare({ on: /** @type {HTMLInputElement} */ (e.target).checked }); });
+
+// Windows settings for a node on its own: Check reads which are done (src/nodewin.ts) and marks each step; it changes
+// nothing. It runs by itself when the fold is opened.
+async function winCheck() {
+  const said = $('#win-said');
+  const btn = /** @type {HTMLButtonElement} */ ($('#win-check'));
+  btn.disabled = true;
+  said.textContent = 'Reading this PC\'s settings…';
+  try {
+    const r = await (await fetch('/api/share/windows', { cache: 'no-store' })).json();
+    if (r.unknown) said.textContent = 'These settings are read on Windows only.';
+    else {
+      for (const s of r.steps ?? []) {
+        const tick = document.querySelector(`.win-steps [data-win="${s.id}"] .win-tick`);
+        if (!tick) continue;
+        tick.textContent = s.ok === true ? `✓ ${s.said}` : s.ok === false ? `✗ ${s.said}` : s.said;
+        tick.className = `win-tick${s.ok === true ? ' ok' : s.ok === false ? ' no' : ''}`;
+      }
+      const left = (r.steps ?? []).filter(s => s.ok === false).length;
+      said.textContent = left ? `${left} still to do: paste its box, then Check again.` : 'All done here.';
+    }
+  } catch (e) {
+    said.textContent = `Could not check: ${e.message}`;
+  }
+  btn.disabled = false;
+}
+$('#win-check').addEventListener('click', () => void winCheck());
+$('#node-hibernate').addEventListener('toggle', e => { if (/** @type {HTMLDetailsElement} */ (e.target).open) void winCheck(); });
+
+// The Admin / Node switch at the top of This PC: the same as "Use this PC as a node" below it (Node = on), so turning it
+// on asks for the PIN and the rest exactly as that switch does. A node can still link other PCs; Admin means it is not a node.
+function roleSwitchShow() {
+  const on = /** @type {HTMLInputElement} */ ($('#node-on')).checked;
+  $('#role-admin').setAttribute('aria-checked', String(!on));
+  $('#role-node').setAttribute('aria-checked', String(on));
+}
+for (const [id, want] of /** @type {const} */ ([['#role-admin', false], ['#role-node', true]])) {
+  $(id).addEventListener('click', () => {
+    const box = /** @type {HTMLInputElement} */ ($('#node-on'));
+    if (box.checked !== want) box.click();
+  });
+}
 $('#node-name').addEventListener('change', e => nodeShare({ name: /** @type {HTMLInputElement} */ (e.target).value }));
 $('#node-port').addEventListener('change', e => nodeShare({ port: Number(/** @type {HTMLInputElement} */ (e.target).value) }));
 $('#node-pin-on').addEventListener('change', e => nodeShare({ pinOn: /** @type {HTMLInputElement} */ (e.target).checked }));

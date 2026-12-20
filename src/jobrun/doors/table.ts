@@ -16,13 +16,17 @@ import { askAnswer, back, claim, claimState, hostPin, ownerSetDoor, permSet, pow
 import { clockSet } from './clock.ts';
 import { CLOCK_DOOR } from '../../clocksync.ts';
 import { passAnswer, passAsk, passesPut } from './passes.ts';
-import { peerCopyDoor, peerPingDoor, peerPut } from './peers.ts';
+import { clusterSetDoor, peerCopyDoor, peerPingDoor, peerPut } from './peers.ts';
 import { BACKUP_DOORS, backups } from './backups.ts';
 import { loopAnswer, retired, toolResult, work } from './work.ts';
 import { compute, computeStop } from './compute.ts';
 import { COMPUTE_DOOR, COMPUTE_STOP_DOOR } from '../../compute.ts';
 import { gpuCompute } from './gpu.ts';
 import { GPU_DOOR } from '../../gpu.ts';
+import { DRIVE_INSTALL_DOOR, DRIVE_LIST_DOOR, DRIVE_STATE_DOOR } from '../../driveinstall.ts';
+import { NVFIX_CHECK_DOOR, NVFIX_START_DOOR } from '../../nvfix.ts';
+import { nvfix } from './nvfix.ts';
+import { driveList } from './drives.ts';
 
 export const DOORS: Record<string, Door> = {
   '/worker/hello': hello,
@@ -32,6 +36,7 @@ export const DOORS: Record<string, Door> = {
   '/worker/pass-answer': passAnswer,
   '/worker/passes-put': passesPut,
   '/worker/peer-put': peerPut,
+  '/worker/cluster-set': clusterSetDoor,
   '/worker/peer-ping': peerPingDoor,
   '/worker/peer-copy': peerCopyDoor,
   '/worker/ask-answer': askAnswer,
@@ -84,4 +89,11 @@ export const DOORS: Record<string, Door> = {
   [COMPUTE_STOP_DOOR]: computeStop,
   // An app's WebGPU compute shader, run on this PC's graphics card (src/gpu.ts); stopped at COMPUTE_STOP_DOOR.
   [GPU_DOOR]: gpuCompute,
+  // A Bootable USB stick's drives, and installing TOMLIN onto one (src/driveinstall.ts): its admin PC only.
+  [DRIVE_LIST_DOOR]: driveList,
+  [DRIVE_INSTALL_DOOR]: driveList,
+  [DRIVE_STATE_DOOR]: driveList,
+  // A Linux node's graphics card check, and NVIDIA's driver put in by its root helper (src/nvfix.ts): the fix for its admin PC only.
+  [NVFIX_CHECK_DOOR]: nvfix,
+  [NVFIX_START_DOOR]: nvfix,
 };

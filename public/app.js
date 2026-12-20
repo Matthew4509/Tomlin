@@ -195,10 +195,16 @@ function toolGroupOf(x) {
   const group = caps && !caps.tools ? 'none' : 'untested';
   return { group, source: 'file', sees: !!caps?.images, label: TOOLGROUP_WORDS[group][0], tip: `${TOOLGROUP_WORDS[group][1]} (from its file).` };
 }
-/** The small marks beside a model's name: its tool group, and Sees pictures. Nothing for a model that is not a chat model. */
+/**
+ * The small marks beside a model's name: its tool group, from a tool test here how it did as a helper and how often its
+ * tool calls broke, and Sees pictures. Nothing for a model that is not a chat model.
+ */
 function toolMarks(x) {
   const g = toolGroupOf(x);
-  return [el('span', { class: `tool-mark tool-${g.group}`, title: g.tip, text: g.label }), g.sees ? el('span', { class: 'tool-mark tool-sees', title: 'It can see pictures: its vision file is beside it.', text: 'Sees pictures' }) : null].filter(Boolean);
+  return [el('span', { class: `tool-mark tool-${g.group}`, title: g.tip, text: g.label }),
+    g.helper ? el('span', { class: `tool-mark ${g.helper.passed ? 'tool-basic' : 'tool-none'}`, title: g.helper.tip, text: g.helper.label }) : null,
+    g.broken ? el('span', { class: 'tool-mark tool-untested', title: g.broken.tip, text: g.broken.label }) : null,
+    g.sees ? el('span', { class: 'tool-mark tool-sees', title: 'It can see pictures: its vision file is beside it.', text: 'Sees pictures' }) : null].filter(Boolean);
 }
 const TOOL_LEVELS = [['any', 'Any'], ['basic', 'Basic or better'], ['full', 'Full']];
 /** Whether a model passes the Tools filter: Any, Basic or better, or Full. Not tested and No tools pass only Any. */
@@ -2584,3 +2590,22 @@ function watchOwed(chatId) {
     if (now?.chat?.id === chatId && !now.lines.some(l => l.waiting)) showChat(now);
   }, 30_000);
 }
+
+
+// A command in a box with Copy beside it (class cmd-box: the command in <code>, then a button with data-copy): Copy puts
+// exactly the command on the clipboard, and the button says Copied for a moment.
+document.addEventListener('click', async e => {
+  const b = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('[data-copy]'));
+  const code = b?.closest('.cmd-box')?.querySelector('code');
+  if (!b || !code) return;
+  const was = b.textContent;
+  try {
+    await navigator.clipboard.writeText(code.textContent ?? '');
+    b.textContent = 'Copied';
+  } catch {
+    // The browser did not let the page copy: the command is selected, for Ctrl+C.
+    getSelection()?.selectAllChildren(code);
+    b.textContent = 'Press Ctrl+C';
+  }
+  setTimeout(() => (b.textContent = was), 1500);
+});

@@ -238,3 +238,53 @@ export function startPeerSync(): void {
     })().catch(() => undefined);
   });
 }
+
+/**
+ * A cluster this PC stays out of, run by its loader (src/jobrun/peercluster.ts): the loader is introduced to each other
+ * member for the cluster (a pair's other scopes are kept), both are sent their halves now, and the loader is told which
+ * members to borrow from. `on` false switches it off on that loader. Returns '' when done, else why not in plain words.
+ */
+export async function clusterOnLoader(loaderId: string, members: string[], on: boolean): Promise<string> {
+  const remotes = await admins();
+  const loader = remotes.find(r => r.id === loaderId);
+  if (!loader) return 'the PC chosen to load the model is no longer linked here.';
+  const others = on ? members.filter(id => id !== loaderId) : [];
+  let list = intros();
+  let changedAny = false;
+  for (const id of others) {
+    const r = remotes.find(x => x.id === id);
+    if (!r) return `a PC in the cluster (${id}) is no longer linked here.`;
+    const both = list.filter(x => pairOf(x, loaderId, id) && !x.revoked);
+    if (both.length === 2 && both.every(x => x.scopes.includes('cluster'))) continue;
+    for (const end of [loader, r]) {
+      const h = seen.get(end.id);
+      if (!h) return `"${end.name}" is not answering now, so it cannot be set up for the cluster.`;
+      if (!h.can.includes('peers')) return `"${end.name}" runs an older TOMLIN (${h.version}) that cannot talk to other PCs directly: update it first.`;
+      if (h.allow?.peer !== true) return `the owner of "${end.name}" has not ticked "Let PCs my host introduces connect to this PC directly" there (Network, sharing permissions), so it cannot lend to "${loader.name}" directly.`;
+    }
+    const scopes = [...new Set([...both.flatMap(x => x.scopes), 'cluster' as const])];
+    const a = endOf(loader, seen.get(loader.id));
+    const z = endOf(r, seen.get(r.id));
+    const made = [peerlink.makeIntro(a, z, { scopes }), peerlink.makeIntro(z, a, { scopes })];
+    const bad = made.find((x): x is { error: string } => 'error' in x);
+    if (bad) return bad.error;
+    list = [...list.filter(x => !pairOf(x, loaderId, id)), ...(made as peerlink.Intro[])];
+    changedAny = true;
+  }
+  if (changedAny) {
+    shareState.intros = list;
+    shareState.introGen = guestpass.nextGen(shareState.introGen);
+    await saveShare();
+    // Sent now, and waited for: the loader checks each member against the links it holds.
+    await Promise.all([loader, ...others.map(id => remotes.find(r => r.id === id)!)].map(r => sendPeers(r)));
+  }
+  try {
+    const res = await workerPost(loader, '/worker/cluster-set', { on, members: others }, AbortSignal.timeout(8000));
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (res.status === 404) return `"${loader.name}" runs an older TOMLIN that cannot run a cluster for this PC: update it first.`;
+    if (!res.ok) return `"${loader.name}" said: ${String(data.error ?? `no (${res.status})`)}`;
+  } catch {
+    return `"${loader.name}" did not answer, so it was not set up to run the cluster.`;
+  }
+  return '';
+}

@@ -53,6 +53,19 @@ keep_own() {
 # Before anything reads TOMLIN's folder (the start files a good copy carries are read just below), on the node entries only.
 if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && grep -qw 'tomlin.node=1' /proc/cmdline 2>/dev/null; then keep_own; fi
 
+# ---- Melody on startup (Mint's tick, off unless ticked): the PC speaker says how this start went (tune.sh) ----
+# Started first, before anything here can fail, so a start that never reaches TOMLIN is heard too. The watcher runs as
+# a unit of its own: what this step (the service's ExecStartPre) leaves behind is killed when it ends. Already watching
+# (a start again after a failure): the one running carries on. Copied to /run by a rename, never over a script running.
+if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && [ -f "$SELF_DIR/tune.sh" ] && grep -q '"melody": *true' "$MEDIUM/tomlin-node.json" 2>/dev/null; then
+  tune_unit=$(sed -n 's#^0::.*/\([^/]*\.service\)$#\1#p' /proc/self/cgroup 2>/dev/null | head -n1)
+  tune_port=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$MEDIUM/tomlin-node.json" 2>/dev/null | head -n1)
+  if [ -n "$tune_unit" ] && tr -d '\r' < "$SELF_DIR/tune.sh" > /run/tomlin-node-tune.sh.new && mv -f /run/tomlin-node-tune.sh.new /run/tomlin-node-tune.sh; then
+    systemd-run --no-block --quiet --collect --unit=tomlin-node-tune --description='TOMLIN node: melody on startup' \
+      /bin/sh /run/tomlin-node-tune.sh watch "$tune_unit" "${tune_port:-8741}" >/dev/null 2>&1 || true
+  fi
+fi
+
 # ---- The start files travel with updates (src/stickupdate.ts), so a change to them never needs the stick minted again ----
 # The copy of TOMLIN that last started well ("good", pick.sh) carries its own start.sh, pick.sh and service: they are
 # used in place of the minted ones. "setup" prepares them for this start (line ends made plain, in /run, gone at power
@@ -67,6 +80,8 @@ if [ -z "${TOMLIN_START_HANDED:-}" ] && [ "$MODE" = setup ]; then
   if [ -n "$g" ] && [ -f "$src/start.sh" ] && [ -f "$src/pick.sh" ] && [ -f "$src/tomlin-node.service" ]; then
     mkdir -p "$HANDED"
     for f in start.sh pick.sh tomlin-node.service; do tr -d '\r' < "$src/$f" > "$HANDED/$f"; done
+    # Install onto a drive's script, the installer it runs in the drive and the startup melody go with them, when the copy has them.
+    for f in driveinstall.sh install.sh tune.sh; do [ -f "$src/$f" ] && tr -d '\r' < "$src/$f" > "$HANDED/$f"; done
     chmod 0755 "$HANDED"; chmod 0644 "$HANDED"/*
     if cmp -s "$HANDED/start.sh" "$0" || ! sh -n "$HANDED/start.sh" 2>/dev/null; then
       rm -rf "$HANDED"
@@ -522,6 +537,10 @@ if nvidia_card && [ ! -e /proc/driver/nvidia/version ]; then
     elif [ -f "$NV_FAILED" ] && [ -n "$(find "$NV_FAILED" -mtime -7 2>/dev/null)" ]; then
       echo failed > "$NV_RUN/state"
       say "An NVIDIA card is in this PC, but building its driver failed at an earlier start ($(head -c 300 "$NV_FAILED")). It is tried again after 7 days, or on a stick minted again."
+    elif [ -f "$STATE/nvidia-fix/installed" ]; then
+      # NVIDIA's own driver, put in by the driver fix (below): Debian's is not built over it.
+      echo failed > "$NV_RUN/state"
+      say "NVIDIA's driver $(head -c 20 "$STATE/nvidia-fix/installed") is installed here but did not load (a new kernel DKMS could not build it for, or Secure Boot). See $LOG; the admin PC's Graphics card check says more."
     elif online; then
       if systemd-run --unit=tomlin-nvidia-build --collect --no-block --property=Nice=10 /bin/sh /run/tomlin-nvidia-build.sh "$NV_KEPT" "$(cat "$KEPT_AS" 2>/dev/null)" "$NV_FAILED" >> "$LOG" 2>&1; then
         echo building > "$NV_RUN/state"
@@ -639,6 +658,182 @@ if systemctl daemon-reload >> "$LOG" 2>&1 && systemctl --no-block start tomlin-n
   : > "$LINUX_RUN/door"
 else
   say "Linux updates from the admin PC may not work on this stick (see $LOG)."
+fi
+
+# ---- NVIDIA driver fix, only when the admin PC's owner asks (src/nvfix.ts) ----
+# On a PC with Debian installed only (a stick's driver is Debian's own, built at its start). A card older than RTX 20
+# needs a driver of 570.26 or newer for the Linux CUDA build; Debian 13 has 550, and NVIDIA's Debian repo starts at 590,
+# which has only open kernel modules (Turing and newer). So the fix is NVIDIA's own 580 installer, its proprietary
+# modules registered with DKMS. TOMLIN (a plain user) only writes "fix" to /run/tomlin-node/nvfix/ask: the address and
+# SHA-256 of the installer are this script's own (NVFIX_V, NVFIX_SUM; src/nvfix.ts FIX_DRIVER must match), never sent.
+NVFIX_RUN=/run/tomlin-node/nvfix
+if [ ! -d "${TOMLIN_STICK_ROOT:-/run/live/medium}" ] && [ "$(uname -m)" = x86_64 ]; then
+mkdir -p "$NVFIX_RUN" && chown "$NODE_USER:$NODE_USER" "$NVFIX_RUN"
+rm -f "$NVFIX_RUN/ask" "$NVFIX_RUN/door"
+# A fix that was cut off (a power cut) is not left saying it runs.
+case "$(cat "$NVFIX_RUN/state" 2>/dev/null)" in starting|running) echo failed > "$NVFIX_RUN/state"; echo "The driver fix was cut off before it ended (the PC stopped or restarted). Check again." > "$NVFIX_RUN/said" ;; esac
+cat > /run/tomlin-node-nvfix.sh.new <<'NVFIX'
+#!/bin/sh
+NVFIX_V=580.196.11
+NVFIX_SUM=ffc99e852d31cc0d01d246a35374c8ff18035b4adb328ead4cd06ef878dac57e
+NVFIX_URL=https://download.nvidia.com/XFree86/Linux-x86_64/$NVFIX_V/NVIDIA-Linux-x86_64-$NVFIX_V.run
+R=${TOMLIN_NVFIX_RUN:-/run/tomlin-node/nvfix}
+D=${TOMLIN_NVFIX_DIR:-/var/lib/tomlin-node/nvidia-fix}
+U=${TOMLIN_NVFIX_USER:-tomlin-node}
+LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
+NVR=${TOMLIN_NV_RUN:-/run/tomlin-node/nvidia}
+job=$(cat "$R/ask" 2>/dev/null)
+rm -f "$R/ask"
+[ "$job" = fix ] || exit 0
+put() { printf '%s\n' "$2" > "$R/$1"; chown "$U" "$R/$1" 2>/dev/null; }
+said() { put said "$*"; echo "$(date -Is) NVIDIA fix: $*" >> "$LOG"; }
+step() { put step "$1"; said "$2"; }
+tomlin_up() { for u in tomlin-node-installed tomlin-node; do systemctl cat "$u" >/dev/null 2>&1 && systemctl --no-block start "$u" >> "$LOG" 2>&1; done; }
+stopped=no
+fail() { put state failed; said "$*"; [ "$stopped" = yes ] && tomlin_up; exit 0; }
+put state running
+K=$(uname -r)
+sb=$(od -An -t u1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | awk '{print $NF}')
+[ "$sb" = 1 ] && fail "Secure Boot is on: a driver built here is not signed and would not load. Turn Secure Boot off in this PC's firmware, then try again."
+mkdir -p "$D" && chmod 0700 "$D"
+RUNF=$D/NVIDIA-Linux-x86_64-$NVFIX_V.run
+export DEBIAN_FRONTEND=noninteractive
+if ! { [ -f "$RUNF" ] && [ "$(sha256sum "$RUNF" | cut -d' ' -f1)" = "$NVFIX_SUM" ]; }; then
+  step get "Downloading NVIDIA's driver $NVFIX_V (380 MB) from download.nvidia.com..."
+  rm -f "$RUNF" "$RUNF.part"
+  command -v wget >/dev/null 2>&1 || command -v curl >/dev/null 2>&1 || { apt-get update >> "$LOG" 2>&1; apt-get install -y --no-install-recommends wget >> "$LOG" 2>&1; }
+  if command -v wget >/dev/null 2>&1; then wget -q -O "$RUNF.part" "$NVFIX_URL" >> "$LOG" 2>&1
+  else curl -fsSL -o "$RUNF.part" "$NVFIX_URL" >> "$LOG" 2>&1; fi || { rm -f "$RUNF.part"; fail "NVIDIA's driver could not be downloaded (no internet on this PC, or download.nvidia.com did not answer). Nothing was changed."; }
+  got=$(sha256sum "$RUNF.part" | cut -d' ' -f1)
+  [ "$got" = "$NVFIX_SUM" ] || { rm -f "$RUNF.part"; fail "The downloaded driver did not match NVIDIA's SHA-256, so it was thrown away. Nothing was changed."; }
+  mv -f "$RUNF.part" "$RUNF"
+fi
+step tools "Putting in what the installer needs from Debian (the kernel's headers, a compiler, DKMS)..."
+apt-get update >> "$LOG" 2>&1
+apt-get install -y --no-install-recommends "linux-headers-$K" dkms build-essential pkg-config libglvnd-dev >> "$LOG" 2>&1 \
+  || fail "Debian's kernel headers or compiler did not install for kernel $K (see $LOG). Update this Debian (apt full-upgrade), restart, and try again. Nothing was changed."
+# The installer's own options, each used only when this installer has it (its README does not list them all).
+help=$(sh "$RUNF" --advanced-options 2>/dev/null)
+opts="--silent"
+for o in --dkms --no-x-check --disable-nouveau --no-nouveau-check --no-questions --ui=none; do
+  printf '%s' "$help" | grep -q -- "${o%%=*}" && opts="$opts $o"
+done
+printf '%s' "$help" | grep -q -- '--kernel-module-type' && opts="$opts --kernel-module-type=proprietary"
+step stop "Stopping TOMLIN on this PC while the driver changes (it starts again by itself)..."
+stopped=yes
+for u in tomlin-node-installed tomlin-node; do systemctl stop "$u" >> "$LOG" 2>&1; done
+step remove "Taking out Debian's NVIDIA driver..."
+old=$(dpkg-query -W -f '${Package} ${db:Status-Status}\n' 2>/dev/null | awk '$2 == "installed" && $1 ~ /^(nvidia-|libnvidia-|libcuda1|libnvcuvid1|libnvidia|libgl1-nvidia|libegl-nvidia|libgles-nvidia|libglx-nvidia|xserver-xorg-video-nvidia|firmware-nvidia-)/ { print $1 }' | tr '\n' ' ')
+echo "$old" > "$D/debian-packages"
+put_back() {
+  [ -n "$old" ] || return 0
+  say_back="Debian's driver was put back"
+  apt-get install -y --no-install-recommends $old >> "$LOG" 2>&1 || say_back="Debian's driver could not be put back (see $LOG): the card is not used until it is"
+}
+[ -n "$old" ] && { apt-get purge -y $old >> "$LOG" 2>&1 || { put_back; fail "Debian's driver could not be taken out (see $LOG). $say_back."; }; }
+for m in nvidia_uvm nvidia_drm nvidia_modeset nvidia; do modprobe -r "$m" >> "$LOG" 2>&1; done
+step install "Installing NVIDIA's driver $NVFIX_V (10 to 20 minutes)..."
+if ! sh "$RUNF" $opts >> "$LOG" 2>&1; then
+  sh "$RUNF" --uninstall --silent >> "$LOG" 2>&1
+  put_back
+  fail "NVIDIA's installer failed (see /var/log/nvidia-installer.log on this PC). $say_back."
+fi
+echo "$NVFIX_V" > "$D/installed"
+mkdir -p "$NVR"
+if modprobe nvidia >> "$LOG" 2>&1; then
+  modprobe nvidia_uvm >> "$LOG" 2>&1
+  command -v nvidia-modprobe >/dev/null 2>&1 && nvidia-modprobe -u -c=0 >> "$LOG" 2>&1
+  nvidia-smi -L >> "$LOG" 2>&1
+  echo loaded > "$NVR/state"
+  put state done
+  said "NVIDIA's driver $NVFIX_V is in and loaded: TOMLIN can use CUDA on this card."
+else
+  echo restart > "$NVR/state"
+  put state restart
+  said "NVIDIA's driver $NVFIX_V is installed: restart this PC once to load it."
+fi
+tomlin_up
+NVFIX
+chmod 0700 /run/tomlin-node-nvfix.sh.new && mv -f /run/tomlin-node-nvfix.sh.new /run/tomlin-node-nvfix.sh
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: NVIDIA driver fix when the admin PC asks' '' '[Path]' "PathExists=$NVFIX_RUN/ask" > /run/systemd/system/tomlin-node-nvfix.path
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: NVIDIA driver fix' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=infinity' 'ExecStart=/bin/sh /run/tomlin-node-nvfix.sh' > /run/systemd/system/tomlin-node-nvfix.service
+if systemctl daemon-reload >> "$LOG" 2>&1 && systemctl --no-block start tomlin-node-nvfix.path >> "$LOG" 2>&1; then
+  : > "$NVFIX_RUN/door"
+else
+  say "The NVIDIA driver fix from the admin PC may not work on this PC (see $LOG)."
+fi
+fi
+
+# ---- Install onto a drive, only when the admin PC's owner asks (src/driveinstall.ts) ----
+# On a live stick only (never on a PC that has TOMLIN installed). TOMLIN (a plain user) cannot read every drive's
+# serial number or wipe one, so it asks this root helper by writing to /run/tomlin-node/drive/ask: "list" writes the
+# PC's drives (lsblk), the stick's own device, UEFI or not and Secure Boot to list.json; "install" is the install itself:
+# tools/usbnode/driveinstall.sh (wipe, copy the stick's Debian, GRUB with --no-nvram, TOMLIN), with the request TOMLIN
+# wrote after eraseall was typed on the admin PC. That script and the installer it runs inside the drive are copied here,
+# into a folder only root reads, from beside this start script (the minted ones, or those of the copy that started well).
+DRIVE_RUN=/run/tomlin-node/drive
+DRIVE_BIN=/run/tomlin-node-drive
+rm -f "$DRIVE_RUN/ask" "$DRIVE_RUN/door"
+if [ -d "${TOMLIN_STICK_ROOT:-/run/live/medium}" ]; then
+mkdir -p "$DRIVE_RUN" && chown "$NODE_USER:$NODE_USER" "$DRIVE_RUN"
+# TOMLIN's service started again while an install goes on (the helper is its own service): the install is left alone.
+if ! systemctl is-active --quiet tomlin-node-drive.service 2>/dev/null; then
+  rm -rf "$DRIVE_BIN" && mkdir -m 0700 "$DRIVE_BIN"
+  DRIVE_FROM=$SELF_DIR
+  [ -f "$DRIVE_FROM/driveinstall.sh" ] && [ -f "$DRIVE_FROM/install.sh" ] || DRIVE_FROM=$MEDIUM/stick
+  for f in driveinstall.sh install.sh; do [ -f "$DRIVE_FROM/$f" ] && tr -d '\r' < "$DRIVE_FROM/$f" > "$DRIVE_BIN/$f" && chmod 0600 "$DRIVE_BIN/$f"; done
+  echo idle > "$DRIVE_RUN/state" && chown "$NODE_USER" "$DRIVE_RUN/state"
+fi
+# Written beside and moved into place: a helper running now keeps reading the one it started with.
+cat > /run/tomlin-node-drive.sh.new <<'DRIVE'
+#!/bin/sh
+R=${TOMLIN_DRIVE_RUN:-/run/tomlin-node/drive}
+U=${TOMLIN_DRIVE_USER:-tomlin-node}
+LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
+MEDIUM=${TOMLIN_DRIVE_MEDIUM:-/run/live/medium}
+EFI=${TOMLIN_DRIVE_EFI:-/sys/firmware/efi}
+job=$(cat "$R/ask" 2>/dev/null)
+rm -f "$R/ask"
+# Each file is written new (mktemp) and moved into place: a link left in the folder by its plain user is replaced, never written through.
+put() { t=$(mktemp "$R/.put.XXXXXX") || return 1; printf '%s\n' "$2" > "$t"; chown "$U" "$t" 2>/dev/null; mv -f "$t" "$R/$1"; }
+said() { put said "$*"; echo "$(date -Is) Install onto a drive: $*" >> "$LOG"; }
+case "$job" in
+  list)
+    uefi=false; [ -d "$EFI" ] && uefi=true
+    sb=null
+    for f in "$EFI"/efivars/SecureBoot-*; do
+      [ -r "$f" ] || continue
+      case "$(od -An -t u1 -j 4 -N 1 "$f" 2>/dev/null | tr -d ' \n')" in 1) sb=true ;; 0) sb=false ;; esac
+    done
+    stick=$(findmnt -n -o SOURCE "$MEDIUM" 2>/dev/null | head -n 1 | sed 's/\[.*\]$//')
+    case "$stick" in *[!A-Za-z0-9/_.:-]*) stick= ;; esac
+    if tree=$(lsblk -J -b -o NAME,PATH,PKNAME,TYPE,FSTYPE,SIZE,LABEL,UUID,MODEL,SERIAL,TRAN,RM,HOTPLUG,MOUNTPOINTS 2>> "$LOG") && [ -n "$tree" ]; then
+      t=$(mktemp "$R/.list.XXXXXX") && printf '{"uefi":%s,"secureBoot":%s,"stick":"%s","lsblk":%s}\n' "$uefi" "$sb" "$stick" "$tree" > "$t" && chown "$U" "$t" 2>/dev/null; mv -f "$t" "$R/list.json"
+      put said ''; put state listed
+    else
+      said "This PC's drives could not be read (lsblk failed, see $LOG)."; put state failed
+    fi ;;
+  install)
+    # The install itself (tools/usbnode/driveinstall.sh): it checks the word and the drive's serial again, as root.
+    S=${TOMLIN_DRIVE_SCRIPT:-/run/tomlin-node-drive/driveinstall.sh}
+    if [ -f "$S" ]; then
+      TOMLIN_DRIVE_RUN="$R" TOMLIN_DRIVE_USER="$U" TOMLIN_DRIVE_MEDIUM="$MEDIUM" TOMLIN_DRIVE_EFI="$EFI" sh "$S"
+    else
+      said "This stick has no script for installing onto a drive: mint it again (Settings, Bootable USB)."; put state failed
+    fi ;;
+esac
+DRIVE
+chmod 0700 /run/tomlin-node-drive.sh.new && mv -f /run/tomlin-node-drive.sh.new /run/tomlin-node-drive.sh
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: install onto a drive when the admin PC asks' '' '[Path]' "PathExists=$DRIVE_RUN/ask" > /run/systemd/system/tomlin-node-drive.path
+printf '%s\n' '[Unit]' 'Description=TOMLIN node: install onto a drive' '' '[Service]' 'Type=oneshot' 'TimeoutStartSec=infinity' 'ExecStart=/bin/sh /run/tomlin-node-drive.sh' > /run/systemd/system/tomlin-node-drive.service
+# The door (the stick's hello says DRIVE_CAN) only with the helper running and the install's scripts in place.
+if [ ! -f "$DRIVE_BIN/driveinstall.sh" ] || [ ! -f "$DRIVE_BIN/install.sh" ]; then
+  say "Installing TOMLIN onto a drive from the admin PC is not on this stick (its scripts are missing): mint it again."
+elif systemctl daemon-reload >> "$LOG" 2>&1 && systemctl --no-block start tomlin-node-drive.path >> "$LOG" 2>&1; then
+  : > "$DRIVE_RUN/door"
+else
+  say "Installing TOMLIN onto a drive from the admin PC may not work on this stick (see $LOG)."
+fi
 fi
 
 say "Starting TOMLIN..."

@@ -236,6 +236,12 @@ interface PageIds {
   'chat-find-title': HTMLElementTagNameMap['h2'];
   'chat-form': HTMLElementTagNameMap['form'];
   'chat-grip': HTMLElementTagNameMap['div'];
+  'chat-helpers': HTMLElementTagNameMap['aside'];
+  'chat-helpers-close': HTMLElementTagNameMap['button'];
+  'chat-helpers-count': HTMLElementTagNameMap['span'];
+  'chat-helpers-list': HTMLElementTagNameMap['div'];
+  'chat-helpers-open': HTMLElementTagNameMap['button'];
+  'chat-helpers-title': HTMLElementTagNameMap['h2'];
   'chat-input': HTMLElementTagNameMap['textarea'];
   'chat-jump': HTMLElementTagNameMap['button'];
   'chat-large': HTMLElementTagNameMap['div'];
@@ -361,11 +367,9 @@ interface PageIds {
   'code-save-name': HTMLElementTagNameMap['input'];
   'code-save-title': HTMLElementTagNameMap['h2'];
   'code-save-where': HTMLElementTagNameMap['p'];
-  'codes-back': HTMLElementTagNameMap['input'];
   'codes-copy': HTMLElementTagNameMap['button'];
   'codes-dlg': HTMLElementTagNameMap['dialog'];
   'codes-done': HTMLElementTagNameMap['button'];
-  'codes-fault': HTMLElementTagNameMap['div'];
   'codes-form': HTMLElementTagNameMap['form'];
   'codes-list': HTMLElementTagNameMap['ol'];
   'codes-next': HTMLElementTagNameMap['p'];
@@ -507,9 +511,13 @@ interface PageIds {
   'guest-passes': HTMLElementTagNameMap['section'];
   'guests-page': HTMLElementTagNameMap['section'];
   'guests-title': HTMLElementTagNameMap['h2'];
+  'guide-body': HTMLElementTagNameMap['div'];
+  'guide-dlg': HTMLElementTagNameMap['dialog'];
+  'guide-title': HTMLElementTagNameMap['h2'];
   'help': HTMLElementTagNameMap['section'];
   'help-chat': HTMLElementTagNameMap['aside'];
   'help-frame': HTMLElementTagNameMap['iframe'];
+  'help-guide': HTMLElementTagNameMap['button'];
   'help-open': HTMLElementTagNameMap['button'];
   'help-title': HTMLElementTagNameMap['h2'];
   'hire-dlg': HTMLElementTagNameMap['dialog'];
@@ -523,6 +531,7 @@ interface PageIds {
   'home-date': HTMLElementTagNameMap['span'];
   'home-devnotes': HTMLElementTagNameMap['section'];
   'home-devnotes-title': HTMLElementTagNameMap['h3'];
+  'home-dot': HTMLElementTagNameMap['button'];
   'home-existing': HTMLElementTagNameMap['input'];
   'home-existing-field': HTMLElementTagNameMap['label'];
   'home-existing-path': HTMLElementTagNameMap['input'];
@@ -559,6 +568,7 @@ interface PageIds {
   'home-staff-overview': HTMLElementTagNameMap['ul'];
   'home-start': HTMLElementTagNameMap['section'];
   'home-start-chat': HTMLElementTagNameMap['button'];
+  'home-start-guide': HTMLElementTagNameMap['button'];
   'home-start-hire': HTMLElementTagNameMap['button'];
   'home-start-model': HTMLElementTagNameMap['button'];
   'home-start-title': HTMLElementTagNameMap['h3'];
@@ -1273,6 +1283,8 @@ interface PageIds {
   'report-title': HTMLElementTagNameMap['h2'];
   'report-zip': HTMLElementTagNameMap['button'];
   'report-zip-hint': HTMLElementTagNameMap['p'];
+  'role-admin': HTMLElementTagNameMap['button'];
+  'role-node': HTMLElementTagNameMap['button'];
   'roles-body': HTMLElementTagNameMap['div'];
   'runner-check-dlg': HTMLElementTagNameMap['dialog'];
   'scan-agree': HTMLElementTagNameMap['input'];
@@ -1457,4 +1469,6 @@ interface PageIds {
   'who': HTMLElementTagNameMap['select'];
   'who-hint': HTMLElementTagNameMap['p'];
   'who-row': HTMLElementTagNameMap['label'];
+  'win-check': HTMLElementTagNameMap['button'];
+  'win-said': HTMLElementTagNameMap['span'];
 }

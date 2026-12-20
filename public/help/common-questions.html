@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Common questions - TOMLIN Help</title>
+<script src="../theme.js"></script>
+<link rel="stylesheet" href="help.css">
+<script src="topics.js" defer></script>
+<script src="help.js" defer></script>
+</head>
+<body data-topic="common-questions">
+<header class="top">
+  <a class="brand" href="index.html">TOMLIN Help</a>
+  <form class="search" role="search" action="index.html"><input type="search" id="q" name="q" placeholder="Search Help" aria-label="Search Help" autocomplete="off"><div class="results" id="results" hidden></div></form>
+</header>
+<main>
+<!--nav-top--><nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Help</a></li><li><a href="index.html#group-start">Getting started</a></li><li aria-current="page">Common questions</li></ol></nav><!--/nav-top-->
+<article>
+<h1 id="help-common">Common questions</h1>
+<p class="lead">Getting started, setting up a node and connecting to your other PCs.</p>
+
+<h2 id="help-common-start">Where do I start?</h2>
+<p>Open the <b>Getting started guide</b>: the button under <b>Getting started?</b> on Home, or <b>Getting started guide</b> at the top of Help. It opens by itself the first time TOMLIN runs. Pick one of its six choices and it shows a few steps. Each step's button opens the right page and lights up the spot to press.</p>
+
+<h2 id="help-common-ignore">There is a lot here. What can I leave for later?</h2>
+<p>Almost all of it. To start you need three things: a model (<b>Models</b>), someone to use it (<b>Hire staff</b>) and a chat (<b>New chat</b>). Network, Cluster, Agents, the Planner and the rest are for later, or for when you have a second PC.</p>
+
+<h2 id="help-common-model">How do I put my first model on?</h2>
+<ol>
+  <li>Open <b>Settings, Models</b>. It lists the models that fit this PC. Press <b>Download</b> on one.</li>
+  <li>Open <b>Settings, Hire staff</b>. Give your hire a name and a role, and pick the model you downloaded.</li>
+  <li>Press <b>New chat</b>, pick your hire and ask anything.</li>
+</ol>
+<p>A graphics card is not needed. A model that fits the card runs faster.</p>
+
+<h2 id="help-common-own">Can I use models I already have?</h2>
+<p>Yes. Open <b>Settings, Model storage, Models stored outside TOMLIN</b>. Press <b>Look for models on this PC</b>, or pick the folder yourself (LM Studio's, for example). They are used where they are: nothing is copied or moved.</p>
+
+<h2 id="help-common-node">How do I set up this PC as a node, so another PC can use it?</h2>
+<ol>
+  <li>Open <b>Settings, This PC</b> and turn on <b>Use this PC as a node</b>. It asks you to make an app lock PIN first, so nobody else can change this PC over the network.</li>
+  <li>Its <b>Setup Code</b> shows there. The other PC needs it once, to link.</li>
+  <li>To let the other PC put models here, tick <b>Accept models from linked PCs</b>.</li>
+</ol>
+<p>Windows may ask once to let TOMLIN through its firewall on this PC: allow it on a private (home) network.</p>
+
+<h2 id="help-common-connect">How do I connect to another PC?</h2>
+<ol>
+  <li>On the other PC, install TOMLIN and turn on <b>Use this PC as a node</b> (above).</li>
+  <li>On this PC, open <b>Settings, Add another PC</b> and press <b>Find PCs on my network</b>.</li>
+  <li>Type the setup code beside the PC it finds. Not found? Use <b>Type its address instead</b>, with the address the node shows.</li>
+  <li>Put a staff member on it: in <b>Hire staff</b>, pick that PC under <b>Assign a PC</b>.</li>
+</ol>
+<p>An old PC with no Windows can join from a <a href="bootable-usb.html">Bootable USB</a> stick.</p>
+
+<h2 id="help-common-gone">I set TOMLIN up again, or swapped drives, and my models are not showing</h2>
+<p>Models kept in <b>TOMLIN\models</b> on any drive (for example <b>E:\TOMLIN\models</b>) are found again when TOMLIN starts, whatever letter the drive has now. Plugged a drive in since? Press <b>Look again</b> on <b>Settings, Model storage</b>. Models in any other folder: add that folder under <b>Models stored outside TOMLIN</b>.</p>
+
+<h2 id="help-common-pin">I forgot my PIN</h2>
+<p>On the lock screen press <b>Use a recovery code</b> and type one of the 10 codes you got when you made the PIN. Each works once and sets a new PIN. Running low? Make a new set under <b>Settings, Data and lock</b>.</p>
+</article>
+<!--nav-bottom--><nav class="pager" aria-label="Previous and next topic"><a class="prev" href="first-steps.html" rel="prev"><span>&larr; Previous</span><b>First steps</b></a><a class="next" href="installing.html" rel="next"><span>Next &rarr;</span><b>Installing TOMLIN</b></a></nav><!--/nav-bottom-->
+</main>
+</body>
+</html>
