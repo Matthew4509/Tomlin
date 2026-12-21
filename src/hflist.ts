@@ -14,8 +14,10 @@ import { VISION_TASK } from './capabilities.ts';
 /**
  * One model: repo, downloads last month, likes, parameters from its name (null when the name does not say), and a 1 when
  * Hugging Face's task for it is pictures with text (left off otherwise, so a list costs a few bytes more, not one per model).
+ * Then its kind of model as its GGUF says (general.architecture, "qwen4exp"), when the scan read it; a model with a kind
+ * but no pictures has a 0 before it. Older copies of TOMLIN read the first five and never look at the kind.
  */
-export type ListedModel = [repo: string, downloads: number, likes: number, params: number | null, vision?: 1];
+export type ListedModel = [repo: string, downloads: number, likes: number, params: number | null, vision?: 1 | 0, arch?: string];
 export interface HfListFile { scannedAt: string; floor: number; models: ListedModel[] }
 
 /** Fewer downloads than this last month and a model is left off the list. */
@@ -28,9 +30,31 @@ export const FLOOR = 10;
 export const NEW_LIKES = 20;
 export const NEW_DAYS = 30;
 const EXPAND = ['downloads', 'likes', 'gated', 'pipeline_tag', 'private', 'createdAt'].map(e => `expand[]=${e}`).join('&');
-const FIRST = `https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=1000&${EXPAND}`;
+/**
+ * Each model's GGUF facts, for its kind (gguf.architecture). Hugging Face sends its whole chat template with it too (about
+ * 15 KB a model, 70 times the rest: 1.5 MB for 100 models on 20 Dec 2026), so it is asked for only on the first pages of
+ * each pass (ARCH_PAGES): the most downloaded and the newest, where a kind of model too new for the runners turns up.
+ */
+const GGUF = 'expand[]=gguf';
+export const ARCH_PAGES = 5;
+const FIRST = `https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=1000&${EXPAND}&${GGUF}`;
 /** The newest GGUF repos first: the second, short pass of a scan (NEW_LIKES). */
-const NEWEST = `https://huggingface.co/api/models?filter=gguf&sort=createdAt&direction=-1&limit=1000&${EXPAND}`;
+const NEWEST = `https://huggingface.co/api/models?filter=gguf&sort=createdAt&direction=-1&limit=1000&${EXPAND}&${GGUF}`;
+
+/** A list page's address without the GGUF facts (the pages after ARCH_PAGES). */
+export function withoutGguf(url: string): string {
+  const u = new URL(url);
+  const kept = u.searchParams.getAll('expand[]').filter(e => e !== 'gguf');
+  u.searchParams.delete('expand[]');
+  for (const e of kept) u.searchParams.append('expand[]', e);
+  return u.toString();
+}
+
+/** A kind of model as GGUF names it ("qwen4exp", "nomic-bert"), or '' when it is not one. */
+export const archOf = (gguf: unknown): string => {
+  const a = String((gguf as { architecture?: unknown } | null)?.architecture ?? '').toLowerCase();
+  return /^[a-z0-9][a-z0-9_.-]{0,39}$/.test(a) ? a : '';
+};
 /** What Hugging Face says a chat model is for. A model with no task said is kept: most of those are chat models. */
 const CHAT_TASKS = new Set(['text-generation', 'image-text-to-text', 'conversational', 'text2text-generation', 'any-to-any']);
 
@@ -48,7 +72,8 @@ export function listed(page: unknown, floor = FLOOR, liked = 0): ListedModel[] {
     const downloads = Number(r.downloads) || 0;
     if (downloads < floor && !(liked > 0 && (Number(r.likes) || 0) >= liked)) return [];
     const vision = r.pipeline_tag === VISION_TASK;
-    return [[repo, downloads, Number(r.likes) || 0, paramsFromName(repo.split('/')[1]), ...(vision ? [1 as const] : [])] as ListedModel];
+    const arch = archOf(r.gguf);
+    return [[repo, downloads, Number(r.likes) || 0, paramsFromName(repo.split('/')[1]), ...(vision ? [1 as const] : arch ? [0 as const] : []), ...(arch ? [arch] : [])] as ListedModel];
   });
 }
 
@@ -82,6 +107,14 @@ export function ordered(models: ListedModel[], order: string): ListedModel[] {
 }
 
 const flagged = new WeakMap<ListedModel[], boolean>();
+const kinds = new WeakMap<ListedModel[], Set<string>>();
+/** Every kind of model a list names (none for a list scanned before the kinds were read). */
+export function archsOf(models: ListedModel[]): Set<string> {
+  let got = kinds.get(models);
+  if (!got) kinds.set(models, (got = new Set(models.map(m => m[5]).filter((a): a is string => !!a))));
+  return got;
+}
+
 /** Whether a list carries the picture flag at all (a list scanned before it did not: then the task is judged when a repo is opened). */
 export function hasVisionFlags(models: ListedModel[]): boolean {
   let got = flagged.get(models);
@@ -167,6 +200,7 @@ export class HfList {
           job.kept = seen.size;
           if ((Number(list.at(-1)?.downloads) || 0) < FLOOR) break;
           url = nextPage(r.headers.get('link'));
+          if (url && page + 1 >= ARCH_PAGES) url = withoutGguf(url);
         }
         // The newest repos (NEW_DAYS back, 30 pages at most): a new release liked by many but with its downloads not
         // counted yet is kept (NEW_LIKES), so it can be found the day it comes out.
@@ -178,10 +212,16 @@ export class HfList {
           const list = (await r.json()) as { createdAt?: string }[];
           if (!Array.isArray(list) || !list.length) break;
           job.read += list.length;
-          for (const m of listed(list, FLOOR, NEW_LIKES)) if (!seen.has(m[0])) seen.set(m[0], m);
+          // A model the first pass kept without its kind (past ARCH_PAGES) gets the kind this pass read.
+          for (const m of listed(list, FLOOR, NEW_LIKES)) {
+            const had = seen.get(m[0]);
+            if (!had) seen.set(m[0], m);
+            else if (m[5] && !had[5]) seen.set(m[0], [had[0], had[1], had[2], had[3], had[4] ?? 0, m[5]]);
+          }
           job.kept = seen.size;
           if (!(Date.parse(String(list.at(-1)?.createdAt ?? '')) >= since)) break;
           url = nextPage(r.headers.get('link'));
+          if (url && page + 1 >= ARCH_PAGES) url = withoutGguf(url);
         }
         const file: HfListFile = { scannedAt: new Date().toISOString(), floor: FLOOR, models: [...seen.values()].sort((a, b) => b[1] - a[1]) };
         await writeAtomic(this.file, JSON.stringify(file));

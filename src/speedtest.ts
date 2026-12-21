@@ -11,7 +11,7 @@
 // month old, the processor or card changed, or a small model of a new kind is here), and never while a model is loaded
 // or a loan is live. The figures go to the borrowing PC in this PC's hello; an older TOMLIN sends none.
 // Pure parts first (tested in test/speedsplit.test.ts), then the glue.
-import { execFile } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -211,6 +211,8 @@ export interface MeasureDeps {
   /** Bytes a second from a timed pass over a buffer on every core. */
   pass: () => Promise<number>;
   now?: () => Date;
+  /** True once a model load asked the test to stop (stopSpeedTest): nothing more is run. */
+  stopped?: () => boolean;
 }
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
@@ -225,6 +227,7 @@ export async function measure(d: MeasureDeps): Promise<{ figures: Figures; words
     const here = kindsHere(d.models);
     if (!here.length) said.push('no small model here to test with');
     for (const k of here) {
+      if (d.stopped?.()) break;
       const model = pickBenchModel(d.models, k)!;
       const ts = parseBench(await d.run(d.bench, benchArgs(model.path, 0)));
       const ram = sane(ts * model.read);
@@ -232,7 +235,8 @@ export async function measure(d: MeasureDeps): Promise<{ figures: Figures; words
       let cardWord = '';
       if (d.card) {
         // The whole file goes on the card.
-        if (d.cardFree > model.bytes + 1.5 * GB) {
+        if (d.stopped?.()) cardWord = ', stopped before the card';
+        else if (d.cardFree > model.bytes + 1.5 * GB) {
           const cts = parseBench(await d.run(d.bench, benchArgs(model.path, 99)));
           card = sane(cts * model.read);
           cardWord = card ? `, card ${rateWords(card)}` : ', the card gave no figure';
@@ -242,16 +246,26 @@ export async function measure(d: MeasureDeps): Promise<{ figures: Figures; words
       said.push(ram ? `${k}: processor ${rateWords(ram)}${cardWord} (${baseName(model.path)}, ${ts.toFixed(1)} words a second)` : `${k}: llama-bench gave no figure on ${baseName(model.path)}`);
     }
   }
-  const pass = sane(await d.pass());
+  const pass = d.stopped?.() ? 0 : sane(await d.pass());
   said.push(`the memory itself reads ${pass ? rateWords(pass) : 'no figure'} (told only, not used to place layers)`);
   const figures: Figures = { at: (d.now?.() ?? new Date()).toISOString(), kinds, pass, cpu: d.cpu, cardName: d.cardName };
   return { figures, words: said.join('; ') };
 }
 
-/** Runs `exe` for at most 3 minutes; its output, or '' when it failed. */
+/** The test's programs running now (llama-bench), so a model load can end them (stopSpeedTest). */
+const children = new Set<ChildProcess>();
+/** Set by stopSpeedTest until the test ends: no new program is started and its figures are not kept. */
+let stopAsked = false;
+
+/** Runs `exe` for at most 3 minutes; its output, or '' when it failed or the test was asked to stop. */
 export function runFor(exe: string, args: string[], ms = 180_000): Promise<string> {
+  if (stopAsked) return Promise.resolve('');
   return new Promise(resolve => {
-    execFile(exe, args, { windowsHide: true, timeout: ms, cwd: dirname(exe), maxBuffer: 4 * 2 ** 20 }, (e, stdout) => resolve(e ? '' : String(stdout)));
+    const child = execFile(exe, args, { windowsHide: true, timeout: ms, cwd: dirname(exe), maxBuffer: 4 * 2 ** 20 }, (e, stdout) => {
+      children.delete(child);
+      resolve(e ? '' : String(stdout));
+    });
+    children.add(child);
   });
 }
 
@@ -300,6 +314,32 @@ let saved: Figures | null = null;
 let running: Promise<void> | null = null;
 let timer: NodeJS.Timeout | null = null;
 
+/** Whether the speed test is running now (an early load waits for it: src/server/preload.ts). */
+export const speedTestRunning = (): boolean => running !== null;
+
+/**
+ * A model load always wins over the speed test: llama-bench on the card took the room a chat load had planned (the HP 800
+ * on 21 Dec 2026: Qwen3-4B ran out of card memory, came back with 1.7 GB on the card for 2.9, and read prompts at 17 t/s
+ * for 75 until reloaded). The running programs are ended (forced after 5 s) and the load waits until the test has
+ * ended, `ms` at most. True: it ended (or none ran); false: it was still running when the wait ran out.
+ */
+export async function stopSpeedTest(ms = 15_000): Promise<boolean> {
+  const r = running;
+  if (!r) return true;
+  stopAsked = true;
+  for (const c of children) c.kill();
+  const hard = setTimeout(() => {
+    for (const c of children) c.kill('SIGKILL');
+  }, Math.min(5000, ms));
+  let wait: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([r.then(() => true, () => true), new Promise<boolean>(res => { wait = setTimeout(() => res(false), ms); })]);
+  } finally {
+    clearTimeout(hard);
+    clearTimeout(wait);
+  }
+}
+
 /** This PC's figures as saved (null: none yet, or saved by an earlier form of the test). */
 export const speedNow = (): Figures | null => saved;
 
@@ -341,7 +381,11 @@ export function checkSpeed(why: 'start' | 'check' | 'ticked'): Promise<void> {
         return;
       }
       log.info('max', `Speed test for Max mode starts (${stale}).`);
-      const { figures, words } = await measure(g.deps(models));
+      const { figures, words } = await measure({ ...g.deps(models), stopped: () => stopAsked });
+      if (stopAsked) {
+        log.info('max', `Speed test stopped: a model is loading here, and a load goes first. Its figures are not kept; it runs again at a later check.`);
+        return;
+      }
       // A model loaded meanwhile shared the card or the cores: that reading does not count.
       const after = g.busy();
       if (after) {
@@ -356,6 +400,7 @@ export function checkSpeed(why: 'start' | 'check' | 'ticked'): Promise<void> {
       log.warn('max', `Speed test failed: ${(e as Error).message}`);
     } finally {
       running = null;
+      stopAsked = false;
     }
   })();
   return running;

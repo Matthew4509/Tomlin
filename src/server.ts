@@ -54,6 +54,8 @@ import { toolsGet, toolsPost } from './server/tools.ts';
 import { todoGet, todoPost } from './server/todo.ts';
 import { costsGet, costsPost, pcPhotoFile } from './server/costs.ts';
 import { queueGet, queuePost, startQueue } from './server/queue.ts';
+import { queueSplitGet, queueSplitPost } from './server/queuesplit.ts';
+import { recommendGet } from './server/recommend.ts';
 import { boardGet, boardPost } from './server/board.ts';
 import { styleSamplesGet } from './server/stylesamples.ts';
 import { pairingGet, pairingPost } from './server/pairing.ts';
@@ -157,8 +159,8 @@ function routesOf(...tables: Routes[]): Map<string, Route> {
   }
   return all;
 }
-const GET = routesOf(helpGet, usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, torrentsGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, backupsGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
-const POST = routesOf(helpPost, usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, torrentsPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, backupsPost, appsPost, jobRoutes.postRoutes, images.postRoutes);
+const GET = routesOf(helpGet, usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, torrentsGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, queueSplitGet, recommendGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, backupsGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
+const POST = routesOf(helpPost, usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, torrentsPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, queueSplitPost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, backupsPost, appsPost, jobRoutes.postRoutes, images.postRoutes);
 // The app API (/app/v1, src/server/apps.ts) does nothing of its own: each of its routes goes through these.
 appHooks.route = (method, path) => (method === 'GET' ? GET : POST).get(path);
 appHooks.load = (id, what, req, res) => loadModel(Object.assign(['', encodeURIComponent(id), what], { index: 0, input: '' }) as RegExpExecArray, req, res);
@@ -310,6 +312,6 @@ const started = () => {
 };
 keepSocketsOpen(server);
 // A body that stalls or dribbles, and a reply never read, no longer hold a connection for ever (HTTP-S11, S13).
-cutSlowClients(server);
+cutSlowClients(server, { say: line => log.warn('http', line) });
 if (server.listening) started();
 else server.listen(PORT, '127.0.0.1', started);

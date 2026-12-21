@@ -4730,6 +4730,13 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .qp-task { overflow-wrap: anywhere; }
 .qp-sub { font-size: var(--fs-sm); color: var(--ink-soft); font-weight: normal; overflow-wrap: anywhere; }
 .qp-loose h3 { margin: 0 0 6px; }
+.qp-split { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.qp-split-card { flex: 0 1 420px; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); }
+.qp-split-card h3 { margin: 0; }
+.qp-split-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.qp-split-row label { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.qp-split-row.off { opacity: 0.6; }
+.qp-split-go { display: flex; gap: 8px; }
 
 /* The Planner page (public/planner.js): the projects on the left; the one picked on the right with its staff, its stages,
    one lane per PC and Queue it at the foot. */
@@ -4961,3 +4968,8 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .day-sum { margin-right: auto; font-size: var(--fs-sm); color: var(--ink-soft); }
 .home-layout-pick { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px 16px 14px; margin: 16px 0 0; display: grid; gap: 8px; }
 .home-layout-pick legend { font-weight: 600; padding: 0 4px; }
+
+/* Recommended for this PC (Models page): the picks over the list. */
+.mp-rec { margin: 0 0 1rem; padding: 0.6rem 0.8rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.mp-rec h3 { margin: 0 0 0.2rem; font-size: 1rem; }
+.mp-rec > .hint { margin: 0 0 0.4rem; }

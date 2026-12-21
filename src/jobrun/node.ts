@@ -20,7 +20,7 @@ import * as guestpass from '../guestpass.ts';
 import * as peerlink from '../peerlink.ts';
 import * as nodeline from '../nodeline.ts';
 import * as slotsLib from '../slots.ts';
-import { everyFew, noteTemplate, paced, runnerFetch, type AskOpts, type ChatTurn, type ToolBox } from '../engine.ts';
+import { callingWords, everyFew, noteTemplate, paced, runnerFetch, type AskOpts, type ChatTurn, type ToolBox } from '../engine.ts';
 import * as tooltalk from './tooltalk.ts';
 import { LOOP_WAIT_MS, LoopWaits, nodeAsks } from './loopask.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
@@ -1308,7 +1308,7 @@ function askOpts(b: Record<string, unknown>, send: Send, link = '', rid: string 
   // The context filled even after compacting: this PC's runner may be started again larger, only with its owner's tick
   // for run settings (src/jobrun/raise.ts), and never for a guest. What happens is said up the answer's stream.
   const raiseGate = guest ? null : { pc: shareState.name, why: () => (carry.cleanAllow(shareState.allow).tune ? '' : runset.tuneRefused(shareState.name)), say: (text: string) => send('status', { text }) };
-  return { plain: b.plain === true, think: b.think === true, ...(loopAsk ? { loopAsk } : {}), ...(raiseGate ? { raiseGate } : {}), onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)) };
+  return { plain: b.plain === true, think: b.think === true, ...(loopAsk ? { loopAsk } : {}), ...(raiseGate ? { raiseGate } : {}), onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)), onCalling: everyFew(1000, (name: string, chars: number) => send('status', { text: callingWords(name, chars) })) };
 }
 
 /**

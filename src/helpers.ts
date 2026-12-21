@@ -87,8 +87,12 @@ const TEXT_EVERY_MS = 250;
 export const helperAsk = (c: HelperChoice, task: string, web: boolean): string =>
   `allow a helper? ${c.staff.name} would work on this task with ${c.model} on ${c.pc.name}${web ? ', reading web pages for it' : ''}: "${oneLine(task, 160)}"`;
 
-/** The line for the system turn when helpers are offered. */
-export const HELPER_LINE = 'You can give a task to a helper with ask_helper: another hire whose model works on it on its own PC and sends back only its answer. Give each helper one clear task in words with all it needs, since it does not see this chat. Several helpers can work at once: call ask_helper for each in the same turn. Give a helper a page or a search to read and summarise (web: true), and you get back only its summary. A helper can be wrong: check what it says before you rely on it. Put the helpers\' answers together in your own answer here in the chat; do not save them to a file unless the person asked for one.';
+/**
+ * The line for the system turn when helpers are offered. `web`: Web is on in this chat. With it off the line used to
+ * offer web reading all the same, and a slow model wrote helper calls for web questions that could only be refused
+ * (HP 800, overnight test 21 Dec 2026).
+ */
+export const helperLine = (web: boolean): string => `You can give a task to a helper with ask_helper: another hire whose model works on it on its own PC and sends back only its answer. Give each helper one clear task in words with all it needs, since it does not see this chat. Several helpers can work at once: call ask_helper for each in the same turn. ${web ? 'Give a helper a page or a search to read and summarise (web: true), and you get back only its summary. ' : 'Web is off in this chat, so helpers cannot search or read web pages either. '}A helper can be wrong: check what it says before you rely on it. Put the helpers\' answers together in your own answer here in the chat; do not save them to a file unless the person asked for one.`;
 
 const oneLine = (s: string, most: number) => {
   const t = s.replace(/\s+/g, ' ').trim();
@@ -103,9 +107,15 @@ export function fitChoices(all: HelperChoice[]): HelperChoice[] {
   return all.filter(c => c.group !== 'none').sort((a, b) => Number(!!a.busy) - Number(!!b.busy) || rank[a.group] - rank[b.group] || (b.tps ?? 0) - (a.tps ?? 0));
 }
 
-/** The tool as the lead is offered it, its description naming each helper. */
+/**
+ * The tool as the lead is offered it, its description naming each helper. Only what stays the same from one answer to
+ * the next, in name order: the tools sit at the start of the prompt, and the helpers' speeds and busy state (which move
+ * after every relayed answer) changed it each time, so the runner read the whole chat again on every message (37 minutes
+ * on the HP 800 for what took a minute elsewhere, overnight test 21 Dec 2026). Busy is said when a busy helper is asked.
+ */
 export function helperDef(choices: HelperChoice[], web: boolean): ToolDef {
-  const list = choices.map(c => `${c.staff.name} (on ${c.pc.name}, ${c.level}, ${c.model}, ${c.tps ? `${c.tps.toFixed(1)} tok/s last time` : 'speed not measured'}${c.group === 'untested' ? ', untested with tools' : ''}${c.busy ? `, BUSY now: ${c.busy}, so a task would wait` : ''})`).join('; ');
+  const named = [...choices].sort((a, b) => a.staff.name.localeCompare(b.staff.name) || a.pc.name.localeCompare(b.pc.name));
+  const list = named.map(c => `${c.staff.name} (on ${c.pc.name}, ${c.level}, ${c.model}${c.group === 'untested' ? ', untested with tools' : ''})`).join('; ');
   return {
     type: 'function',
     function: {
@@ -114,7 +124,7 @@ export function helperDef(choices: HelperChoice[], web: boolean): ToolDef {
       parameters: {
         type: 'object',
         properties: {
-          staff: { type: 'string', enum: choices.map(c => c.staff.name), description: 'The helper\'s name, as listed.' },
+          staff: { type: 'string', enum: named.map(c => c.staff.name), description: 'The helper\'s name, as listed.' },
           task: { type: 'string', description: 'The task in plain words, with everything the helper needs to do it.' },
           ...(web ? { web: { type: 'boolean', description: 'true when the task needs web pages searched or read (the helper reads them and sends back a summary).' } } : {}),
         },
@@ -203,6 +213,9 @@ const newId = () => `h${Date.now().toString(36)}${(seq++).toString(36)}`;
 export function makeHelpers(d: HelperDeps): { defs: ToolDef[]; lines: string[]; has: (name: string) => boolean; words: (args: string) => string; run: (name: string, args: string, signal?: AbortSignal) => Promise<string> } | null {
   const choices = fitChoices(d.choices);
   if (!choices.length) return null;
+  // Busy helpers already pointed elsewhere in this answer: asked again, the task goes to them and waits.
+  const pointed = new Set<HelperChoice>();
+  const standing = (c: HelperChoice) => (c.group === 'untested' ? 1 : 0);
   const now = d.now ?? Date.now;
   const named = (args: string): { c?: HelperChoice; task: string; web: boolean; bad?: string } => {
     let a: Record<string, unknown>;
@@ -228,6 +241,13 @@ export function makeHelpers(d: HelperDeps): { defs: ToolDef[]; lines: string[]; 
     const tools = got.web ? d.web?.() ?? null : null;
     if (got.web && !tools) return `Not done: Web is not on in this chat, so ${c.staff.name} cannot read pages for you. Do it without the web, or say the person can turn Web on.`;
     if (got.web && !c.tools) return `Not done: ${c.pc.name} runs an older TOMLIN that cannot read pages for a helper. Ask another helper, or do it yourself.`;
+    // Busy now (the tool no longer says so): a free helper as good (tested with tools when this one is) is named
+    // once instead of waiting behind that PC's work. With none, or asked for this one again, the task waits as before.
+    if (c.busy && !pointed.has(c)) {
+      const free = choices.find(x => x !== c && !x.busy && standing(x) <= standing(c) && (!got.web || x.tools));
+      if (free) pointed.add(c);
+      if (free) return `Not asked: ${c.pc.name} is busy now (${c.busy}), so ${c.staff.name}'s task would wait. ${free.staff.name} (on ${free.pc.name}) is free: call ${HELPER_TOOL} with staff "${free.staff.name}", or do it yourself.`;
+    }
     if (!(await d.allow(helperAsk(c, got.task, got.web)))) return `The person did not allow a helper for this task, so nothing was asked of ${c.staff.name}. Do this part yourself, or say plainly that it was not done.`;
 
     const r: HelperRun = { id: newId(), chat: d.chat, staff: { ...c.staff }, pc: { ...c.pc }, model: c.model, task: got.task, state: 'waiting', text: '', tokens: 0, tps: 0, started: now() };
@@ -308,7 +328,7 @@ export function makeHelpers(d: HelperDeps): { defs: ToolDef[]; lines: string[]; 
 
   return {
     defs: [helperDef(choices, !!d.web)],
-    lines: [HELPER_LINE],
+    lines: [helperLine(!!d.web)],
     has: name => name === HELPER_TOOL,
     words: args => {
       const got = named(args);

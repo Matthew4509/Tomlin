@@ -49,6 +49,8 @@ async function drawInstall() {
   $('#node-install-hand-zip').hidden = !v.restarts;
   if (v.repo) $('#node-install-releases').href = `https://github.com/${v.repo}/releases`;
   drawStarAsk(v);
+  // The newer llama.cpp runners, under Update this install (their own section of the page).
+  void drawLatestRunners();
   // A download from git still going (the page was left and opened again): followed again.
   if (v.git && ['downloading', 'checking', 'opening'].includes(v.git.state) && !gitFollowing) followGit();
   // The heading is the version that runs; the row says when it was put on this PC (its build in the tooltip).
@@ -399,4 +401,119 @@ function drawUpdateAll(pcs) {
     : can.length ? '' : pcs.length ? `Every linked PC that answers runs this version${off ? ` (${off} not answering now)` : ''}.` : 'No linked PCs yet.';
   $('#node-update-all-line').textContent = [updateAllFaults, state].filter(Boolean).join(' ');
   drawHostPin();
+}
+
+// ---- Newer llama.cpp runners: the newest chat runner build from llama.cpp's GitHub (src/server/runnerlatest.ts), for a
+// model the runners that come with TOMLIN cannot read yet. Check now, then per device: Install, Test it with a model
+// (the gear's Test now), Use it, Go back. Drawn under Update this install on Manage updates. ----
+
+/** The section, made once and put before Update your linked PCs. */
+let latestBox = /** @type {HTMLElement | null} */ (null);
+/** The last answer of /api/runtimes/latest, a fault to show, and the timer that follows a download. */
+const latestUi = { v: /** @type {any} */ (null), said: '', timer: 0, test: /** @type {Record<string, string>} */ ({}), testSaid: /** @type {Record<string, string>} */ ({}) };
+
+const LATEST_DEVICE = { cpu: 'Processor (CPU)', vulkan: 'Any graphics chip (Vulkan)', cuda: 'NVIDIA card (CUDA)' };
+
+function latestSection() {
+  if (latestBox) return latestBox;
+  const page = $('#updates-page');
+  if (!page) return null;
+  latestBox = el('section', { class: 'set-part', id: 'upd-runners', 'aria-labelledby': 'upd-runners-title' });
+  page.insertBefore(latestBox, $('#upd-network'));
+  return latestBox;
+}
+
+async function latestAsk(body) {
+  try {
+    latestUi.v = await api('/api/runtimes/latest', body);
+    latestUi.said = latestUi.v.said ?? '';
+  } catch (e) {
+    latestUi.said = e.message;
+    if (e.data?.devices) latestUi.v = e.data;
+  }
+  drawLatestRunners(false);
+}
+
+/** A download running: the box is asked again every 2 s until it ends. */
+function latestFollow() {
+  clearTimeout(latestUi.timer);
+  if (!latestUi.v?.devices?.some(d => d.getting && !d.getting.done && !d.getting.error)) return;
+  latestUi.timer = setTimeout(async () => {
+    latestUi.v = await api('/api/runtimes/latest').catch(() => latestUi.v);
+    drawLatestRunners(false);
+  }, 2000);
+}
+
+/** Test now with one chat model on that runner (the same test as the gear's Test now), followed until it ends. */
+async function latestTest(d, model, said) {
+  said.textContent = 'Starting the test…';
+  try {
+    await api('/api/runner-test', { model, runner: d.id });
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1500));
+      const t = (await api('/api/runner-test')).test;
+      if (!t) break;
+      said.textContent = t.state === 'running' ? t.now || 'Testing…' : t.said;
+      if (t.state !== 'running') break;
+    }
+  } catch (e) {
+    said.textContent = e.message;
+  }
+  latestUi.testSaid[d.device] = said.textContent ?? '';
+}
+
+function latestRow(d) {
+  const g = d.getting;
+  const running = g && !g.done && !g.error;
+  const lines = [];
+  if (d.offer) lines.push(d.offer.newer ? `llama.cpp ${d.offer.build}${d.offer.cuda ? `, CUDA ${d.offer.cuda}` : ''}: ${dlSize(d.offer.bytes)}. Newer than ${d.here ? `${d.here}, the newest here` : 'any here'}.` : `Nothing newer: llama.cpp's newest, ${d.offer.build}, is no newer than ${d.here} here.`);
+  if (d.installed) lines.push(`Installed: ${d.installed.name}.${d.use ? ' Used first for this device.' : ' Auto picks it only after the runners that come with TOMLIN.'}`);
+  if (d.why) lines.push(d.why);
+  if (g?.error) lines.push(`✕ ${g.error}`);
+  const side = el('span', { class: 'set-side' });
+  const step = (text, body, cls = 'btn', title = '') => el('button', { class: cls, type: 'button', text, title, onclick: e => { e.currentTarget.disabled = true; latestAsk(body); } });
+  if (running) {
+    const pc = g.bytes ? Math.floor((g.got / g.bytes) * 100) : 0;
+    side.append(el('span', { class: 'hint', role: 'status', text: `${g.checking ? 'Checking' : 'Downloading'} ${pc}% of ${dlSize(g.bytes)}` }), step('Stop', { action: 'stop', device: d.device }, 'btn quiet'));
+  } else if (d.offer && d.offer.newer && !d.offer.same) {
+    side.append(step(`Install ${dlSize(d.offer.bytes)}`, { action: 'install', device: d.device }, 'btn primary', 'Downloads it from llama.cpp\'s GitHub, checks each file by its SHA-256 and unpacks it for this PC. Nothing changes for your models until you choose Use it.'));
+  }
+  if (d.installed && !running) {
+    if (!d.why) side.append(d.use ? step('Stop using it', { action: 'use', device: d.device, on: false }, 'btn quiet', 'Auto picks the runner as before; it stays installed.') : step('Use it', { action: 'use', device: d.device }, 'btn', 'Puts it first for this device: each model uses it from its next load.'));
+    side.append(step('Go back', { action: 'back', device: d.device }, 'btn quiet', 'Takes it off this PC: models held to it go back to Auto. The runners that come with TOMLIN stay as they are.'));
+  }
+  const row = el('div', { class: 'set-row' }, el('span', { class: 'set-txt' }, el('b', { text: LATEST_DEVICE[d.device] ?? d.device }), ...lines.map(t => el('span', { class: t.startsWith('✕') ? 'set-about fault-line' : 'set-about', text: t }))), side);
+  if (!d.installed || running) return [row];
+  // Test it with a model: one of this PC's own chat models, on this runner only.
+  const models = (app.models?.chat ?? []).filter(m => m.where !== 'ollama');
+  if (!models.length) return [row, el('p', { class: 'hint', text: 'Test it with a model: there is no chat model on this PC to test with yet.' })];
+  const pick = el('select', { 'aria-label': `Model to test ${d.installed.name} with`, onchange: e => { latestUi.test[d.device] = e.target.value; } }, ...models.map(m => el('option', { value: m.id, text: m.name })));
+  pick.value = latestUi.test[d.device] && models.some(m => m.id === latestUi.test[d.device]) ? latestUi.test[d.device] : models[0].id;
+  const said = el('span', { class: 'hint', role: 'status', text: latestUi.testSaid[d.device] ?? '' });
+  const go = el('button', { class: 'btn', type: 'button', text: 'Test', title: 'Loads that model on this runner only, asks a short question, a short answer and a long prompt. Nothing is changed: you choose afterwards.', onclick: e => { e.currentTarget.disabled = true; latestTest(d, pick.value, said).finally(() => { go.disabled = false; }); } });
+  return [row, el('div', { class: 'set-block' }, el('label', { class: 'mp-to' }, el('span', { text: 'Test it with a model ' }), pick), ' ', go, ' ', said)];
+}
+
+/** Draws the box; `ask` (opening the page) reads where it stands first. */
+async function drawLatestRunners(ask = true) {
+  const box = latestSection();
+  if (!box) return;
+  if (ask) latestUi.v = await api('/api/runtimes/latest').catch(() => latestUi.v);
+  const v = latestUi.v;
+  const check = el('button', { class: 'btn', type: 'button', text: 'Check now', title: 'Asks llama.cpp\'s GitHub for its newest build', onclick: e => { e.currentTarget.disabled = true; e.currentTarget.textContent = 'Checking…'; latestAsk({ action: 'check' }); } });
+  const linux = v && v.platform !== 'win32';
+  const when = v?.checked ? `Last checked ${new Date(v.checked.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${v.checked.build ? `: llama.cpp's newest build is ${v.checked.build}` : ''}.` : 'Not checked yet.';
+  const rows = (v?.devices ?? []).flatMap(latestRow);
+  box.replaceChildren(
+    el('h3', { id: 'upd-runners-title', text: 'Newer llama.cpp runners' }),
+    el('div', { class: 'set-card' },
+      el('div', { class: 'set-row' },
+        el('span', { class: 'set-txt' }, el('b', { text: 'From llama.cpp\'s GitHub' }),
+          el('span', { class: 'set-about', text: linux ? 'On Linux the runners come with the Bootable USB stick: mint the stick again on your admin PC to get a newer one.' : 'For a model the runners that come with TOMLIN cannot read yet. Each file is checked by its SHA-256 before it is used. Not tried by TOMLIN\'s maker: test it with a model first; Go back takes it away again.' })),
+        linux ? null : el('span', { class: 'set-side' }, check)),
+      linux ? null : el('div', { class: 'set-block' },
+        el('p', { class: v?.checked?.error ? 'hint fault-line' : 'hint', role: 'status', text: [v?.checked?.error || when, latestUi.said].filter(Boolean).join(' ') }),
+        v?.checked && !v.checked.error && !rows.length ? el('p', { class: 'hint', text: 'Nothing this PC can use came with that build.' }) : null),
+      ...rows));
+  latestFollow();
 }

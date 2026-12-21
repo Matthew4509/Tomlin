@@ -29,6 +29,7 @@ import { queuedMessage } from './chat.ts';
 import { pickedStyle, SAMPLE_PROMPT, sampleItems, sampleStyles } from '../styles.ts';
 import { keepSample, sampleSide } from './stylesamples.ts';
 import { inUse } from '../pcbusy.ts';
+import { choicesFor, type Share } from '../queuesplit.ts';
 
 const FILE = join(HOME.data, 'queue.json');
 /** Runs an agent's item (set by src/server/agents.ts at start, which imports this file). */
@@ -58,8 +59,11 @@ async function artistOf(it: QItem) {
   return it.as ? staff.get(it.as) ?? null : await imageSpecialist() ?? null;
 }
 
-/** The lanes (PCs) an item needs now, and that PC's name: worked out from the hire's first brain, nothing asked or loaded. */
-async function lanesOf(it: QItem): Promise<{ lanes: string[]; name: string }> {
+/**
+ * The lanes (PCs) an item needs now, and that PC's name: worked out from the hire's first brain, nothing asked or loaded.
+ * A chat message also names its hire (`staff`), whose queue may be shared with other PCs (src/queuesplit.ts).
+ */
+async function lanesOf(it: QItem): Promise<{ lanes: string[]; name: string; staff?: string }> {
   const pcName = async (lane: string) => {
     if (lane === 'here') return 'this PC';
     // Two linked PCs with one name ("Worker PC") are told apart (src/brains.ts pcLabels), as the staff cards do.
@@ -82,7 +86,7 @@ async function lanesOf(it: QItem): Promise<{ lanes: string[]; name: string }> {
   if (it.kind === 'chat') {
     const info = it.chat ? await chats.get(it.chat) : null;
     const m = info && staffId(info.who) ? staff.get(info.who.slice(6)) : undefined;
-    return ofRefs(m ? brains.refsOf(m) : []);
+    return { ...(await ofRefs(m ? brains.refsOf(m) : [])), ...(m ? { staff: m.id } : {}) };
   }
   // A project: one at a time (one job action runs at a time), on the PC of its next step's worker.
   // Back from its picture: the step after it decides (the picture's step is marked done as it goes on).
@@ -113,7 +117,7 @@ async function pump(): Promise<void> {
     const q = Q.cleanQueue(await readData(FILE, Q.EMPTY, Q.FILE_SHAPE));
     now = q;
     if (q.paused) return;
-    const lanes = new Map<string, { lanes: string[]; name: string }>();
+    const lanes = new Map<string, { lanes: string[]; name: string; staff?: string }>();
     for (const it of q.items) if (it.state === 'waiting') lanes.set(it.id, await lanesOf(it));
     const busy = busyOutside();
     // N1: an agent's run for this PC waits while a person uses it (a game, another program on the card, keys pressed
@@ -122,16 +126,20 @@ async function pump(): Promise<void> {
     const look = agentHere && !busy.has('here') && !q.items.some(x => x.state === 'running' && x.lanes?.includes('here'));
     const use = look ? await inUse({ node: jobRoutes.shareOn() }) : { busy: false, why: '' };
     if (look || !agentHere) agentHold.why = use.busy ? use.why : '';
-    const start = Q.toStart(q, it => lanes.get(it.id)?.lanes ?? ['here'], busy, Date.now(), it => use.busy && it.kind === 'agent' && (lanes.get(it.id)?.lanes ?? []).includes('here'));
-    for (const it of start) {
-      const at = lanes.get(it.id)!;
+    // A shared queue (Split the queue): a message may start on another PC that holds its hire's model when its own is taken.
+    const shares = q.shares ?? [];
+    const choices = (it: QItem) => { const at = lanes.get(it.id); return at ? choicesFor(it, at.staff, at.lanes, shares).filter(c => !busy.has(c.lane)) : []; };
+    const start = Q.startsOf(q, it => lanes.get(it.id)?.lanes ?? ['here'], busy, Date.now(), it => use.busy && it.kind === 'agent' && (lanes.get(it.id)?.lanes ?? []).includes('here'), choices);
+    for (const { item: it, share } of start) {
+      const own = lanes.get(it.id)!;
+      const at = share ? { lanes: [share.lane], name: share.name } : own;
       // Started only if it is still waiting and the queue is not paused, as saved now: a Cancel or Stop pressed while
       // this pass was looking is never run over.
       let started = false;
       await change(x => {
         const y = find(x, it.id);
         if (y && y.state === 'waiting' && !x.paused) {
-          Object.assign(y, { state: 'running', started: new Date().toISOString(), lanes: at.lanes, laneName: at.name, note: undefined, error: undefined });
+          Object.assign(y, { state: 'running', started: new Date().toISOString(), lanes: at.lanes, laneName: at.name, on: share?.ref, note: undefined, error: undefined });
           started = true;
         }
       });
@@ -365,9 +373,10 @@ async function runChat(it: QItem, signal: AbortSignal, st: { stage: string }): P
   // Its line says how far the answer is (loading, asked, working it out, writing), not "Starting" until it ends.
   const r = await queuedMessage(it.chat ?? '', it.message ?? it.title, it.think === true, signal, it.added, (event, data) => {
     st.stage = Q.chatStage(event, data, st.stage);
-  }, it.id);
+  }, it.id, it.on ?? '');
   if ('error' in r) return { state: 'failed', error: r.error };
-  return { state: 'done', result: `${r.who} answered (${r.ran}).` };
+  // Shared out (Split the queue): its line says which PC answered.
+  return { state: 'done', result: `${r.who} answered${it.on ? ` on ${it.laneName || 'a linked PC'}` : ''} (${r.ran}).` };
 }
 
 /**
@@ -544,6 +553,32 @@ export async function reassignWaiting(ids: string[], as: string): Promise<number
   await change(q => { n = Q.reassign(q, ids, as); });
   if (n) void pump();
   return n;
+}
+
+// ---- Split the queue (src/server/queuesplit.ts) ----
+
+/** The list as saved last, and the hire each waiting or running chat message is for. */
+export async function splitNow(): Promise<{ q: Queue; staffOf: Map<string, string> }> {
+  const staffOf = new Map<string, string>();
+  for (const it of now.items) {
+    if (it.kind !== 'chat' || (it.state !== 'waiting' && it.state !== 'running')) continue;
+    const s = (await lanesOf(it).catch(() => null))?.staff;
+    if (s) staffOf.set(it.id, s);
+  }
+  return { q: now, staffOf };
+}
+
+/** The lanes a hire's work goes to on its own PC, as the queue works it out. */
+export const ownLane = (refs: string[]) => (refs[0] ? jobRoutes.laneOfRef(refs[0]) : 'here');
+
+/** Shares a hire's queue with these PCs, or stops sharing it (null). What already runs finishes where it is. */
+export async function setShare(staffId: string, share: Share | null): Promise<void> {
+  await change(q => {
+    const rest = (q.shares ?? []).filter(x => x.staff !== staffId);
+    q.shares = share ? [...rest, share] : rest;
+    if (!q.shares.length) delete q.shares;
+  });
+  void pump();
 }
 
 // ---- What the page reads ----

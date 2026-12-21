@@ -29,6 +29,8 @@ const mp = {
   tools: 'any',
   /** Fits my card ticked: only chat models with a size that sits wholly on the graphics cards; cards = {n, total} (/api/models). */
   card: false, cards: /** @type {any} */ (null),
+  /** Recommended for this PC (/api/recommend): {line, picks: [{label, repo, name, about, line}]}. */
+  rec: /** @type {any} */ (null),
   /** Fits (the drop-down): '' = all sizes, 'here' = fits this PC, or a linked PC's id = fits that PC (its memory). */
   fitOn: '',
   /** Download's To list: the linked PCs (/api/network: name, and fetchCode, '' when one can download a model itself now),
@@ -719,6 +721,8 @@ function mpItems() {
   for (const x of d.helpers) items.push({ id: `helper:${x.id}`, kind: 'helper', name: x.name, tag: '', about: x.about ?? '', more: [`Licence: ${x.licence}`], state: regState(x), button: downloadBtn(x), bytes: x.bytes });
   for (const c of d.chat) items.push({ id: `chat:${c.id}`, kind: 'chat', name: c.name, tag: MP_GB(c.bytes), about: c.where === 'ollama' ? 'From Ollama\'s models (the file stays where Ollama keeps it).' : c.where === 'other' ? 'From your other models folder (models-folder.txt); the file stays there.' : 'In TOMLIN\'s models folder.', more: [`File: ${c.id}`, cardText(c)].filter(Boolean), state: '✓ On this PC', button: null, params: paramsFromName(c.name), bytes: c.bytes, card: c.card ?? null, moe: !!c.moe, caps: c.caps ?? null, toolGroup: c.toolGroup ?? null });
   for (const r of mp.runners ?? d.runtimes) items.push({ id: `runner:${r.id}`, kind: 'runner', name: r.name, tag: '', about: `${r.installed ? 'Installed: it runs the models.' : `Not on this PC (${MP_GB(r.bytes)}).`}${r.video ? ' It makes pictures and video clips.' : ''}`, more: runnerMore(r), state: r.installed ? '✓ Installed' : 'Not installed', button: runnerButtons(r), left: runnerTest(r) });
+  // A pointer to the newer llama.cpp runners (Manage updates): they are installed and taken away there, not here.
+  items.push({ id: 'runner:latest', kind: 'runner', name: 'Newer llama.cpp runners', tag: '', about: 'A newer build of the chat runner, straight from llama.cpp\'s GitHub, for a model the runners listed here cannot read yet: under Manage updates.', more: ['Checked by its SHA-256 as these are, but not tried by TOMLIN\'s maker. Go back there takes it away again.'], state: '', button: el('button', { class: 'btn quiet', type: 'button', text: 'Open Manage updates', onclick: () => app.openUpdateInstall?.() }) });
   for (const p of POPULAR) items.push({ id: `popular:${p.repo}`, kind: 'popular', name: p.name, tag: 'Suggested', about: p.about, more: [`From huggingface.co/${p.repo}.`], repo: p.repo });
   return items;
 }
@@ -760,6 +764,9 @@ function hfRow(x) {
     el('div', { class: 'mp-text' },
       el('div', { class: 'mp-name' }, el('b', { text: x.name }), x.tag ? el('span', { class: 'mp-tag', text: x.tag }) : null, ...toolMarks({ ...x, caps: capsOfItem(x) })),
       el('p', { class: 'mp-size', text: hfLine(x) }),
+      // Its kind of model (its GGUF's architecture) is one no chat runner here reads: still listed, and the way to a newer one.
+      s?.notYet ? el('p', { class: 'mp-size mp-notyet' }, `▲ Not compatible yet: needs a newer llama.cpp (its kind, "${s.arch}", is not one this PC's runners read). `,
+        el('button', { class: 'link', type: 'button', text: 'Newer llama.cpp runners', title: 'Opens Manage updates, where a newer llama.cpp runner can be installed from llama.cpp\'s GitHub.', onclick: () => app.openUpdateInstall?.() })) : null,
       el('p', { class: `mp-about${open ? ' open' : ''}`, text: x.about }),
       el('div', { class: 'mp-links' },
         others ? el('button', { class: 'link', type: 'button', 'aria-expanded': String(mp.more.has(x.repo)), text: mp.more.has(x.repo) ? 'Hide the sizes' : `Available in (${s.models.length}) sizes.`, onclick: () => { if (mp.more.has(x.repo)) mp.more.delete(x.repo); else mp.more.add(x.repo); mpDraw(); } }) : null,
@@ -909,6 +916,21 @@ function mpTestLine(x) {
     mine ? el('span', { class: 'hint', role: 'status', text: running ? j.now : j.said }) : null,
     mine && !running && mpTest.said ? el('span', { class: 'warn-line', text: mpTest.said }) : null,
     parts);
+}
+
+/**
+ * Recommended for this PC: up to three chat models picked for this PC's card and RAM (src/recommend.ts), each a
+ * Hugging Face row with its Download. Shown over the list while nothing is searched or filtered.
+ */
+function mpRecDraw(show) {
+  const box = $('#mp-rec');
+  const r = mp.rec;
+  box.hidden = !show || !r?.picks?.length;
+  if (box.hidden) return void box.replaceChildren();
+  box.replaceChildren(
+    el('h3', { id: 'mp-rec-title', text: 'Recommended for this PC' }),
+    el('p', { class: 'hint', text: r.line }),
+    ...r.picks.flatMap(p => hfRow({ id: `rec:${p.repo}`, kind: 'popular', name: p.name, tag: p.label, about: `${p.line} ${p.about}`, more: [], repo: p.repo })));
 }
 
 function mpRow(x) {
@@ -1173,6 +1195,7 @@ function mpDraw() {
   $('#mp-folder-box').hidden = !importing;
   const list = $('#mp-list');
   list.hidden = importing;
+  mpRecDraw(!importing && !q && !filtering && !mp.terms.size && !mp.moe && !mp.caps.size && !mp.torOnly && mp.show !== 'only' && mp.tools === 'any' && hfInCats());
   // Torrents ticked: Pirate Face's models matching the search, each with its seeds and Get by torrent.
   if (mp.cats.has('torrents') && !importing) return void list.replaceChildren(...torSearchRows());
   // Available as torrent: what Pirate Face has for the words typed (the picked list with nothing typed).
@@ -1316,7 +1339,7 @@ function mpHfSearch(now = false) {
 
 /** The suggested chat models' sizes, read from Hugging Face once while the page is open. */
 async function mpPopularSizes() {
-  const want = POPULAR.map(p => p.repo).filter(r => !mp.sizes[r] || mp.sizes[r].error);
+  const want = [...new Set([...POPULAR.map(p => p.repo), ...(mp.rec?.picks ?? []).map(p => p.repo)])].filter(r => !mp.sizes[r] || mp.sizes[r].error);
   if (!want.length) return;
   for (const r of want) mp.sizes[r] = { busy: true };
   try {
@@ -1347,6 +1370,7 @@ async function mpLoad() {
   mpSetJob(j);
   mpDraw();
   mpPopularSizes();
+  api('/api/recommend').then(r => { mp.rec = r; mpPopularSizes(); mpDraw(); }).catch(() => undefined);
   // A tool test running (started here before, or still going): followed again.
   api('/api/tool-test').then(r => {
     mpTest.job = r.job;

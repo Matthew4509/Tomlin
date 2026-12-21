@@ -13,6 +13,8 @@ import { placeOf, SHOW_ME_TOOL, WORDS_AGAIN, WORDS_PLEASE, writtenShowMe } from 
 import { GB, SECURITY_HEADERS, type Routes, json, store } from './core.ts';
 import { chatLetGo, chatList, connectChat, runnerAsked, runnerFor, runnerUsed } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
+import { pcFacts } from './recommend.ts';
+import { helpOffer } from '../helpoffer.ts';
 
 /** "Small" for Help: a chat model file of this size or less (Gemma 4 E2B is 3.2 GB, a Qwen 4B about 2.5-5 GB). */
 export const HELP_MAX_BYTES = 6 * GB;
@@ -23,10 +25,11 @@ export const HELP_MAX_BYTES = 6 * GB;
 export const HELP_RECOMMENDED = /qwen3\.5-4b/i;
 /** The choice for a smaller PC: marked so and listed next (Gemma 4 E2B: 3.2 GB, answers in under a second on a card). */
 export const HELP_SMALLER = /gemma-4-E2B/i;
-/** What Help offers to download when this PC has no small chat model (through the Models page's own download). */
-export const HELP_DOWNLOAD = { repo: 'unsloth/Qwen3.5-4B-GGUF', rev: 'main', name: 'Qwen3.5-4B-Q8_0', file: 'Qwen3.5-4B-Q8_0.gguf', bytes: 4.5 * GB } as const;
-/** And for a smaller PC. */
-export const HELP_DOWNLOAD_SMALL = { repo: 'unsloth/gemma-4-E2B-it-GGUF', rev: 'main', name: 'gemma-4-E2B-it-UD-Q4_K_XL', file: 'gemma-4-E2B-it-UD-Q4_K_XL.gguf', bytes: 3.2 * GB } as const;
+/**
+ * What Help offers to download when this PC has no small chat model (through the Models page's own download): one
+ * file picked from this PC's card and RAM (src/helpoffer.ts), the other sizes under it.
+ */
+const helpOfferHere = () => helpOffer(pcFacts());
 /** Help's own chat, in the data folder. No other part of TOMLIN reads it (src/chats.ts lists chat.json and chats/ only). */
 export const HELP_FILE = 'help-chat.json';
 /** At most this many rounds of show_me calls in one answer; then it answers in words. */
@@ -134,7 +137,7 @@ async function helpView() {
   const pick = helpPick(models, s.helpModel);
   const runner = pick ? runnerFor(pick) : null;
   const state = !runner ? 'not loaded' : runner.view.state === 'connected' ? 'loaded' : 'loading';
-  return { models, pick, state, error: runner?.view.state === 'failed' ? runner.view.error ?? '' : '', answering: !!answering, lines: await readLines(), download: HELP_DOWNLOAD, downloadSmall: HELP_DOWNLOAD_SMALL, maxBytes: HELP_MAX_BYTES };
+  return { models, pick, state, error: runner?.view.state === 'failed' ? runner.view.error ?? '' : '', answering: !!answering, lines: await readLines(), offer: helpOfferHere(), maxBytes: HELP_MAX_BYTES };
 }
 
 /** Help asks one question and streams the answer: text, show (a place to glow), done, stopped or error. */

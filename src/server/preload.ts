@@ -14,6 +14,7 @@ import { chatLetGo, chatList, chatPlace, connectChat, runnerFor, runnerUsed, run
 import { finderBusy } from './finder.ts';
 import { transfers } from '../jobrun/copies.ts';
 import { jobRoutes } from './jobs.ts';
+import { speedTestRunning } from '../speedtest.ts';
 
 export { holdPreload };
 
@@ -60,7 +61,7 @@ export async function preloadTick(): Promise<void> {
       triedUnused: (tried.get(model) ?? 0) > last,
       loaded: !!runnerFor(model),
       anyLoading: runners.some(p => p.view.state === 'loading'),
-      busy: answeringBusy() ? 'a model is answering' : finderBusy() || (copying ? 'a model is being copied' : '') || (impact ? 'a linked PC is using this PC' : ''),
+      busy: answeringBusy() ? 'a model is answering' : speedTestRunning() ? 'the speed test for Max mode is running' : finderBusy() || (copying ? 'a model is being copied' : '') || (impact ? 'a linked PC is using this PC' : ''),
       idleMs: Date.now() - Math.max(startedAt, last),
       bytes: entry?.bytes ?? 0,
       ramFree: freemem(),

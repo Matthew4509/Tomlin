@@ -8,6 +8,7 @@ import { MESSAGE_MAX } from './memory.ts';
 import { CARD_KINDS, type CardKind, PROMPT_MOST, cleanName } from './cards.ts';
 import { isSeed } from './drawrefs.ts';
 import { pickedStyle } from './styles.ts';
+import { cleanShares, type Share, type ShareLane } from './queuesplit.ts';
 
 export type QKind = 'picture' | 'project' | 'chat' | 'agent';
 /** waiting: in line; running; done; needs: a project stopped at a step that needs him; failed; cancelled. */
@@ -29,6 +30,8 @@ export interface QItem {
   lanes?: string[];
   /** That PC's name, for the list ("this PC" for here). */
   laneName?: string;
+  /** Run on another PC than its staff member's own, the queue being shared (src/queuesplit.ts): the model ref used there. */
+  on?: string;
   // ---- A picture ----
   prompt?: string;
   /** The artist (a hire's id) who draws it; none: the first artist on the team. */
@@ -85,6 +88,8 @@ export interface QItem {
 export interface Queue {
   paused: boolean;
   items: QItem[];
+  /** Staff members whose queue is shared with other PCs (Split the queue). */
+  shares?: Share[];
 }
 
 export const EMPTY: Queue = { paused: false, items: [] };
@@ -145,6 +150,7 @@ export function cleanItem(raw: unknown): QItem | null {
     ['think', r.think === true ? true : undefined], ['result', str(r.result, 600)], ['output', str(r.output, 300)], ['handed', str(r.handed, 400)],
     ['error', str(r.error, 600)], ['after', num(r.after, 0, 1e15)], ['tries', num(r.tries, 0, 1000)], ['note', str(r.note, 300)],
     ['seen', r.seen === true ? true : undefined], ['agentRun', id(r.agentRun)], ['card', cardOf(r.card)],
+    ['on', typeof r.on === 'string' && r.on.length <= 400 && !/[\u0000-\u001f\u007f]/.test(r.on) && r.on ? r.on : undefined],
   ];
   for (const [k, v] of keep) if (v !== undefined) (it as unknown as Record<string, unknown>)[k] = v;
   return it;
@@ -156,7 +162,8 @@ export const FILE_SHAPE = { kind: 'object', keys: ['items', 'paused'] } as const
 export function cleanQueue(raw: unknown): Queue {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const items = (Array.isArray(r.items) ? r.items : []).map(cleanItem).filter((x): x is QItem => !!x);
-  return { paused: r.paused === true, items };
+  const shares = cleanShares(r.shares);
+  return { paused: r.paused === true, items, ...(shares.length ? { shares } : {}) };
 }
 
 /**
@@ -175,18 +182,41 @@ export function afterRestart(q: Queue): Queue {
  * goes on).
  */
 export function toStart(q: Queue, lanesOf: (it: QItem) => string[], busy: Set<string>, now = Date.now(), held: (it: QItem) => boolean = () => false): QItem[] {
+  return startsOf(q, lanesOf, busy, now, held).map(x => x.item);
+}
+
+/**
+ * toStart with the lanes each item starts on. `choices`: the other PCs an item may start on when its own is taken (its
+ * staff member's queue is shared, src/queuesplit.ts): it starts on the first that is free and not held by an earlier
+ * item, and `share` names it. Waiting, it holds a place only on its own PC, so a shared PC's own work is never held up
+ * by work that could run elsewhere. Two messages of one chat never run at once (each answer reads the one before), so
+ * a chat message also holds its chat.
+ */
+export function startsOf(q: Queue, lanesOf: (it: QItem) => string[], busy: Set<string>, now = Date.now(), held: (it: QItem) => boolean = () => false, choices: (it: QItem) => ShareLane[] = () => []): { item: QItem; lanes: string[]; share?: ShareLane }[] {
   if (q.paused) return [];
   const taken = new Set(busy);
-  for (const it of q.items) if (it.state === 'running') for (const l of it.lanes ?? []) taken.add(l);
-  const out: QItem[] = [];
+  const chatOf = (it: QItem) => (it.kind === 'chat' && it.chat ? `chat:${it.chat}` : '');
+  for (const it of q.items) if (it.state === 'running') for (const l of [...(it.lanes ?? []), chatOf(it)]) if (l) taken.add(l);
+  const out: { item: QItem; lanes: string[]; share?: ShareLane }[] = [];
   for (const it of q.items) {
     if (it.state !== 'waiting') continue;
     if (it.waitFor && q.items.some(x => x.id === it.waitFor && (x.state === 'waiting' || x.state === 'running'))) continue;
     const lanes = lanesOf(it);
-    if (lanes.every(l => !taken.has(l)) && held(it)) continue;
-    const free = lanes.every(l => !taken.has(l)) && !(it.after && it.after > now);
+    const chat = chatOf(it);
+    const freeNow = (ls: string[]) => ls.every(l => !taken.has(l)) && !(chat && taken.has(chat));
+    if (freeNow(lanes) && held(it)) continue;
+    const ready = !(it.after && it.after > now);
+    if (ready && freeNow(lanes)) {
+      out.push({ item: it, lanes });
+    } else if (ready && !(chat && taken.has(chat))) {
+      const share = choices(it).find(c => !taken.has(c.lane));
+      if (share) {
+        out.push({ item: it, lanes: [share.lane], share });
+        taken.add(share.lane);
+      }
+    }
     for (const l of lanes) taken.add(l);
-    if (free) out.push(it);
+    if (chat) taken.add(chat);
   }
   return out;
 }

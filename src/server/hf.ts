@@ -7,7 +7,9 @@ import { basename, dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
 import { FileClash, cursorPlaces, fetchChecked, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
 import { rangesOf } from '../dlranges.ts';
-import { hasVisionFlags, isMoe, ordered, pick } from '../hflist.ts';
+import { archsOf, hasVisionFlags, isMoe, ordered, pick } from '../hflist.ts';
+import { noRunnerReads } from '../runnerarch.ts';
+import { archsHere } from './runnerlatest.ts';
 import { capsPass, cleanKinds } from '../capabilities.ts';
 import { GB, HOME, type Routes, chatModels, hfList, hidden, json, modelsHome } from './core.ts';
 import { folderOpener } from './places.ts';
@@ -636,10 +638,10 @@ export const hfPost: Routes = {
       let unreached = '';
       for (let read = 0; at < picked.length && found.length < 20 && read < 60 && !limited; ) {
         const lot = picked.slice(at, at + Math.max(6, 20 - found.length));
-        const sized = await inTurns(lot, 6, async ([repo, downloads, likes, params]) => {
+        const sized = await inTurns(lot, 6, async ([repo, downloads, likes, params, , arch]) => {
           try {
             const s = await hfSizes(repo);
-            return { ...s, repo, downloads, likes, gated: false, params: s.params ?? params };
+            return { ...s, repo, downloads, likes, gated: false, params: s.params ?? params, arch: arch ?? null, notYet: false };
           } catch (error) {
             if (hfUnreached(error)) unreached = (error as Error).message;
             return /\b429\b/.test((error as Error).message) || hfUnreached(error) ? 'limited' : null;
@@ -651,6 +653,12 @@ export const hfPost: Routes = {
         for (const x of kept) if (x && x !== 'limited' && x.chat && inB(x.params) && x.models.some(sizeOk) && capsPass(x.caps, kinds)) found.push(x);
         at += kept.length;
         read += kept.length;
+      }
+      // A kind of model (its GGUF's architecture, from the list) that none of this PC's chat runners reads: the row says
+      // "Not compatible yet: needs a newer llama.cpp". Not known (a list scanned before kinds were read): nothing is said.
+      if (found.some(x => (x as { arch?: string | null }).arch)) {
+        const reads = await archsHere(archsOf(list.models)).catch(() => []);
+        for (const x of found as { arch?: string | null; notYet?: boolean }[]) x.notYet = noRunnerReads(x.arch ?? undefined, reads);
       }
       // Nothing read at all: said as a fault, so pressing Search asks again. Some read (looked up earlier): they show, with the fault under them.
       if (unreached && !found.length) return json(res, 502, { error: unreached });

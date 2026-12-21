@@ -278,7 +278,10 @@ export class Runtimes {
   zipOfPin(id: string, k: number): string {
     const part = this.pins[id]?.parts[k];
     if (!part) throw new Error(`There is no part ${k} of the pinned ${id} build.`);
-    return join(this.kept, '_downloads', basename(new URL(part.url).pathname));
+    // A latest runner's zips (src/runnerlatest.ts) carry its id in front, so a CUDA runtime zip of the same name as a
+    // pinned build's, with other bytes, is never taken for that one's.
+    const name = basename(new URL(part.url).pathname);
+    return join(this.kept, '_downloads', /^llama-latest-/.test(id) ? `${id}--${name}` : name);
   }
 
   zipOf(engine: Engine, device: Device, k: number): string {
@@ -292,10 +295,10 @@ export class Runtimes {
 
   downloadNames(): string[] {
     const names: string[] = [];
-    for (const pin of Object.values(this.pins)) {
-      for (const p of pin.parts ?? []) {
+    for (const [id, pin] of Object.entries(this.pins)) {
+      for (const k of (pin.parts ?? []).keys()) {
         try {
-          names.push(basename(new URL(p.url).pathname));
+          names.push(basename(this.zipOfPin(id, k)));
         } catch {
           // A part with no address names no file.
         }
@@ -415,7 +418,9 @@ export const runnerOfPin = (id: string): RunnerName | '' => RUNNER_NAMES.find(r 
  * own pins where it is used: a runner it does not pin, has not unpacked or cannot use leaves the model on Auto.
  */
 export type HeldRunner = RunnerName | `llama-${string}`;
-export const RUNNER_ID = /^llama-(cuda\d{0,2}|vulkan)$/;
+// A latest runner (src/runnerlatest.ts) can be held to as well: llama-latest-cuda, llama-latest-vulkan (and the CPU one
+// for Test now; a model is never held to a CPU runner).
+export const RUNNER_ID = /^llama-(cuda\d{0,2}|vulkan|latest-(?:cuda|vulkan|cpu))$/;
 export const isHeldRunner = (r: unknown): r is HeldRunner => typeof r === 'string' && ((RUNNER_NAMES as string[]).includes(r) || RUNNER_ID.test(r));
 /** The runtimes.json id a held runner names ('' when it names none). */
 export const pinOfRunner = (r: string | undefined): string => (!r ? '' : (RUNNER_NAMES as string[]).includes(r) ? RUNNER_PINS[r as RunnerName] : RUNNER_ID.test(r) ? r : '');

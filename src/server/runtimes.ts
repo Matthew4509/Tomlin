@@ -1,12 +1,15 @@
 // The model runners on this PC, for the Models page's runner rows: which are here, why the CUDA one cannot help (no
 // NVIDIA card, an old driver), downloading a card runner here (CUDA or Vulkan: checked, in the background, with Stop)
-// and taking a CUDA one away. Sending it to a linked PC is src/jobrun/copies.ts runnerTo.
+// and taking a CUDA one away. Sending it to a linked PC is src/jobrun/copies.ts runnerTo. The newer llama.cpp runners
+// fetched from llama.cpp's GitHub have their own routes beside these (src/server/runnerlatest.ts): they are not rows here.
 import { type Progress } from '../download.ts';
 import { pageDownloads, pinWhy } from '../runtimes.ts';
 import { VIDEO_DEVICES } from '../video.ts';
 import { hardware, hwKey, json, runnerChecks, runtimes, type Routes } from './core.ts';
 import { unsafeWhy } from './runnercheck.ts';
 import { images, runners } from './panes.ts';
+import { isLatestId } from '../runnerlatest.ts';
+import { latestGet, latestPost } from './runnerlatest.ts';
 
 /** A download here: how far it is, or how it ended. */
 const getting = new Map<string, { got: number; bytes: number; checking: boolean; error: string | null; done: boolean; stop: AbortController }>();
@@ -16,7 +19,7 @@ const whyHere = (id: string) => pinWhy(runtimes.pins[id], hardware.gpus, hardwar
 const inUse = (device: string) => [...runners, images.pane].some(p => p.view.device === device && (p.view.state === 'connected' || p.view.state === 'loading'));
 
 function list() {
-  return Object.entries(runtimes.pins).map(([id, p]) => {
+  return Object.entries(runtimes.pins).filter(([id]) => !isLatestId(id)).map(([id, p]) => {
     const g = getting.get(id);
     return {
       id,
@@ -45,17 +48,19 @@ function list() {
 function cudaPin(b: Record<string, unknown>) {
   const id = String(b.id ?? '');
   const pin = runtimes.pins[id];
-  return pin && pin.device === 'cuda' ? { id, pin } : null;
+  return pin && pin.device === 'cuda' && !isLatestId(id) ? { id, pin } : null;
 }
 
 export const runtimesGet: Routes = {
   '/api/runtimes': ({ res }) => json(res, 200, { runtimes: list(), nvidia: hardware.gpus.some(g => g.vendor === 'nvidia' && !g.integrated), driver: hardware.nvidiaDriver ?? null }),
+  ...latestGet,
 };
 
 export const runtimesPost: Routes = {
+  ...latestPost,
   '/api/runtimes/get': ({ res, b }) => {
     const id = String(b.id ?? '');
-    const c = pageDownloads(runtimes.pins[id]) ? { id, pin: runtimes.pins[id] } : null;
+    const c = pageDownloads(runtimes.pins[id]) && !isLatestId(id) ? { id, pin: runtimes.pins[id] } : null;
     if (!c) return json(res, 400, { error: 'Only the card runners (CUDA, Vulkan) are downloaded from here; the CPU ones come with TOMLIN.' });
     // The pinned downloads are Windows builds: on Linux the runners come with the Bootable USB stick (tools/usbnode/pins.json).
     if (process.platform !== 'win32') return json(res, 409, { error: 'On Linux the runners come with the Bootable USB stick: mint the stick again on your admin PC (Bootable USB) to get a newer one.' });

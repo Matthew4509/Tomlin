@@ -11,10 +11,18 @@ import type { Socket } from 'node:net';
  */
 export const REQUESTS_PER_SOCKET = 32;
 
+/**
+ * Held half a minute past the 65 s the client is told (keepAliveTimeoutBuffer, Node 24.6 on), as the link door does: a
+ * test client that sat 60 s on a local check sent its next request on a connection that was closed under it ("fetch
+ * failed (UND_ERR_SOCKET)", overnight test 21 Dec 2026).
+ */
+export const KEEP_MS = 65_000;
+export const KEEP_LONGER_MS = 30_000;
 export function keepSocketsOpen(server: Pick<Server, 'keepAliveTimeout' | 'headersTimeout' | 'requestTimeout' | 'maxRequestsPerSocket'>): void {
-  server.keepAliveTimeout = 65_000;
-  // Must be above keepAliveTimeout, or Node closes a reused connection while it waits for the next request's headers.
-  server.headersTimeout = 70_000;
+  server.keepAliveTimeout = KEEP_MS;
+  (server as { keepAliveTimeoutBuffer?: number }).keepAliveTimeoutBuffer = KEEP_LONGER_MS;
+  // Must be above the two together, or Node closes a reused connection while it waits for the next request's headers.
+  server.headersTimeout = KEEP_MS + KEEP_LONGER_MS + 10_000;
   // An upload or answer on a slow link is not cut by a whole-request limit (answers stream for many minutes).
   server.requestTimeout = 0;
   server.maxRequestsPerSocket = REQUESTS_PER_SOCKET;
@@ -42,6 +50,9 @@ export const SLOW_BODY_BYTES = 1024;
 /** How long a reply may wait with nothing of it taken by the client before the connection is closed. */
 export const WRITE_IDLE_MS = 60_000;
 
+/** A request's first path part only ("/api", "/preview"): the rest can name workspace files, and the log goes in reports. */
+const routeOf = (url: string | undefined): string => `/${(url ?? '').split('?')[0].split('/')[1] ?? ''}`;
+
 interface Watch {
   req: IncomingMessage | null;
   /** bytesRead at each tick, newest last (enough to look back BODY_IDLE_MS). */
@@ -58,7 +69,7 @@ interface Watch {
  * not take any of for WRITE_IDLE_MS (it never reads). A body TOMLIN itself has not read yet does not count against the
  * client, and a quiet answer (a model loading) has nothing waiting to go out, so neither is cut.
  */
-export function cutSlowClients(server: Pick<Server, 'on'>, o: { bodyIdleMs?: number; slowBytes?: number; writeIdleMs?: number; tickMs?: number } = {}): void {
+export function cutSlowClients(server: Pick<Server, 'on'>, o: { bodyIdleMs?: number; slowBytes?: number; writeIdleMs?: number; tickMs?: number; say?: (line: string) => void } = {}): void {
   const bodyIdle = o.bodyIdleMs ?? BODY_IDLE_MS;
   const slowBytes = o.slowBytes ?? SLOW_BODY_BYTES;
   const writeIdle = o.writeIdleMs ?? WRITE_IDLE_MS;
@@ -76,13 +87,17 @@ export function cutSlowClients(server: Pick<Server, 'on'>, o: { bodyIdleMs?: num
       const waiting = sock.writableLength;
       if (waiting === 0 || waiting < w.waiting) w.movedAt = now;
       w.waiting = waiting;
-      if (waiting > 0 && now - w.movedAt >= writeIdle) return void sock.destroy();
+      // Each cut is said (none were, so a dropped request could not be told from one): why, and how long it had stood.
+      if (waiting > 0 && now - w.movedAt >= writeIdle) return void (o.say?.(`Closed a connection whose reply was not taken for ${Math.round((now - w.movedAt) / 1000)} s (${waiting} bytes waiting, ${w.req?.method ?? '?'} ${routeOf(w.req?.url)}).`), sock.destroy());
       // The body: only while a request is waiting for it, with all that came already read.
       const req = w.req;
       w.reads.push(sock.bytesRead);
       if (w.reads.length > looks + 1) w.reads.shift();
       if (!req || req.complete || req.readableLength > 0) return void (w.reads = [sock.bytesRead]);
-      if (w.reads.length > looks && sock.bytesRead - w.reads[0] < slowBytes) sock.destroy();
+      if (w.reads.length > looks && sock.bytesRead - w.reads[0] < slowBytes) {
+        o.say?.(`Closed a connection whose request body stalled (${sock.bytesRead - w.reads[0]} bytes in ${Math.round(bodyIdle / 1000)} s, ${req.method} ${routeOf(req.url)}).`);
+        sock.destroy();
+      }
     }, tick);
     timer.unref();
     sock.once('close', () => clearInterval(timer));

@@ -9,6 +9,7 @@ import { MAX_STOPPED, maxFault, ranOutOfMemory } from './llama.ts';
 import { RUNNER_WORD } from './vcrt.ts';
 import { LoadTrack, type LoadPlan } from './loadeta.ts';
 import { watchDrive } from './diskwatch.ts';
+import { speedTestRunning, stopSpeedTest } from './speedtest.ts';
 
 export interface ConnectRequest {
   model: string;
@@ -229,6 +230,8 @@ export class Pane {
     // Drop then Connect at once: the old process is ended first, so the new one is never started beside it unseen.
     if (this.ending) await this.ending;
     if (this.view.state === 'connected' || this.view.state === 'loading') await this.disconnect();
+    // This start's number: a Connect or Disconnect that comes while it waits for the speed test makes it give way.
+    const no = this.startNo;
     if (!req.devices.length) {
       this.set({ state: 'failed', error: req.asked === 'gpu' ? 'GPU cannot be used here: this PC has no graphics chip TOMLIN can use, or no graphics build is installed for it. Press the gear wheel beside Connect, select Run on, pick Auto (or CPU), then press Connect.' : `No model runner (${RUNNER_WORD}) is installed. Run "npm run fetch" in the TOMLIN folder.`, detail: null });
       return this.view;
@@ -239,6 +242,14 @@ export class Pane {
     const startedAt = Date.now();
     this.worker.track = req.plan ? new LoadTrack(req.plan, startedAt) : null;
     this.set({ state: 'loading', model: req.model, modelName: req.modelName, loadStartedAt: startedAt, expectedSeconds: req.plan ? this.worker.track!.view(startedAt).firstSeconds : req.expectedSeconds });
+    // A load always wins over Max mode's speed test: llama-bench is ended first, so the card's room is the load's.
+    if (speedTestRunning()) {
+      this.set({ stage: 'Waiting for the speed test for Max mode to stop' });
+      const ended = await stopSpeedTest();
+      log.info(`${this.name} model`, `${req.modelName}: the speed test for Max mode was stopped so this load gets the graphics card${ended ? '' : ' (it had not ended after 15 s, so the load starts all the same)'}.`);
+      // Another load (or a Disconnect) came meanwhile: its runner is the one, never two on one card.
+      if (no !== this.startNo || this.view.state !== 'loading') return this.view;
+    }
     // The devices that could not run it, each run of them with the same reason said once ("CUDA and Vulkan could not run
     // it (…), so it runs on the CPU"): the reason's first sentence only, so its advice is never repeated per device.
     const fell: { devices: Device[]; said: string; next: Device }[] = [];

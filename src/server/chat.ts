@@ -9,7 +9,7 @@ import { log } from '../log.ts';
 import { HalfAnswers } from '../halfanswer.ts';
 import { cleanDocName, Docs, docSection, findParts, MAX_DOC_BYTES, MAX_DOCS, pagesToRead, picturesNote, picturesSaid, readDoc, reviewSection, sourcesLine, wholeSection, wholeText, type SeePage } from '../docs.ts';
 import type { ChatLine } from '../store.ts';
-import { alwaysReasons, ANSWER_CEILING, cannotThinkSaid, noAnswerSaid, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
+import { alwaysReasons, ANSWER_CEILING, callingWords, cannotThinkSaid, noAnswerSaid, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
 import * as brains from '../brains.ts';
 import { askedPrompt, pictureAsk } from '../chatpic.ts';
 import { isVideographer } from '../clips.ts';
@@ -298,7 +298,7 @@ async function afterLiveAnswer(chatId: string, res: ServerResponse): Promise<voi
  * A message from the queue (src/server/queue.ts), answered with no page open: the same turn as one typed in that chat,
  * saved there; a page that opens the chat follows it. Waits (busy) while that chat is answering something else.
  */
-export async function queuedMessage(chatId: string, message: string, think: boolean, signal: AbortSignal, since = '', onEvent: (event: string, data: Record<string, unknown>) => void = () => undefined, qid = ''): Promise<{ who: string; ran: string } | { error: string }> {
+export async function queuedMessage(chatId: string, message: string, think: boolean, signal: AbortSignal, since = '', onEvent: (event: string, data: Record<string, unknown>) => void = () => undefined, qid = '', on = ''): Promise<{ who: string; ran: string } | { error: string }> {
   const info = await chats.get(chatId);
   if (!info) return { error: 'That chat is not here any more.' };
   if (!chatPersonHere(info.who)) return { error: 'The person in that chat is no longer on the team, so it can be read but not carried on.' };
@@ -350,7 +350,7 @@ export async function queuedMessage(chatId: string, message: string, think: bool
   const stop = () => stopChats(a => a.chatId === chatId);
   signal.addEventListener('abort', stop, { once: true });
   try {
-    await answerTurn(sink as unknown as ServerResponse, () => undefined, { who: info.who, member, own, file, openId: chatId, mode: 'message', message, from: 'the queue', ...(qid ? { queued: qid } : {}), think });
+    await answerTurn(sink as unknown as ServerResponse, () => undefined, { who: info.who, member, own, file, openId: chatId, mode: 'message', message, from: 'the queue', ...(qid ? { queued: qid } : {}), ...(on && own ? { on } : {}), think });
   } finally {
     signal.removeEventListener('abort', stop);
   }
@@ -421,7 +421,7 @@ async function answerTurn(res: ServerResponse, send: (event: string, data: unkno
 }
 
 /** `think`: Think was chosen for this message (the model works it out first, when it can). */
-type TurnAsk = { who: string; member: StaffMember | undefined; own: boolean; file: string; openId: string; mode: 'message' | 'continue' | 'handoff'; message: string; from?: string; queued?: string; think?: boolean; web?: boolean; room?: number; max?: boolean; retry?: boolean; picture?: Picture; keeps?: MemoryWrites };
+type TurnAsk = { who: string; member: StaffMember | undefined; own: boolean; file: string; openId: string; mode: 'message' | 'continue' | 'handoff'; message: string; from?: string; queued?: string; think?: boolean; web?: boolean; room?: number; max?: boolean; retry?: boolean; picture?: Picture; keeps?: MemoryWrites; /** A shared queue's message (src/queuesplit.ts): the hire answers on this model ref only. */ on?: string };
 
 /**
  * What a message may write to memory: 'owner' (the person: "remember ..." keeps a line), 'inbox' (an app whose key may
@@ -569,7 +569,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   let target: Awaited<ReturnType<typeof jobRoutes.hireBrain>> | null = null;
   if (own) {
     try {
-      target = await jobRoutes.hireBrain(member!, text => send('status', { text }), ac.signal);
+      target = await jobRoutes.hireBrain(member!, text => send('status', { text }), ac.signal, t.on);
     } catch (error) {
       // Neither of their brains can answer (their PC is off): the page asks for a backup and sends the message again,
       // so the message is taken back out of the chat for now.
@@ -602,7 +602,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       if (wide !== runner) {
         runner = wide;
         if (target && member) {
-          target = await jobRoutes.hireBrain(member, text => send('status', { text }), ac.signal);
+          target = await jobRoutes.hireBrain(member, text => send('status', { text }), ac.signal, t.on);
           runner = target.here ? target.pane ?? main() : main();
         }
       }
@@ -781,7 +781,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     setPhase(ac, 'thinking');
     Object.assign(working, { text, seconds });
     sendThought(text, seconds);
-  }, onReading: everyFew(1000, (r: Reading) => send('reading', r)) };
+  }, onReading: everyFew(1000, (r: Reading) => send('reading', r)), onCalling: everyFew(1000, (name: string, chars: number) => send('status', { text: callingWords(name, chars) })) };
   let thought: { text: string; seconds: number; stopped?: ThoughtStop } | null = null;
   // Words written before a round of tool calls (a first try it then checked): folded above the answer, never sent back.
   let drafts: string[] = [];
@@ -1181,6 +1181,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       }
       perSecond = target.brain.last?.write ?? 0;
       roundsSaid = target.brain.last?.rounds ?? null;
+      // The word-pieces that PC wrote (it sends them with its speed): the done event said none for every linked PC's
+      // answer, so a program reading it could not tell a stall from a long answer (overnight test, 21 Dec 2026).
+      tokens = target.brain.last?.tokens ?? 0;
     } else {
       if (runner.view.state !== 'connected' || !runner.worker.base) throw new Error('the chat model was disconnected');
       // The web's room: what the context has left after the chat, shared by this answer's results.
@@ -1395,6 +1398,8 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     return void res.end();
   }
   if (!shown.trim() && ac.signal.aborted && !looped) {
+    // Deleted (or emptied) before the first word: the message is not kept either, so that is said instead.
+    if (mark !== store.chatMark(file)) return gone();
     send('error', { text: 'Stopped before the answer began: your message is kept, no answer was written.' });
     return void res.end();
   }

@@ -241,10 +241,11 @@ export const chatGone: Array<(chat: string) => Promise<void> | void> = [];
 
 /** Deletes one chat: its answer stops, its documents, log and the pictures sent in it go; its drawn pictures are kept in the gallery unless `pictures`. */
 async function dropChat(c: ChatInfo, pictures: boolean) {
+  // Marked first: an answer still running for it saves nothing after this, so its file is never written again, and an
+  // answer stopped here before its first word sees the mark and says the chat was deleted, not that the message is kept.
+  store.chatEmptied(chats.file(c.id));
   stopChats(a => a.chatId === c.id);
   for (const gone of chatGone) await Promise.resolve(gone(c.id)).catch(error => console.warn(`Work for a deleted chat could not be stopped: ${(error as Error).message}`));
-  // An answer or picture still running for it saves nothing after this, so its file is never written again.
-  store.chatEmptied(chats.file(c.id));
   // A folder given to it (Folder in the chat box) is forgotten with it; the folder itself is never touched.
   await chatFolders.set(c.id, '');
   if ((await store.settings()).chatId === c.id) await store.saveSettings({ chatId: '' });

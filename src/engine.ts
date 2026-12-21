@@ -87,12 +87,20 @@ const isDeepSeekHybrid = (model: string): boolean => /deepseek[-_ ]?v(?:3[.-][1-
  * answer with no room kept for it (coding test, 5 Dec 2026). "Qwen4B" is a Qwen 3 4B build, not Qwen 4.
  */
 const isQwenHybrid = (model: string): boolean => /qwen3|qwen4(?![0-9]*b)/i.test(model);
+/**
+ * Gemma 4 (E2B, E4B, 12B, 26B-A4B): hybrid. Its template opens the working (<|think|>) only when enable_thinking is
+ * true, and llama-server sets it true unless told. Filed as never thinking, it was never told: it thought before 88% of
+ * Quick answers (overnight test, 21 Dec 2026), and Think never really asked it to. Gemma 2, 3 and 3n have no switch,
+ * nor a Gemma 3 4B build named "gemma-4b" (medgemma-4b, translategemma-4b): "4" then a size in B is not Gemma 4.
+ * The switch sits at the top of the first turn, so moving between Think and Quick in a Gemma 4 chat reads it again.
+ */
+const isGemma4 = (model: string): boolean => /gemma[-_ ]?4(?![0-9]*b)/i.test(model);
 export function thinksOf(model: string): Thinks {
   // GLM 5 and later cannot be stopped (see isGlm5): filed with the always-thinkers, so the working always has room.
   if (isGlm5(model)) return 'always';
   // GLM 4.5 to 4.9 (4.7-Flash included) are hybrid: they think first by default and take enable_thinking to stop.
   // Filed as "never" they got no room for the working, and once it was cut at its limit nothing asked for the answer.
-  if (isGlmHybrid(model) || isDeepSeekHybrid(model)) return 'switch';
+  if (isGlmHybrid(model) || isDeepSeekHybrid(model) || isGemma4(model)) return 'switch';
   if (isQwenHybrid(model)) return /instruct-2507/i.test(model) ? 'never' : /thinking/i.test(model) ? 'always' : 'switch';
   // gpt-oss reasons before every answer and has no off switch (only reasoning_effort): filed with the always-thinkers,
   // so it is given the working's room whatever was chosen.
@@ -124,6 +132,7 @@ function styleOf(model: string, think: boolean): ChatStyle {
   if (isGlm5(model)) return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think, reasoning_effort: think ? 'high' : 'low' } }, systemInFirstMessage: false };
   if (isGlmHybrid(model)) return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think } }, systemInFirstMessage: false };
   if (isDeepSeekHybrid(model)) return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think, thinking: think } }, systemInFirstMessage: false };
+  if (isGemma4(model)) return { sampling: { temperature: 0.8, top_p: 0.95, top_k: 64, presence_penalty: 0.5, chat_template_kwargs: { enable_thinking: think } }, systemInFirstMessage: true };
   if (/gemma/i.test(model)) return { sampling: { temperature: 0.8, top_p: 0.95, top_k: 64, presence_penalty: 0.5 }, systemInFirstMessage: true };
   if (/mistral|ministral|nemo/i.test(model)) return { sampling: { temperature: 0.7, top_p: 0.95, presence_penalty: 0.5, stop: ['[INST]', '</s>'] }, systemInFirstMessage: false };
   return { sampling: { temperature: 0.7, top_p: 0.9, presence_penalty: 0.5 }, systemInFirstMessage: false };
@@ -437,7 +446,9 @@ let reasonedSave: ((models: string[]) => void) | null = null;
 
 /** Started once: the models kept from before (a damaged list is none), and how to keep the list each time it grows. */
 export function keepReasoned(kept: unknown, save: (models: string[]) => void): void {
-  if (Array.isArray(kept)) for (const m of kept.slice(-REASONED_MAX)) if (typeof m === 'string' && m.trim() && m.length <= 400) reasonedUnasked.add(m);
+  // Gemma 4 seen before it was told enable_thinking (until 21 Dec 2026): not kept, so Quick gives it no working's room. A
+  // new sighting (a linked PC on an older TOMLIN that still never tells it) is noted again and counts.
+  if (Array.isArray(kept)) for (const m of kept.slice(-REASONED_MAX)) if (typeof m === 'string' && m.trim() && m.length <= 400 && !isGemma4(m)) reasonedUnasked.add(m);
   reasonedSave = save;
 }
 
@@ -446,7 +457,7 @@ export const alwaysReasons = (model: string): boolean => thinksOf(model) === 'al
 
 /**
  * Said under an answer when Think was chosen for a model that has no Think switch. Nothing for a model that reasons
- * before every answer anyway (LFM 2.5, Ornith, Gemma 4): it did think first, so "cannot think first" would be wrong.
+ * before every answer anyway (LFM 2.5, Ornith): it did think first, so "cannot think first" would be wrong.
  */
 export const cannotThinkSaid = (model: string, name: string): string =>
   alwaysReasons(model) ? '' : `${name || 'This model'} cannot think first, so it answered straight away (Qwen 3 and 3.5, and GLM 4.5 and later, can).`;
@@ -607,6 +618,12 @@ export function withWorking(turns: ChatTurn[], thought: string): ChatTurn[] {
   if (at < 0 || !thought.trim()) return turns;
   const tail = thought.length > 3000 ? `…${thought.slice(-3000)}` : thought;
   return turns.map((t, i) => (i === at ? { ...t, content: `${t.content}\n\nYour working so far (use it; do not repeat it):\n${tail}\n\nNow write only the answer.` } : t));
+}
+
+/** What is said while a model writes a tool call (onCalling): what it is writing, and how much so far. */
+export function callingWords(name: string, chars: number): string {
+  const what = name === 'ask_helper' ? 'a task for a helper' : name === 'ask_artist' ? 'a picture request' : /^(web_search|open_page)$/.test(name) ? 'a web search' : /^(save_file|edit_file|write_file)$/.test(name) ? 'a file to save' : name ? `a call to ${name}` : 'a tool call';
+  return `Writing ${what}… (${chars.toLocaleString('en-GB')} characters so far)`;
 }
 
 /** `fn` at most once every `ms` (the working so far is sent whole each time, so not after every word-piece). */
@@ -879,6 +896,12 @@ export interface AskOpts {
   rid?: string;
   /** How far the model is through reading the prompt, before the first word (a long chat takes minutes on a slow PC). */
   onReading?: (r: Reading) => void;
+  /**
+   * While the model writes a tool call: the tool's name and the characters of its arguments so far. Nothing showed
+   * until a call was whole, and a 600-word-piece call on a 5 tok/s card is two minutes of a silent chat (HP 800,
+   * overnight test 21 Dec 2026). Callers say it at most once a second (callingWords).
+   */
+  onCalling?: (name: string, chars: number) => void;
   /** Tools the model may call while it answers (a chat with Web on: src/webtools.ts). */
   tools?: ToolBox;
   /** Web on, for an answer a linked PC writes: its web tools run there (src/jobrun/links.ts remoteBrain). */
@@ -1341,13 +1364,16 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
             if (r) opts.onReading(r);
           }
           const thinking = msg.choices?.[0]?.delta?.reasoning_content;
+          let callAt = -1;
           for (const c of msg.choices?.[0]?.delta?.tool_calls ?? []) {
             const k = Number.isInteger(c.index) && c.index! >= 0 && c.index! < 16 ? c.index! : calls.length;
             calls[k] ??= { id: '', name: '', args: '' };
             if (c.id) calls[k].id = c.id;
             if (c.function?.name && !calls[k].name) calls[k].name = c.function.name;
             if (c.function?.arguments) calls[k].args += c.function.arguments;
+            callAt = k;
           }
+          if (callAt >= 0 && opts.onCalling) opts.onCalling(calls[callAt].name, calls.reduce((n, c) => n + (c?.args.length ?? 0), 0));
           if (thinking || msg.choices?.[0]?.delta?.content || msg.choices?.[0]?.delta?.tool_calls?.length) {
             pieces++;
             const now = clock();

@@ -19,6 +19,7 @@ import * as externals from '../externalstore.ts';
 import * as chatFolders from '../chatfolders.ts';
 import { ModelSaved } from '../modelsaved.ts';
 import { crashedHere, cudaOrder, Runtimes } from '../runtimes.ts';
+import { latestFirst, mergeLatest, readLatest, type LatestFile } from '../runnerlatest.ts';
 import { hardwareKey, RunnerChecks } from '../runnercheck.ts';
 import { Models } from '../models.ts';
 import { memoryDir } from '../memmodels.ts';
@@ -177,6 +178,14 @@ await chats.moveOld(await readdir(store.dir).catch(() => [] as string[]));
 // No chat open yet (the first start with chats): the latest one with whoever is chosen opens.
 if (!(await chats.get(store.peek()!.chatId))) await store.saveSettings({ chatId: (await chats.latestFor(whoKind(store.peek()!.who)))?.id ?? '' });
 export const runtimes = new Runtimes(join(ROOT, 'runtime'), join(ROOT, 'runtimes.json'), HOME.runtime);
+/**
+ * The newer llama.cpp runners installed here from llama.cpp's GitHub (src/runnerlatest.ts, src/server/runnerlatest.ts):
+ * kept in data/runtimes-latest.json, they join the pinned runners now and after each install; `use` puts a device's one
+ * first in its order.
+ */
+export const LATEST_FILE = join(HOME.data, 'runtimes-latest.json');
+export const latest: LatestFile = readLatest(await readFile(LATEST_FILE, 'utf8').catch(() => ''));
+mergeLatest(runtimes.pins, latest.pins);
 // Where models are kept (src/modelhome.ts): models/ in the home, or a folder chosen on another drive. Downloads go there.
 export const modelsHome = new ModelsHome(join(HOME.home, 'models-home.txt'), HOME.models);
 // Where other PCs' backups are kept here (src/server/backuphome.ts): backups from other PCs in the home, or a chosen folder.
@@ -229,7 +238,9 @@ runtimes.order = (engine, device) => {
   const failed = runnerChecks.failed(hwKey());
   // A build seen to crash on this card (runtimes.json crashedOn) is never started by Auto, as one this PC's test failed is not.
   const avoid = new Set([...failed, ...Object.keys(runtimes.pins).filter(id => crashedHere(runtimes.pins[id], hardware.gpus, hardware.nvidiaDriver ?? null))]);
-  return device === 'cuda' ? cudaOrder(runtimes.pins, engine, hardware.gpus, hardware.nvidiaDriver ?? null, { avoid, first: runnerChecks.keep(hwKey()) }) : runtimes.idsOf(engine, device).filter(id => !failed.has(id));
+  const ids = device === 'cuda' ? cudaOrder(runtimes.pins, engine, hardware.gpus, hardware.nvidiaDriver ?? null, { avoid, first: runnerChecks.keep(hwKey()) }) : runtimes.idsOf(engine, device).filter(id => !failed.has(id));
+  // "Use it" on a newer llama.cpp runner: it comes first for its device (one this PC must not use is not in the order at all).
+  return engine === 'llama' ? latestFirst(ids, device, latest.use) : ids;
 };
 /**
  * Reads this PC's hardware again (a card, RAM or a processor changed since TOMLIN started): the same object is updated

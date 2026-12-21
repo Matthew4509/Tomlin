@@ -278,7 +278,7 @@ export function updatingTo(pc: string): { id: string; kind: 'update' | 'pull'; w
 }
 
 /** Every linked PC as the copies need it: what it shares and lets this PC do (kept models when it is off). */
-async function netPcs(known = false): Promise<carry.NetPc[]> {
+export async function netPcs(known = false): Promise<carry.NetPc[]> {
   const s = await d.store.settings();
   // Each PC by the name that tells it apart, in every reason said about it ("Worker PC (192.168.1.21)" is off).
   const labels = brains.pcLabels(s.remotes);

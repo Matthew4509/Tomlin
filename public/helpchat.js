@@ -61,13 +61,16 @@
     load.disabled = loaded || v.state === 'loading';
     state.textContent = none ? '' : loaded ? 'Ready on this PC.' : v.state === 'loading' ? 'Loading on this PC…' : v.error ? `It did not load: ${v.error}` : 'Not loaded yet.';
     if (none) {
-      const d = v.download;
-      const s = v.downloadSmall;
-      const get = el('button', { class: 'btn primary', type: 'button', text: `Download ${d.name} (${size(d.bytes)})` });
-      get.addEventListener('click', () => void download(get, d));
-      const small = el('button', { class: 'btn', type: 'button', text: `Download ${s.name} (${size(s.bytes)})` });
-      small.addEventListener('click', () => void download(small, s));
-      modelRow.replaceChildren(el('p', { class: 'hint', text: `There is no small chat model on this PC for Help (one of ${size(v.maxBytes)} or less). The recommended one is Qwen3.5-4B, ${size(d.bytes)}. On a smaller PC, Gemma 4 E2B (${size(s.bytes)}) answers faster. Any other small chat model works too.` }), get, small, state);
+      // One file picked from this PC's card and RAM (src/helpoffer.ts), the other sizes folded under it.
+      const o = v.offer;
+      const get = el('button', { class: 'btn primary', type: 'button', text: `Download ${o.pick.name} (${size(o.pick.bytes)})` });
+      get.addEventListener('click', () => void download(get, o.pick));
+      const others = el('details', { class: 'help-other-sizes' }, el('summary', { text: 'Other sizes' }), ...o.others.map((/** @type {any} */ f) => {
+        const b = el('button', { class: 'btn', type: 'button', text: `Download ${f.name} (${size(f.bytes)})` });
+        b.addEventListener('click', () => void download(b, f));
+        return b;
+      }));
+      modelRow.replaceChildren(el('p', { class: 'hint', text: `There is no small chat model on this PC for Help (one of ${size(v.maxBytes)} or less). ${o.why} Any other small chat model works too.` }), get, others, state);
     } else if (!modelRow.contains(pick)) modelRow.replaceChildren(pick, load, state);
     if (ui.said) state.textContent = ui.said;
     // The chat as kept, unless an answer is being written now (that part is drawn as it comes).

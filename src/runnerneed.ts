@@ -3,6 +3,7 @@
 // Such a model goes straight to an installed runner that new, or is refused before the start with the runner to install.
 import { readHeader } from './gguf.ts';
 import { buildOf, type Device, type RuntimePin } from './runtimes.ts';
+import { LATEST_POINTER } from './runnerlatest.ts';
 
 /** The oldest llama.cpp build that reads a model, by the header's tokenizer.ggml.pre and general.architecture. */
 export const NEEDS: { pre: Record<string, string>; arch: Record<string, string> } = {
@@ -81,8 +82,17 @@ export function pinForNeed(pins: Record<string, RuntimePin>, need: string, devic
   return cpu.length ? { install: cpu[0] } : { none: true };
 }
 
-/** Why a model that needs a newer runner was not started, in plain words ('' when it can start). */
-export function needWords(model: string, need: string, pick: NeedPick, pins: Record<string, RuntimePin>, linux = false): string {
+/**
+ * Whether a newer llama.cpp runner than any here could be fetched that is at least `need` (src/server/runnerlatest.ts
+ * sets it: the newest llama.cpp build on GitHub, asked at most once an hour). False until then, and on Linux.
+ */
+export const latestHint = { reads: async (_need: string): Promise<boolean> => false };
+
+/**
+ * Why a model that needs a newer runner was not started, in plain words ('' when it can start). `latest`: a newer
+ * llama.cpp runner could be fetched (latestHint), so the words say where.
+ */
+export function needWords(model: string, need: string, pick: NeedPick, pins: Record<string, RuntimePin>, linux = false, latest = false): string {
   if ('pin' in pick) return '';
   // On Linux (a Bootable USB stick, or a PC TOMLIN was installed on from one) the runners come with the stick, never
   // from Model runners (those are Windows builds).
@@ -90,5 +100,5 @@ export function needWords(model: string, need: string, pick: NeedPick, pins: Rec
   // The CPU runners come with TOMLIN (tools/pack.ts), never from Model runners: a copy without the newer one is mended.
   if ('install' in pick && pins[pick.install]?.device === 'cpu') return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and this copy of TOMLIN lacks the "${pins[pick.install].name}" runner, which comes with TOMLIN. Close TOMLIN, run  npm run fetch -- ${pick.install}  in its folder (or update TOMLIN), start it again, then load the model again.`;
   if ('install' in pick) return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and that runner is not installed on this PC. Install "${pins[pick.install].name}" under Models, Model runners, then load it again.`;
-  return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and none of this PC's runners is that new. Pick another model.`;
+  return `${model} is a newer kind of model: it needs llama.cpp ${need} or newer, and none of this PC's runners is that new. ${latest && !linux ? LATEST_POINTER : 'Pick another model.'}`;
 }

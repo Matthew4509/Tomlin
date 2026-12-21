@@ -23,7 +23,7 @@ import type { Option } from '../runnermatch.ts';
 import { noCardStart } from '../runnerpush.ts';
 import { chatArgs, fileFault, TEMPLATE_FAULT, VISION_FAULT, whyItFailed, type ChatRun } from '../llama.ts';
 import { startSeconds } from '../loadlimit.ts';
-import { buildNeededFor, buildNo, needWith, needWords, pinForNeed } from '../runnerneed.ts';
+import { buildNeededFor, buildNo, latestHint, needWith, needWords, pinForNeed } from '../runnerneed.ts';
 import { Pane } from '../pane.ts';
 import * as runnersOf from '../runners.ts';
 import { readings, runnerFetch, runnerJson, streamChat } from '../engine.ts';
@@ -64,6 +64,7 @@ import { driveKinds, driveOf, driveReadSpeeds, kindsKnown, setDriveRates, setLoa
 import { probeRead } from '../diskprobe.ts';
 import * as slotsLib from '../slots.ts';
 import { freeCredit } from '../memmodels.ts';
+import { CardLoads } from '../loadshort.ts';
 
 /** Each drive's read speed and each lending PC's link speed, measured by the loads before (src/loadeta.ts). */
 export const loadSpeeds = LoadSpeeds.open(HOME.data);
@@ -1023,7 +1024,8 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
       const cuda = pinForNeed(runtimes.pins, need, ['cuda'], safePins, id => runtimes.installedPin(id));
       if ('install' in cuda) pick = cuda;
     }
-    if (!('pin' in pick)) return { error: needWords(name, need, pick, runtimes.pins, process.platform !== 'win32') };
+    // None that new here: a newer llama.cpp runner on GitHub may be (Updates, Newer llama.cpp runners).
+    if (!('pin' in pick)) return { error: needWords(name, need, pick, runtimes.pins, process.platform !== 'win32', 'none' in pick && (await latestHint.reads(need).catch(() => false))) };
     held = pick.pin;
     log.info('chat', `${name} needs llama.cpp ${need} or newer: it starts on ${runtimes.pins[held].name}.`);
   }
@@ -1383,6 +1385,9 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     if (!use) return;
     const cache = contextBytes(id, run);
     log.info('fit', `${name}: expected ${gbText(chatNeed(tableLazy ? neededBytes(entry.bytes, tables) : entry.bytes, cache))} (file ${gbText(entry.bytes)}, ${tables.length ? `of it ${gbText(tableBytes)} a lookup table ${tableLazy ? 'read as needed' : 'read into RAM'}, ` : ''}context cache ${gbText(cache)} for ${run.ctx.toLocaleString()} tokens); holds ${gbText(use.ram + use.gpuDedicated)} once loaded (${gbText(use.ram)} in RAM, ${gbText(use.gpuDedicated)} on a graphics card).`);
+    // Well short of the card bytes of its last good load set up the same way: said as a warning (src/loadshort.ts).
+    const short = runner.view.device && runner.view.device !== 'cpu' ? cardLoads.check(name, { model: id, device: runner.view.device, ctx: run.ctx, cache: run.cache, place: `${run.place}${run.moeCpu ?? ''}${run.kvRam ? ' kv-ram' : ''}`, lent: max?.lent.length ?? 0, more: JSON.stringify([started.cards ?? null, started.batch ?? null, started.smallBatch ?? null, !!started.draft, !!started.mmproj]) }, use.gpuDedicated) : '';
+    if (short) log.warn('fit', short);
     // On Linux (a stick): the memory in use with it loaded, by what holds it (src/memlog.ts); nothing on Windows.
     const mem = await memBreakdown();
     if (mem) log.info('memory', mem);
@@ -1393,6 +1398,9 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   for (let t = 0; !settled && runner.view.state !== 'loading' && t < 600; t++) await new Promise(r => setTimeout(r, 50));
   return { ok: true, runner };
 }
+
+/** The card bytes of each model's last good load, by how it was set up: a load well short of it is warned of. */
+const cardLoads = new CardLoads();
 
 // ---- Try each way (PLAN F8 M3): load a chat model each way it can be placed on this PC, measure, keep the fastest ----
 

@@ -500,7 +500,7 @@ export async function modelShape(path: string): Promise<ModelShape | null> {
   if (!s) return null;
   const key = `${path}|${s.size}|${s.mtimeMs}`;
   if (!cache.has(key)) {
-    const archKeys = /^(general\.architecture|[\w.]+\.(block_count|attention\.head_count(_kv)?|attention\.(key|value)_length|embedding_length|context_length|expert_count|expert_used_count|full_attention_interval|attention\.sliding_window(_pattern)?|nextn_predict_layers)|tokenizer\.ggml\.(model|tokens|bos_token_id|eos_token_id))$/;
+    const archKeys = /^(general\.architecture|[\w.-]+\.(block_count|attention\.head_count(_kv)?|attention\.(key|value)_length|embedding_length|context_length|expert_count|expert_used_count|full_attention_interval|attention\.sliding_window(_pattern)?|nextn_predict_layers)|tokenizer\.ggml\.(model|tokens|bos_token_id|eos_token_id))$/;
     cache.set(key, readHeader(path, k => archKeys.test(k)).then(shapeOf).catch(() => null));
   }
   return cache.get(key)!;

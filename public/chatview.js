@@ -755,7 +755,8 @@ async function talk(url, body, out, message, from = '') {
           // What it is doing now (a search, a page) goes under what it has written so far, which stays. An open loop
           // question stays too (only its answer, the words or the end take it away), so it can still be answered.
           if (said) withThought(said, el('span', { class: 'hint status-now', text: data.text }));
-          else if (loopLine) withThought(el('span', { class: 'hint status-now', text: data.text }));
+          // The working (and drafts) stay too: a tool call being written says so every second (overnight test, 21 Dec 2026).
+          else if (loopLine || thought || draftLine) withThought(el('span', { class: 'hint status-now', text: data.text }));
           else put(data.text);
         } else if (ev === 'permit' && PERMIT_WORDS[data.kind]) {
           // A newer kind (the screen, the laptop helper, git, notes, a click, a key, a command): its own card.
