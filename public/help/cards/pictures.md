@@ -4,6 +4,8 @@ Place: Left panel > Staff
 
 Pictures (an image, a photo, art) are drawn from your words by an artist you hire, with a picture model, in the artist's own chat: like Midjourney, but on your own PC. Saved pictures are in the gallery.
 
+The picture runner has no key of its own, so TOMLIN keeps it on a private local address, new each time it starts, that web pages cannot guess.
+
 ## Draw a picture
 1. Hire an artist: Settings, Hire staff, role Pictures and video, Sub-role Artist, and a picture model.
 2. Open the artist in the left panel.

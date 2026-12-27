@@ -7,14 +7,15 @@
 // The server's side is src/server/modelhome.ts; tested in test/modelhome.test.ts.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { mkdir, open, readdir, realpath, rename, rm, stat, statfs, unlink } from 'node:fs/promises';
-import { dirname, join, parse, resolve } from 'node:path';
+import { createReadStream, createWriteStream, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { lstat, mkdir, open, readdir, realpath, rename, rm, stat, statfs, unlink } from 'node:fs/promises';
+import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { writeAtomicSync } from './atomic.ts';
 import { diskHashFile } from './diskread.ts';
 import { gbText } from './bytes.ts';
+import { notSaved } from './log.ts';
 
 const GB = 2 ** 30;
 const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
@@ -637,9 +638,72 @@ export interface MoveFile {
   sha256?: string;
 }
 
-/** Every model file under the folders `from` (their chat/, image/ and helpers/), half-downloaded ones left out. */
-export function filesToMove(from: string[]): MoveFile[] {
+/**
+ * True when a models folder's part folder (its chat/, image/, ...) is a link or junction to a place outside that models
+ * folder: another program's folder, which a move must not empty. A models folder that is itself a link is fine: its
+ * part folders are compared with where it really is.
+ */
+function partElsewhere(root: string, part: string): boolean {
+  const dir = join(root, part);
+  try {
+    if (!lstatSync(dir).isSymbolicLink()) return false;
+    const real = fold(realpathSync.native(dir));
+    const top = fold(realpathSync.native(root));
+    return real !== top && !real.startsWith(top.endsWith(sep) ? top : top + sep);
+  } catch {
+    return false;
+  }
+}
+
+/** `p` as it is on disk (links and junctions followed, as far as it is there), in Windows' case: folders compared. */
+function realOf(p: string): string {
+  const full = resolve(p);
+  for (let probe = full; ; probe = dirname(probe)) {
+    try {
+      return fold(join(realpathSync.native(probe), relative(probe, full)));
+    } catch {
+      if (dirname(probe) === probe) return fold(full);
+    }
+  }
+}
+
+/** True when folder `a` is `b` or inside it (both as realOf gives them). */
+const atOrUnder = (a: string, b: string) => a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+
+/**
+ * The part folder (chat/, image/, ...) of one of the models folders `roots` that holds folder `dir`, or is it: a models
+ * folder there has its own part folders inside that one, so a Move from that models folder walks into what it has just
+ * moved and puts each model a level deeper at every press (outside audit D02 / FL-04). Null when none does. A folder
+ * beside one of them, or above it (D:\models\v2 from D:\models, D:\models from D:\models\old), is not held: the walk
+ * never reaches it (the top of a drive is refused apart, by chooseModelsHome). Pure but for reading where links lead.
+ */
+export function heldByPart(dir: string, roots: string[]): { root: string; part: string } | null {
+  const d = realOf(dir);
+  for (const root of roots) for (const part of PARTS) if (atOrUnder(d, realOf(join(root, part)))) return { root, part };
+  return null;
+}
+
+/**
+ * The models folder `to` itself and its part folders, those that sit inside part folder `top` (as realOf gives it),
+ * never `top` itself: where a move into `to` puts files, so the walk of `top` passes them by, `to` whole when it is
+ * inside `top`. Empty in every other case (a models folder inside `to`'s chat/ is still walked, its models moved into `to`).
+ */
+function landingIn(top: string, to: string | undefined): string[] {
+  if (!to) return [];
+  return [realOf(to), ...PARTS.map(p => realOf(join(to, p)))].filter(t => t !== top && atOrUnder(t, top));
+}
+
+/**
+ * Every model file under the folders `from` (their chat/, image/ and helpers/), half-downloaded ones left out. A link
+ * or junction is never followed or taken: inside them it leads to a folder or file of another program's (or another
+ * drive's), and moving through it would empty that place (outside audit FL-05 / D01, 23 Dec 2026). The same goes for a
+ * part folder that is a link to a place outside its models folder. The links left out are put in `links` when given.
+ * `to`: the models folder they go into; one inside a part folder of `from` (chosen before that was refused) is passed
+ * by, so what was moved there is never moved again a level deeper (D02).
+ */
+export function filesToMove(from: string[], links?: string[], to?: string): MoveFile[] {
   const out: MoveFile[] = [];
+  let skip: string[] = [];
   const walk = (dir: string, rel: string, depth: number) => {
     let names: string[];
     try {
@@ -651,16 +715,28 @@ export function filesToMove(from: string[]): MoveFile[] {
       const full = join(dir, n);
       let st;
       try {
-        st = statSync(full);
+        st = lstatSync(full);
       } catch {
         continue;
       }
+      if (st.isSymbolicLink()) {
+        links?.push(full);
+        continue;
+      }
       if (st.isDirectory()) {
-        if (depth < 5 && !n.startsWith('.')) walk(full, `${rel}/${n}`, depth + 1);
+        if (depth < 5 && !n.startsWith('.') && !(skip.length && skip.some(t => atOrUnder(realOf(full), t)))) walk(full, `${rel}/${n}`, depth + 1);
       } else if (!n.endsWith('.part')) out.push({ rel: `${rel}/${n}`, path: full, bytes: st.size });
     }
   };
-  for (const root of from) for (const part of PARTS) walk(join(root, part), part, 0);
+  for (const root of from) {
+    for (const part of PARTS) {
+      if (partElsewhere(root, part)) links?.push(join(root, part));
+      else {
+        skip = landingIn(realOf(join(root, part)), to);
+        walk(join(root, part), part, 0);
+      }
+    }
+  }
   return out;
 }
 
@@ -689,9 +765,10 @@ export async function driveModelFolders(letters: string[], holds: (dir: string) 
   return out;
 }
 
-/** filesToMove, read without holding up the rest of TOMLIN (a move walks folders that may hold thousands of files). */
-async function filesToMoveAsync(from: string[]): Promise<MoveFile[]> {
+/** filesToMove, read without holding up the rest of TOMLIN (a move walks folders that may hold thousands of files); links and `to` skipped the same way. */
+async function filesToMoveAsync(from: string[], to?: string): Promise<MoveFile[]> {
   const out: MoveFile[] = [];
+  let skip: string[] = [];
   const walk = async (dir: string, rel: string, depth: number) => {
     let names: string[];
     try {
@@ -703,16 +780,23 @@ async function filesToMoveAsync(from: string[]): Promise<MoveFile[]> {
       const full = join(dir, n);
       let st;
       try {
-        st = await stat(full);
+        st = await lstat(full);
       } catch {
         continue;
       }
+      if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) {
-        if (depth < 5 && !n.startsWith('.')) await walk(full, `${rel}/${n}`, depth + 1);
+        if (depth < 5 && !n.startsWith('.') && !(skip.length && skip.some(t => atOrUnder(realOf(full), t)))) await walk(full, `${rel}/${n}`, depth + 1);
       } else if (!n.endsWith('.part')) out.push({ rel: `${rel}/${n}`, path: full, bytes: st.size });
     }
   };
-  for (const root of from) for (const part of PARTS) await walk(join(root, part), part, 0);
+  for (const root of from) {
+    for (const part of PARTS) {
+      if (partElsewhere(root, part)) continue;
+      skip = landingIn(realOf(join(root, part)), to);
+      await walk(join(root, part), part, 0);
+    }
+  }
   return out;
 }
 
@@ -782,7 +866,7 @@ export async function moveModels(from: string[], to: string, o: MoveOptions = {}
   // move: its files are the new folder's own, and moving them would remove the only copy (outside audit M2, 17 Dec 2026).
   const apart: string[] = [];
   for (const f of from) if (!same(f, to) && !(await oneOnDisk(f, to))) apart.push(f);
-  return moveFiles(await filesToMoveAsync(apart), to, o);
+  return moveFiles(await filesToMoveAsync(apart, to), to, o);
 }
 
 /** The name as Windows compares it: one file or folder whatever its letters' case. */
@@ -953,7 +1037,7 @@ async function moveUnit(u: MoveUnit, to: string, s: MoveState, move: (a: string,
   const copies: number[] = [];
   const undo = async () => {
     for (const k of copies) await rm(`${dests[k]}${MOVING}`, { force: true }).catch(() => undefined);
-    for (const k of renamed.reverse()) await rename(dests[k], u.files[k].path).catch(() => undefined);
+    for (const k of renamed.reverse()) await rename(dests[k], u.files[k].path).catch(notSaved('models', u.files[k].path));
     s.got = startGot;
   };
   // A copy never renames: every file not there yet is copied.

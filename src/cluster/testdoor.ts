@@ -111,11 +111,13 @@ export function readAsk(body: Record<string, unknown>): TestAsk | string {
   const threads = Number.isInteger(t) && t >= 1 && t <= 256 ? t : 0;
   const n = Number(body.node);
   const node = body.node !== undefined && Number.isInteger(n) && n >= 0 && n <= 7 ? n : -1;
+  // Unsealed when the asking PC asks, as Max mode's door (src/jobrun/maxnode.ts): the host decides, the node has no permission for it.
   return { target, plain: body.plain === true, build, all: body.all === true, minutes, nonce, threads, node, cpu: body.cpu === true };
 }
 
 /** Whether an Upgrade is for this door (the worker's upgrade handler sends the rest to Max mode). */
-export const isClusterTest = (req: IncomingMessage) => new URL(req.url ?? '/', 'http://worker').pathname === CLUSTER_TEST_DOOR;
+// Asked outside any try (the worker's upgrade listener): an address that cannot be read is not this door, never a throw.
+export const isClusterTest = (req: IncomingMessage) => URL.parse(req.url ?? '/', 'http://worker')?.pathname === CLUSTER_TEST_DOOR;
 
 /** What the door needs from the app, so tests can stand in for it (src/cluster/testdoornode.ts gives the real ones). */
 export interface DoorDeps {

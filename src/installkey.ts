@@ -12,6 +12,7 @@
 //   are not touched (each can be removed on its own).
 // - A copied voucher is of no use: linking needs the PC's private key, which never leaves that PC.
 import { cleanPub, cleanStickId, newStick, signedBy, signWith, type StickIdentity } from './adminkey.ts';
+import { cleanName as anyName } from './share.ts';
 
 /** An install stick as the admin keeps it. */
 export interface InstallStick {
@@ -79,7 +80,7 @@ export const WAITING_DAYS = 14;
 export const voucherWords = (v: Omit<Voucher, 'sig'>) => `tomlin install v1|${v.stick}|${v.id}|${v.pc}|${v.name}|${v.at}`;
 
 /** A PC name as kept: printable, 1 to 40 characters. */
-export const cleanName = (x: unknown): string => (typeof x === 'string' ? x.replace(/[^\w .'-]/g, '').trim().slice(0, 40) : '');
+export const cleanName = (x: unknown): string => (typeof x === 'string' ? anyName(x) : '');
 
 /** The stick signs the PC's identity (run by the installer on the stick, with the stick's private key). */
 export function makeVoucher(stick: { id: string; priv: string }, pc: { id: string; pub: string }, name: string, at = new Date().toISOString()): Voucher {

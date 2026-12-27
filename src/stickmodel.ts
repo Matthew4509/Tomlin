@@ -43,13 +43,15 @@ export const offersChoice = (h: Pick<StickHello, 'usb' | 'can'> | null | undefin
 export const allModels = (h: StickHello): StickHello['models'] => [...(h.models ?? []), ...(h.held ?? [])];
 
 const fileOf = (id: string) => id.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+/** The stick's chat model of that file name (a picture model's file of the same name is not it). */
+const chatOn = (h: StickHello, model: string) => allModels(h).find(x => x.kind !== 'image' && fileOf(x.id) === fileOf(model));
 const GB = (n: number) => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
 /** Kept free on a stick's own folder after a copy (src/carry.ts STICK_SPARE). */
 const STICK_SPARE = 100 * 2 ** 20;
 
 /** Where the stick holds `model` now: 'drive', 'memory' or '' (not there). */
 export function heldWhere(h: StickHello, model: string): 'drive' | 'memory' | '' {
-  const m = allModels(h).find(x => x.kind !== 'image' && fileOf(x.id) === fileOf(model));
+  const m = chatOn(h, model);
   return !m ? '' : m.memory === true ? 'memory' : 'drive';
 }
 
@@ -114,7 +116,7 @@ export function aheadPlan(pc: string, pcName: string, h: StickHello, hires: Stic
     seen.add(fileOf(model));
     if (c === 'ram') {
       if (!held) send.push({ model, where: 'memory' });
-      else if (!allModels(h).find(x => fileOf(x.id) === fileOf(model))?.loaded) load.push(model);
+      else if (!chatOn(h, model)?.loaded) load.push(model);
       continue;
     }
     if (held === 'drive') continue;
@@ -149,6 +151,6 @@ export function stickView(m: StickHire, pc: string, pcName: string, h: StickHell
   if (!pc || !offersChoice(h)) return null;
   const model = stickModelOf(m, pc);
   if (!model) return null;
-  const listed = allModels(h!).find(x => fileOf(x.id) === fileOf(model));
+  const listed = chatOn(h!, model);
   return { pc, pcName, model, choice: cleanStickModel(m.stickModel), held: heldWhere(h!, model), driveWhy: driveWhy(pcName, h!, model, listed?.bytes || bytesHere), ram: ramLine(pcName, h!) };
 }

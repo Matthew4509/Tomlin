@@ -1,5 +1,6 @@
 // This PC linking other PCs to it (they are its nodes): add one with its setup code, find TOMLIN on the home network,
 // answer a node's "I need to use the pc", start it again, Backups only, remove. This PC's own node side is node.ts.
+import { GIVE_SIGNED } from '../stickupdate.ts';
 import * as installkey from '../installkey.ts';
 import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -11,23 +12,28 @@ import * as netfacts from '../netfacts.ts';
 import { refsMoved, restored, whenReleased } from '../staff.ts';
 import { d } from './shared.ts';
 import type { Remote } from '../store.ts';
+import { giveKeyAtLink } from './hostpins.ts';
 import { answersAt, hello, helloHooks, pullOf, refusedHooks, seen, sendPassAsk, workerPost } from './links.ts';
 import { clusterOnLoader } from './peersync.ts';
 import * as findagain from '../findagain.ts';
 import * as guestpass from '../guestpass.ts';
 import { setup } from './sizing.ts';
-import { clusterGaps, labelOf, lendersInUse, membersFacts, setBorrow, setPlainLink } from './maxhost.ts';
-import { addWhy, heldFor, swapMember, withHere, withMembers, withOn, without } from '../cluster/members.ts';
+import { clusterGaps, labelOf, lendersInUse, membersFacts, setBorrow } from './maxhost.ts';
+import { addWhy, heldFor, swapMember, withHere, withMembers, withOn, withPlain, without } from '../cluster/members.ts';
 import { chooseLoader, loaderWhy } from '../cluster/loader.ts';
 import { lanAddresses, lanList, shareState } from './node.ts';
 import * as usbadmin from '../usbadmin.ts';
 import * as adminkey from '../adminkey.ts';
 import { suggestName } from '../pcmake.ts';
-import { healTarget, healWords, ownStick, sharedWords, systemAt, wasStick, whoamiId } from '../stickheal.ts';
+import { pcLog } from '../pclog.ts';
+import { healTarget, healWords, namedBy, ownStick, sameKind, sharedWords, systemAt, wasStick, whoamiId } from '../stickheal.ts';
 import { PcProfileStore, shownName } from '../pcprofile.ts';
 import * as wake from '../wake.ts';
 import { readArp } from '../findagain.ts';
 import { join } from 'node:path';
+import { endLinkedThere, removeNote } from '../agentdoor.ts';
+import { dropEndLater, END_LATER_EVERY_MS, keepEndLater, tryEndLater } from './endlater.ts';
+import { log, notSaved } from '../log.ts';
 
 /** A refused PC is checked for being a stick of this admin's at most this often (a link that fails is not retried in a loop). */
 export const STICK_RELINK_GAP_MS = 5 * 60_000;
@@ -56,13 +62,22 @@ export async function relinkOwnStick(r: Remote): Promise<boolean> {
   // Only a link that was a stick's: the box may also start Windows with its own TOMLIN at that address, whose link the
   // stick refuses while it runs, and that link is not the stick's to take. Nor when the stick that answers is another
   // link here already (its own id says so).
-  if (!wasStick(now, usb) || systemAt(all.filter(x => x.url === r.url), who, x => wasStick(x, usb))?.id !== r.id) return false;
+  if (!wasStick(now, usb) || systemAt(all.filter(x => x.url === r.url), who, x => wasStick(x, usb), new Set(all.map(x => x.id)))?.id !== r.id) return false;
+  // A stick under another id is this card's box only when that is shown: its own record on the stick list names the card,
+  // or its network card is the card's. The address alone is not (the router can give two sticks each other's), so that
+  // one is left for the person: the scan offers Add, which takes the card over only when they press it.
+  const wid = whoamiId(who);
+  if (wid !== r.id) {
+    const ip = wake.ipOf(r.url);
+    const t = healTarget(all, { url: r.url, mac: ip ? await wake.lookupMac(ip) : null, whoId: wid, named: namedBy(usb, adminkey.cleanStickId(who.stick)) }, x => wasStick(x, usb) && sameKind(usb, adminkey.cleanStickId(who.stick), x.id));
+    if (!t || t.card.id !== r.id || t.by === 'address') return false;
+  }
   const a = await remotes({ action: 'add', url: r.url, adminKey: true });
   if (a.status !== 200) {
-    console.log(`"${r.name}" is a stick of this PC's that lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? a.status)}`);
+    console.log(`${pcLog(r)} is a stick of this PC's that lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? a.status)}`);
     return false;
   }
-  console.log(`"${r.name}" was started again from its stick with its links gone: linked again with this PC's admin key.`);
+  console.log(`${pcLog(r)} was started again from its stick with its links gone: linked again with this PC's admin key.`);
   return true;
 }
 
@@ -77,6 +92,16 @@ export function startStickRelink(): void {
   });
   // Each answer is noted, so a PC silent for a week is marked on the Network page (quietNow).
   helloHooks.push(r => void noteSeen(r.id).catch(() => undefined));
+  // Links removed while their PC was off: tried again now and then, so it is told to end this PC's jobs once it is on.
+  let trying = false;
+  setInterval(() => {
+    if (trying) return;
+    trying = true;
+    void tryEndLater(d.store, async () => (await d.store.settings()).remotes, async (r, body, signal) => {
+      const got = await workerPost(r, '/worker/agents', body, signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000));
+      return { status: got.status, body: await got.json().catch(() => ({})) };
+    }).then(told => { for (const id of Object.keys(told)) log.info('link', `A PC removed while it was off (${id}) was told to end the standing jobs this PC set there.`); }, () => undefined).finally(() => { trying = false; });
+  }, END_LATER_EVERY_MS).unref();
 }
 
 /** A linked PC not heard from for this long is marked "not seen since" on the Network page, beside Remove. */
@@ -106,7 +131,7 @@ let seenRec: Promise<Record<string, string>> | null = null;
 let seenWrite: Promise<unknown> = Promise.resolve();
 const seenRead = () => (seenRec ??= d.store.readJson<unknown>(SEEN_FILE, {}).then(cleanSeen, (): Record<string, string> => ({})));
 /** Saved one after another, so two writes never cross. */
-const seenSave = (rec: Record<string, string>) => (seenWrite = seenWrite.then(() => d.store.writeJson(SEEN_FILE, rec)).catch(() => undefined));
+const seenSave = (rec: Record<string, string>) => (seenWrite = seenWrite.then(() => d.store.writeJson(SEEN_FILE, rec)).catch(notSaved('link', SEEN_FILE)));
 
 /** A linked PC answered: noted (at most once an hour). */
 async function noteSeen(id: string): Promise<void> {
@@ -143,7 +168,32 @@ export function sameMachineCards(cards: readonly Remote[], made: Pick<Remote, 'i
     && !!card && wake.cleanMac(r.mac) === card);
 }
 
-/** A PC's hires, the jobs that named it, its name and photo here, and its speed figures, moved to another id. */
+/**
+ * Old cards of a stick or an installed PC (linked with the admin key) at the address it just linked at, that are its own
+ * from before: of its kind, and the same box by what is known of it, its network card when both are known, or this
+ * stick's own record naming that card (`named`). Two sticks can swap addresses when the router hands them out again, and
+ * the one now at the other's address turns that card's link away (a 401), so the address and a refusal are not enough.
+ */
+export function sameAddressCards(cards: readonly Remote[], made: Pick<Remote, 'id' | 'role'>, url: string, mac: string | null, named: ReadonlySet<string>, isStick: (r: Remote) => boolean): Remote[] {
+  const card = wake.cleanMac(mac);
+  return cards.filter(r => r.id !== made.id && r.url === url && (r.role === 'guest') === (made.role === 'guest') && isStick(r)
+    && ((!!card && wake.cleanMac(r.mac) === card) || named.has(r.id)));
+}
+
+/**
+ * The old cards a PC just linked may take over without a word (takeOverSilent, when they do not answer): the same network
+ * card (sameMachineCards), and for a stick or an installed PC (`own`, the admin key) its own old cards at this address
+ * (sameAddressCards). Never a card of the other kind on this PC's list of sticks (src/stickheal.ts sameKind): a live
+ * stick and TOMLIN on that box's own drive are two systems with one network card, and each keeps its own card, so the
+ * installed PC's card (off while the stick runs) is not taken by the stick, nor the stick's by the installed PC.
+ */
+export function takeOverCards(rest: readonly Remote[], made: Pick<Remote, 'id' | 'role'>, at: { url: string; mac: string | null; computer: string; named: ReadonlySet<string> }, isStick: (r: Remote) => boolean, newIsStick: boolean, own: { usb: Pick<usbadmin.UsbRecords, 'sticks'>; stickId: string } | null): Remote[] {
+  const kindOk = (r: Remote) => !own || !own.stickId || sameKind(own.usb, own.stickId, r.id);
+  const atSame = own ? sameAddressCards(rest, made, at.url, at.mac, at.named, isStick) : [];
+  return [...new Map([...sameMachineCards(rest, made, at.mac, at.computer, isStick, newIsStick), ...atSame].filter(kindOk).map(r => [r.id, r])).values()];
+}
+
+/** A PC's hires, its name and photo here, and its speed figures, moved to another id. */
 async function moveRefs(from: string, to: string): Promise<void> {
   await new PcProfileStore(join(d.store.dir, 'pc-profiles')).moveTo(from, to).catch(() => undefined);
   d.speeds?.movePc(from, to);
@@ -151,8 +201,6 @@ async function moveRefs(from: string, to: string): Promise<void> {
     const moved = refsMoved(m, from, to);
     if (moved) await d.staff.change(m.id, moved);
   }
-  const jobs = (await d.store.settings()).jobModels;
-  if (Object.values(jobs).some(v => v === `remote:${from}`)) await d.store.saveSettings({ jobModels: Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, v === `remote:${from}` ? `remote:${to}` : v])) });
 }
 
 /**
@@ -165,13 +213,12 @@ export const answersNow = (r: Remote, at = '') => hello(r, 4000).then(() => true
   return x.answered === true && !(x.status === 401 && !!at && r.url === at);
 });
 
-/** The card `to` with what this PC set for the old cards it takes over: Backups only, Don't borrow, Unencrypted cluster link, and the network card. */
+/** The card `to` with what this PC set for the old cards it takes over: Backups only, Don't borrow, and the network card. */
 export function carried(gone: readonly Remote[], to: Remote): Remote {
   return {
     ...to,
     ...(gone.some(x => x.backupsOnly) ? { backupsOnly: true } : {}),
     ...(gone.some(x => x.noBorrow) ? { noBorrow: true } : {}),
-    ...(gone.some(x => x.plainLink) ? { plainLink: true } : {}),
     ...(!to.mac && gone.find(x => x.mac) ? { mac: gone.find(x => x.mac)!.mac } : {}),
   };
 }
@@ -255,12 +302,12 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // "smart-manager": the app's name on the wire since before TOMLIN; every PC, old and new, answers with it.
     // A TOMLIN PC with node mode off does not listen on the link port at all (and its own screen is on another port),
     // so whatever answers here is not that PC's link part.
-    if (about.app !== 'smart-manager') return { status: 400, body: { error: `Something answered at ${url}, but it is not TOMLIN's link part. If TOMLIN is running on that PC, turn on "Use this PC as a node" there (This PC) and use the address shown there; the port is usually 8741, not the one in the browser address bar.` } };
+    if (about.app !== 'smart-manager') return { status: 400, body: { error: `Something answered at ${url}, but it is not TOMLIN's link part. If TOMLIN is running on that PC, pick Node at the top of This PC there and use the address shown there; the port is usually 8741, not the one in the browser address bar.` } };
     if (Number(about.link) !== link.LINK_VERSION) return { status: 400, body: { error: `That PC runs an older TOMLIN (${String(about.version || 'before 2.0.26').slice(0, 20)}), which cannot make the encrypted link. Update TOMLIN there, then link again.` } };
     // The setup code (and the PIN) never cross the network: both PCs prove they know them (src/link.ts). A stick of this
     // admin's is checked before anything is sent: on the list of sticks minted here, and not marked lost.
     const stickId = own ? adminkey.cleanStickId(about.stick) : '';
-    if (own && usb && !usbadmin.stickPubOf(usb, stickId)) return { status: 400, body: { error: usb.sticks.some(x => x.id === stickId) ? 'That stick is marked lost on this PC (Settings, Bootable USB), so it is not linked. Mint a new stick for that PC.' : 'That PC was not started from a stick minted by this PC with its admin key now. Mint the stick here, then link again.' } };
+    if (own && usb && !usbadmin.stickPubOf(usb, stickId)) return { status: 400, body: { error: about.usb === true && Array.isArray(about.admin) && about.admin.includes(adminkey.keyTag(usb.key?.pub ?? '')) ? findagain.stickGoneWords(usb.sticks.some(x => x.id === stickId)) : usb.sticks.some(x => x.id === stickId) ? 'That stick is marked lost on this PC (Settings, Bootable USB), so it is not linked. Mint a new stick for that PC.' : 'That PC was not started from a stick minted by this PC with its admin key now. Mint the stick here, then link again.' } };
     const key = own ? Buffer.alloc(0) : await link.pairKey(code, pin);
     const myName = shareState.name !== share.DEFAULT_SHARE.name ? shareState.name : 'TOMLIN';
     const { ask, priv } = own ? link.adminHostAsk(own, shareState.id, myName) : link.hostAsk(key, shareState.id, myName, !!pin);
@@ -269,7 +316,7 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // answers (its own id, else its kind).
     const records = usb ?? usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
     const isStick = (r: Remote) => wasStick(r, records) || seen.get(r.id)?.usb === true;
-    const there = await systemThere(s.remotes.filter(r => r.url === url), about, isStick, url);
+    const there = await systemThere(s.remotes.filter(r => r.url === url), about, isStick, url, new Set(s.remotes.map(r => r.id)));
     const oldKeys = link.keysOf(there?.key);
     const proof = oldKeys ? link.takeOverProof(oldKeys, ask.pub) : undefined;
     // The same PC at a new address (a router that gave it another one): this PC does not know yet which link it is, so
@@ -291,7 +338,7 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       return { status: 502, body: { error: `That PC: ${(e as Error).message}` } };
     }
     // The node's own name, as its owner typed it there: this PC cannot rename it.
-    const name = done.name.replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'Worker PC';
+    const name = share.cleanName(done.name) || 'Worker PC';
     // The node's own id, so linking it again (or at a new address) keeps its chats and staff.
     // The list as it is now (read again after the network work): a PC removed or renamed meanwhile stays so.
     const now = (await d.store.settings()).remotes;
@@ -303,15 +350,25 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     if (clash && !link.tookOverProven(link.keysOf(clash.key), String(data.pub ?? ''), data.took)) {
       return { status: 409, body: { error: `That PC says it is "${clash.name}" (${clash.url.replace(/^https?:\/\//, '')}), which is already linked here, but it could not prove it holds that link. Not linked. If it is the same PC, remove its old card here first, then link it again.` } };
     }
-    // A stick of this admin's minted again on a box this PC knows (the same address, or the same network card: its
-    // MAC, read from the ARP table now that it has answered): that linked PC is taken over, not left as a second card.
-    const ip = own ? wake.ipOf(url) : null;
+    // A stick of this admin's minted again on a box this PC knows: that linked PC is taken over, not left as a second
+    // card. Known by this stick's own record on the list (`named`: the PC it is linked as, or was minted over), or its
+    // network card (its MAC, read from the ARP table now that it has answered), never when it says a linked PC's id.
     // Only a stick's link is taken over that way: Windows on the same box has the same address and network card.
-    const healed = own ? healTarget(now, url, ip && !now.some(r => r.url === url && isStick(r)) ? await wake.lookupMac(ip) : null, id, isStick) : undefined;
+    const ip = own ? wake.ipOf(url) : null;
+    const macHere = ip ? await wake.lookupMac(ip) : null;
+    const named = namedBy(records, stickId);
+    const heal = own ? healTarget(now, { url, mac: macHere, newId: id, whoId: whoamiId(about), named }, r => isStick(r) && sameKind(records, stickId, r.id)) : null;
+    // By the address alone only when the person picked that PC: the scan's row said "press Add to put it back as" it,
+    // and the page sends its id (two sticks can swap addresses, and then the card there is the other one's).
+    const healed = heal && (heal.by !== 'address' || (typeof b.heal === 'string' && b.heal === heal.card.id)) ? heal.card : undefined;
+    // The link this system answered as at this address is taken over only when it is this PC's: its own id, or the node
+    // proved it held that link (it opened the proof sealed with that link's keys). A stick under another id is not
+    // proof: the router can give a stick the address of another one, whose card is kept.
+    const thereOwn = there && (there.id === id || link.tookOverProven(link.keysOf(there.key), String(data.pub ?? ''), data.took)) ? there : undefined;
     // Another link at this address goes only when it was this system's (the link it answered as): the other system of
     // a box that starts two (Windows and a Bootable USB stick, one address), or a PC that had this address before the
     // router gave it to this one, keeps its own link.
-    const others = now.filter(r => r.id !== done.id && r.id !== healed?.id && r.id !== there?.id);
+    const isOther = (r: Remote) => r.id !== done.id && r.id !== healed?.id && r.id !== thereOwn?.id;
     // The same PC (its own id) linked again: only the address and keys are new; what this PC set for it (Backups only)
     // and its last known models stay, as they do for a stick that took over its box. Another PC that took over an address
     // starts fresh.
@@ -319,16 +376,21 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // The person said it is a guest pass: kept as a guest from the start, whatever that PC says (src/jobrun/links.ts
     // remember never makes a guest link an admin one).
     const asGuest = b.asGuest === true && !own;
-    const made: Remote = { ...(asGuest ? { role: 'guest' as const } : {}), ...(same?.backupsOnly ? { backupsOnly: true } : {}), ...(same?.noBorrow ? { noBorrow: true } : {}), ...(same?.plainLink ? { plainLink: true } : {}), ...(same?.mac ? { mac: same.mac } : {}), ...(same?.models ? { models: same.models } : {}), id, name, url, token: done.token, key: link.keysText(done.keys) };
+    const made: Remote = { ...(asGuest ? { role: 'guest' as const } : {}), ...(same?.backupsOnly ? { backupsOnly: true } : {}), ...(same?.noBorrow ? { noBorrow: true } : {}), ...(same?.mac ? { mac: same.mac } : {}), ...(same?.models ? { models: same.models } : {}), id, name, url, token: done.token, key: link.keysText(done.keys) };
     // The names shown for the linked PCs, read before any card is taken over (its name moves to the new id).
     const profiles = (await new PcProfileStore(join(d.store.dir, 'pc-profiles')).all().catch(() => ({}))) as Record<string, Parameters<typeof shownName>[0]>;
     const shown = (r: Remote) => shownName(profiles[r.id], r.name);
     // The old cards this link replaces under another id: the stick's box taken over (healed), and the link this system
-    // answered as at this address (there). Each one's place in the cluster goes to the new card in the same save, so the
-    // cluster does not lose it when the old card leaves the list.
-    const replaced = [...new Map([healed, there].filter((x): x is Remote => !!x && x.id !== id).map(x => [x.id, x])).values()];
-    const was = (await d.store.settings()).cluster;
-    const cluster = replaced.length && was ? replaced.reduce((c, x) => swapMember(c, x.id, id), was) : undefined;
+    // proved it held at this address (thereOwn). Each one's place in the cluster goes to the new card in the same save, so
+    // the cluster does not lose it when the old card leaves the list.
+    const replaced = [...new Map([healed, thereOwn].filter((x): x is Remote => !!x && x.id !== id).map(x => [x.id, x])).values()];
+    // Linked again: a record kept to tell it, when it was removed while off, goes first, so it never ends the new link's jobs.
+    await dropEndLater(d.store, id, made.url);
+    // The list and the cluster read again just before the save (J2-14): a PC linked, removed or renamed during the waits
+    // above (the network card's lookup, the names, the record) is kept as it is now, not put back as it was.
+    const fresh = await d.store.settings();
+    const cluster = replaced.length && fresh.cluster ? replaced.reduce((c, x) => swapMember(c, x.id, id), fresh.cluster) : undefined;
+    const others = fresh.remotes.filter(isOther);
     await d.store.saveSettings({ remotes: [...others, replaced.length ? carried(replaced, made) : made], ...(cluster ? { cluster } : {}) });
     // A stick of this admin's minted again: a new PC id for the old one's box. Its hires (and the jobs that named it), its
     // name, photo and speed figures go with it, so Rosa stays on the PC she was on.
@@ -351,6 +413,8 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     }
     // Asked at once, so the people who work there show straight away.
     await hello((await d.store.settings()).remotes.find(r => r.id === made.id)!, 4000).catch(() => undefined);
+    // Linked as its admin: it takes this PC's admin key now, while it takes one with nothing typed (security audit L-1).
+    if (!asGuest && !seen.get(id)?.guest) void giveKeyAtLink(made, b);
     // The page asks what to call it now (its own name, and the computer's, are offered): a name given here shows in
     // every list in place of the one it gives itself, so two PCs never share one again (public/linking.js linkPc).
     const computer = brains.cleanComputer((seen.get(id)?.memory as { computer?: unknown } | null | undefined)?.computer) || same?.computer || '';
@@ -359,12 +423,12 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // taken over with its staff. One that answers is another PC and stays.
     const rest = others.filter(r => r.id !== healed?.id);
     const ipNow = wake.ipOf(url);
-    const macNow = rest.some(r => r.mac) && ipNow ? await wake.lookupMac(ipNow).catch(() => null) : null;
-    // A stick or an installed PC (the admin key): an old card of its kind at this same address is a candidate too, with no
-    // network card needed (the PC now at that address refuses its link: answersNow).
+    const macNow = own ? macHere : rest.some(r => r.mac) && ipNow ? await wake.lookupMac(ipNow).catch(() => null) : null;
+    // A stick or an installed PC (the admin key): an old card of its kind at this same address is a candidate too (the PC
+    // now at that address refuses its link: answersNow), but only one shown to be this box: its network card, or this
+    // stick's own record naming it. Another stick that had this address before the router swapped them keeps its card.
     const newIsStick = !!own || about.usb === true;
-    const atSame = own ? rest.filter(r => r.url === url && (r.role === 'guest') === (made.role === 'guest') && isStick(r)) : [];
-    const candidates = [...new Map([...sameMachineCards(rest, made, macNow, computer, isStick, newIsStick), ...atSame].map(r => [r.id, r])).values()];
+    const candidates = takeOverCards(rest, made, { url, mac: macNow, computer, named }, isStick, newIsStick, own ? { usb: records, stickId } : null);
     const tookOver = await takeOverSilent(id, candidates, undefined, url);
     // A card of the other kind on the same box (Windows with its own TOMLIN at this address, or with this network card):
     // never removed by itself, for the box may still start Windows. The page offers to remove it, asked first.
@@ -378,9 +442,10 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // The node told which it was: a setup code links as its admin, a pass code as a guest (its hello says so).
     const h = seen.get(id);
     const role = h?.guest || asGuest ? 'guest' : 'admin';
-    // A guest network with a newer TOMLIN: offered at once (never older; over a home network only when chosen).
+    // A guest network with a newer TOMLIN: offered at once (never older; over a home network only when chosen). Taken
+    // only by the release's signed list (deep audit SEC-01): `signed` when that PC says it carries one.
     const p = h && role === 'guest' ? pullOf(h, name) : null;
-    const pull = h && p && p.why === '' && !guestpass.guestPullWhy({ id, role: 'guest' }, (await d.store.settings()).remotes, h.version, d.version, true) ? { version: h.version, mine: d.version, choose: !!guestpass.guestPullWhy({ id, role: 'guest' }, (await d.store.settings()).remotes, h.version, d.version, false) } : null;
+    const pull = h && p && p.why === '' && !guestpass.guestPullWhy({ id, role: 'guest' }, (await d.store.settings()).remotes, h.version, d.version, true) ? { version: h.version, mine: d.version, choose: !!guestpass.guestPullWhy({ id, role: 'guest' }, (await d.store.settings()).remotes, h.version, d.version, false), signed: (h.can ?? []).includes(GIVE_SIGNED) } : null;
     // `claimed`: picked as a guest pass here, but that PC said it was its setup code.
     // A name offered from what it is (src/pcmake.ts): its maker and model with its RAM, else its processor, RAM and card.
     const suggest = suggestName(h);
@@ -430,22 +495,22 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     return { status: 200, body: { ...(await setup()), joined: linked, refused } };
   } else if (b.action === 'find-again') {
     // A linked PC that stopped answering, perhaps because the router gave it another address: found on the home network
-    // and proved over its own link (src/findagain.ts), then only its address is saved.
+    // and proved over its own link (src/findagain.ts), then only its address is saved. Named as its card is (labelOf).
     const r = s.remotes.find(x => x.id === String(b.id ?? ''));
     if (!r) return { status: 404, body: { error: 'That PC is no longer linked.' } };
-    if (!link.keysOf(r.key)) return { status: 400, body: { error: `"${r.name}" was linked before links were encrypted, so it cannot be found this way. Link it again: Find PCs on my network, then its setup code.` } };
+    if (!link.keysOf(r.key)) return { status: 400, body: { error: `"${labelOf(r)}" was linked before links were encrypted, so it cannot be found this way. Link it again: Find PCs on my network, then its setup code.` } };
     // Whether it answered and refused (its link is gone there: a stick minted again, or a PC set up again), or said nothing.
     let refused = false;
-    if (await hello(r, 4000).then(() => true, e => { refused = (e as { answered?: boolean }).answered === true; return false; })) return { status: 200, body: { ...(await setup()), note: `"${r.name}" answers at its address (${r.url.replace(/^https?:\/\//, '')}): nothing to change.` } };
+    if (await hello(r, 4000).then(() => true, e => { refused = (e as { answered?: boolean }).answered === true; return false; })) return { status: 200, body: { ...(await setup()), note: `"${labelOf(r)}" answers at its address (${r.url.replace(/^https?:\/\//, '')}): nothing to change.` } };
     // Where Find PCs on my network found it by its own id (Repair on that card): tried first, over its own link.
     const hint = b.url === undefined ? null : share.cleanWorkerUrl(String(b.url));
     const moveTo = async (url: string) => {
       const now = (await d.store.settings()).remotes;
       if (!now.some(x => x.id === r.id)) return { status: 404, body: { error: 'That PC is no longer linked.' } };
       await d.store.saveSettings({ remotes: now.map(x => (x.id === r.id ? { ...x, url } : x)) });
-      console.log(`"${r.name}" moved from ${r.url} to ${url}: its address is saved.`);
+      console.log(`${pcLog(r)} moved from ${r.url} to ${url}: its address is saved.`);
       await hello((await d.store.settings()).remotes.find(x => x.id === r.id)!, 4000).catch(() => undefined);
-      return { status: 200, body: { ...(await setup()), note: findagain.foundWords(r.name, r.url, url), moved: url } };
+      return { status: 200, body: { ...(await setup()), note: findagain.foundWords(labelOf(r), r.url, url), moved: url } };
     };
     if (hint && hint !== r.url && !(await share.homeNetworkWhy(hint)) && (await answersAt(r, hint))) return moveTo(hint);
     // Its saved port first, then the usual one: a PC whose owner set sharing back to the usual port is found too.
@@ -456,10 +521,11 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       // Repair: a stick of this admin's, minted again on this PC's box (the same address or network card; the scan says
       // which linked PC it takes over). It is on a home network and proves itself with the stick's own key, so it is
       // linked again with the admin key at once: no setup code, and its staff move to it (the add action heals it).
+      // Repair was pressed on this card, so it is the person's pick: one known by its address alone is taken over too.
       const stick = found.find(f => f.mine && !f.linked && f.heals?.id === r.id);
       if (stick) {
-        const a = await remotes({ action: 'add', url: stick.url, adminKey: true });
-        if (a.status !== 200) return { status: a.status, body: { error: `"${r.name}" was found as a stick minted again, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? 'no reason given')}` } };
+        const a = await remotes({ action: 'add', url: stick.url, adminKey: true, heal: r.id });
+        if (a.status !== 200) return { status: a.status, body: { error: `"${labelOf(r)}" was found as a stick minted again, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? 'no reason given')}` } };
         return { status: 200, body: { ...(a.body as Record<string, unknown>), note: findagain.repairedWords(stick.heals!.name), repaired: true } };
       }
       // The same stick started again, with its links gone (a stick with no persistent partition keeps none over a
@@ -468,8 +534,8 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       const again = refused ? found.find(f => f.mine && f.linked && f.url === r.url && f.id === r.id) : undefined;
       if (again) {
         const a = await remotes({ action: 'add', url: again.url, adminKey: true });
-        if (a.status !== 200) return { status: a.status, body: { error: `"${r.name}" was started again from its stick and lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? 'no reason given')}` } };
-        return { status: 200, body: { ...(a.body as Record<string, unknown>), note: findagain.restartedWords(r.name), repaired: true } };
+        if (a.status !== 200) return { status: a.status, body: { error: `"${labelOf(r)}" was started again from its stick and lost its link, but linking it again did not work: ${String((a.body as { error?: unknown }).error ?? 'no reason given')}` } };
+        return { status: 200, body: { ...(a.body as Record<string, unknown>), note: findagain.restartedWords(labelOf(r)), repaired: true } };
       }
       // Read after the scan: every PC that answered it is now in the ARP table.
       const order = findagain.rankFound(r, found, findagain.ipForMac(await findagain.readArp(), r.mac));
@@ -481,10 +547,10 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
         return moveTo(url);
       }
     }
-    if (refused) return { status: 409, body: { error: findagain.cannotRepairWords(r.name) } };
-    return { status: 404, body: { error: findagain.notFoundWords(r.name, found.length, found.filter(f => f.linked && f.id !== r.id).map(f => ({ name: s.remotes.find(x => x.id === f.id)?.name ?? f.name, url: f.url }))) } };
+    if (refused) return { status: 409, body: { error: findagain.cannotRepairWords(labelOf(r)) } };
+    return { status: 404, body: { error: findagain.notFoundWords(labelOf(r), found.length, found.filter(f => f.linked && f.id !== r.id).map(f => ({ name: (o => (o ? labelOf(o) : f.name))(s.remotes.find(x => x.id === f.id)), url: f.url }))) } };
   } else if (b.action === 'answer') {
-    // "I need to use the pc, please log out for N hours", from that PC's lock screen: Log out (for those hours) or Not now.
+    // "I need to use this PC, halt all use for N hours", from that PC's lock screen: Log out (for those hours) or Not now.
     const r = s.remotes.find(x => x.id === String(b.id ?? ''));
     if (!r) return { status: 404, body: { error: 'That PC is no longer linked.' } };
     let res: Response;
@@ -528,8 +594,6 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     // A Backups only PC cannot be in the cluster (the cluster refuses it the other way round): it leaves the set.
     if (on) await d.store.saveSettings({ cluster: without((await d.store.settings()).cluster, id) });
     if (on) {
-      const jm = (await d.store.settings()).jobModels;
-      if (Object.values(jm).some(v => onIt(v))) await d.store.saveSettings({ jobModels: Object.fromEntries(Object.entries(jm).map(([k, v]) => [k, onIt(v) ? '' : v])) });
       for (const m of hires) {
         if (onIt(m.model)) await d.staff.change(m.id, { model: onIt(m.fallback) ? null : m.fallback ?? null, fallback: null });
         else await d.staff.change(m.id, { fallback: null });
@@ -543,15 +607,9 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     const next = setBorrow(s.remotes, String(b.id ?? ''), b.on === true);
     if (!next) return { status: 404, body: { error: 'That PC is no longer linked.' } };
     await d.store.saveSettings({ remotes: next });
-  } else if (b.action === 'plain-link') {
-    // "Unencrypted cluster link": ask that PC to lend over a stream that is not sealed. It takes effect only when that PC's
-    // owner ticked "Allow unencrypted cluster links" there too, and from the next load (a running stream keeps its kind).
-    const next = setPlainLink(s.remotes, String(b.id ?? ''), b.on === true);
-    if (!next) return { status: 404, body: { error: 'That PC is no longer linked.' } };
-    await d.store.saveSettings({ remotes: next });
   } else if (b.action === 'cluster') {
     // The cluster entry (src/cluster/members.ts): `members` rebuilds the set (ids of linked PCs), `on` switches it on or off;
-    // either or both. While it is on its members are held for borrowing: their hires are taken off them (asked first, and
+    // either or both; `plain` is its Encrypted links switch (true: Not encrypted). While it is on its members are held for borrowing: their hires are taken off them (asked first, and
     // put back when it is switched off). `takesPart`: this PC loads the model itself (true, as always before) or stays out
     // and only sends the chat, with the strongest member that can loading it (false; src/cluster/loader.ts). Refused, in
     // plain words, when no member can load it now: never switched on when it could not run a model.
@@ -573,7 +631,16 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       if (!set) return { status: 400, body: { error: 'The cluster has no PC in it yet. Pick the PCs for it first (Network, Cluster).' } };
       next = set;
     }
+    // "Encrypted links": the host's one choice for the whole cluster, from the next load (a running stream keeps its
+    // kind). Never a permission on the members; one that cannot run unencrypted keeps the whole load encrypted (rpcFor).
+    const plainWas = was.plain === true;
+    if (typeof b.plain === 'boolean') next = withPlain(next, b.plain);
     const said: string[] = [];
+    if (typeof b.plain === 'boolean' && b.plain !== plainWas) {
+      // Said now when a member's last hello shows a TOMLIN that cannot (an older one still needing its own permission).
+      const old = b.plain ? next.members.flatMap(id => { const r = s.remotes.find(x => x.id === id); const h = seen.get(id); return r && h && h.plainLinks !== true ? [`"${labelOf(r)}"`] : []; }) : [];
+      said.push(b.plain ? `The cluster's links are NOT encrypted from the next load (unload and load the model to change one loaded now).${old.length ? ` But ${old.join(' and ')} ${old.length === 1 ? 'runs' : 'run'} an older TOMLIN that cannot take an unencrypted link, so every load stays encrypted until ${old.length === 1 ? 'it is' : 'they are'} updated.` : ''}` : `The cluster's links are encrypted from the next load (unload and load the model to change one loaded now).`);
+    }
     // No PC in the cluster yet: "takes part" is only saved (on) or cleared (off); there is nobody to load the model instead.
     const empty = !next.members.length;
     if (empty && b.takesPart === false) next = withHere(next, true)!;
@@ -620,20 +687,27 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       return { status: 409, body: { needConfirm: true, error: `${names.length === 1 ? names[0] + ' works' : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] + ' work'} on ${where}. A cluster that is on holds those PCs for big models: each one moves to their second model, or has no model until you pick one (Hire staff, Change). They go back when the cluster is switched off.` } };
     }
     // Staff first, then the set: a chat running on a PC that is about to be held has moved before the hold begins.
+    // J2-13: what each moved hire was, so a refusal below puts them back.
+    const hiresWas = new Map<string, { model: string | null; fallback: string | null; parked: unknown; active: string | null }>();
     for (const pc of taken) {
       const on = refOn(pc);
-      if ((await d.store.settings()).jobModels && Object.values((await d.store.settings()).jobModels).some(v => on(v))) await d.store.saveSettings({ jobModels: Object.fromEntries(Object.entries((await d.store.settings()).jobModels).map(([k, v]) => [k, on(v) ? '' : v])) });
       for (const m of d.staff.list()) {
         const change = whenReleased(m, pc, on);
-        if (change) await d.staff.change(m.id, change);
+        if (!change) continue;
+        if (!hiresWas.has(m.id)) hiresWas.set(m.id, { model: m.model ?? null, fallback: m.fallback ?? null, parked: m.parked ?? [], active: m.active ?? null });
+        await d.staff.change(m.id, change);
       }
     }
     // A cluster this PC stays out of runs on its loader, which borrows from the other members over direct links
-    // (src/jobrun/peercluster.ts): set up there before the choice is saved, so a refusal leaves everything as it was.
+    // (src/jobrun/peercluster.ts): set up there before the choice is saved, so a refusal leaves everything as it was
+    // (the hires moved above are put back).
     const runs = (c: typeof next) => (c.on && c.out && c.loader ? c.loader : '');
     if (runs(next) && seen.get(runs(next))?.cluster?.hosts) {
-      const why = await clusterOnLoader(runs(next), next.members, true);
-      if (why) return { status: 409, body: { error: `This PC cannot stay out of the cluster yet: ${why.replace(/\.$/, '')}.` } };
+      const why = await clusterOnLoader(runs(next), next.members, true, next.plain === true);
+      if (why) {
+        for (const [id, back] of hiresWas) await d.staff.change(id, back);
+        return { status: 409, body: { error: `This PC cannot stay out of the cluster yet: ${why.replace(/\.$/, '')}.` } };
+      }
     }
     await d.store.saveSettings({ cluster: next });
     // The loader before, no longer running it (switched off, another loader, or this PC takes part again): told now.
@@ -661,7 +735,20 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
       const change = whenReleased(m, id, gone, b.forGood === true);
       if (change) await d.staff.change(m.id, change);
     }
-    if (Object.values(s.jobModels).includes(`remote:${id}`)) await d.store.saveSettings({ jobModels: Object.fromEntries(Object.entries(s.jobModels).map(([k, v]) => [k, v === `remote:${id}` ? '' : v])) });
+    // The standing jobs this PC set there end with the link (AJ3): that PC is told now, if it answers. One that is off
+    // is told when it is next seen (src/jobrun/endlater.ts), unless it is linked here again first.
+    const there = s.remotes.find(r => r.id === id)!;
+    if (there.role !== 'guest') {
+      const ended = await endLinkedThere(async (body, signal) => {
+        const got = await workerPost(there, '/worker/agents', body, signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000));
+        return { status: got.status, body: await got.json().catch(() => ({})) };
+      }).catch(() => ({ how: 'none' as const, count: 0, failed: 0 }));
+      if (ended.how === 'none') await keepEndLater(d.store, there).catch(e => log.warn('link', `The removed link to ${pcLog(there)} could not be kept to tell it later: ${(e as Error).message}`));
+      // An older TOMLIN there cannot tell whose jobs are whose; one that did not answer keeps them: either is said.
+      if (removeNote(labelOf(there), ended)) note = removeNote(labelOf(there), ended);
+      // In the log, that PC as the log names it (src/pclog.ts); the page's note keeps its card name.
+      if (note) log.info('link', removeNote(pcLog(there), ended) || note);
+    }
     await d.store.saveSettings({ remotes: (await d.store.settings()).remotes.filter(r => r.id !== id) });
     seen.delete(id);
   } else return { status: 400, body: { error: 'Unknown worker action.' } };
@@ -673,8 +760,8 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
  * and that is not a stick, may still be one linked before its id was kept: it is its own link when that link's keys work
  * there. undefined: another system at that address, not linked from here yet.
  */
-async function systemThere(atUrl: Remote[], who: Record<string, unknown>, isStick: (r: Remote) => boolean, url: string): Promise<Remote | undefined> {
-  const match = systemAt(atUrl, who, isStick);
+async function systemThere(atUrl: Remote[], who: Record<string, unknown>, isStick: (r: Remote) => boolean, url: string, knownIds: ReadonlySet<string>): Promise<Remote | undefined> {
+  const match = systemAt(atUrl, who, isStick, knownIds);
   if (match || who.usb === true) return match;
   for (const x of atUrl.filter(y => !isStick(y))) if (link.keysOf(x.key) && (await answersAt(x, url))) return x;
   return undefined;
@@ -780,6 +867,9 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
   // runs (relinkOwnStick) moves its name to its new id, and read after that, the offer below named the stick, not the PC.
   const profiles = await new PcProfileStore(join(d.store.dir, 'pc-profiles')).all().catch(() => ({}) as Record<string, never>);
   const isStick = (r: Remote) => wasStick(r, usb) || seen.get(r.id)?.usb === true;
+  const knownIds = new Set(all.map(r => r.id));
+  // The stick each address answered as (a stick of this admin's), for its own record on the list.
+  const stickAt = new Map<string, string>();
   const linked = new Set(all.map(r => r.url));
   const saved = new Map<string, Remote>();
   const broken = (url: string) => saved.has(url) && !link.keysOf(saved.get(url)!.key);
@@ -806,12 +896,15 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
         const stick = adminkey.cleanStickId(j.stick);
         const ours = !!ownTag && Array.isArray(j.admin) && j.admin.includes(ownTag);
         const mine = ours && !!usbadmin.stickPubOf(usb, stick);
-        if (mine) seenSticks.push(stick);
+        if (mine) {
+          seenSticks.push(stick);
+          stickAt.set(url, stick);
+        }
         // Installed on its own Debian from one of this PC's install sticks and not approved yet: it shows a voucher. It may
         // say the id of the stick it was installed from (an old card here), but it holds none of this PC's links yet.
         const pending = ours && !mine && !!j.voucher;
         const atUrl = all.filter(x => x.url === url);
-        const match = await systemThere(atUrl, j, isStick, url);
+        const match = await systemThere(atUrl, j, isStick, url, knownIds);
         if (match) saved.set(url, match);
         // A stick minted again (a new identity at the same address): the link saved for that address is the old stick's,
         // which it no longer holds, so it is offered as new (Add, with the admin key), not as "already connected". An
@@ -828,7 +921,10 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
         // Another system at the address of a linked PC: offered as a PC of its own, and said, so neither link is lost.
         const other = !match && !elsewhere && atUrl.length ? atUrl[0] : undefined;
         const older = Number(j.link) !== link.LINK_VERSION;
+        // A stick made with this PC's admin key but not on its list (or marked lost): no setup code links it, only Mint.
+        const gone = ours && !mine && !pending && j.usb === true;
         const fix = older ? { old: findagain.olderWords(String(j.version ?? '').slice(0, 20)) }
+          : gone ? { fix: findagain.stickGoneWords(usb.sticks.some(x => x.id === stick && x.lost)), gone: true }
           : refused ? { fix: mine ? findagain.stickAgainWords(match!.name) : findagain.relinkWords(match!.name, url, url) }
           : elsewhere && moved ? { moves: { id: elsewhere.id, name: elsewhere.name, text: findagain.movedWords(elsewhere.name, elsewhere.url) } }
           : elsewhere ? { fix: findagain.relinkWords(elsewhere.name, elsewhere.url, url) }
@@ -839,7 +935,7 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
         const rec = mine ? usb.sticks.find(x => x.id === stick) : undefined;
         const appr = rec?.drive === 'installed' ? installs.approved.find(a => a.id === stick) : undefined;
         const from = !rec ? undefined : appr ? `installed from your stick "${installLabel(appr.stick) || 'Install stick'}"` : rec.drive === 'installed' ? 'installed from one of your install sticks' : `started from your stick ${adminkey.showId(stick)}`;
-        found.push({ ...(from ? { from } : {}), url, name: String(j.name ?? 'Worker PC').replace(/[^\w .'-]/g, '').slice(0, 40), pin: j.pin === true, linked: !!match && !remint, broken: broken(url) || refused, ...fix, version: String(j.version ?? '').slice(0, 20), ...standing(remint ? '' : url), usb: j.usb === true, mine, guests: guestpass.cleanNets(j.guests), self: wid || null, ...(other ? { shares: { id: other.id, name: other.name, text: sharedWords(other.name) } } : {}) });
+        found.push({ ...(from ? { from } : {}), url, name: share.cleanName(j.name ?? 'Worker PC'), pin: j.pin === true, linked: !!match && !remint, broken: broken(url) || refused, ...fix, version: String(j.version ?? '').slice(0, 20), ...standing(remint ? '' : url), usb: j.usb === true, mine, guests: guestpass.cleanNets(j.guests), self: wid || null, ...(other ? { shares: { id: other.id, name: other.name, text: sharedWords(other.name) } } : {}) });
       } catch {
         // Nothing there.
       }
@@ -859,27 +955,28 @@ async function scan(port: number): Promise<{ url: string; name: string; pin: boo
         f.from = `installed from your stick "${label}"`;
       }
     }
-    await d.store.writeJson(installkey.INSTALLS_FILE, st).catch(() => undefined);
+    await d.store.writeJson(installkey.INSTALLS_FILE, st).catch(notSaved('link', installkey.INSTALLS_FILE));
   }
-  // A stick of this admin's not linked yet, on a box this PC knows (src/stickheal.ts): the same address, or the same
-  // network card (the ARP table, read once now that every PC has answered).
+  // A stick of this admin's not linked yet, on a box this PC knows (src/stickheal.ts): its own record on the list, the
+  // same network card (the ARP table, read once now that every PC has answered), or the same address. Never when it says
+  // the id of a PC linked here (that PC moved: Repair). Add sends the PC's id, so an offer by the address alone is
+  // taken only when the person presses it.
   const fresh = found.filter(f => f.mine && !f.linked);
   if (fresh.length) {
     const arp = await readArp();
     for (const f of fresh) {
       // Only a stick's link is taken over: Windows on the same box has the same address and network card.
-      const atUrl = all.some(x => x.url === f.url && isStick(x));
       const ip = wake.ipOf(f.url);
-      const t = healTarget(all, f.url, !atUrl && ip ? wake.macFromArp(arp, ip) : null, undefined, isStick);
+      const t = healTarget(all, { url: f.url, mac: ip ? wake.macFromArp(arp, ip) : null, whoId: f.self ?? '', named: namedBy(usb, stickAt.get(f.url) ?? '') }, r => isStick(r) && sameKind(usb, stickAt.get(f.url) ?? '', r.id));
       if (!t) continue;
-      const name = shownName((profiles as Record<string, Parameters<typeof shownName>[0]>)[t.id], t.name);
-      f.heals = { id: t.id, name, byCard: !atUrl, text: healWords(name, !atUrl) };
+      const name = shownName((profiles as Record<string, Parameters<typeof shownName>[0]>)[t.card.id], t.card.name);
+      f.heals = { id: t.card.id, name, byCard: t.by === 'card', text: healWords(name, t.by) };
     }
   }
   if (seenSticks.length) {
     const now = new Date().toISOString();
     const r = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
-    await d.store.writeJson(usbadmin.FILE, seenSticks.reduce((x, id) => usbadmin.withStick(x, id, { lastSeen: now }), r)).catch(() => undefined);
+    await d.store.writeJson(usbadmin.FILE, seenSticks.reduce((x, id) => usbadmin.withStick(x, id, { lastSeen: now }), r)).catch(notSaved('link', usbadmin.FILE));
   }
   return found.sort((a, b) => a.name.localeCompare(b.name));
 }

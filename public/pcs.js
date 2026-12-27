@@ -33,13 +33,17 @@
   const list = { q: '', cat: 'all', sort: 'name', page: 0 };
   /** What a model's row last said (a speed test that failed, a Delete refused), kept across the redraws. */
   const rowSay = {};
+  /** rowSay's key: the PC and the model, so the same file here and on a linked PC (sent by its own id) keep their own lines. */
+  const sayKey = (v, x) => `${v.id} ${x.id}`;
+  /** A row's line: `fault` only for a fault (a refusal, a failed test), so "Deleted." and "Tuning…" are not drawn as faults. */
+  const sayRow = (v, x, text, fault = false) => { rowSay[sayKey(v, x)] = { text, fault }; };
+  /** Buttons at work (a tune, a move to SSD), by sayKey and kind: drawn disabled until they end, whatever redraws the list. */
+  const rowBusy = new Set();
   /** Models whose last tune found a faster setup here: the row offers Use it. */
   const tuneOffer = {};
   const BIN = 'M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z';
   const PC_PICTURE = 'M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM2 14h20M12 17v4M7 21h10';
   const GBs = n => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
-  /** The Uptime part of the window: hidden for now. */
-  const SHOW_UPTIME = false;
 
   const tokens = n => (n >= 1e6 ? `${(n / 1e6).toLocaleString('en-GB', { maximumFractionDigits: 2 })} M` : n.toLocaleString('en-GB'));
   const money = x => (x === null || x === undefined ? null : x === 0 ? 'US$0' : x >= 0.01 ? `US$${x.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `US$${Number(x.toPrecision(2))}`);
@@ -79,6 +83,16 @@
     return () => mine === visit && dlg.open && showing === id;
   };
   /**
+   * Draws the answer to a change made in the window (`asked`, already sent) only while the window still shows the PC it
+   * was made for: a late answer never redraws another PC's window, nor Settings > This PC with the window shut.
+   */
+  async function drawWhen(id, asked) {
+    const still = stillAt(id);
+    const r = await asked;
+    if (still()) draw(r);
+    return r;
+  }
+  /**
    * Whether Free its memory is offered for a linked PC, by one rule for its window and its Network card (home.js): it
    * answers, its owner has not logged off, it does not only keep backups, it knows how (when it says what it can do),
    * and something is loaded there: a model of its list, or one its hello names that it does not lend.
@@ -86,6 +100,11 @@
   app.freeOffered = pc => !!pc.answers && !pc.away && !pc.backupsOnly && (!Array.isArray(pc.can) || pc.can.includes('tune')) && !!pc.loaded;
   /** Each load's turn: an answer for a PC no longer shown (another opened, or this one opened again) is not drawn. */
   let turn = 0;
+  /**
+   * Read again after a change: the PC in the window while it is open; with it shut, this PC (Settings > This PC is the
+   * only place drawn then, and it is this PC's), never the last PC the window showed.
+   */
+  const loadShown = () => load(dlg.open ? showing : 'here');
   /** `fresh`: the window was just opened. A linked PC's is drawn at once from what it said last, then from its answer now. */
   async function load(id, fresh = false) {
     if (id !== showing) Object.assign(list, { q: '', cat: 'all', sort: 'name', page: 0 });
@@ -266,11 +285,13 @@
     const change = el('button', { class: 'btn quiet', type: 'button', text: p.photo ? 'Change photo' : 'Add a photo' });
     const remove = p.photo ? el('button', { class: 'btn quiet', type: 'button', text: 'Remove photo' }) : null;
     const saved = async (path, body, words) => {
+      const still = stillAt(v.id);
       try {
-        draw(await api(path, body));
+        await drawWhen(v.id, api(path, body));
         await app.loadFaces?.();
-        say(words);
+        if (still()) say(words);
       } catch (e) {
+        if (!still()) return;
         say(e.message, true);
         draw(v);
       }
@@ -319,23 +340,23 @@
   async function modelsChanged() {
     if (typeof modelListsChanged === 'function') modelListsChanged();
     else loadModels().catch(() => undefined);
-    await load(showing);
+    await loadShown();
   }
 
   /** One model's row: its name, the memory it needs and its file, its state, and (this PC) Test speed, Hide and Delete. */
   function modelRow(v, x) {
     const state = x.busy ? (x.kind === 'image' ? 'Drawing now' : 'Answering now') : x.loaded ? (v.here ? 'In use' : 'Loaded there') : x.ollama ? 'Kept by Ollama' : x.hidden ? 'Hidden' : '';
     const facts = [x.kind === 'image' ? 'Pictures' : 'Chat', !v.here && x.speed?.expect ? app.speedTk(x.speed.expect) : '', x.need ? `needs about ${GBs(x.need)}` : ''].filter(Boolean).join(' · ');
-    const said = rowSay[x.id];
+    const said = rowSay[sayKey(v, x)];
     // On show: Test speed. Behind the "…": everything done less often.
     const acts = [];
     const more = [];
     if (v.here) {
       // The speed tile: the button on top (Re-test once it has been tested), a line, then the speed in green.
       if (x.kind === 'chat') {
-        const test = app.speedLink(`model:${x.id}`, msg => { rowSay[x.id] = msg; drawList(v); }, ok => {
-          if (ok) delete rowSay[x.id];
-          load(showing);
+        const test = app.speedLink(`model:${x.id}`, msg => { sayRow(v, x, msg, true); again(v); }, ok => {
+          if (ok) delete rowSay[sayKey(v, x)];
+          loadShown();
         }, x.speed?.test ? 'Re-test speed' : 'Test speed');
         acts.push(el('span', { class: 'pc-speed' }, test, x.speed?.expect > 0 ? el('span', { class: 'pc-speed-fig', text: app.speedTk(x.speed.expect) }) : null));
       }
@@ -344,9 +365,9 @@
         hide.disabled = true;
         try {
           await api('/api/models/hide', { id: x.id, kind: x.kind, hidden: !x.hidden });
-          delete rowSay[x.id];
+          delete rowSay[sayKey(v, x)];
         } catch (e) {
-          rowSay[x.id] = e.message;
+          sayRow(v, x, e.message, true);
         }
         await modelsChanged();
       });
@@ -354,30 +375,30 @@
       const del = el('button', { class: 'icon-btn pc-bin', type: 'button', title: `Delete ${x.name} from this PC`, 'aria-label': `Delete ${x.name} from this PC` }, svgIcon(BIN, 18), el('span', { text: 'Delete' }));
       // A Move in progress: the row says so, then what became of it (the model list is read again when it ends).
       const moving = r => {
-        if (r.said) rowSay[x.id] = r.said;
+        if (r.said) sayRow(v, x, r.said);
         else {
-          rowSay[x.id] = r.copy ? `Copying ${x.name} to "${r.to}". It stays on this PC; the progress is under Network, Models on my other PCs.`
-            : `Moving ${x.name} to "${r.to}". It stays on this PC until the copy there is checked; the progress is under Network, Models on my other PCs.`;
+          sayRow(v, x, r.copy ? `Copying ${x.name} to "${r.to}". It stays on this PC; the progress is under Network, Models on my other PCs.`
+            : `Moving ${x.name} to "${r.to}". It stays on this PC until the copy there is checked; the progress is under Network, Models on my other PCs.`);
           app.followMove(r.transfer, async t => {
-            rowSay[x.id] = t.state === 'done' ? t.said : `${t.state === 'stopped' ? 'Stopped' : r.copy ? 'Not copied' : 'Not moved'}: ${t.said}`;
+            sayRow(v, x, t.state === 'done' ? t.said : `${t.state === 'stopped' ? 'Stopped' : r.copy ? 'Not copied' : 'Not moved'}: ${t.said}`, t.state !== 'done');
             await modelsChanged();
           });
         }
-        drawList(v);
+        again(v);
       };
       del.addEventListener('click', async () => {
         if (x.hidden) {
-          rowSay[x.id] = `${x.name} is hidden, which keeps it from Delete. Unhide it first, then Delete.`;
-          return drawList(v);
+          sayRow(v, x, `${x.name} is hidden, which keeps it from Delete. Unhide it first, then Delete.`, true);
+          return again(v);
         }
         const pick = await app.deleteAsk(askBox(), x, { pc: 'here', text: `Delete ${x.name} from this PC? It frees ${GBs(x.bytes)} and cannot be undone.`, yes: `Delete ${x.name}` });
         if (pick === null) return;
         if (pick !== 'delete') return moving(pick);
         try {
           await api('/api/models/delete', { id: x.id, kind: x.kind });
-          delete rowSay[x.id];
+          delete rowSay[sayKey(v, x)];
         } catch (e) {
-          rowSay[x.id] = e.message;
+          sayRow(v, x, e.message, true);
         }
         await modelsChanged();
       });
@@ -400,14 +421,14 @@
         for (;;) {
           try {
             const r = await api('/api/network/model-remove', nodePin === undefined ? { pc: v.id, id: x.id, kind: x.kind } : { pc: v.id, id: x.id, kind: x.kind, nodePin });
-            rowSay[x.id] = r.said || 'Deleted.';
+            sayRow(v, x, r.said || 'Deleted.');
             break;
           } catch (e) {
             if (e.data?.needNodePin && typeof askAppPin === 'function') {
               nodePin = await askAppPin(nodePin === undefined ? '' : e.message, v.name, { button: 'Delete', about: `Deleting a model on another PC needs the PIN (or password) that opens TOMLIN on "${v.name}", typed here for this delete. It is checked there and not kept here.` });
               if (nodePin !== null) continue;
             }
-            rowSay[x.id] = e.message;
+            sayRow(v, x, e.message, true);
             break;
           }
         }
@@ -433,26 +454,29 @@
       x.copiesNote ? el('p', { class: 'hint pc-model-staff', text: x.copiesNote }) : null,
       x.incomplete ? el('p', { class: 'hint fault-line pc-model-staff', text: x.incomplete }) : null,
       diskLine(v, x),
-      said ? el('p', { class: 'hint fault-line pc-model-said', role: 'status', text: said }) : null,
+      said ? el('p', { class: `hint${said.fault ? ' fault-line' : ''} pc-model-said`, role: 'status', text: said.text }) : null,
       v.here && tuneOffer[x.id] ? useTunedButton(v, x) : null);
   }
 
   /** Tune settings: up to 2 minutes of tries (plus loading), then what it found in the row's line. */
   function tuneButton(v, x) {
-    const b = el('button', { class: 'link', type: 'button', text: 'Tune settings (2 min)', title: 'Tries other threads, batch and cache settings one at a time for 2 minutes, keeps the faster each time, and keeps the figures as its speed record. Not while a model answers or this PC lends to another.' });
+    const busy = `${sayKey(v, x)} tune`;
+    const b = el('button', { class: 'link', type: 'button', disabled: rowBusy.has(busy), text: 'Tune settings (2 min)', title: 'Tries other threads, batch and cache settings one at a time for 2 minutes, keeps the faster each time, and keeps the figures as its speed record. Not while a model answers or this PC lends to another.' });
     b.addEventListener('click', async () => {
       b.disabled = true;
-      rowSay[x.id] = `Tuning ${x.name}: about 2 minutes of tries, plus loading it each time. It is put back as it was at the end.`;
-      drawList(v);
+      rowBusy.add(busy);
+      sayRow(v, x, `Tuning ${x.name}: about 2 minutes of tries, plus loading it each time. It is put back as it was at the end.`);
+      again(v);
       try {
         const r = await api('/api/speed/tune', { model: x.id });
-        rowSay[x.id] = r.said;
+        sayRow(v, x, r.said);
         if (r.better) tuneOffer[x.id] = true;
         else delete tuneOffer[x.id];
       } catch (e) {
-        rowSay[x.id] = e.message;
+        sayRow(v, x, e.message, true);
       }
-      await load(showing);
+      rowBusy.delete(busy);
+      await loadShown();
     });
     return b;
   }
@@ -463,12 +487,12 @@
     b.addEventListener('click', async () => {
       b.disabled = true;
       try {
-        rowSay[x.id] = (await api('/api/speed/tune/use', { model: x.id })).said;
+        sayRow(v, x, (await api('/api/speed/tune/use', { model: x.id })).said);
       } catch (e) {
-        rowSay[x.id] = e.message;
+        sayRow(v, x, e.message, true);
       }
       delete tuneOffer[x.id];
-      await load(showing);
+      await loadShown();
     });
     return el('p', { class: 'pc-model-staff' }, b);
   }
@@ -485,26 +509,34 @@
     /** @type {HTMLButtonElement | null} */
     let go = null;
     if (d.hdd && d.ssd && d.canMove) {
-      const mv = go = el('button', { class: 'link', type: 'button', text: `Move to SSD (${d.ssd.drive})` });
+      const busy = `${sayKey(v, x)} ssd`;
+      const mv = go = el('button', { class: 'link', type: 'button', disabled: rowBusy.has(busy), text: `Move to SSD (${d.ssd.drive})` });
       mv.addEventListener('click', async () => {
         const yes = await askPick(askBox(), `Move ${x.name} (${GBs(x.bytes)}) from ${d.drive} (a hard disk) to ${d.ssd.drive} (an SSD)? It is copied there, checked, and only then removed from ${d.drive}.${d.ssd.newHome ? ` Models are then kept in ${d.ssd.dir}: new downloads go there too, and the models left on ${d.drive} are still used where they are.` : ''}`, [{ label: `Move to ${d.ssd.drive}`, value: 'go', danger: false }], 'Keep it here');
         if (yes !== 'go') return;
         mv.disabled = true;
+        rowBusy.add(busy);
         try {
           const r = await api('/api/models/to-ssd', { id: x.id });
-          rowSay[x.id] = r.said;
-          drawList(v);
-          // Followed until it ends (the same move as Where models are kept: /api/models/where says how it went).
+          sayRow(v, x, r.said);
+          again(v);
+          // Followed until it ends (the same move as Where models are kept: /api/models/where says how it went). A failed
+          // ask is asked again (up to 5 in a row) before the move is taken to have ended: the move goes on either way.
+          let missed = 0;
           const tick = async () => {
             const w = await api('/api/models/where').catch(() => null);
+            if (!w && ++missed < 5) return void setTimeout(tick, 2000);
+            if (w) missed = 0;
             if (w?.move?.state === 'moving') return void setTimeout(tick, 2000);
-            rowSay[x.id] = w?.move?.said || 'The move ended: Models shows where it is now.';
+            rowBusy.delete(busy);
+            sayRow(v, x, w?.move?.said || (w ? 'The move ended: Models shows where it is now.' : 'This PC stopped saying how the move goes: Models shows where the model is now.'));
             await modelsChanged();
           };
           setTimeout(tick, 2000);
         } catch (e) {
-          rowSay[x.id] = e.message;
-          drawList(v);
+          rowBusy.delete(busy);
+          sayRow(v, x, e.message, true);
+          again(v);
         }
       });
     }
@@ -512,8 +544,13 @@
   }
 
   const listBox = el('div', { class: 'pc-models-list' });
+  /** The PC whose models listBox shows now. */
+  let listV = /** @type {any} */ (null);
+  /** A row's late answer: the list drawn again only while it still shows that PC (with what it was last drawn from). */
+  const again = v => { if (listV && listV.id === v.id) drawList(listV); };
   /** The list and its pages, drawn again on each search, filter, sort or page (the boxes above it keep the keyboard). */
   function drawList(v) {
+    listV = v;
     const q = list.q.trim().toLowerCase();
     const shown = v.models.filter(x => (list.cat === 'hidden' ? x.hidden : (!x.hidden || !v.here) && (list.cat === 'all' || x.kind === list.cat)) && (!q || x.name.toLowerCase().includes(q)));
     const by = { name: (a, b) => a.name.localeCompare(b.name), size: (a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name), loaded: (a, b) => Number(b.loaded || b.busy) - Number(a.loaded || a.busy) || a.name.localeCompare(b.name) };
@@ -540,38 +577,36 @@
    * "Free space: C: 162 GB · D: 1611 GB", above Free up space: each drive of that PC with the room it has now. A PC that
    * does not list its drives (an older TOMLIN) gives the one drive it keeps its data on; none known gives nothing.
    */
-  function freeSpaceLine(v) {
+  /** One row: a drive mark, the free space (each drive, or the one an older PC reports), and Manage storage beside it. */
+  function freeSpaceLine(v, manage) {
     const drives = v.drives?.length ? v.drives : [];
     const one = v.disk ?? v.diskThere;
     const words = drives.length
       ? drives.map(d => `${d.drive}${d.label ? ` ${d.label}` : ''} ${GBs(d.free)}`).join(' · ')
-      : one ? `${GBs(one.free)} on the drive it keeps its data on` : '';
-    return words ? el('span', { class: 'hint pc-free-space', title: 'Free space on each drive of this PC, as it said just now', text: `Free space: ${words}` }) : null;
+      : one ? GBs(one.free) : '';
+    const title = drives.length ? 'Free space on each drive of this PC, as it said just now' : 'Free space on the drive it keeps its data on, as it said just now';
+    const icon = typeof app.manageIcon === 'function' ? app.manageIcon('drive') : null;
+    return el('div', { class: 'pc-free-space' },
+      words ? el('span', { class: 'hint', title }, icon ?? '', `Free space: ${words}`) : null,
+      words ? el('span', { class: 'hint pc-free-bar', 'aria-hidden': 'true', text: '|' }) : null,
+      manage);
   }
 
-  // ---- This PC: what it is (admin, node, network backup) and where its models and backups are kept ----
+  // ---- This PC: its one role (Admin, Node, Backup or Guest pass) and where its models and backups are kept ----
   // One element kept across redraws, so a folder typed and not yet kept stays typed; the figures are read again each time it is drawn.
-  const here = { el: /** @type {HTMLElement | null} */ (null), share: /** @type {any} */ (null), linked: /** @type {any} */ (null), models: /** @type {any} */ (null), backups: /** @type {any} */ (null), form: /** @type {string | null} */ (null), said: { models: '', backups: '' }, fault: '', shareFault: '', timer: 0, wasMoving: false, moreOpen: false };
-
-  /** Saves a change to this PC's sharing as the Network page does (a node asks for the app lock PIN): the new state, or null when cancelled. */
-  async function saveShare(body) {
-    let appPin;
-    for (;;) {
-      try {
-        return await api('/api/share', appPin === undefined ? body : { ...body, appPin });
-      } catch (e) {
-        if (!e.data?.needAppPin || typeof askAppPin !== 'function') throw e;
-        appPin = await askAppPin(appPin === undefined ? '' : e.message);
-        if (appPin === null) return null;
-      }
-    }
-  }
+  const here = { el: /** @type {HTMLElement | null} */ (null), share: /** @type {any} */ (null), linked: /** @type {any} */ (null), guestOnly: false, models: /** @type {any} */ (null), backups: /** @type {any} */ (null), form: /** @type {string | null} */ (null), typed: /** @type {Record<string, string>} */ ({}), said: { models: '', backups: '' }, fault: '', shareFault: '', timer: 0, wasMoving: false, moreOpen: false };
 
   async function readThis() {
     clearTimeout(here.timer);
     try {
       const [n, others, models, backups] = await Promise.all([api('/api/nodes'), api('/api/nodes/others').catch(() => null), api('/api/models/where').catch(() => null), api('/api/backups/where').catch(() => null)]);
-      Object.assign(here, { share: n.share, linked: others ? (others.pcs ?? []).filter(p => p.role !== 'guest').length : null, models, backups, fault: '' });
+      const pcs = others?.pcs ?? [];
+      // Guest pass is this PC's role when every PC it is linked to let it in with a guest pass (and it is not a node).
+      const guestOnly = pcs.length > 0 && pcs.every(p => p.role === 'guest');
+      Object.assign(here, { share: n.share, linked: others ? pcs.filter(p => p.role !== 'guest').length : null, guestOnly, models, backups, fault: '' });
+      // The role choice at the top of This PC shows Guest pass from this too (nodes.js roleSwitchShow).
+      app.thisPcGuest = guestOnly;
+      app.roleSwitchShow?.();
     } catch (e) {
       here.fault = e.message;
     }
@@ -579,56 +614,40 @@
     const moving = here.models?.move?.state === 'moving';
     if (moving) here.timer = setTimeout(readThis, 1500);
     // The move ended: each model shows in its new place.
-    else if (here.wasMoving) load(showing);
+    else if (here.wasMoving) loadShown();
     here.wasMoving = moving;
   }
 
   app.permsWords = permsWords;
+  // Read again once a role is picked on This PC (nodes.js rolePick), so Backup storage shows or goes with it.
+  app.thisPcRead = () => (here.el?.isConnected ? readThis() : undefined);
   app.roleWords = roleWords;
 
   function paintThis() {
     const sh = here.share;
-    const title = el('h3', { id: 'pc-this-title', text: 'This PC is' });
+    // In the My PC window: "This PC is" and its one role. On This PC the role is the choice at the top of the page, so
+    // this part is only where things are kept: models, and other PCs' backups while this PC is a Backup.
+    const title = el('h3', { id: 'pc-this-title', text: dlg.open ? 'This PC is' : 'Where this PC keeps things' });
     if (!sh) return /** @type {HTMLElement} */ (here.el).replaceChildren(title, el('p', { class: here.fault ? 'fault-line' : 'hint', text: here.fault || 'Reading…' }));
-    const allow = sh.allow ?? {};
-    const node = sh.on === true;
-    const backup = node && allow.backup === true;
-    const change = async body => {
-      here.shareFault = '';
-      try {
-        const r = await saveShare(body);
-        if (r) here.share = r;
-      } catch (e) {
-        here.shareFault = e.message;
-      }
-      await readThis();
-    };
-    const role = (label, about, on, disabled, onChange) => {
-      const input = el('input', { type: 'checkbox', role: 'switch', 'aria-label': label, disabled });
-      input.checked = on;
-      input.addEventListener('change', () => onChange(input.checked));
-      return el('label', { class: `pc-role${disabled ? ' pc-role-off' : ''}`, title: about }, el('span', { class: 'set-sw' }, input, el('i', { 'aria-hidden': 'true' })), el('span', { class: 'pc-role-name', text: label }));
-    };
-    const linked = here.linked === null ? '' : here.linked ? ` · ${here.linked} linked PC${here.linked === 1 ? '' : 's'}` : ' · no PC linked yet (Network)';
-    // The node switch is "Use this PC as a node" on This PC, and only there: here the role is said, not switched. In the
-    // My PC window the role is one line with Change (This PC); on This PC the network backup switch stays beside it.
+    const backup = pcRole(sh, here.guestOnly) === 'backup';
+    // One role, said, not switched: Change opens This PC at the role choice.
     const roles = dlg.open
-      ? el('div', { class: 'pc-roles' }, el('span', { class: 'pc-role', id: 'pc-role-line', text: roleWords(sh) }),
-        el('button', { class: 'link', type: 'button', text: 'Change', title: 'Opens This PC, where the node switch is', onclick: () => { dlg.close(); app.netSection?.('node'); } }))
-      : el('div', { class: 'pc-roles' },
-        el('span', { class: 'pc-role pc-role-admin', title: 'Any PC becomes an admin when it links other PCs (Network). It is a node when "Use this PC as a node" below is on.' }, el('b', { text: node ? 'An admin PC and a node' : 'An admin PC' }), el('span', { class: 'hint', text: linked })),
-        el('span', { class: 'pc-role-bar', 'aria-hidden': 'true' }),
-        role('A network backup', 'Other PCs keep their backups and project history here. It listens on the home network like a node, so it needs "Use this PC as a node" on.', backup, !node, on => change({ allow: { ...allow, backup: on } })));
+      ? el('div', { class: 'pc-roles' }, el('span', { class: 'pc-role', id: 'pc-role-line', text: roleWords(sh, here.guestOnly) }),
+        el('button', { class: 'link', type: 'button', text: 'Change', title: 'Opens This PC, where its role is picked', onclick: () => { dlg.close(); app.netSection?.('node'); } }))
+      : null;
     const where = (key, name, w, disabled, off) => {
       const shown = el('span', { class: 'pc-store-where' }, w ? `${w.missing ?? w.dir}${w.missing ? ' (not there now)' : w.free !== null ? `, ${GBs(w.free)} free on ${w.drive}` : ''}` : 'not known');
       const open = here.form === key && !disabled;
       const btn = el('button', { class: 'btn quiet', type: 'button', text: 'Change folder or drive', disabled, 'aria-expanded': String(open), onclick: () => openStoreForm(key) });
-      const input = el('input', { type: 'text', autocomplete: 'off', placeholder: key === 'models' ? 'D:\\Tomlin\\models' : 'D:\\Tomlin\\backups', 'aria-label': `The folder to keep ${key} in`, id: `pc-store-${key}`, value: w && !w.isUsual ? w.dir : '' });
+      const input = el('input', { type: 'text', autocomplete: 'off', placeholder: key === 'models' ? 'D:\\Tomlin\\models' : 'D:\\Tomlin\\backups', 'aria-label': `The folder to keep ${key} in`, id: `pc-store-${key}`, value: here.typed[key] ?? (w && !w.isUsual ? w.dir : '') });
+      // Typed and not kept yet: drawn back (the part is drawn again on every read, each 1.5 s while models move).
+      input.addEventListener('input', () => { here.typed[key] = input.value; });
       // One click per drive (FAT drives are refused, so not offered): it fills <drive>\Tomlin\<models or backups>, to keep or change.
       const fit = (w?.drives ?? []).filter(d => d.total > 0 && !/^fat/i.test(d.fs || ''));
       const drivesRow = fit.length ? el('div', { class: 'pc-store-drives', role: 'group', 'aria-label': `Drives to keep ${key} on` }, el('span', { class: 'hint', text: 'Pick a drive:' }),
         ...fit.map(d => el('button', { class: 'btn quiet', type: 'button', title: `Fills in ${d.drive}\\Tomlin\\${key}${d.removable ? ' (a removable drive: keep it plugged in)' : ''}`, text: `${d.drive}${d.label ? ` ${d.label}` : ''} · ${GBs(d.free)} free`, onclick: () => {
           input.value = `${d.drive}\\Tomlin\\${key}`;
+          here.typed[key] = input.value;
           input.focus();
         } }))) : null;
       const form = open ? el('form', { class: 'pc-store-form' }, drivesRow, el('label', { class: 'field grow' }, el('span', { class: 'sr-only', text: `The folder to keep ${key} in` }), input), el('button', { class: 'btn', type: 'submit', text: `Keep ${key} here` }), w && !w.isUsual ? el('button', { class: 'btn quiet', type: 'button', text: 'Back to the usual folder', onclick: () => keepIn(key, null) }) : null) : null;
@@ -644,21 +663,23 @@
     // In the window only (on This PC the ticks are on the page): what linked PCs may do here, and Change opens them.
     const perms = dlg.open ? el('div', { class: 'pc-perms-row' }, el('b', { text: 'Permissions' }), el('span', { class: 'hint', id: 'pc-perms-said', text: permsWords(sh) }),
       el('button', { class: 'btn quiet', type: 'button', text: 'Change', title: 'Opens This PC at the sharing and cluster permissions', onclick: () => { dlg.close(); app.openSharePermissions?.(); } })) : null;
-    // A refusal of the backup switch shows beside it, on This PC only: the window has no switch to answer for.
+    // A fault reading this part shows with it.
     const fault = (dlg.open ? '' : here.shareFault) || here.fault ? el('p', { class: 'fault-line', role: 'alert', text: (dlg.open ? '' : here.shareFault) || here.fault }) : null;
-    // Each kind of storage under its own heading; the backups part only on a PC that is a network backup (the switch
-    // above turns it on), so a PC that keeps no one's backups shows only its models.
+    // Each kind of storage under its own heading; the backups part only while this PC is a node with Enable backups on (a
+    // Backup on other PCs' cards), so a PC that keeps no one's backups shows only its models.
     const store = el('div', { class: 'pc-store' },
-      el('h4', { class: 'pc-store-head', text: 'Model storage (admin PC):' }),
+      el('h4', { class: 'pc-store-head', text: 'Model storage:' }),
       where('models', 'Models are kept in', here.models, false, ''),
-      backup ? el('h4', { class: 'pc-store-head', text: 'Network backup storage (backup PC only):' }) : null,
+      backup ? el('h4', { class: 'pc-store-head', text: 'Backup storage:' }) : null,
       backup ? where('backups', 'Backups from other PCs are kept in', here.backups, false, '') : null);
-    if (!dlg.open) return /** @type {HTMLElement} */ (here.el).replaceChildren(...[title, roles, perms, fault, store].filter(Boolean));
+    // The keyboard stays in the folder box (its id) with the caret where it was.
+    const part = /** @type {HTMLElement} */ (here.el);
+    if (!dlg.open) return keepPlace(part, () => part.replaceChildren(...[title, roles, perms, fault, store].filter(Boolean)));
     // In the My PC window (inside its "See more options for this PC" fold): the role and permissions in one half, where
     // models are kept in the other.
-    /** @type {HTMLElement} */ (here.el).replaceChildren(el('div', { class: 'pc-this-tiles' },
+    keepPlace(part, () => part.replaceChildren(el('div', { class: 'pc-this-tiles' },
       el('div', { class: 'pc-this-tile' }, ...[title, roles, perms, fault].filter(Boolean)),
-      el('div', { class: 'pc-this-tile' }, store)));
+      el('div', { class: 'pc-this-tile' }, store))));
   }
 
   /** Keeps models or backups in `dir` (null: the usual folder), and says how it went in the row. */
@@ -667,6 +688,7 @@
       const w = await api(`/api/${key}/where`, { dir });
       here.said[key] = w.said ?? '';
       here.form = null;
+      delete here.typed[key];
     } catch (e) {
       here.said[key] = e.message;
     }
@@ -677,6 +699,7 @@
   function openStoreForm(key) {
     here.form = here.form === key ? null : key;
     here.said[key] = '';
+    delete here.typed[key];
     paintThis();
     if (here.form) /** @type {HTMLElement} */ (here.el).scrollIntoView({ block: 'nearest' });
     document.getElementById(`pc-store-${key}`)?.focus();
@@ -720,7 +743,7 @@
     const add = v.here ? el('button', { class: 'btn', type: 'button', text: 'Get a model', onclick: () => { dlg.close(); app.openModels?.(); } }) : null;
     // Manage storage: Model storage opened on this PC (each drive with its models, copies on two of its drives, Move between
     // them), with Free up space (the models used least, src/cleanup.ts) one press away there.
-    const free = el('button', { class: 'btn', type: 'button', text: 'Manage storage', title: `Each drive of ${v.here ? 'this PC' : v.name} with its models: spot copies, move models between drives, or free up space`, onclick: () => app.openModelStore?.({ pc: v.here ? 'here' : v.id }) });
+    const free = el('button', { class: 'link', type: 'button', text: 'Manage storage', title: `Each drive of ${v.here ? 'this PC' : v.name} with its models: spot copies, move models between drives, or free up space`, onclick: () => app.openModelStore?.({ pc: v.here ? 'here' : v.id }) });
     // This PC's list starts folded away (the roles and where things are kept come first); a linked PC's window shows it as before.
     const fold = v.here;
     const open = !fold || foldsOpen.models === true;
@@ -730,7 +753,6 @@
     const listBody = el('div', { class: 'pc-models-body', id: 'pc-models-body', hidden: !open },
       many ? search : null,
       many ? el('div', { class: 'pc-tools' }, shelf, el('label', { class: 'pc-sort' }, 'Sort ', sort)) : cats.includes('hidden') ? el('div', { class: 'pc-tools' }, shelf) : null,
-      v.here ? null : el('p', { class: 'hint', text: 'Hide is on that PC itself. Delete works here when its owner ticks Accept models from linked PCs.' }),
       listBox);
     toggle?.addEventListener('click', () => {
       listBody.hidden = !listBody.hidden;
@@ -738,10 +760,10 @@
       toggle.textContent = listBody.hidden ? 'Show models' : 'Hide models';
       toggle.setAttribute('aria-expanded', String(!listBody.hidden));
     });
-    // The buttons share one row and the free-space words sit under them, on a row of their own: long words no longer push a button down.
+    // The buttons share one row; under it, the free space with Manage storage beside it: long words never push a button down.
     return el('section', { class: 'pc-part pc-card-part' },
-      el('div', { class: 'pc-part-head' }, el('h3', { title: 'Memory needed is an estimate (a chat model with an 8K context).', text: `Models (${shown})` }), toggle, el('div', { class: 'pc-free-actions' }, free, change, add)),
-      freeSpaceLine(v),
+      el('div', { class: 'pc-part-head' }, el('h3', { title: 'Memory needed is an estimate (a chat model with an 8K context).', text: `Models (${shown})` }), toggle, el('div', { class: 'pc-free-actions' }, change, add)),
+      freeSpaceLine(v, free),
       listBody);
   }
 
@@ -751,7 +773,7 @@
     // A hire's row opens their own window (New chat, Edit staff, their recent chats with Resume chat), over this one.
     const talk = s => app.openPerson?.(`staff:${s.id}`, s.name);
     const rows = v.staff.map(s => {
-      const li = el('li', { class: 'pc-person', role: 'button', tabindex: '0', title: `Chat with ${s.name}: New chat, or resume one of theirs`, 'aria-label': `${s.name}, ${s.role}: start or resume a chat`, onclick: () => talk(s), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); talk(s); } } },
+      const li = el('li', { class: 'pc-person', role: 'button', tabindex: '0', title: `Chat with ${s.name}: New chat, or resume one of theirs`, onclick: () => talk(s), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); talk(s); } } },
         app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name)) : el('span', { class: 'rail-avatar', 'aria-hidden': 'true', text: initials(s.name) }),
         el('strong', { text: s.name }),
         el('span', { class: 'hint', text: s.role }),
@@ -804,6 +826,7 @@
       got = w;
       if (!w.total) return;
       count.textContent = String(w.total);
+      sign.setAttribute('aria-label', `${w.total} warning${w.total === 1 ? '' : 's'} on ${v.name}`);
       sign.title = `${w.total} warning${w.total === 1 ? '' : 's'} in today's log: ${w.kinds.map(k => k.title.toLowerCase()).join('; ')}. Press to see what they mean.`;
       sign.hidden = false;
     }).catch(() => undefined);
@@ -919,8 +942,8 @@
       said.textContent = s.said;
       out.textContent = s.text;
       out.hidden = !s.text;
-      // Newest last: the end is what is shown first.
-      out.scrollTop = out.scrollHeight;
+      // Newest last: the end is what is shown first (once the part is on the page: before that it has no height).
+      requestAnimationFrame(() => { out.scrollTop = out.scrollHeight; });
     };
     let mine = 0;
     const read = async () => {
@@ -1134,20 +1157,23 @@
         const why = !v.off.allowed ? 'Its owner has not switched on "Allow host to turn this PC off" (Network, sharing permissions).' : v.off.away ? 'Someone is using it now.' : "Shuts that PC down. It asks for its PIN unless it holds this admin PC's key, and stays off until someone switches it on again.";
         const shut = offBtn = el('button', { class: 'btn', type: 'button', title: why, disabled: !v.off.allowed || !!v.off.away }, mark('off') ?? '', 'Shut down');
         shut.addEventListener('click', async () => {
-          // What would stop, named: the chats answered there now, and the models loaded there. Busy, the button says
+          // What would stop, named: the chats answered there now. Busy, the button says
           // "Shut down anyway", so it is never pressed by mistake but can still be forced.
           const busy = await answeringOn(v.id);
-          const there = loadedThere(v);
-          const loaded = [...there.listed.map(x => x.name), ...there.names];
           const stops = busy.length ? ` It is working for you now: ${busy.map(a => `${a.name} ${a.what === 'picture' ? 'drawing' : 'answering'} in "${a.title || 'a chat'}"`).join('; ')}. That stops, and the answer is lost.` : '';
-          const held = loaded.length ? ` Loaded there: ${loaded.join(', ')}.` : '';
-          if (!(await askHere(offAsk, `Turn off "${title}"? It shuts down about 15 seconds after it answers, and stays off until someone switches it on again.${stops || ' Anything it is doing for you stops.'}${held}`, busy.length ? 'Shut down anyway' : `Turn off ${title}`, 'Keep it on'))) return;
+          // Short: the PC is named in the left panel and at the top of its window already. What it is doing now is still
+          // said, as the answer there is lost.
+          if (!(await askHere(offAsk, `Turn off ${title}${stops ? `.${stops}` : ''}`, busy.length ? 'Shut down anyway' : 'Shutdown', 'Keep it on'))) return;
           shut.disabled = true;
+          // Said beside the buttons, not at the foot of the window under its model list, where a refusal was missed
+          // ("someone is using it", 23 Dec 2026).
+          const tell = nearSay(v.id);
           try {
             const r = typeof powerOffWithPin === 'function' ? await powerOffWithPin({ id: v.id, name: v.name }) : null;
-            say(r ? r.said : 'Not turned off (no PIN given).', !r);
+            tell(r ? r.said : 'Not turned off (no PIN given).', !r);
+            if (r) goingOff.set(v.id, Date.now());
           } catch (e) {
-            say(e.message, true);
+            tell(e.message, true);
           }
           shut.disabled = false;
         });
@@ -1231,6 +1257,8 @@
         // Graphics card check (gpufix.js): a Linux node's NVIDIA card, why it is not used with CUDA, and the driver fix
         // where TOMLIN can do it (a PC with Debian installed whose hello says nvidia-fix).
         if (on && v.usb === true) rows.push(['Graphics card check…', () => { more.focus(); void app.gpuFix?.open(v.id, title); }]);
+        // Memory test (ramtest.js): a Linux node's kernel memory reports and TOMLIN's RAM test, where its hello says ram-test.
+        if (on && v.usb === true && Array.isArray(v.can) && v.can.includes('ram-test')) rows.push(['Memory test…', () => { more.focus(); void app.ramTest?.open(v.id, title); }]);
         if (rows.length) rows.push(null);
         rows.push([`Remove from this PC's list…`, async () => {
           if (await app.removePc({ id: v.id, name: title, ok: on }, removeAsk)) dlg.close();
@@ -1259,17 +1287,7 @@
     const cm = v.meter?.compute;
     const computeLine = cm?.jobs ? el('p', { class: 'hint', text: `Compute for apps: ${cm.jobs.toLocaleString('en-GB')} job${cm.jobs === 1 ? '' : 's'}, ${span(cm.ms / 1000)} of work (${span(cm.threadMs / 1000)} across its threads).` }) : '';
 
-    // ---- Uptime: hidden for now; the figures are still kept and sent ----
-    const up = [];
-    if (SHOW_UPTIME) {
-      if (!v.here) up.push(el('p', {}, v.online ? 'On now.' : el('strong', { text: `Off or not answering now${v.saidAt ? ` (these figures are from ${when(v.saidAt)})` : ''}.` })));
-      if (v.up) {
-        up.push(el('p', { text: `TOMLIN running for ${span((Date.parse(v.saidAt) - Date.parse(v.up.since)) / 1000)} (since ${when(v.up.since)}).` }));
-        up.push(el('p', { text: `The PC has been on for ${span(v.up.pc)}.` }));
-      } else if (!v.here) up.push(el('p', { class: 'hint', text: `That PC runs an older TOMLIN that does not say how long it has been up. ${updateWords}.` }));
-      if (v.checks) up.push(el('p', { class: 'hint', text: v.checks.asked ? `Answered ${v.checks.ok.toLocaleString('en-GB')} of ${v.checks.asked.toLocaleString('en-GB')} checks in the last 7 days (${Math.round((v.checks.ok / v.checks.asked) * 100)}%). This PC asks once a minute while it is on.` : 'No checks yet: this PC asks once a minute while it is on.' }));
-      up.unshift(el('h3', { text: 'Uptime' }));
-    }
+    // Uptime is not shown: the figures are still kept and sent (v.up, v.checks).
 
     // ---- Power costs & settings (folded) ----
     const fold = el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Power costs & settings' }), el('span', { class: 'hint', text: powerCost === null ? 'No watts or price set' : `${money(powerCost)} estimated so far` })));
@@ -1278,7 +1296,7 @@
     const save = el('button', { class: 'btn', type: 'button', text: 'Save power' });
     save.addEventListener('click', async () => {
       try {
-        draw(await api('/api/pc/power', { id: v.id, watts: watts.value, kwh: kwh.value }));
+        await drawWhen(v.id, api('/api/pc/power', { id: v.id, watts: watts.value, kwh: kwh.value }));
         say('Saved. The power column uses them now.');
       } catch (e) {
         say(e.message, true);
@@ -1322,7 +1340,7 @@
     const savePrices = el('button', { class: 'btn', type: 'button', text: 'Save prices' });
     savePrices.addEventListener('click', async () => {
       try {
-        draw(await api('/api/pc/prices', { id: v.id, apis: inputs.map(x => ({ id: x.id, name: x.name.value, in: x.inp.value, cached: x.cached.value, out: x.out.value })) }));
+        await drawWhen(v.id, api('/api/pc/prices', { id: v.id, apis: inputs.map(x => ({ id: x.id, name: x.name.value, in: x.inp.value, cached: x.cached.value, out: x.out.value })) }));
         say('Saved: every PC\'s window uses these prices now.');
       } catch (e) {
         say(e.message, true);
@@ -1331,7 +1349,7 @@
     const reset = el('button', { class: 'btn quiet', type: 'button', text: `Put back the prices checked ${v.checked}` });
     reset.addEventListener('click', async () => {
       try {
-        draw(await api('/api/pc/prices', { id: v.id, reset: true }));
+        await drawWhen(v.id, api('/api/pc/prices', { id: v.id, reset: true }));
         say('The checked prices are back.');
       } catch (e) {
         say(e.message, true);
@@ -1348,7 +1366,7 @@
       details.addEventListener('toggle', () => { foldsOpen[key] = details.open; });
       return details;
     };
-    const detailsFold = opened('details', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Details' }), el('span', { class: 'hint', text: 'processor, disk, tokens, power cost' })), specsPart(v), strip, tokenLine, computeLine, ...up, topPart(v)));
+    const detailsFold = opened('details', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Details' }), el('span', { class: 'hint', text: 'processor, disk, tokens, power cost' })), specsPart(v), strip, tokenLine, computeLine, topPart(v)));
     const nameFold = opened('name', el('details', { class: 'pc-fold' }, el('summary', {}, el('span', { text: 'Name and photo' }), el('span', { class: 'hint', text: 'what this PC is called in the left panel' })), profileBlock(v)));
     // A linked PC's log, read from here when the fold is opened (this PC's own is under Help, Open the log).
     /** @type {HTMLDetailsElement | null} */
@@ -1417,6 +1435,10 @@
    * being answered there, with Go to chat), read every 3 s while this window shows it. It stops by itself once the
    * window is closed or drawn again. So a PC that is working is plain to see before Shut down or Free its memory.
    */
+  /** PCs told to turn off from this window, and when: their Now line says Powering off for the next few minutes. */
+  const goingOff = new Map();
+  const GOING_OFF_MS = 5 * 60_000;
+
   function livePart(v) {
     const meters = el('p', { class: 'pc-live-meters', text: 'Reading what it is doing…' });
     const work = el('div', { class: 'pc-live-work' });
@@ -1429,7 +1451,8 @@
       const [st, busy] = await Promise.all([late(api(`/api/node/stats?pc=${encodeURIComponent(v.id)}`).catch(() => null)), late(answeringOn(v.id)).then(b => b ?? [])]);
       if (!part.isConnected) return;
       const s = st?.state === 'on' ? st.stats : null;
-      meters.textContent = !s ? (st?.state === 'old' ? 'Its TOMLIN is too old to share what it is doing: update it.' : 'Not answering just now (it may be busy with a speed test).')
+      const off = Date.now() - (goingOff.get(v.id) ?? -Infinity) < GOING_OFF_MS;
+      meters.textContent = off ? 'Powering off.' : !s ? (st?.state === 'old' ? 'Its TOMLIN is too old to share what it is doing: update it.' : 'Not answering just now (it may be busy with a speed test).')
         : [`Processor ${s.cpu}%`, s.ram?.total ? `RAM ${pctOf(s.ram.used, s.ram.total)} (${GBs(s.ram.used)} of ${GBs(s.ram.total)})` : '',
           s.gpu && !s.gpu.unread ? `graphics card ${s.gpu.busy == null ? '' : `${s.gpu.busy}% busy, `}${pctOf(s.gpu.used, s.gpu.total)} of its memory in use` : ''].filter(Boolean).join(' · ');
       const loaded = st?.loaded ? [...st.loaded.chat, ...(st.loaded.image ? [st.loaded.image] : [])] : [];
@@ -1440,7 +1463,9 @@
         busy.length ? '' : el('p', { class: 'hint', text: loaded.length ? `Nothing it is doing for you now. Loaded there: ${loaded.join(', ')}.` : 'Nothing it is doing for you now.' }));
     };
     const timer = setInterval(tick, 3000);
-    void tick();
+    // P8-42: the first read once the part is on the page (the window puts it there right after this returns); read now,
+    // it is not yet, and the tick would stop the timer.
+    setTimeout(tick, 0);
     return part;
   }
 
@@ -1486,7 +1511,7 @@
    */
   function herePlaceholder() {
     const hw = app.status?.hardware;
-    const gb = n => `${(n / 2 ** 30).toFixed(n >= 10 * 2 ** 30 ? 0 : 1)} GB`;
+    const gb = n => gbShort(n);
     const specs = [hw?.cpu?.name, hw?.ram?.total ? `${gb(hw.ram.total)} of RAM` : null, hw?.gpu?.name && !hw.gpu.shared ? `${hw.gpu.name}${hw.gpu.total ? ` with ${gb(hw.gpu.total)}` : ''}` : null].filter(Boolean).join(', ');
     return [
       specs ? el('p', { text: specs }) : null,

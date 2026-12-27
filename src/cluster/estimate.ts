@@ -15,7 +15,7 @@ export interface Speeds {
   fixedMs?: number;
 }
 
-/** The network between the PCs: one small message there and back (measured with the probe in src/cluster/harness.ts), and its speed. */
+/** The network between the PCs: one small message there and back (measured with the probe in dev/cluster/harness.ts), and its speed. */
 export interface NetFacts {
   rttMs: number;
   bytesPerSec: number;
@@ -69,16 +69,19 @@ export function compositions(k: number, parts: number): number[][] {
  * Worked out from the chance that the slowest member is done by each possible time (every time a member can take, in
  * order), not by listing every way the picks can fall: listing them grew with the number of PCs to the power of the
  * picks, and with 8 PCs and 8 picks the expert planner held the server for seconds. The answer is the same.
+ *
+ * `idleMs[i]`: what member i costs in a layer where it holds none of the picks (unset: nothing). The real graph runs
+ * every lender in every layer, so a lender pays its round trip (and a stock lender its zero expert) even then (review C3).
  */
-export function expectedLayerMs(owned: number[], k: number, perExpertMs: number[], netMs: number[]): number {
+export function expectedLayerMs(owned: number[], k: number, perExpertMs: number[], netMs: number[], idleMs?: number[]): number {
   const experts = owned.reduce((a, b) => a + b, 0);
   const all = choose(experts, k);
   if (!(all > 0)) return 0;
-  const time = (i: number, n: number) => n * perExpertMs[i] + netMs[i];
+  const time = (i: number, n: number) => (n > 0 ? n * perExpertMs[i] + netMs[i] : (idleMs?.[i] ?? 0));
   // ways[i][n]: the ways member i can hold n of the picks (n up to k).
   const ways = owned.map(o => Array.from({ length: Math.min(k, Math.max(0, o)) + 1 }, (_, n) => choose(o, n)));
   const times: number[] = [];
-  ways.forEach((w, i) => { for (let n = 1; n < w.length; n++) times.push(time(i, n)); });
+  ways.forEach((w, i) => { for (let n = time(i, 0) > 0 ? 0 : 1; n < w.length; n++) times.push(time(i, n)); });
   times.sort((a, b) => a - b);
   let sum = 0;
   let before = 0;
@@ -91,6 +94,11 @@ export function expectedLayerMs(owned: number[], k: number, perExpertMs: number[
     poly.fill(0);
     poly[0] = 1;
     for (let i = 0; i < ways.length; i++) {
+      // A member not done by t even holding none: no way of the picks is done by t.
+      if (time(i, 0) > t) {
+        poly.fill(0);
+        break;
+      }
       let most = 0;
       while (most + 1 < ways[i].length && time(i, most + 1) <= t) most++;
       next.fill(0);

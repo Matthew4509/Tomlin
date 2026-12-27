@@ -1,19 +1,21 @@
 // The model runners (runtimes.json): which builds are unpacked, where their server program is, and installing one.
 // The chat runner has two CUDA builds (12.4 and 13.4): which one a PC uses is worked out from its NVIDIA cards and the
-// code each build carries (cudaOrder); a model can also be held to one of them (RunOptions.runner).
+// code each build carries (cudaOrder); a model can also be held to one of them (RunOptions.runner). An AMD card has a
+// ROCm build beside Vulkan: Vulkan stays Auto's first, and the speed finder tries ROCm against it (src/speedfinder.ts).
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fetchChecked, type Progress } from './download.ts';
 import { rangesOf } from './dlranges.ts';
 import { RUNNER_WORD } from './vcrt.ts';
+import { notSaved } from './log.ts';
 
 const run = promisify(execFile);
 
 export type Engine = 'llama' | 'sd';
-export type Device = 'cpu' | 'vulkan' | 'cuda';
+export type Device = 'cpu' | 'vulkan' | 'cuda' | 'rocm';
 
 /**
  * The GPU code inside a CUDA build, as sm levels (compute capability 8.6 is 86, 12.0 is 120): `native` code made for
@@ -274,9 +276,9 @@ export class Runtimes {
     return this.bytesPin(this.id(engine, device));
   }
 
-  /** Where part k of a build's zips is kept while it is downloaded or sent here (the home's runtime/_downloads). */
-  zipOfPin(id: string, k: number): string {
-    const part = this.pins[id]?.parts[k];
+  /** Where part k of a build's zips is kept while it is downloaded or sent here (the home's runtime/_downloads). `pin`: as fetchZipsPin. */
+  zipOfPin(id: string, k: number, pin: RuntimePin | undefined = this.pins[id]): string {
+    const part = pin?.parts[k];
     if (!part) throw new Error(`There is no part ${k} of the pinned ${id} build.`);
     // A latest runner's zips (src/runnerlatest.ts) carry its id in front, so a CUDA runtime zip of the same name as a
     // pinned build's, with other bytes, is never taken for that one's.
@@ -325,14 +327,18 @@ export class Runtimes {
   }
 
   /** Downloads every zip of this build (each checked by SHA-256) and keeps them, not unpacked: gives their paths. */
-  async fetchZipsPin(id: string, onProgress?: (p: Progress) => void, signal?: AbortSignal): Promise<string[]> {
-    const pin = this.pins[id];
+  /**
+   * Downloads build `id`'s zips, each checked by SHA-256. `pin`: the build to download under that id when it is not the
+   * one pinned there yet (a newer latest runner, src/server/runnerlatest.ts): the build installed under the id still reads
+   * as installed while the new one downloads, and the pin is set only once it is here.
+   */
+  async fetchZipsPin(id: string, onProgress?: (p: Progress) => void, signal?: AbortSignal, pin: RuntimePin | undefined = this.pins[id]): Promise<string[]> {
     if (!pin) throw new Error(`There is no pinned ${id} build.`);
     const total = pin.parts.reduce((n, p) => n + p.bytes, 0);
     let before = 0;
     const files: string[] = [];
     for (const [k, part] of pin.parts.entries()) {
-      const file = this.zipOfPin(id, k);
+      const file = this.zipOfPin(id, k, pin);
       await fetchChecked(part.url, file, part.bytes, part.sha256, p => onProgress?.({ got: before + p.got, bytes: total, checking: p.checking }), signal);
       files.push(file);
       before += part.bytes;
@@ -345,21 +351,53 @@ export class Runtimes {
   }
 
   /**
-   * Unpacks this build's zips into runtime/<id>/ in the home (emptied first, so nothing of an older build is left),
-   * writes what it was unpacked from, then deletes the zips. The zips must already be checked against the pin.
+   * Unpacks this build's zips into runtime/<id>/ in the home, writes what it was unpacked from, then deletes the zips.
+   * The zips must already be checked against the pin. They are unpacked into a fresh folder beside it first
+   * (runtime/_unpack/<id>) and checked there: only a build with its server program inside takes the place of the one
+   * there now, so a download of the wrong shape, or a runner still in use, leaves the build there as it was.
    */
   async unpackPin(id: string, zips: string[]): Promise<void> {
     const pin = this.pins[id];
     if (!pin) throw new Error(`There is no pinned ${id} build.`);
     const target = join(this.kept, id);
-    this.found.delete(id);
-    this.forgetFiles();
-    await rm(target, { recursive: true, force: true });
-    await mkdir(target, { recursive: true });
+    const fresh = join(this.kept, '_unpack', id);
+    const old = join(this.kept, '_unpack', `${id}.old`);
+    // What an unpack cut off before (TOMLIN stopped part way) left beside it.
+    await rm(fresh, { recursive: true, force: true });
+    await rm(old, { recursive: true, force: true });
+    await mkdir(fresh, { recursive: true });
     // Windows' own tar unpacks zips; named by full path because Git's tar reads "C:\..." as a remote machine.
     const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-    for (const file of zips) await run(tar, ['-x', '-f', file, '-C', target], { windowsHide: true });
-    await writeFile(join(target, PIN_FILE), pinKey(pin));
+    try {
+      for (const file of zips) await run(tar, ['-x', '-f', file, '-C', fresh], { windowsHide: true });
+      await writeFile(join(fresh, PIN_FILE), pinKey(pin));
+    } catch (e) {
+      await rm(fresh, { recursive: true, force: true }).catch(() => undefined);
+      throw e;
+    }
+    if (!exeIn(fresh, pin.engine)) {
+      await rm(fresh, { recursive: true, force: true }).catch(() => undefined);
+      for (const file of zips) await rm(file, { force: true });
+      throw new Error(`The ${pin.name} download unpacked, but its server program was not inside. The release may have changed shape.`);
+    }
+    this.found.delete(id);
+    this.forgetFiles();
+    // The build there now is moved aside, not deleted, until the new one is in its place.
+    let moved = false;
+    try {
+      if (existsSync(target)) {
+        await rename(target, old);
+        moved = true;
+      }
+      await rename(fresh, target);
+    } catch (e) {
+      if (moved) await rename(old, target).catch(notSaved('runtimes', target));
+      await rm(fresh, { recursive: true, force: true }).catch(() => undefined);
+      this.found.delete(id);
+      this.forgetFiles();
+      throw new Error(`The ${pin.name} download unpacked, but it could not take the place of the build there now (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}): a model may still be using it. The build there is as it was; drop every model and try again.`);
+    }
+    await rm(old, { recursive: true, force: true }).catch(() => undefined);
     for (const file of zips) await rm(file, { force: true });
     this.found.delete(id);
     this.forgetFiles();
@@ -405,11 +443,11 @@ export class Runtimes {
 }
 
 /** A chat model's own card runner (RunOptions.runner) and the build each one names. */
-export const RUNNER_PINS = { cuda: 'llama-cuda', cuda13: 'llama-cuda13', vulkan: 'llama-vulkan' } as const;
+export const RUNNER_PINS = { cuda: 'llama-cuda', cuda13: 'llama-cuda13', vulkan: 'llama-vulkan', rocm: 'llama-rocm' } as const;
 export type RunnerName = keyof typeof RUNNER_PINS;
 export const RUNNER_NAMES = Object.keys(RUNNER_PINS) as RunnerName[];
 /** The device a runner name starts on. */
-export const runnerDevice = (r: RunnerName): Device => (r === 'vulkan' ? 'vulkan' : 'cuda');
+export const runnerDevice = (r: RunnerName): Device => (r === 'vulkan' ? 'vulkan' : r === 'rocm' ? 'rocm' : 'cuda');
 /** The runner name of a chat build ('' for one no model is held to, the CPU's). */
 export const runnerOfPin = (id: string): RunnerName | '' => RUNNER_NAMES.find(r => RUNNER_PINS[r] === id) ?? '';
 /**
@@ -420,7 +458,7 @@ export const runnerOfPin = (id: string): RunnerName | '' => RUNNER_NAMES.find(r 
 export type HeldRunner = RunnerName | `llama-${string}`;
 // A latest runner (src/runnerlatest.ts) can be held to as well: llama-latest-cuda, llama-latest-vulkan (and the CPU one
 // for Test now; a model is never held to a CPU runner).
-export const RUNNER_ID = /^llama-(cuda\d{0,2}|vulkan|latest-(?:cuda|vulkan|cpu))$/;
+export const RUNNER_ID = /^llama-(cuda\d{0,2}|vulkan|rocm|latest-(?:cuda|vulkan|cpu))$/;
 export const isHeldRunner = (r: unknown): r is HeldRunner => typeof r === 'string' && ((RUNNER_NAMES as string[]).includes(r) || RUNNER_ID.test(r));
 /** The runtimes.json id a held runner names ('' when it names none). */
 export const pinOfRunner = (r: string | undefined): string => (!r ? '' : (RUNNER_NAMES as string[]).includes(r) ? RUNNER_PINS[r as RunnerName] : RUNNER_ID.test(r) ? r : '');
@@ -474,6 +512,12 @@ export interface GpuFacts {
  * new enough (a driver that could not be read is not held against it). `pc` names the PC in the words.
  */
 export function runnerWhy(device: Device, gpus: GpuFacts[], driver: string | null, pc = 'This PC', platform: string = process.platform): string {
+  // The ROCm runner: an AMD card of its own (not a chip built into the processor), on Windows (llama.cpp's own build; the
+  // Bootable USB stick has no ROCm one). A card the build has no code for fails its first-run test, and is told there.
+  if (device === 'rocm') {
+    if (!gpus.some(g => g.vendor === 'amd' && !g.integrated)) return `"${pc}" has no AMD card of its own, so the ROCm runner cannot help there.`;
+    return platform === 'win32' ? '' : `The ROCm runner is a Windows build: "${pc}" uses Vulkan for its AMD card.`;
+  }
   if (device !== 'cuda') return '';
   if (!gpus.some(g => g.vendor === 'nvidia' && !g.integrated)) return `"${pc}" has no NVIDIA card of its own, so the CUDA runner cannot help there.`;
   const min = platform === 'win32' ? CUDA_DRIVER_MIN : linuxDriverFor('12.4');
@@ -560,6 +604,7 @@ const label = (pin: RuntimePin) => (pin.cuda ? `CUDA ${pin.cuda.version} runner`
  * pinned builds, so the words can say which one works there instead.
  */
 export function pinWhy(pin: RuntimePin | undefined, gpus: GpuFacts[], driver: string | null, pc = 'This PC', others: RuntimePin[] = [], platform: string = process.platform): string {
+  if (pin?.device === 'rocm') return runnerWhy('rocm', gpus, driver, pc, platform);
   if (!pin || pin.device !== 'cuda') return '';
   const c = pin.cuda;
   if (!c) return runnerWhy('cuda', gpus, driver, pc, platform);
@@ -663,11 +708,11 @@ export function firstStartNote(pin: RuntimePin | undefined, gpus: GpuFacts[]): s
   return `The first start on the ${cards.map(g => g.name).join(' and ')} compiles the CUDA runner's code for ${cards.length > 1 ? 'them' : 'it'} (a few minutes, once): later starts are quick.`;
 }
 
-/** The runners the Models page downloads: the card ones (CUDA, Vulkan); the CPU ones come with TOMLIN. */
-export const pageDownloads = (pin: { engine: string; device: string } | undefined) => pin?.device === 'cuda' || pin?.device === 'vulkan';
+/** The runners the Models page downloads: the card ones (CUDA, Vulkan, ROCm); the CPU ones come with TOMLIN. */
+export const pageDownloads = (pin: { engine: string; device: string } | undefined) => pin?.device === 'cuda' || pin?.device === 'vulkan' || pin?.device === 'rocm';
 
 export function missingCardRunner(engine: Engine, gpus: { name: string; integrated: boolean }[], installed: (device: Device) => boolean): string {
   const card = gpus.find(g => !g.integrated);
-  if (!card || installed('vulkan') || installed('cuda')) return '';
+  if (!card || installed('vulkan') || installed('cuda') || installed('rocm')) return '';
   return `This PC has ${card.name}, but no runner for it is installed (${RUNNER_WORD}; this one would use the card), so this runs on the CPU (much slower). To use the card: Models, Model runners: Download the ${engine === 'sd' ? 'picture' : 'chat'} runner for Vulkan, then Connect again (or close TOMLIN, run npm run fetch -- ${engine}-vulkan in its folder, and start it again).`;
 }

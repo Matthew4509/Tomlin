@@ -58,10 +58,13 @@ export interface WorkerView {
 
 export interface LaunchSpec {
   exe: string;
-  /** `key`: new for every start; a runner that can take one is started with it (src/runnerkeys.ts). */
-  args: (port: number, key: string) => string[];
-  /** Resolves true once the runner answers on `port`. */
-  ready: (port: number) => Promise<boolean>;
+  /**
+   * `key`: new for every start; a runner that can take one is started with it (src/runnerkeys.ts). `host`: the loopback
+   * address it is to listen on (127.0.0.1 for chat; a new private one for pictures: pictureHost).
+   */
+  args: (port: number, key: string, host: string) => string[];
+  /** Resolves true once the runner answers on `host`:`port`. */
+  ready: (port: number, host: string) => Promise<boolean>;
   device: Device;
   /** Which build of that device's runner it is ('cuda13' for the CUDA 13.4 one), for what a start says it ran on. */
   runner?: string;
@@ -86,11 +89,21 @@ export function runnerEnv(device: Device, base: NodeJS.ProcessEnv = process.env)
 /** The last chat runner start on this PC: on which device, seconds until it answered, and its own lines about the card. */
 export let lastStart: { device: Device; runner?: string; seconds: number | null; lines: string[] } | null = null;
 
-export function freePort(): Promise<number> {
+/**
+ * A new loopback address for the picture runner: 127.x.y.z, x, y and z each 1 to 254 (so never 127.0.0.1). sd-server
+ * takes no key and its build answers other sites' pages (it sends CORS headers), so it is kept off the one loopback
+ * address a web page would try. The address is new at every start and kept only in this process (Worker.host); the
+ * whole of 127/8 answers on loopback (Windows included).
+ */
+export function pictureHost(bytes: Uint8Array = randomBytes(3)): string {
+  return `127.${[0, 1, 2].map(i => 1 + (bytes[i] % 254)).join('.')}`;
+}
+
+export function freePort(host = '127.0.0.1'): Promise<number> {
   return new Promise((resolve, reject) => {
     const s = createServer();
     s.once('error', reject);
-    s.listen(0, '127.0.0.1', () => {
+    s.listen(0, host, () => {
       const port = (s.address() as { port: number }).port;
       s.close(() => resolve(port));
     });
@@ -142,6 +155,8 @@ export class Worker {
   readonly pane: 'chat' | 'image';
   view: WorkerView;
   port: number | null = null;
+  /** The loopback address the runner listens on: 127.0.0.1 for chat, a new private one at each picture runner start. */
+  host = '127.0.0.1';
   private child: ChildProcess | null = null;
   /** One more for every end(): a start that sees it change starts nothing. */
   private ends = 0;
@@ -180,7 +195,7 @@ export class Worker {
   }
 
   get base(): string | null {
-    return this.port ? `http://127.0.0.1:${this.port}` : null;
+    return this.port ? `http://${this.host}:${this.port}` : null;
   }
 
   get pid(): number | null {
@@ -199,7 +214,8 @@ export class Worker {
    */
   async launch(spec: LaunchSpec): Promise<'ready' | 'failed' | 'cancelled'> {
     const ends = this.ends;
-    const port = await freePort();
+    const host = this.pane === 'image' ? pictureHost() : '127.0.0.1';
+    const port = await freePort(host);
     // Ended while the port was found (Disconnect pressed at once): nothing is started, so nothing is left running.
     if (this.ends !== ends) return 'cancelled';
     const key = randomBytes(24).toString('hex');
@@ -207,7 +223,7 @@ export class Worker {
     this.errors = [];
     this.facts = [];
     this.timedOut = false;
-    const child = spawn(spec.exe, spec.args(port, key), { windowsHide: true, env: libDirEnv(spec.exe, spec.env ? { ...(runnerEnv(spec.device) ?? process.env), ...spec.env } : runnerEnv(spec.device)) });
+    const child = spawn(spec.exe, spec.args(port, key, host), { windowsHide: true, env: libDirEnv(spec.exe, spec.env ? { ...(runnerEnv(spec.device) ?? process.env), ...spec.env } : runnerEnv(spec.device)) });
     const started = Date.now();
     // Ended without Disconnect (or a load that ran out of time): its exit and last error lines go in the log.
     const exitLog = watchRunner(child, spec.exe, () => this.child !== child, { feed: true });
@@ -226,7 +242,8 @@ export class Worker {
     this.child = child;
     this.holdExit();
     this.port = port;
-    const base = `http://127.0.0.1:${port}`;
+    this.host = host;
+    const base = `http://${host}:${port}`;
     remember(base, key);
     this.view = { ...this.view, device: spec.device, pid: child.pid ?? null, stage: 'Starting the runner', pin: spec.id ?? null };
     const keep = (lines: string[]) => {
@@ -286,7 +303,7 @@ export class Worker {
       try {
         // Never longer than the time left: an "is it ready" ask the runner takes and never answers held the load past
         // its limit (stress test DL-S18, 5 Dec 2026).
-        const asked = spec.ready(port);
+        const asked = spec.ready(port, host);
         asked.catch(() => undefined);
         const left = Math.max(50, Math.min(READY_ASK_MS, until - Date.now()));
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -312,7 +329,7 @@ export class Worker {
   async end(): Promise<boolean> {
     this.ends++;
     const child = this.child;
-    if (this.port) forget(`http://127.0.0.1:${this.port}`);
+    if (this.port) forget(`http://${this.host}:${this.port}`);
     this.child = null;
     this.port = null;
     this.letExit();

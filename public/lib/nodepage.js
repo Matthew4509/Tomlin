@@ -53,6 +53,8 @@ async function nodeShare(body, onSaved, page) {
           p.nodeFault('');
           p.nodePinNeed(true);
           p.store('node-on-after-lock', body.on === true ? '1' : '');
+          // The ticks of the role picked (Node) go with it, so the node turns on with them.
+          p.store('node-allow-after-lock', body.on === true && body.allow ? JSON.stringify(body.allow) : '');
           p.openAppLockNew();
         } else {
           p.nodeFault(e.message);
@@ -68,4 +70,88 @@ async function nodeShare(body, onSaved, page) {
   return saved;
 }
 
-if (typeof globalThis !== 'undefined') Object.assign(globalThis, { netSection, nodeShare });
+/**
+ * The ticks a node starts with the first time it is turned on, as the server sets them when none are sent
+ * (src/jobrun/node.ts setShare): Allow all, and PCs its host introduces may connect directly.
+ */
+const NODE_FIRST_ALLOW = { pull: true, backup: true, update: true, tune: true, receive: true, give: true, lend: true, off: true, peer: true };
+/** Ticks that say a PC was a node with its own permissions once (the first-time set is not put over them). */
+const NODE_OWN_TICKS = ['pull', 'backup', 'update', 'tune', 'receive', 'give', 'lend', 'peer'];
+
+/**
+ * What to save for a role picked at the top of This PC (null: nothing to change, or it cannot be picked here).
+ * Admin turns the node off; Node and Backup turn it on (or keep it on) with Enable backups off or on. Guest pass is
+ * given by other PCs' passes, so it is never saved from here; a Bootable USB node never keeps backups.
+ * @param {'admin' | 'node' | 'backup' | 'guest'} want
+ * @param {{ on?: boolean, usbNode?: boolean, allow?: Record<string, boolean> } | null | undefined} sh
+ * @returns {{ on?: boolean, allow?: Record<string, boolean> } | null}
+ */
+function roleBody(want, sh) {
+  if (!sh) return null;
+  const on = sh.on === true;
+  if (want === 'admin') return on ? { on: false } : null;
+  if (want !== 'node' && want !== 'backup') return null;
+  const backup = want === 'backup';
+  if (backup && sh.usbNode === true) return null;
+  const now = sh.allow ?? {};
+  if (on) return (now.backup === true) === backup ? null : { allow: { ...now, backup } };
+  // Never a node with ticks of its own: it starts with the first-time set, as the server gives it, with backups as picked.
+  const own = NODE_OWN_TICKS.some(k => now[k] === true);
+  return { on: true, allow: { ...(own ? now : { ...now, ...NODE_FIRST_ALLOW }), backup } };
+}
+
+/**
+ * The node turned on after the app lock's PIN is made and typed (lock.js, adminpc.js, the no-PIN button): the ticks of
+ * the role that was picked, kept beside "node-on-after-lock" (none kept: the server's first-time set).
+ * @param {(key: string, value?: string) => string | null} keep the page's store()
+ * @returns {{ allow?: Record<string, boolean> }}
+ */
+function nodeOnAfterLockBody(keep) {
+  try {
+    const allow = JSON.parse(keep('node-allow-after-lock') || 'null');
+    return allow && typeof allow === 'object' ? { allow } : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * "Primary purpose: Node | Backup" beside the permissions: a preset only, saved as the ticks it sets. Node switches on
+ * every permission but Enable backups (backups off); Backup switches Enable backups on and every other one off.
+ * @param {'node' | 'backup'} want
+ * @param {string[]} keys the switches on the page (their data-allow)
+ * @returns {Record<string, boolean>}
+ */
+function purposeAllow(want, keys) {
+  return Object.fromEntries(keys.map(k => [k, want === 'node' ? k !== 'backup' : k === 'backup']));
+}
+/**
+ * The preset the ticks match, or null when they match neither (changed by hand): neither button shows as picked then.
+ * @param {Record<string, boolean | undefined>} allow
+ * @param {string[]} keys
+ * @returns {'node' | 'backup' | null}
+ */
+function purposeOf(allow, keys) {
+  for (const want of /** @type {const} */ (['node', 'backup'])) {
+    const p = purposeAllow(want, keys);
+    if (keys.every(k => (allow[k] === true) === p[k])) return want;
+  }
+  return null;
+}
+
+/**
+ * "CPU threads apps may use" (src/compute.ts THREAD_CHOICES): the select filled with the choices this PC offers, the
+ * saved one picked. Drawn again only when the choices change, so a pick being made is not lost to a refresh.
+ * @param {HTMLSelectElement} sel
+ * @param {{ choice: string, choices: { value: string, label: string }[] } | null | undefined} v
+ */
+function threadsShown(sel, v) {
+  if (!v) return;
+  const sig = JSON.stringify(v.choices);
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.replaceChildren(...v.choices.map(c => Object.assign(document.createElement('option'), { value: c.value, textContent: c.label })));
+  }
+  if (document.activeElement !== sel) sel.value = v.choice;
+}
+if (typeof globalThis !== 'undefined') Object.assign(globalThis, { netSection, nodeShare, roleBody, nodeOnAfterLockBody, NODE_FIRST_ALLOW, purposeAllow, purposeOf, threadsShown });

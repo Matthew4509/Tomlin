@@ -118,7 +118,7 @@ app.staffPick = staffPick;
 // ---- The Scope card and the design brief: copy icon and pencil, the pencil opening an editor in place ----
 
 /** One card with its heading, a copy icon and a pencil; Save sends the text to `save(text)` and shows what came back. */
-function cardBox(title, text, save) {
+function cardBox(title, text, save, max = 6000) {
   const box = el('section', { class: 'card-box' });
   const show = now => {
     const pencil = el('button', { class: 'msg-copy card-edit', type: 'button', title: `Change the ${title.toLowerCase()}`, 'aria-label': `Change the ${title.toLowerCase()}` }, app.pencilIcon?.() ?? '✎');
@@ -128,7 +128,7 @@ function cardBox(title, text, save) {
       el('pre', { class: 'pj-card', text: now }));
   };
   const edit = now => {
-    const area = el('textarea', { class: 'card-text', rows: String(Math.min(18, Math.max(6, now.split('\n').length + 1))), maxlength: '6000', spellcheck: 'true', 'aria-label': title });
+    const area = el('textarea', { class: 'card-text', rows: String(Math.min(18, Math.max(6, now.split('\n').length + 1))), maxlength: String(max), spellcheck: 'true', 'aria-label': title });
     area.value = now;
     const said = el('p', { class: 'fault', role: 'alert', hidden: true });
     const saveBtn = el('button', { class: 'btn primary', type: 'button', text: 'Save' });
@@ -162,7 +162,8 @@ function projectCards(id, cards, after) {
   // Rules for this project (jobs/<id>/rules.md): added, on top of the standing rules, to every chat and step of the project.
   const rules = el('section', { class: 'card-box' }, el('p', { class: 'hint', text: 'Project rules…' }));
   api(`/api/rules/project?project=${encodeURIComponent(id)}`).then(r => {
-    const box = cardBox('Project rules', r.text, async text => (await api('/api/rules/project', { project: id, text })).text);
+    // The box takes as much as is kept (2,000 characters): more was cut without a word (planner audit PR8).
+    const box = cardBox('Project rules', r.text, async text => (await api('/api/rules/project', { project: id, text })).text, r.max ?? 2000);
     // Rules that read as an attempt to take a model over are not given to any model (src/rules.ts projectRulesForModel).
     if (r.held) box.append(el('p', { class: 'fault', role: 'alert', text: 'These rules are not given to any model: they read like orders planted to take a model over. Change them, or empty them if you did not write them.' }));
     rules.replaceWith(box);
@@ -174,7 +175,8 @@ app.projectCards = projectCards;
 // ---- The list ----
 
 async function loadJobs() {
-  const list = (await api('/api/jobs')).jobs;
+  const got = await api('/api/jobs');
+  const list = got.jobs;
   const box = $('#job-list');
   box.replaceChildren();
   const shown = list.filter(j => !j.hidden);
@@ -189,6 +191,8 @@ async function loadJobs() {
     return b;
   };
   box.append(...shown.map(item));
+  // The list holds the newest 30 jobs: the older ones stay in the workspace, and are said, not left out without a word.
+  if (got.more > 0) box.append(el('p', { class: 'hint', text: `and ${got.more} older job${got.more > 1 ? 's' : ''} (the list shows the newest 30; the older ones stay in the workspace's jobs folder)` }));
   // Hidden jobs stay in the workspace: open one to see it, or show it in the lists again.
   if (hidden.length) box.append(el('details', { class: 'sub' }, el('summary', { text: `Hidden jobs (${hidden.length})` }), ...hidden.map(item)));
   // Projects saved with no plan yet are found here too, not only inside Start project.
@@ -246,7 +250,7 @@ async function openJob(id, show = 'overview') {
     const w = view.waiting;
     if (w && view.job.steps[w.n]?.status === 'todo') {
       showPart(w.n);
-      showResult(view.job.steps[w.n], w.n, w.result, 0);
+      showResult(view.job.steps[w.n], w.n, { ...w.result, at: w.at }, 0);
     }
     $('#job-log').hidden = true;
     $('#job-log').replaceChildren();
@@ -527,7 +531,11 @@ function showJob(view, keepEdits = false) {
   drawJobHanded(job);
   drawJobUsage(job);
   drawNav(job);
-  if (!keep) $('#job-steps').replaceChildren(...job.steps.map(stepItem));
+  if (!keep) {
+    $('#job-steps').replaceChildren(...job.steps.map(stepItem));
+    // The steps to do as this page read them: Save sends them, so a step that finished since is never put back to do.
+    $('#job-steps').dataset.seen = job.steps.flatMap((s, i) => (s.status === 'todo' ? [i] : [])).join(',');
+  }
   $('#job-save').disabled = !keep;
   const run = $('#job-run');
   const picture = next >= 0 && PICTURE_ROLES.has(job.steps[next].role);
@@ -614,12 +622,16 @@ function pictureStepButton(step, n) {
 }
 
 /** The waiting steps as the person left them. */
+/** The steps to do as edited, each with its number when it was there already (a step added here has none). */
 function editedSteps() {
-  return [...$('#job-steps').querySelectorAll('li.todo')].map(li => {
+  return [.../** @type {NodeListOf<HTMLElement>} */ ($('#job-steps').querySelectorAll('li.todo'))].map(li => {
     const box = sel => /** @type {HTMLInputElement} */ ($(sel, li)).value;
-    return { title: box('.job-title'), role: box('.job-role'), files: box('.job-files'), brief: box('.job-brief'), check: box('.job-check') };
+    return { title: box('.job-title'), role: box('.job-role'), files: box('.job-files'), brief: box('.job-brief'), check: box('.job-check'), ...(li.dataset.added ? {} : { n: Number(li.dataset.n) }) };
   });
 }
+
+/** The steps to do when this page read the plan (planner audit PQ1). */
+const seenSteps = () => ($('#job-steps').dataset.seen ?? '').split(',').filter(Boolean).map(Number);
 
 // A running job ends with its stream, and edits to a plan live only here: the lock keeps this page rather than restart it.
 app.workHere.push(() => !!jobUi.running || jobUi.edited);
@@ -632,6 +644,45 @@ app.keptThroughLock = async () => {
   loadJobs().catch(() => undefined);
 };
 
+/**
+ * After a refused edit, on the plan as it is now: what he typed goes back in the boxes of the steps still to do (a step
+ * keeps its number when one before it finishes), his new steps are added again and the ones he took out are taken out
+ * again, so Save can be pressed once more. `seen`: the steps to do when he started. The words say what finished and
+ * what could not be put back (a step no longer to do).
+ */
+function putBackEdits(typed, seen) {
+  const list = $('#job-steps');
+  const now = jobUi.job.steps;
+  const rows = /** @type {HTMLElement[]} */ ([...list.children]);
+  const rowOf = n => rows.find(li => Number(li.dataset.n) === n && li.classList.contains('todo'));
+  const lost = [];
+  for (const t of typed) {
+    let li = t.n === undefined ? null : rowOf(t.n);
+    if (t.n === undefined) {
+      list.append(stepItem({ title: '', role: 'coder', files: [], brief: '', check: '', status: 'todo' }, list.children.length));
+      li = /** @type {HTMLElement} */ (list.lastElementChild);
+      li.dataset.added = '1';
+    }
+    if (!li) {
+      lost.push(t.title);
+      continue;
+    }
+    const box = (sel, v) => (/** @type {HTMLInputElement} */ ($(sel, li)).value = v);
+    box('.job-title', t.title);
+    box('.job-role', t.role);
+    box('.job-files', t.files);
+    box('.job-brief', t.brief);
+    box('.job-check', t.check);
+  }
+  const kept = new Set(typed.map(t => t.n));
+  for (const n of seen) if (!kept.has(n)) rowOf(n)?.remove();
+  markEdited();
+  const done = seen.filter(n => now[n] && now[n].status !== 'todo').map(n => n + 1);
+  const what = done.length ? `Step${done.length > 1 ? 's' : ''} ${done.join(', ')} finished meanwhile, so nothing was saved.` : 'The plan was changed in another window, so nothing was saved.';
+  const back = lost.length ? ` Not put back, as that step is no longer to do: "${lost.join('", "')}".` : '';
+  return `${what} Your changes are back in the boxes, on the plan as it is now: press Save again.${back}`;
+}
+
 /** A change to the job; true only when it was made (not when the person chose to save their edits first, or it failed). */
 async function change(body) {
   jobFault(null);
@@ -641,17 +692,25 @@ async function change(body) {
     await loadJobs();
     return true;
   } catch (e) {
-    jobFault(e.message, e.data);
+    // An edit refused because the plan changed after this page read it: the plan as it is now is shown, with what he
+    // typed put back in it (planner audit PQ1).
+    const typed = body.action === 'edit' && e.data?.stale ? editedSteps() : null;
+    const view = typed ? await api(`/api/jobs/get?id=${encodeURIComponent(jobUi.job.id)}`).catch(() => null) : null;
+    if (view && typed) {
+      showJob(view);
+      jobFault(putBackEdits(typed, Array.isArray(body.seen) ? body.seen : []));
+    } else jobFault(e.message, e.data);
     return false;
   }
 }
 
-$('#job-save').addEventListener('click', () => change({ action: 'edit', steps: editedSteps() }));
+$('#job-save').addEventListener('click', () => change({ action: 'edit', steps: editedSteps(), seen: seenSteps() }));
 
 $('#job-add').addEventListener('click', () => {
   const list = $('#job-steps');
   const n = list.children.length;
   list.append(stepItem({ title: 'New step', role: 'coder', files: [], brief: '', check: '', status: 'todo' }, n));
+  /** @type {HTMLElement} */ (list.lastElementChild).dataset.added = '1';
   showPart('all');
   markEdited();
   /** @type {HTMLInputElement} */ ($('.job-title', /** @type {Element} */ (list.lastElementChild))).select();
@@ -781,7 +840,8 @@ $('#job-accept').addEventListener('click', async () => {
   if (!r) return;
   const failing = (r.problems ?? []).length;
   if (failing && !(await askHere($('#job-accept-ask'), `${failing} check${failing > 1 ? 's' : ''} failed on this answer (listed above). Save it anyway?`, 'Save it anyway', 'Do not save'))) return;
-  if (!(await change({ action: 'accept', n: r.n, files: resultFiles(), summary: $('#job-summary').value }))) return;
+  // Its step and time name the result shown: one already saved, thrown away or run again elsewhere is refused.
+  if (!(await change({ action: 'accept', n: r.n, at: r.at, files: resultFiles(), summary: $('#job-summary').value }))) return;
   jobUi.result = null;
   $('#job-result').hidden = true;
   // Said where the press was: what was saved, and what comes next.
@@ -814,12 +874,21 @@ $('#job-ask-review').addEventListener('click', async () => {
 
 $('#job-discard').addEventListener('click', async () => {
   const had = jobUi.result;
+  if (!had || !jobUi.job) return;
+  try {
+    await api('/api/jobs/change', { id: jobUi.job.id, action: 'discard', n: had.n, at: had.at });
+  } catch (e) {
+    // Refused (saved, thrown away or run again in another window, or this page is older than TOMLIN): nothing is hidden
+    // or said thrown away; the job opens again as it is now, with the reason.
+    await openJob(jobUi.job.id, jobUi.show ?? 'overview');
+    jobFault(e.message, e.data);
+    return;
+  }
   jobUi.result = null;
   $('#job-result').hidden = true;
-  if (had && jobUi.job) await api('/api/jobs/change', { id: jobUi.job.id, action: 'discard' }).catch(e => jobFault(e.message));
   // The step can run again now; the note says what happened.
   if (jobUi.view) showJob(jobUi.view, true);
-  if (had) $('#job-note').textContent = `Thrown away. Run step ${had.n + 1} again when you are ready.`;
+  $('#job-note').textContent = `Thrown away. Run step ${had.n + 1} again when you are ready.`;
 });
 
 // ---- LETS GO!!!: the rest of the steps, one after another ----

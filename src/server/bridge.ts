@@ -49,7 +49,7 @@ interface BridgeProject { id: string; dir: string; name: string }
 interface BridgeParts {
   keyOf(dir: string): string;
   state: { projects: BridgeProject[]; backups: { status(): { finished: number | null } | null } };
-  refreshProjects(): BridgeProject[];
+  refreshInBackground(): Promise<BridgeProject[]>;
   snapshot(p: BridgeProject, force: boolean): Promise<{ ok: boolean; at?: number; error?: string }>;
   snapFile(p: BridgeProject): string;
   iconOf(p: BridgeProject): { file: string; type: string } | null;
@@ -62,10 +62,10 @@ function bridgeParts(): BridgeParts | null {
   if (!parts) {
     const require = createRequire(import.meta.url);
     const { keyOf } = require('../bridge/projects.js') as Pick<BridgeParts, 'keyOf'>;
-    const { state, refreshProjects } = require('../bridge/state.js') as Pick<BridgeParts, 'state' | 'refreshProjects'>;
+    const { state, refreshInBackground } = require('../bridge/state.js') as Pick<BridgeParts, 'state' | 'refreshInBackground'>;
     const { snapshot, snapFile, iconOf } = require('../bridge/snaps.js') as Pick<BridgeParts, 'snapshot' | 'snapFile' | 'iconOf'>;
     const { siteUrlOf } = require('../bridge/runner.js') as Pick<BridgeParts, 'siteUrlOf'>;
-    parts = { keyOf, state, refreshProjects, snapshot, snapFile, iconOf, siteUrlOf };
+    parts = { keyOf, state, refreshInBackground, snapshot, snapFile, iconOf, siteUrlOf };
   }
   return parts;
 }
@@ -83,13 +83,19 @@ export function backupRunning(): string {
 export function bridgeProjects(): { id: string; name: string }[] {
   const b = bridgeParts();
   if (!b) return [];
-  return (b.state.projects.length ? b.state.projects : b.refreshProjects()).map(p => ({ id: p.id, name: p.name }));
+  return listed(b).map(p => ({ id: p.id, name: p.name }));
+}
+
+/** The list the Bridge holds, never a folder walk on this thread: an empty one is read again in the background. */
+function listed(b: BridgeParts): BridgeProject[] {
+  if (!b.state.projects.length) void b.refreshInBackground();
+  return b.state.projects;
 }
 
 /** The Bridge project in this folder (matched by folder only), or null. */
 function projectAt(b: BridgeParts, dir: string): BridgeProject | null {
   const k = b.keyOf(dir);
-  return b.state.projects.find(p => b.keyOf(p.dir) === k) ?? b.refreshProjects().find(p => b.keyOf(p.dir) === k) ?? null;
+  return listed(b).find(p => b.keyOf(p.dir) === k) ?? null;
 }
 
 /**

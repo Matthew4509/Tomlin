@@ -7,10 +7,13 @@ import * as nodestaff from '../../nodestaff.ts';
 import { paced } from '../../engine.ts';
 import { checkMessage, REFUSAL } from '../../filter.ts';
 import { cleanRid } from '../../outbox.ts';
+import { cleanWirePictures } from '../../toolpics.ts';
 import { faultHook } from '../../faults.ts';
 import { d } from '../shared.ts';
+import { lentTo } from '../maxnode.ts';
 import { localBrain } from '../who.ts';
 import type { Door } from './door.ts';
+import { text } from '../../bodyfields.ts';
 import { MAX_SECONDS, computeIdle, computing } from '../../compute.ts';
 
 // A linked PC from before 2.0.31 asking for one of this PC's hires: they are retired (a node lends only its models).
@@ -24,7 +27,7 @@ export const retired: Door = async (c, n) => {
 // with the same request id was handed back by workerRoute before this, and so was the refusal while the owner is here.
 export const work: Door = async (c, n) => {
   const { res, p, body, who, keys, guest, may, askedRid } = c;
-  const { workerJson, keepOf, lockOf, chatCharsHere, notOnPass, lineTurn, lineOld, lineNotStarted, workerDraw, modelChat, runFor, projectOf, webFor, hostToolsFor, callsTools, boxFor, askOpts, usedHere } = n;
+  const { workerJson, keepOf, lockOf, chatCharsHere, notOnPass, lineTurn, lineOld, lineNotStarted, collectHere, workerDraw, modelChat, runFor, projectOf, webFor, hostToolsFor, callsTools, boxFor, askOpts, usedHere } = n;
   // Awaited, so a fault in it is answered below (not left hanging until the linked PC gives up).
   // A speed test running here: work from linked PCs waits for it (they ask again).
   const lined = p === '/worker/run' || p === '/worker/draw';
@@ -48,6 +51,9 @@ export const work: Door = async (c, n) => {
     if (!turn) return;
   }
   try {
+  // The same request (its id) asked again while this copy waited its turn (N3): it follows the one running, or gets the
+  // one kept, and its own turn is let go below; it is never answered a second time.
+  if (lined && askedRid && (await collectHere(who, askedRid, keys, res))) return;
   // An app's compute job running here (src/compute.ts): the model's work waits for it to end (D2), at most its time
   // limit, holding its place in the line; the line's turn is let go below as for any other end.
   if (lined && computing()) {
@@ -68,8 +74,8 @@ export const work: Door = async (c, n) => {
     // the same id follows it, or gets it at once when it is done (src/outbox.ts). Never run twice.
     // Already running or kept for this id: handed back above.
     const keep = askedRid ? { owner: keepOf(who), rid: askedRid, lock: lockOf(keys) } : null;
-    const system = String(b.system ?? '').slice(0, 30_000);
-    const user = String(b.user ?? '').slice(0, 200_000);
+    const system = text(b.system, 30_000);
+    const user = text(b.user, 200_000);
     // A whole chat (a manager PC's hire talking here), or one prompt (a job step).
     const turns = b.turns === undefined ? null : brains.cleanTurns(b.turns, await chatCharsHere());
     if (b.turns !== undefined && !turns) return workerJson(res, 400, { error: brains.cleanTurns(b.turns, Number.MAX_SAFE_INTEGER) ? `the chat sent is longer than this PC takes at once (${(await chatCharsHere()).toLocaleString('en-GB')} characters at the largest context it runs). Start a new chat, or set a bigger context for this model on this PC.` : 'the conversation sent was not in the expected form.' });
@@ -84,12 +90,12 @@ export const work: Door = async (c, n) => {
     if (d.chat.view.state !== 'connected' || !d.chat.worker.base) return workerJson(res, 409, { error: 'no chat model is connected on the worker PC. Press Connect there.' });
     if (!may(d.chat.view.model)) return workerJson(res, 403, notOnPass());
     // The model connected here answers for linked PCs (every model on this PC is lent).
-    const notLent = nodestaff.modelRefusal(d.chat.view.model ?? '', { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy: false, pcName: n.shareState.name });
-    if (notLent) return workerJson(res, 403, notLent);
+    const notLent = nodestaff.modelRefusal(d.chat.view.model ?? '', { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy: false, pcName: n.shareState.name, lentTo: lentTo() });
+    if (notLent) return workerJson(res, notLent.lent ? 409 : 403, notLent);
     if (d.busy()) return workerJson(res, 409, { error: 'that PC is busy answering something else. Try again in a moment.' });
     const verdict = checkMessage(turns ? turns.at(-1)!.content : user, { recent: [] });
     if (!verdict.ok) return workerJson(res, 400, { error: REFUSAL[verdict.reason] });
-    return await runFor(res, keep, `Working on a step for ${who.name}`, { pc: who.name, link: keepOf(who), project: projectOf(b) }, async (send, signal) => {
+    return await runFor(res, keep, `Working on a step for ${who.name}`, { pc: who.name, link: keepOf(who), project: projectOf(b), rules: b.rules }, async (send, signal) => {
       const words = paced(text => send('text', { text }));
       const asked = Date.now();
       try {
@@ -121,7 +127,8 @@ export const toolResult: Door = async (c, n) => {
   const rid = cleanRid(body.rid);
   const id = typeof body.id === 'string' ? body.id.slice(0, 40) : '';
   if (!rid || !id) return workerJson(res, 400, { error: 'no request id or call id was sent.' });
-  return toolWaits.give(`${keepOf(who)}|${rid}|${id}`, typeof body.result === 'string' ? body.result : '')
+  // Pictures it brought (an MCP tool's) are checked again here before this PC's model is shown any (src/toolpics.ts).
+  return toolWaits.give(`${keepOf(who)}|${rid}|${id}`, typeof body.result === 'string' ? body.result : '', cleanWirePictures(body.pictures))
     ? workerJson(res, 200, { ok: true })
     : workerJson(res, 404, { error: 'No call is waiting for that result any more.' });
 };

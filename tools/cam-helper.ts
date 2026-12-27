@@ -152,7 +152,8 @@ const arg = (name: string, d: string) => {
 
 let scriptFile: string | null = null;
 function scriptPath(): string {
-  if (!scriptFile) {
+  // Written again in a new folder when a temp clean-up has removed it while this runs.
+  if (!scriptFile || !existsSync(scriptFile)) {
     scriptFile = join(mkdtempSync(join(tmpdir(), 'tomlin-cam-')), 'cam.ps1');
     writeFileSync(scriptFile, `\ufeff${CAM_PS1}`, 'utf8');
   }
@@ -181,6 +182,8 @@ export function readProgram(program: string, tool: HelperTool, args: Record<stri
         reject(new Error(`Windows did not answer on the laptop (${err.split('\n')[0].trim().slice(0, 160) || 'no output'}).`));
       }
     });
+    // A PowerShell that fails to start closes its stdin: said as "Windows did not answer", not a crash (helpers audit H12).
+    child.stdin.on('error', () => undefined);
     child.stdin.end(JSON.stringify({ tool, program, menu: typeof args.menu === 'string' ? args.menu.slice(0, 80) : '' }));
   });
 }

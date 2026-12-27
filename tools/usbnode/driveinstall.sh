@@ -46,8 +46,9 @@ exec 3>&1
 
 # ---- Doing, showing and logging ----
 log() { echo "$(date -Is 2>/dev/null) $*" >> "$LOG"; }
-# A state file for TOMLIN (a plain user): written new and moved into place, so a link left there is replaced, never written through.
-put() { [ "$DRY" = 1 ] && return 0; t=$(mktemp "$R/.put.XXXXXX") || return 1; printf '%s\n' "$2" > "$t"; chown "$U" "$t" 2>/dev/null; mv -f "$t" "$R/$1"; }
+# A state file for TOMLIN (a plain user): made new under a name no one knows yet (set -C: never opened through a link left
+# in the folder) and moved over the old name (mv -T: a link there is replaced, never written through).
+put() { [ "$DRY" = 1 ] && return 0; t=$(mktemp -u "$R/.put.XXXXXX") || return 1; (set -C; printf '%s\n' "$2" > "$t") 2>/dev/null || return 1; chown -h "$U" "$t" 2>/dev/null; mv -fT "$t" "$R/$1"; }
 show() { [ "$DRY" = 1 ] && printf '%s\n' "$*" >&3; echo "$*" >> "$LOG"; }
 # A command: shown and logged with all it says; in a dry run only shown.
 x() { show "+ $*"; [ "$DRY" = 1 ] && return 0; "$@" >> "$LOG" 2>&1; }
@@ -96,8 +97,11 @@ trap 'stop "The install was ended part way (the helper was stopped)."' INT TERM 
 if [ "$DRY" = 0 ]; then
   mkdir -p "$(dirname "$LOG")"
   log "---- Install onto a drive ----"
-  [ -f "$R/request" ] && [ ! -L "$R/request" ] || { put state failed; put said "No install was asked (no request): nothing was done."; exit 1; }
-  line() { sed -n "${1}p" "$R/request" | tr -d '\r' | cut -c1-200; }
+  # Read in one step: copied once (cp -P copies a link as a link) into root's own work folder and checked there, so the
+  # file read line by line below is the one checked, whatever is put in the helper's folder meanwhile.
+  [ -f "$R/request" ] && [ ! -L "$R/request" ] && mkdir -p "$WORK" && cp -P "$R/request" "$WORK/request" 2>> "$LOG" \
+    && [ -f "$WORK/request" ] && [ ! -L "$WORK/request" ] || { put state failed; put said "No install was asked (no request): nothing was done."; exit 1; }
+  line() { sed -n "${1}p" "$WORK/request" | tr -d '\r' | cut -c1-200; }
   WORD=$(line 1)
   DEV=$(line 2)
   SERIAL=$(line 3)

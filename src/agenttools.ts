@@ -61,6 +61,20 @@ export function sharesRun(query: string, texts: string[], n = SHARED_WORDS): boo
   return false;
 }
 
+/** A code, account or order number: SHORT_CODE or more letters and digits with at least one digit ("A7Q2X9", "4417263"). */
+export const SHORT_CODE = 6;
+const codesOf = (t: string, n: number): string[] => wordsOf(t).filter(w => w.length >= n && /\p{N}/u.test(w));
+
+/** Whether `query` holds a code or number of SHORT_CODE or more characters that is also in one of `texts`: too short
+ * for sharesRun to catch, and just as private (a customer number, an order code, a key read from a file). A code that
+ * is also in one of `named` (the task the person wrote) is theirs to search for: it does not count. */
+export function sharesCode(query: string, texts: string[], n = SHORT_CODE, named: string[] = []): boolean {
+  const theirs = new Set(named.flatMap(t => codesOf(t, n)));
+  const q = new Set(codesOf(query, n).filter(w => !theirs.has(w)));
+  if (!q.size) return false;
+  return texts.some(t => codesOf(t, n).some(w => q.has(w)));
+}
+
 export interface Held {
   /** What it wanted, in words: "search the web", "open https://x (not on its list)". */
   what: string;
@@ -244,7 +258,7 @@ export class AgentKit {
           this.searches = 0;
         }
         if (this.searches >= SEARCHES_PER_ROUND) return { text: `${SEARCHES_PER_ROUND} searches in one round is the most. Read what they found first.`, use: use(false, 'too many this round', q) };
-        if (sharesRun(q, this.own)) return { text: this.hold({ what: 'search the web for words from its files or memory (they would leave this PC)' }), use: use(false, 'held', q) };
+        if (sharesRun(q, this.own) || sharesCode(q, this.own, SHORT_CODE, [this.o.recipe.task])) return { text: this.hold({ what: 'search the web for words from its files or memory (they would leave this PC)' }), use: use(false, 'held', q) };
         this.searches++;
       }
       if (name === 'open_page') {

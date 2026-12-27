@@ -15,6 +15,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readData, writeAtomic } from './atomic.ts';
 import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { onExit } from './exithook.ts';
+import { notSaved } from './log.ts';
 
 export interface Tally {
   /** Prompt tokens read new. */
@@ -140,7 +141,7 @@ class Kept<T> {
     this.timer ??= setTimeout(() => {
       this.timer = null;
       pendingKept.delete(this);
-      void writeAtomic(this.file, JSON.stringify(this.data)).catch(() => undefined);
+      void writeAtomic(this.file, JSON.stringify(this.data)).catch(notSaved('meter', this.file));
     }, 3000);
     this.timer.unref?.();
   }

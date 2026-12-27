@@ -31,8 +31,14 @@ export const saidOf = (e: unknown) => (e as Partial<Said>)?.said === true;
 /** How long the stream may say nothing: the node writes a line every 20 s while it draws. */
 export const QUIET_MS = 75_000;
 
+/**
+ * The most of one block of the stream held at once (characters): the largest picture taken (20 MB) as base64, with room
+ * for its other fields. A block longer than this is refused, not held in memory without end.
+ */
+export const MAX_BLOCK = 32 * 2 ** 20;
+
 /** Reads one drawing's stream: its progress, then the picture or the fault it said. Throws when the stream is cut. */
-export async function readPicture(res: Response, name: string, progress: (p: Record<string, unknown>) => void, quietMs = QUIET_MS): Promise<Drawn> {
+export async function readPicture(res: Response, name: string, progress: (p: Record<string, unknown>) => void, quietMs = QUIET_MS, maxBlock = MAX_BLOCK): Promise<Drawn> {
   if (!res.body) throw new Error(`"${name}" sent nothing back.`);
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -64,6 +70,10 @@ export async function readPicture(res: Response, name: string, progress: (p: Rec
         return { png, modelName: String(data.modelName ?? ''), modelPrompt: String(data.modelPrompt ?? ''), mode: String(data.mode ?? 'custom'), seconds: Number(data.seconds) || 0, note: String(data.note ?? ''), made: cleanMade(data.made) };
       }
     }
+    if (buf.length > maxBlock) {
+      void reader.cancel().catch(() => undefined);
+      throw Object.assign(new Error(`"${name}" sent more than a picture holds in one piece of its answer, so it was refused.`), { said: true as const });
+    }
   }
   throw new Error(`"${name}" stopped before the picture was finished (it may have been closed, or its picture model disconnected).`);
 }
@@ -73,6 +83,8 @@ export type LostPicture = Error & { lost: { rid: string } };
 
 export interface CollectOpts {
   name: string;
+  /** That PC in this PC's log (src/pclog.ts pcLog); `"name"` when not given. */
+  logName?: string;
   /** The request id the node keeps the picture under; null: an older node, nothing is kept there. */
   rid: string | null;
   /** One ask of the node (with the id in it): its answer, or a throw when it cannot be reached. */
@@ -115,7 +127,7 @@ export async function collectPicture(o: CollectOpts): Promise<Drawn> {
     } catch (e) {
       if (o.signal.aborted) throw new Error('Stopped.');
       // Why the link was cut, in this PC's log (26 Nov: pictures on a node stopped and nothing said why).
-      if (!saidOf(e)) log.warn('picture', `The link to "${o.name}" was cut while it drew: ${cutWhy((e as Error).message)}${o.rid ? ' It keeps drawing there; asked for again.' : ' It had no request id, so the picture is lost.'}`);
+      if (!saidOf(e)) log.warn('picture', `The link to ${o.logName ?? `"${o.name}"`} was cut while it drew: ${cutWhy((e as Error).message)}${o.rid ? ' It keeps drawing there; asked for again.' : ' It had no request id, so the picture is lost.'}`);
       if (!o.rid || saidOf(e)) throw saidOf(e) ? e : new Error(o.cutWords ? o.cutWords((e as Error).message) : (e as Error).message);
       lostAt ||= Date.now();
     }

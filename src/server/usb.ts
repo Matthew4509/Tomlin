@@ -6,6 +6,7 @@ import * as installkey from '../installkey.ts';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { statSync } from 'node:fs';
+import { plainFault } from '../plainfault.ts';
 import { exists } from './disk.ts';
 import { homedir, hostname } from 'node:os';
 import { basename, join } from 'node:path';
@@ -13,8 +14,10 @@ import * as adminkey from '../adminkey.ts';
 import * as usbadmin from '../usbadmin.ts';
 import { copyModelsToStick, fetchPin, INSTALL_LINES, INSTALL_ROOT_LINE, INSTALL_ROOT_LINE_SU, inspect, mintStick, partsHere, readPins, removeFromStick, sha256File, stickModelFiles, stickModelRows, wanted, type StickLook, type StickModelIn } from '../usbmint.ts';
 import { partsOf } from '../gguf.ts';
+import { visionPathFor } from '../capabilities.ts';
 import { STICK_ALLOW } from '../usbnode.ts';
 import { cleanAllow } from '../carry.ts';
+import { cleanName } from '../share.ts';
 import { pcKey, hereKey } from '../speed.ts';
 import { HOME, VERSION, type Routes, chatModels, json, speeds, store } from './core.ts';
 import { jobRoutes } from './jobs.ts';
@@ -22,21 +25,42 @@ import { cpuHere, memoryNow } from './thispc.ts';
 import { chatList } from './panes.ts';
 import { runSetOn } from '../jobrun/copies.ts';
 import { shareState } from '../jobrun/node.ts';
+import { workerPost } from '../jobrun/links.ts';
+import { endLinkedThere } from '../agentdoor.ts';
+import { keepEndLater } from '../jobrun/endlater.ts';
+import type { Remote } from '../store.ts';
+
+/** A stick's link about to be taken off this PC: the standing jobs this PC set there end with it, if it answers; else when it is next seen. */
+async function endJobsOn(there: Remote): Promise<void> {
+  const ended = await endLinkedThere(async (body, signal) => {
+    const got = await workerPost(there, '/worker/agents', body, signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000));
+    return { status: got.status, body: await got.json().catch(() => ({})) };
+  }).catch(() => ({ how: 'none' as const }));
+  if (ended.how === 'none') await keepEndLater(store, there).catch(() => undefined);
+}
 
 /** Where the stick's parts are kept once downloaded (not runtime/_downloads, which is swept of unpinned files). */
 export const PARTS_DIR = join(HOME.home, 'usb-parts');
 /** The ISO goes to the Downloads folder, where Rufus's file picker opens. */
 export const ISO_DIR = join(homedir(), 'Downloads');
 
+/**
+ * A read fault (the file held past a wait, no access) is said, never taken as empty: kindsView saves after every read, and
+ * empty records saved over this file lose the USB admin key pair and every minted stick (S1-44). Only "not there" is
+ * empty (store.readJson), and a damaged file is set aside before anything is saved (src/atomic.ts readData).
+ */
+const unreadable = (what: string) => (e: unknown): never => {
+  throw new Error(`${what} could not be read (${plainFault(e)}), so nothing was saved over it. Try again in a moment.`);
+};
 async function records(): Promise<usbadmin.UsbRecords> {
-  return usbadmin.cleanRecords(await store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
+  return usbadmin.cleanRecords(await store.readJson<unknown>(usbadmin.FILE, {}).catch(unreadable('The Bootable USB records file (the USB admin key and the minted sticks)')));
 }
 async function saveRecords(r: usbadmin.UsbRecords): Promise<void> {
   await store.writeJson(usbadmin.FILE, r);
 }
 /** Install sticks and the PCs they installed (src/installkey.ts). */
 async function installs(): Promise<installkey.InstallState> {
-  return installkey.cleanInstalls(await store.readJson<unknown>(installkey.INSTALLS_FILE, {}).catch(() => ({})));
+  return installkey.cleanInstalls(await store.readJson<unknown>(installkey.INSTALLS_FILE, {}).catch(unreadable('The list of install sticks and the PCs they installed')));
 }
 
 /**
@@ -69,7 +93,7 @@ export async function installAction(b: Record<string, unknown>): Promise<{ statu
 }
 
 /** This PC's name as the stick's screen shows it ("Waiting for ..."). */
-const adminName = () => (shareState.name && shareState.name !== 'Worker PC' ? shareState.name : hostname()).replace(/[^\w .'-]/g, '').slice(0, 40) || 'the admin PC';
+const adminName = () => cleanName(shareState.name && shareState.name !== 'Worker PC' ? shareState.name : hostname()) || 'the admin PC';
 
 // ---- The long steps (a download or Mint): each its lines and how far along ----
 // Three lanes: the ISO and the parts download side by side (each its own button and bar); Mint or Remove on the stick
@@ -146,20 +170,27 @@ async function pcsNow(): Promise<PcFacts[]> {
  * is off. Each PC's own speed is shown beside the best, a twin under 85% of it flagged.
  */
 async function kindsView() {
-  let r = await records();
   const pcs = await pcsNow();
   const rows: { pc: string; name: string; kind: string; model: string; tps: number; settings: Record<string, unknown> }[] = [];
-  for (const pc of pcs) {
-    r = usbadmin.notePc(r, pc.id, pc.facts);
-    for (const m of pc.models) {
-      const s = speeds.get(pc.id === 'here' ? hereKey(m.id) : pcKey(pc.id, m.id)) ?? speeds.get(pc.id === 'here' ? hereKey(m.name) : pcKey(pc.id, m.name));
-      const tps = s?.expect ?? 0;
-      if (!tps) continue;
-      rows.push({ pc: pc.id, name: pc.name, kind: usbadmin.hardwareKind(pc.facts).kind, model: m.name, tps, settings: m.settings });
-      r = usbadmin.noteBest(r, pc.facts, m.name, { pc: pc.id, at: new Date().toISOString(), tps, settings: m.settings }).records;
+  // Changed in the file's own turn from a fresh read, after the PCs answered: a Mint or a Remove saved while they were
+  // asked is kept, and a read fault saves nothing (store.updateJson: only "not there" is empty).
+  const r = await store.updateJson<unknown>(usbadmin.FILE, {}, now => {
+    let r = usbadmin.cleanRecords(now);
+    rows.length = 0;
+    for (const pc of pcs) {
+      r = usbadmin.notePc(r, pc.id, pc.facts);
+      for (const m of pc.models) {
+        const s = speeds.get(pc.id === 'here' ? hereKey(m.id) : pcKey(pc.id, m.id)) ?? speeds.get(pc.id === 'here' ? hereKey(m.name) : pcKey(pc.id, m.name));
+        const tps = s?.expect ?? 0;
+        if (!tps) continue;
+        rows.push({ pc: pc.id, name: pc.name, kind: usbadmin.hardwareKind(pc.facts).kind, model: m.name, tps, settings: m.settings });
+        r = usbadmin.noteBest(r, pc.facts, m.name, { pc: pc.id, at: new Date().toISOString(), tps, settings: m.settings }).records;
+      }
     }
-  }
-  await saveRecords(r);
+    return r;
+  }).then(v => v as usbadmin.UsbRecords, e => {
+    throw new Error(`The Bootable USB records file (the USB admin key and the minted sticks) could not be read or saved (${plainFault(e)}), so nothing was saved over it. Try again in a moment.`);
+  });
   const names = new Map(pcs.map(p => [p.id, p.name]));
   return r.kinds.map(k => ({
     kind: k.kind, label: k.label,
@@ -275,7 +306,9 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     await saveRecords(usbadmin.withStick(r, id, { lost, ...(lost ? { pc: undefined } : {}) }));
     if (lost && s.pc) {
       const remotes = (await store.settings()).remotes;
-      if (remotes.some(x => x.id === s.pc)) await store.saveSettings({ remotes: remotes.filter(x => x.id !== s.pc) });
+      const there = remotes.find(x => x.id === s.pc);
+      if (there) await endJobsOn(there);
+      if (there) await store.saveSettings({ remotes: remotes.filter(x => x.id !== s.pc) });
     }
     return { status: 200, body: await view() };
   }
@@ -287,7 +320,10 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     await saveRecords({ ...r, sticks: r.sticks.filter(x => x.id !== id) });
     if (s.pc) {
       const remotes = (await store.settings()).remotes;
-      if (remotes.some(x => x.id === s.pc)) await store.saveSettings({ remotes: remotes.filter(x => x.id !== s.pc) });
+      const there = remotes.find(x => x.id === s.pc);
+      // The standing jobs this PC set on the stick end with its link (AJ3), if it answers now.
+      if (there) await endJobsOn(there);
+      if (there) await store.saveSettings({ remotes: remotes.filter(x => x.id !== s.pc) });
     }
     return { status: 200, body: await view() };
   }
@@ -339,9 +375,9 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     // admin's: a stick taken over was never on this list).
     const oldId = look.minted && look.tag === adminkey.keyTag(key.pub) ? look.stickId : '';
     if (r.sticks.filter(x => x.id !== oldId).length >= adminkey.KEY_PCS) return { status: 409, body: { error: `This PC has minted ${adminkey.KEY_PCS} sticks, the most one admin keeps on its list.` } };
-    const name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'USB node';
-    // Every stick may be part of a cluster and use unencrypted cluster links from the start: its admin changes either
-    // later over the admin key's link (Sharing permissions), not at Mint.
+    const name = cleanName(b.name) || 'USB node';
+    // Every stick may be part of a cluster from the start: its admin changes that later over the admin key's link
+    // (Sharing permissions), not at Mint. Unencrypted cluster links are the admin's own choice (its Cluster page).
     const allow = cleanAllow({ ...STICK_ALLOW });
     // Every Mint gives the stick a new identity of its own, even minting the same stick again.
     const stick = adminkey.newStick();
@@ -349,7 +385,7 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
     // until deactivated; each PC it installs on its own Debian then waits here for the owner's approval.
     const install = b.install === true ? installkey.newInstallStick(String(b.installLabel ?? '') || `Install stick ${name}`) : null;
     return begin('mint', async t => {
-      await mintStick(root, { adminPub: key.pub, stick, ...(install ? { install: install.identity } : {}), admin: adminName(), name, allow, plainLinks: true, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l),
+      await mintStick(root, { adminPub: key.pub, stick, ...(install ? { install: install.identity } : {}), admin: adminName(), name, allow, version: VERSION, cuda: b.cuda === true, cache: PARTS_DIR, say: l => t.lines.push(l),
         step: (n, of, name) => Object.assign(t, { step: n, steps: of, stepName: name, got: 0, of: 0 }),
         progress: (got, of) => Object.assign(t, { got, of }) });
       const { records: next, replaced } = usbadmin.replaceStick(await records(), oldId, { id: stick.id, pub: stick.pub, at: new Date().toISOString(), drive: root, name });
@@ -361,7 +397,7 @@ export async function usbAction(b: Record<string, unknown>): Promise<{ status: n
         // Linux runs nothing from a stick by itself: the steps are said here and written on the stick (INSTALL-ON-DEBIAN.txt).
         t.lines.push(`It is also an install stick ("${install.record.label}"). To install TOMLIN on a PC with Debian installed: start that PC from its own drive, plug the stick in, log in, and type ${INSTALL_ROOT_LINE} with your password (if it says command not found, or not in the sudoers file, type ${INSTALL_ROOT_LINE_SU} and give the root password instead). Then type these three lines, each followed by Enter:`);
         for (const l of INSTALL_LINES) t.lines.push(`    ${l}`);
-        t.lines.push('The same steps are on the stick, in tomlin\\INSTALL-ON-DEBIAN.txt (open it here before you take the stick out). Each such PC then waits for your approval under Network, Find PCs on my network. To put TOMLIN on an empty drive instead, start that PC from the stick and use Install onto a drive in its window here, which wipes the drive you pick.');
+        t.lines.push('The same steps are on the stick, in tomlin\\INSTALL-ON-DEBIAN.txt (open it here before you take the stick out). Each such PC then waits for your approval in Settings, Add another PC, Find PCs on my network. To put TOMLIN on an empty drive instead, start that PC from the stick and use Install onto a drive in its window here, which wipes the drive you pick.');
       }
     });
   }
@@ -404,7 +440,7 @@ function stickModelsHere(): StickModelIn[] {
     const paths = partsOf(first);
     const files = paths.map(path => ({ path, bytes: statSize(path) }));
     if (files.some(f => f.bytes < 0)) continue;
-    out.push({ id: m.id, name: basename(m.file).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, ''), files });
+    out.push({ id: m.id, name: basename(m.file).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, ''), files, ...(visionPathFor(first) ? { vision: true } : {}) });
   }
   return out;
 }

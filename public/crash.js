@@ -155,6 +155,20 @@ app.crashActions = (f, pick, said, report) => {
     ? api('/api/network/tune', { pc: f.pcId, action: 'runner-test-state', model: f.model })
     : api('/api/runner-test'));
   const wait = ms => new Promise(r => setTimeout(r, ms));
+  /**
+   * One look while an install or a test runs, asked again after a failed request (TOMLIN or the linked PC busy for a
+   * moment), up to five tries in all: one failed look no longer marks the runner as not installable or ends the test.
+   */
+  const look = async fn => {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await fn();
+      } catch (e) {
+        if (tries >= 5) throw e;
+        await wait(2000);
+      }
+    }
+  };
   const sync = () => {
     const t = chosen();
     const kept = !!t && passed === t.pin;
@@ -204,7 +218,7 @@ app.crashActions = (f, pick, said, report) => {
         const id = got.transfer?.id;
         for (;;) {
           await wait(1500);
-          const x = ((await api('/api/network')).transfers ?? []).find(y => (id ? y.id === id : y.kind === 'runner' && y.pc === f.pcId));
+          const x = ((await look(() => api('/api/network'))).transfers ?? []).find(y => (id ? y.id === id : y.kind === 'runner' && y.pc === f.pcId));
           if (!x) throw new Error('the send is no longer listed. Open Network to see how it went.');
           if (x.state === 'done') break;
           if (x.state !== 'working') throw new Error(x.said || 'the send stopped.');
@@ -215,7 +229,7 @@ app.crashActions = (f, pick, said, report) => {
         await api('/api/runtimes/get', { id: t.pin });
         for (;;) {
           await wait(1500);
-          const r = ((await api('/api/runtimes')).runtimes ?? []).find(y => y.id === t.pin);
+          const r = ((await look(() => api('/api/runtimes'))).runtimes ?? []).find(y => y.id === t.pin);
           if (r?.installed) break;
           if (!r || r.getting?.error) throw new Error(r?.getting?.error || 'the download is no longer listed.');
           const g = r.getting;
@@ -245,7 +259,7 @@ app.crashActions = (f, pick, said, report) => {
       let s = /** @type {any} */ (null);
       for (;;) {
         await wait(2000);
-        s = (await state()).test;
+        s = (await look(state)).test;
         if (!s) break;
         said.textContent = s.now || s.said;
         if (s.state !== 'running') break;

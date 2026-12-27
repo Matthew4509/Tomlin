@@ -137,10 +137,16 @@ function installSaid(text, frac) {
 
 /** Asks every 2 seconds until this PC answers with the new version (or 3 minutes pass), then opens the page again. */
 async function waitForVersion(version) {
+  const ask = () => fetch('/api/install/zip', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null), () => null);
+  // The copy answering now: with a zip of the same version it answers that version at once, so the new copy is the one
+  // that answers after this one stopped answering, or whose folder or build is not this one's.
+  const old = await ask();
+  let gone = !old;
   for (const t0 = Date.now(); Date.now() - t0 < 180_000;) {
     await new Promise(r => setTimeout(r, 2000));
-    const v = await fetch('/api/install/zip', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null), () => null);
-    if (v?.version === version) return location.reload();
+    const v = await ask();
+    if (!v) gone = true;
+    if (v?.version === version && (gone || old.version !== version || v.installed !== old.installed || v.build !== old.build)) return location.reload();
   }
   installSaid(`TOMLIN ${version} has not answered for 3 minutes. Look at its window by the clock (or the Start TOMLIN window): it says what happened.`, 1);
 }
@@ -199,9 +205,21 @@ async function followGit() {
   $('#node-install-git').disabled = true;
   $('#node-install-pick').classList.add('is-busy');
   try {
+    // A failed read (TOMLIN busy for a moment) is asked again, up to five in a row, before the bar is cleared: the
+    // download goes on meanwhile.
+    let missed = 0;
     for (;;) {
       const v = await api('/api/install/zip').catch(() => null);
-      const g = v?.git;
+      if (!v && ++missed < 5) {
+        await new Promise(r => setTimeout(r, 2000));
+        continue;
+      }
+      if (!v) {
+        installSaid('');
+        return gitSay(el('p', { class: 'fault-line', role: 'alert', text: 'TOMLIN did not answer about the download. It may still be going: open this page again in a minute to follow it.' }));
+      }
+      missed = 0;
+      const g = v.git;
       if (!g) return installSaid('');
       if (g.state === 'downloading') installSaid(`Downloading TOMLIN ${g.version} from GitHub${g.bytes ? `: ${Math.round((g.got / g.bytes) * 100)}% of ${dlSize(g.bytes)}` : `: ${dlSize(g.got)}`}`, g.bytes ? g.got / g.bytes : 0);
       else if (g.state === 'checking') installSaid(`Checking TOMLIN ${g.version}'s signature…`, 1);
@@ -286,6 +304,8 @@ function updateAllBusy(buttons, words) {
  * behind this one and can be updated now, read fresh; a PC without this PC's admin key asks its own PIN once.
  */
 async function updateAllLinked() {
+  // One run at a time: the update grid draws fresh buttons every 2 s, so it can be pressed again while a run goes.
+  if (updatingAll) return;
   const buttons = /** @type {HTMLButtonElement[]} */ (['#node-update-all', '#node-fast-update', '#rail-fast-update', '#net-push-updates'].map(q => $(q)).filter(Boolean));
   for (const x of buttons) x.disabled = true;
   updateAllFaults = '';
@@ -333,9 +353,11 @@ async function updateAllRun(buttons) {
   const busy = [];
   let started = 0;
   for (const p of can) {
-    updateAllBusy(buttons, `Starting the update on "${p.name}"…`);
-    const r = await updatePcWithPin(p, held, { collect: true }).catch(err => void failed.push(`"${p.name}": ${err.message}`));
-    if (r === null) failed.push(`"${p.name}": its PIN was not typed.`);
+    // Named as its card is: two linked PCs can share a name.
+    const shown = app.pcShown?.(p.id, p.name) ?? p.name;
+    updateAllBusy(buttons, `Starting the update on "${shown}"…`);
+    const r = await updatePcWithPin({ ...p, name: shown }, held, { collect: true }).catch(err => void failed.push(`"${shown}": ${err.message}`));
+    if (r === null) failed.push(`"${shown}": its PIN was not typed.`);
     else if (r?.busy) busy.push(r.busy);
     else if (r) started++;
   }
@@ -353,7 +375,9 @@ async function updateAllRun(buttons) {
 }
 
 // The top of the Network page: Scan for hardware changes (this PC and every linked PC read their hardware again,
-// src/jobrun/hwscan.ts). Manage updates: Push updates to network (the same run as Update all linked PCs).
+// src/jobrun/hwscan.ts), and the home network looked at as Find PCs on my network does: a PC there that is not linked
+// here is said too, with Add it (Add another PC, where it is linked: nothing is added without that press). Manage
+// updates: Push updates to network (the same run as Update all linked PCs).
 $('#net-hw-scan').addEventListener('click', async e => {
   const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
   const said = $('#net-head-said');
@@ -362,10 +386,15 @@ $('#net-hw-scan').addEventListener('click', async e => {
   // While it runs: the button says Scanning…, and a spinning ring sits before the line.
   b.textContent = 'Scanning…';
   said.hidden = false;
-  said.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), 'Reading the hardware of this PC and each linked PC…');
+  said.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), 'Reading the hardware of this PC and each linked PC, and looking for new PCs on the home network…');
+  const net = api('/api/remotes', { action: 'scan', port: 8741 }).then(x => newOnNetwork(x.found ?? []), () => null);
   try {
     const r = await api('/api/network/hardware-scan', {});
-    said.textContent = r.said;
+    const fresh = await net;
+    const one = fresh?.length === 1;
+    said.replaceChildren(r.said, ...(fresh?.length ? [' ', el('strong', { text: one ? 'New PC found on the network:' : `${fresh.length} new PCs found on the network:` }), ' ',
+      fresh.map(x => `${x.f.name || 'a PC'} (${String(x.f.url).replace('http://', '')})`).join(', '), '. ',
+      el('button', { class: 'btn', type: 'button', text: one ? 'Add it' : 'Add them', title: 'Opens Add another PC, where each is linked', onclick: () => app.openAddPc?.() })] : []));
     // This PC's new figures come with the next status (every second); the linked PCs' are read again now.
     refreshOthers();
   } catch (err) {

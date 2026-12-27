@@ -46,7 +46,7 @@ async function drawHostPin() {
     v.key.wasOff ? 'Admin access was turned off on this PC before. There is no switch for it now, so it is on. A linked PC\'s owner can take the key away there.' : '',
     keyed.length ? `Holding the key: ${names(keyed)}.` : '',
     free.length ? `Not yet: ${names(free)}. Each takes it at its next update, delete or turn-off, with nothing typed.` : '',
-    asks.length ? `Asks for its own app lock PIN once: ${names(asks)} (it runs TOMLIN 2.2.55 or older, or its owner took the key away there).` : '',
+    asks.length ? `Asks for its own app lock PIN once: ${names(asks)} (it was linked over 15 minutes before it was given one, it runs TOMLIN 2.2.55 or older, or its owner took the key away there).` : '',
     old.length ? `Too old to hold one until updated: ${names(old)}.` : '',
   ].filter(Boolean).join(' ');
   $('#host-key-new').hidden = !v.key.made;
@@ -88,7 +88,9 @@ nodeOnDone().catch(() => undefined);
   if (store('node-on-after-lock') !== '1') return;
   const v = await api('/api/applock').catch(() => null);
   if (!v?.on || !v.open) return;
+  const role = nodeOnAfterLockBody(store);
   store('node-on-after-lock', '');
+  store('node-allow-after-lock', '');
   await openThisPc();
-  await nodeShare({ on: true });
+  await nodeShare({ on: true, ...role });
 })();

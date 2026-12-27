@@ -107,26 +107,28 @@ export function evaluate(src: string): Val {
     return a;
   };
   const term = (): Val => {
-    let a = power();
+    let a = unary();
     while (peek('*') || peek('/') || peek('%')) {
       const op = t[i++].v as string;
-      const b = num(power(), 'A sum');
+      const b = num(unary(), 'A sum');
       const x = num(a, 'A sum');
       if (op !== '*' && b === 0) throw new Error('a number cannot be divided by zero');
       a = op === '*' ? x * b : op === '/' ? x / b : x % b;
     }
     return a;
   };
-  const power = (): Val => {
-    const a = unary();
-    if (!peek('^')) return a;
-    i++;
-    return num(a, 'A power') ** num(power(), 'A power');
-  };
+  // A minus sign in front takes the whole power, as in maths and most languages: -2^2 is -4 (Excel gives 4), and
+  // 2^-1 is still 0.5.
   const unary = (): Val => {
     if (peek('-')) { i++; return -num(unary(), 'A minus'); }
     if (peek('+')) { i++; return unary(); }
-    return atom();
+    return power();
+  };
+  const power = (): Val => {
+    const a = atom();
+    if (!peek('^')) return a;
+    i++;
+    return num(a, 'A power') ** num(unary(), 'A power');
   };
   const atom = (): Val => {
     const k = t[i++];

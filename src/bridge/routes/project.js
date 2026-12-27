@@ -33,7 +33,7 @@ const get = {
   '/api/node-backup': async ({ p }) => {
     if (!nodes()) return NO_NODES;
     const v = await nodes().view();
-    return { ok: true, pcs: v.pcs, project: v.projects[keyOf(p.dir)] || null };
+    return { ok: true, pcs: v.pcs, project: v.projects[keyOf(p.dir)] || null, held: v.held || '' };
   },
   '/api/icon': ({ p, res }) => {
     const ic = iconOf(p);
@@ -107,7 +107,7 @@ const post = {
   '/api/node-backup/set': async ({ p, body }) => {
     if (!nodes()) return NO_NODES;
     const v = await nodes().set(p.dir, body.on === true);
-    return { ok: true, pcs: v.pcs, project: v.projects[keyOf(p.dir)] || null };
+    return { ok: true, pcs: v.pcs, project: v.projects[keyOf(p.dir)] || null, held: v.held || '' };
   },
   '/api/node-backup/now': async ({ body }) => (nodes() ? nodes().now(Array.isArray(body.pcs) ? body.pcs.map(String) : undefined) : NO_NODES),
   '/api/node-backup/progress': async ({ body }) => (nodes() ? { ok: true, copies: nodes().progress(Array.isArray(body.ids) ? body.ids.map(String) : []) } : NO_NODES),

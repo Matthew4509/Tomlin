@@ -18,5 +18,5 @@ Place: Settings > Add another PC > Type its address instead
 
 ## Usual mistakes
 - New guest pass shows only once the switch is on.
-- The guest's PC links like any other PC, with the pass code instead of a setup code. Using TOMLIN from a laptop or phone anywhere (Allow remote connections) is coming soon: greyed out in Settings for now.
+- The guest's PC links like any other PC, with the pass code instead of a setup code. Using TOMLIN from a laptop or phone anywhere (Allow remote connections) is off by default: Allow remote connections in Settings lists the other ways.
 - Passes that have ended fold away under Expired; Remove ends one early.

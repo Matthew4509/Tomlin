@@ -25,10 +25,13 @@ async function todoLoad() {
   }
   drawTodo();
 }
-// Read at start, after every change, and once a minute (a new day brings carried rows and quick checks).
-todoLoad();
+// Read at start, after every change, and once a minute (a new day brings carried rows and quick checks). Not while its
+// tab is hidden (the To Do is not shown in this release): each read opens every plan and may write todo.json (planner
+// audit H2).
+const todoShown = () => !$('#tab-home-todo').hidden;
+if (todoShown()) todoLoad();
 setInterval(() => {
-  if (Date.now() - todoUi.at > 60_000 || new Date().toDateString() !== todoUi.day) todoLoad();
+  if (todoShown() && (Date.now() - todoUi.at > 60_000 || new Date().toDateString() !== todoUi.day)) todoLoad();
 }, 15_000);
 
 /** A change; then the To Do is read again. A refusal is said in the panel, in its own words. */
@@ -137,15 +140,18 @@ function todoDayWindow() {
 
 /** A row: the tick, the project (and its note), its size, and ⋯ (open, move, note, quick check, remove). */
 function todoRow(it, zone, open) {
-  const tick = el('input', { type: 'checkbox', checked: it.done, 'aria-label': `Done: ${it.name}`, onchange: e => todoCall('/api/todo/done', { item: it.id, done: e.target.checked }) });
+  // data-key: the keyboard goes back to the same row's control after the tab is drawn again (keepPlace in drawTodo).
+  const tick = el('input', { type: 'checkbox', checked: it.done, 'data-key': `todo-tick|${it.id}`, 'aria-label': `Done: ${it.name}`, onchange: e => todoCall('/api/todo/done', { item: it.id, done: e.target.checked }) });
   const size = todoSizes(it.size, `How long: ${it.name}`, true);
   size.addEventListener('change', () => todoCall('/api/todo/set', { item: it.id, size: Number(size.value) }));
-  const item = (text, fn, extra = {}) => el('button', { class: 'btn quiet', type: 'button', text, onclick: e => { e.currentTarget.closest('details').open = false; fn(); }, ...extra });
+  size.dataset.key = `todo-size|${it.id}`;
+  // A menu action's button has the ⋯ button's key: the keyboard lands on the row's ⋯ (found first), not lost.
+  const item = (text, fn, extra = {}) => el('button', { class: 'btn quiet', type: 'button', text, 'data-key': `todo-menu|${it.id}`, onclick: e => { e.currentTarget.closest('details').open = false; fn(); }, ...extra });
   const every = todoCheckOf(it.project);
   const setEvery = (v, text) => item(text, () => todoCall('/api/todo/check', { project: it.project, every: v }), { 'aria-pressed': String(every === v) });
   const id = it.project.slice(it.project.indexOf(':') + 1);
   const menu = it.done ? null : el('details', { class: 'todo-menu', open: open.has(it.id) },
-    el('summary', { class: 'btn quiet', title: `More for ${it.name}`, 'aria-label': `More for ${it.name}`, text: '⋯' }),
+    el('summary', { class: 'btn quiet', 'data-key': `todo-menu|${it.id}`, title: `More for ${it.name}`, 'aria-label': `More for ${it.name}`, text: '⋯' }),
     el('div', { class: 'todo-menu-list', role: 'menu' },
       it.type === 'job' && !it.gone ? item('Open in Jobs', () => app.openJob?.(id)) : null,
       it.type === 'folder' && !it.gone ? item('Open the Projects page', () => { location.href = '/bridge/'; }) : null,
@@ -201,8 +207,8 @@ function drawTodo() {
   const earlier = e.items.length ? el('details', { class: 'todo-earlier-list', open: /** @type {HTMLDetailsElement | null} */ (box.querySelector('details.todo-earlier-list'))?.open ?? false },
     el('summary', { text: `${e.name} (${e.items.length})` }), el('ul', { class: 'todo-list' }, ...e.items.map(it => todoRow(it, null, open))))
     : el('span', { class: 'hint', text: e.show === 'hide' ? `Earlier done rows are hidden${e.hidden ? ` (${e.hidden} this week)` : ''}.` : `${e.name}: none.` });
-  box.replaceChildren(head, meter, ...zones, doneToday ?? '', el('div', { class: 'todo-earlier' }, earlier, el('label', { class: 'hint todo-show' }, 'Show earlier ', show)),
-    el('p', { class: 'hint todo-hint', text: 'Nothing drops off: a row stays until you tick it. A project folder goes on from the Projects page too (its ⋯ › Add to To Do…).' }));
+  keepPlace(box, () => box.replaceChildren(head, meter, ...zones, doneToday ?? '', el('div', { class: 'todo-earlier' }, earlier, el('label', { class: 'hint todo-show' }, 'Show earlier ', show)),
+    el('p', { class: 'hint todo-hint', text: 'Nothing drops off: a row stays until you tick it. A project folder goes on from the Projects page too (its ⋯ › Add to To Do…).' })));
 }
 
 // ---- Dragging: a recent project's card (Home) or a row, onto a part. Over the To Do tab, it opens. ----

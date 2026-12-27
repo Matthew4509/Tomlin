@@ -75,7 +75,7 @@ export function runnerSaid(detail: string, max = 600): string {
   return `…${from >= 0 ? end.slice(from + 1) : end}`;
 }
 
-const DEVICE_NAME: Record<Device, string> ={ cpu: 'the CPU', vulkan: 'the graphics chip (Vulkan)', cuda: 'the NVIDIA card (CUDA)' };
+const DEVICE_NAME: Record<Device, string> ={ cpu: 'the CPU', vulkan: 'the graphics chip (Vulkan)', cuda: 'the NVIDIA card (CUDA)', rocm: 'the AMD card (ROCm)' };
 const upFirst = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`;
 const ramUsed = () => totalmem() - freemem();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -94,10 +94,17 @@ export class Pane {
   static readonly chats = new Set<Pane>();
   /** How long to wait before each restart of a chat runner that stopped on its own while loaded: two at most. */
   static restartWaits: number[] = [3000, 10_000];
+  /**
+   * Runs a restart as a turn of the server's placement (src/server/panes.ts connectChat's line), so no other load is
+   * placed in the same moment; set by the server. None: started at once (S5).
+   */
+  static placeTurn: (<T>(start: () => Promise<T>) => Promise<T>) | null = null;
   /** Why a model that stopped on its own must not be started again here ('' when it may), set by the server. */
   restartWhy: ((model: string) => string) | null = null;
   /** Each start, restart and drop takes a new number: a restart waiting from an older one is let go. */
   private startNo = 0;
+  /** Each load (connect) takes a new number, a Disconnect does not: a fault of an overtaken load is left alone (S4). */
+  private loadNo = 0;
   /** The last start asked, kept for a restart. */
   private lastReq: ConnectRequest | null = null;
   /** Restarts since the person last loaded it (or since it last ran well for a while). */
@@ -121,6 +128,7 @@ export class Pane {
       const v = this.worker.view;
       if (v.state === 'connected') {
         const no = this.startNo;
+        const stoppedAt = Date.now();
         this.set({ state: 'failed', error: 'The model stopped on its own (often: the PC ran out of memory). Press Connect to load it again.', detail: this.worker.tail(), pid: null });
         // Its last lines arrive just after it ends: a PC lending its card for Max mode that took it back is said so.
         setTimeout(() => {
@@ -134,7 +142,7 @@ export class Pane {
           // A runner crash (not a lending PC that left) is kept as a fault, with its last lines.
           else if (this.name === 'chat') {
             this.fault('crash', v, tail, 'The model stopped on its own.');
-            this.afterCrash(no, tail);
+            this.afterCrash(no, tail, stoppedAt);
           }
         }, 500);
       }
@@ -144,9 +152,11 @@ export class Pane {
   /**
    * A chat runner that stopped on its own while loaded is started again, twice at most (Pane.restartWaits), then left
    * stopped with the reason. Never after it ran out of memory: it would only run out again. A drop or a new load
-   * meanwhile takes a new start number, so this restart is let go.
+   * meanwhile takes a new start number, so this restart is let go. Nor when another model started loading here since it
+   * stopped (`stoppedAt`): placed while this one was down, it may have taken this one's room on the card, and the two
+   * together could run out of memory or fall back to the CPU (S5); the restart is a placement turn, so that is known.
    */
-  private afterCrash(no: number, tail: string): void {
+  private afterCrash(no: number, tail: string, stoppedAt = Date.now()): void {
     const req = this.lastReq;
     if (no !== this.startNo || this.view.state !== 'failed' || !req) return;
     if (this.upSince && Date.now() - this.upSince > WELL_AGAIN_MS) this.restarts = 0;
@@ -170,7 +180,20 @@ export class Pane {
     log.warn('chat model', `${req.modelName}: stopped on its own; restart ${this.restarts} of ${waits.length} in ${wait} ms.`);
     setTimeout(() => {
       if (no !== this.startNo || this.view.state !== 'failed') return;
-      void this.connect(req, { again: true }).catch(e => console.error('Could not start the model again:', e));
+      const start = async (): Promise<unknown> => {
+        if (no !== this.startNo || this.view.state !== 'failed') return;
+        const since = [...Pane.chats].find(o => o !== this && (o.view.state === 'loading' || o.view.state === 'connected') && (o.view.loadStartedAt ?? 0) >= stoppedAt);
+        if (since) {
+          this.set({ error: `The model stopped on its own. It was not started again by itself: ${since.view.modelName || 'another model'} started loading here after it stopped, and the two might not fit together. Press Connect to load it again.` });
+          log.warn('chat model', `${req.modelName}: stopped on its own; not started again, since ${since.view.modelName ?? 'another model'} started loading meanwhile.`);
+          return;
+        }
+        // Not waited for here: the next placement goes on once this one shows as loading (as a placed load does).
+        const loading = this.connect(req, { again: true });
+        loading.catch(e => console.error('Could not start the model again:', e));
+      };
+      const turn = Pane.placeTurn ? Pane.placeTurn(start) : start();
+      void turn.catch(e => console.error('Could not start the model again:', e));
     }, wait).unref?.();
   }
 
@@ -215,9 +238,14 @@ export class Pane {
         watch?.stop();
         const track = this.worker.track;
         if (!track) return;
-        const w = watchDrive(track.plan.drive, (bytes, now) => {
-          if (this.worker.track === track) track.disk(bytes, now);
-        });
+        const w = watchDrive(
+          track.plan.drive,
+          (bytes, now) => {
+            if (this.worker.track === track) track.disk(bytes, now);
+          },
+          // typeperf gave nothing (a counter name it does not know): not counted, rather than counted as no bytes.
+          () => void (track.watched = false),
+        );
         track.watched = w.counting;
         watch = w;
       });
@@ -226,7 +254,27 @@ export class Pane {
     }
   }
 
+  /**
+   * connectSteps, with a fault of its own caught: a throw in req.build or req.retry, no free port, or a start that threw
+   * at once ends the runner and fails the pane with the reason, never left 'loading' for good with every later load
+   * refused until Disconnect (S4). A start overtaken meanwhile (a new Connect, Disconnect) is left to the one now.
+   */
   private async connectNow(req: ConnectRequest, started: () => void): Promise<WorkerView> {
+    const no = ++this.loadNo;
+    try {
+      return await this.connectSteps(req, started);
+    } catch (e) {
+      const why = `This model did not load: ${(e as Error)?.message ?? String(e)}`.replace(/\.?$/, '.');
+      log.error(`${this.name} model`, `${req.modelName}: the start failed: ${(e as Error)?.stack ?? e}`);
+      if (no !== this.loadNo || this.view.state !== 'loading') return this.view;
+      await this.worker.end().catch(() => undefined);
+      if (no !== this.loadNo || this.view.state !== 'loading') return this.view;
+      this.set({ state: 'failed', error: why, detail: null, stage: null, pid: null });
+      return this.view;
+    }
+  }
+
+  private async connectSteps(req: ConnectRequest, started: () => void): Promise<WorkerView> {
     // Drop then Connect at once: the old process is ended first, so the new one is never started beside it unseen.
     if (this.ending) await this.ending;
     if (this.view.state === 'connected' || this.view.state === 'loading') await this.disconnect();

@@ -9,20 +9,28 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, statfs, unlink } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, statfs, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { writeAtomic } from './atomic.ts';
 import { entriesWhy, unpackedWhy, zipEntries } from './newcopy.ts';
-import { allUtf8Names, checkZip, listFolder, unpackZip, writeZip } from './zip.ts';
+import { checkZip, listFolder, listZip, unpackZip, writeZip } from './zip.ts';
 import { PIN_FILE, pinKey, type RuntimePin } from './runtimes.ts';
 import { CODES_FILE } from './recovery.ts';
+import { END_LATER_FILE } from './jobrun/endlater.ts';
 import { gbShort, gbText } from './bytes.ts';
 
 const run = promisify(execFile);
 
-/** Raised when the data changes shape; an older copy refuses data newer than it knows. */
+/**
+ * Raised when the data changes shape; an older copy refuses data newer than it knows. Data a copy already used is marked
+ * with a raised one only once that copy has started whole (dataStarted): a newer copy that stops part way through its
+ * first start, so the launcher goes back to the copy before it, never leaves data that neither copy will start on (U4).
+ * The rule for whoever raises it: until dataStarted has marked the data, the new copy changes nothing an older copy
+ * cannot read. A change of shape that cannot wait runs only after dataStarted (or keeps the data readable both ways
+ * until then); the update's backup ("before <version>") is the way back for anything else.
+ */
 export const DATA_VERSION = 1;
 /** Exit code that Start TOMLIN.cmd reads as "start me again". */
 export const RESTART_CODE = 75;
@@ -193,33 +201,44 @@ export async function writeVersion(home: Home, v: VersionFile): Promise<void> {
 const stamp = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
 /** Left out of every data backup: the Bridge's snapshot browser profile, as the zip names it from the data folder. */
 export const SNAP_PROFILE = 'bridge/snaps/profile';
-/** Also left out: Push live's connections, secrets and push records (sealed for this Windows account, and they stay in place). */
+/**
+ * Also left out: Push live's connections, secrets and push records (sealed for this Windows account, and they stay in
+ * place). Push live was taken out of the Bridge on 27 Dec 2026, but a PC that used it still has this folder: it is
+ * kept out of backups and copies until that data is gone.
+ */
 export const HOSTING = 'bridge/hosting';
 /** And the Bridge's run logs (a project's program output goes straight there, with no cap): they are not data to put back. */
 export const BRIDGE_LOGS = 'bridge/logs';
 /** Never in a restore point sent from here (since 2.0.5x): a brought-back one that carries them was made elsewhere. */
 // usb.json holds the Bootable USB admin key, which links to every stick minted with it with no code or PIN.
 // agent-secrets.json holds the phone topic and the calendar addresses the agents use (src/agentnotify.ts).
-const NEVER_SENT = ['share.json', 'app-lock.json', 'usb.json', 'agent-secrets.json', 'remote-link.json'];
+// mcp-servers.json holds the MCP servers' environment lines, keys among them (src/mcp/servers.ts).
+const NEVER_SENT = ['share.json', 'app-lock.json', 'usb.json', 'agent-secrets.json', 'remote-link.json', 'mcp-servers.json'];
 /**
  * Left out of a restore point kept on another PC (Back up to a linked PC), with the keys to the linked PCs in
  * settings.json: this PC's sharing code and paired links, its PIN and recovery codes, and the backup claims waiting on
  * it. That PC keeps the chats, never the keys; putting one back keeps this PC's own (carryKept).
  */
-const NOT_ELSEWHERE = [...NEVER_SENT, CODES_FILE, 'claims.json'];
+// Nor (security audit K-1) this PC's admin key over every linked PC (host-key.json), the keys its own admins gave it
+// (host-pins.json) and the wrong PINs counted for them (pin-tries.json): put back, this PC keeps its own. Not in
+// NEVER_SENT, so a restore point an older version kept there (which holds them) is still put back.
+// END_LATER_FILE holds removed links waiting to be told to end their jobs, with their addresses and keys.
+const NOT_ELSEWHERE = [...NEVER_SENT, CODES_FILE, 'claims.json', 'host-key.json', 'host-pins.json', 'pin-tries.json', END_LATER_FILE];
 /** The app lock's PIN and its recovery codes: never put back from a backup, so the lock stays as it is now. */
 const LOCK_FILES = ['app-lock.json', CODES_FILE];
 /**
  * The link to TOMLIN OS (its keys, whether it is switched on, what it requires and a pause from wrong tries): never put
  * back from a backup either, so an older one cannot switch remote connections on again or take the PIN off the link.
  */
-const AS_NOW = [...LOCK_FILES, 'remote-link.json'];
+// Nor the removed links waiting to be told (END_LATER_FILE): an old one would tell a PC linked again since.
+const AS_NOW = [...LOCK_FILES, 'remote-link.json', END_LATER_FILE];
 /**
  * `rel` is `name` or a copy of it left beside it: one set aside as damaged ("<name>.damaged-<time>", src/atomic.ts) or
  * a save's half-written copy ("<name>.<process>-<8 hex>.tmp"). A copy holds what the file held, keys and all.
  */
+// A kept copy (settings.json.bak, src/store.ts) holds the same keys as its file, so it never leaves either.
 const copyOf = (rel: string, name: string): boolean =>
-  rel === name || rel.startsWith(`${name}.damaged-`) || (rel.startsWith(`${name}.`) && rel.endsWith('.tmp'));
+  rel === name || rel === `${name}.bak` || rel.startsWith(`${name}.damaged-`) || (rel.startsWith(`${name}.`) && rel.endsWith('.tmp'));
 /** Deletes, from the top of `dir`, each of `names` and every copy of it (see copyOf). */
 async function rmWithCopies(dir: string, names: string[]): Promise<void> {
   for (const f of await readdir(dir).catch(() => [] as string[])) {
@@ -228,7 +247,13 @@ async function rmWithCopies(dir: string, names: string[]): Promise<void> {
 }
 /** In a restore point kept on another PC: says what was left out, so putting it back keeps this PC's own. */
 export const ELSEWHERE_MARK = 'kept-elsewhere.json';
-const tar = () => (process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar');
+/** Windows' own tar: only for an older backup it made whose names are in the PC's code page (see exactNames). */
+const windowsTar = () => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+/**
+ * Every name in the zip reads the same whatever the code page: marked as UTF-8 (TOMLIN's own zips) or plain ASCII (the
+ * release zips and most older backups, made by Windows' tar). TOMLIN's own unpackZip opens those, every name exact.
+ */
+export const exactNames = async (zip: string): Promise<boolean> => (await listZip(zip)).every(z => z.utf8 || /^[\x20-\x7e]*$/.test(z.name));
 
 export interface Backup {
   name: string;
@@ -276,32 +301,38 @@ const TIERS: { periods: (now: Date) => string[]; key: (d: Date) => string }[] = 
   { periods: now => [0, 1, 2, 3].map(i => String(quarterOf(now) - i)), key: d => String(quarterOf(d)) },
 ];
 
-/** The backups to keep (by name): the newest 5, and the newest of each day, week and quarter TIERS names. */
-export function keptByAge(backups: Backup[], now = new Date()): Set<string> {
+/** Why the age rule keeps each backup it keeps: one of the newest 5, and which TIERS (0 day, 1 week, 2 quarter) it stands for. */
+function ageReasons(backups: Backup[], now: Date): Map<string, { newest: boolean; tiers: number[] }> {
   const newest = [...backups].sort((a, b) => b.name.localeCompare(a.name));
-  const kept = new Set(newest.slice(0, KEEP_NEWEST).map(b => b.name));
-  for (const tier of TIERS) {
+  const why = new Map<string, { newest: boolean; tiers: number[] }>();
+  const of = (name: string) => why.get(name) ?? why.set(name, { newest: false, tiers: [] }).get(name)!;
+  for (const b of newest.slice(0, KEEP_NEWEST)) of(b.name).newest = true;
+  for (const [t, tier] of TIERS.entries()) {
     const open = new Set(tier.periods(now));
-    for (const b of newest) {
-      const k = tier.key(madeAt(b));
-      if (!open.delete(k)) continue;
-      kept.add(b.name);
-    }
+    for (const b of newest) if (open.delete(tier.key(madeAt(b)))) of(b.name).tiers.push(t);
   }
-  return kept;
+  return why;
 }
 
-/** All the backups together take at most this share of their drive ... */
+/** The backups to keep (by name): the newest 5, and the newest of each day, week and quarter TIERS names. */
+export function keptByAge(backups: Backup[], now = new Date()): Set<string> {
+  return new Set(ageReasons(backups, now).keys());
+}
+
+/** All the backups together take at most this share of their drive. */
 export const BACKUPS_SHARE = 0.1;
-/** ... and at most this many times the newest backup (3 GB of data kept as 20 zips would be 60 GB). */
+/** When the drive's size cannot be read: at most this many times the newest backup instead (3 GB of data kept as 20 zips would be 60 GB). */
 export const BACKUPS_TIMES = 5;
 /** The newest backups that stay whatever their size. */
 export const KEEP_ALWAYS = 2;
 
 /**
- * The backups to keep once their size is counted: of those `kept` names (keptByAge), newest first, as many as fit in the
- * smaller of BACKUPS_SHARE of the drive (`driveTotal` bytes; null: not known) and BACKUPS_TIMES the newest backup; the
- * oldest go first, and the newest KEEP_ALWAYS always stay. Pure.
+ * The backups to keep once their size is counted: of those `kept` names (keptByAge), as many as fit in BACKUPS_SHARE of
+ * the drive (`driveTotal` bytes), or, when the drive's size is not known (null), in BACKUPS_TIMES the newest backup. The
+ * newest KEEP_ALWAYS always stay. When they do not all fit, the history the backups page promises stays longest: first
+ * the oldest backup of each quarter, week and day kept, then the rest of the quarters, weeks and days, and only then the
+ * newer copies among the newest 5. Before, the cap was always 5 times the newest, so backups of much the same size left
+ * only the newest 5 and no daily, weekly or quarterly one ever stayed (outside audit FL-07 / D07). Pure.
  */
 export function keptBySize(backups: Backup[], kept: Set<string>, driveTotal: number | null, now = new Date()): Set<string> {
   const newest = [...backups].filter(b => kept.has(b.name)).sort((a, b) => b.name.localeCompare(a.name));
@@ -312,12 +343,26 @@ export function keptBySize(backups: Backup[], kept: Set<string>, driveTotal: num
   const soon = now.getTime() + 86_400_000;
   const made = newest.find(b => STAMPED.test(b.name) && madeAt(b).getTime() <= soon) ?? newest.find(b => STAMPED.test(b.name)) ?? newest[0];
   // A tenth more than 5 times the newest: zips of much the same data differ a little in size, and 5 of them still fit.
-  const cap = Math.min(driveTotal && driveTotal > 0 ? driveTotal * BACKUPS_SHARE : Infinity, made.bytes * BACKUPS_TIMES * 1.1);
+  const cap = driveTotal && driveTotal > 0 ? driveTotal * BACKUPS_SHARE : made.bytes * BACKUPS_TIMES * 1.1;
+  const why = ageReasons(backups, now);
+  // The order they are kept in when room runs short (each group newest first): the newest KEEP_ALWAYS; the oldest one
+  // standing for each tier, quarter first (the furthest back a restore can go); the other quarters, weeks and days; the
+  // newer copies kept as the newest 5; then any the age rule did not name (a caller's own set).
+  const rank = (b: Backup, i: number): number => {
+    if (i < KEEP_ALWAYS) return 0;
+    const w = why.get(b.name);
+    if (!w) return 9;
+    const last = w.tiers.filter(t => !newest.some((o, j) => j > i && why.get(o.name)?.tiers.includes(t)));
+    if (last.length) return 3 - Math.max(...last);
+    if (w.tiers.length) return 6 - Math.max(...w.tiers);
+    return 7;
+  };
+  const order = newest.map((b, i) => ({ b, r: rank(b, i), i })).sort((x, y) => x.r - y.r || x.i - y.i);
   const out = new Set<string>();
   let total = 0;
-  for (const [i, b] of newest.entries()) {
+  for (const { b, r } of order) {
+    if (r > 0 && total + b.bytes > cap) continue;
     total += b.bytes;
-    if (i >= KEEP_ALWAYS && total > cap) break;
     out.add(b.name);
   }
   return out;
@@ -551,6 +596,44 @@ export async function recordBrought(dir: string, name: string): Promise<void> {
   await writeAtomic(join(dir, BROUGHT_FILE), JSON.stringify([...list, name].slice(-200)));
 }
 
+/**
+ * The restore points in backups/ that came back from another PC unchecked (deep audit SEC-04): this PC has no record of
+ * sending one of that name (sent before the record was kept, the record went with this PC's data, or it was never sent
+ * from here, as on a new PC getting its backups back), so what is in it was not compared with what was sent.
+ */
+export async function uncheckedBrought(dir: string): Promise<Set<string>> {
+  const sent = await readSent(dir).catch(() => ({} as Record<string, string>));
+  return new Set((await readBrought(dir).catch(() => [] as string[])).filter(n => !sent[n]));
+}
+
+/** What Put back asks before it puts back an unchecked restore point (the page asks it, then sends `unchecked: true`). */
+export const UNCHECKED_ASK = 'This restore point came back from another PC, and this PC has no record of sending it, so it could not be checked against what was sent: that PC could have changed it. Put it back only if you trust that PC (on a new PC getting its own backups back, that is expected). Your chats and settings come back; the chat permissions, the linked helpers, the app keys and each standing job\'s approval stay as this PC has them now.';
+
+/**
+ * Put back from an unchecked restore point: whatever it holds that lets a model or a job act without asking is this PC's
+ * own as it is now, not the point's (SEC-04): the permissions in settings.json (Manual where this PC has none set), the
+ * helpers this PC's tools are linked to (helpers.json, with their keys), the app keys programs on this PC use (app-keys.json,
+ * security audit A-2: a key its maker knows would come back), and each standing job's approval (agents.json:
+ * the jobs come back, each to be approved again). MCP servers (mcp-servers.json) never come back from another PC at all.
+ */
+export const UNCHECKED_OWN = ['helpers.json', 'app-keys.json'];
+async function actsFromHere(fresh: string, data: string): Promise<void> {
+  const read = async (f: string) => JSON.parse(await readFile(f, 'utf8')) as Record<string, unknown>;
+  const back = await read(join(fresh, 'settings.json')).catch(() => null);
+  if (back && typeof back === 'object') {
+    const now = await read(join(data, 'settings.json')).catch(() => null);
+    const { permissions: _theirs, ...rest } = back;
+    await writeAtomic(join(fresh, 'settings.json'), JSON.stringify(now && typeof now === 'object' && now.permissions !== undefined ? { ...rest, permissions: now.permissions } : rest));
+  }
+  await rmWithCopies(fresh, UNCHECKED_OWN);
+  for (const f of UNCHECKED_OWN) if (existsSync(join(data, f))) await copyFile(join(data, f), join(fresh, f));
+  const jobs = await read(join(fresh, 'agents.json')).catch(() => null);
+  if (jobs && typeof jobs === 'object' && Array.isArray(jobs.jobs)) {
+    jobs.jobs = jobs.jobs.map(j => (j && typeof j === 'object' ? (({ approvedAt: _at, ...rest }) => ({ ...rest, approved: null }))(j as Record<string, unknown>) : j));
+    await writeAtomic(join(fresh, 'agents.json'), JSON.stringify(jobs));
+  }
+}
+
 /** A swap cut off last time: finished (the new data is in place) or undone (data.old goes back). */
 async function settleSwap(home: Home): Promise<void> {
   const old = `${home.data}.old`;
@@ -681,9 +764,11 @@ export async function restore(home: Home, name: string, appVersion: string, buil
   await rm(fresh, { recursive: true, force: true });
   await mkdir(fresh, { recursive: true });
   try {
-    // TOMLIN's own zip is opened by TOMLIN, every name exact; an older one made by tar has its names in the PC's code page, which tar reads.
-    if (await allUtf8Names(zip)) await unpackZip(zip, fresh);
-    else await run(tar(), ['-x', '-f', zip, '-C', fresh], { windowsHide: true, maxBuffer: 1 << 20 });
+    // Opened by TOMLIN, every name exact. An older backup made by Windows' tar with names in the PC's code page (é, ü) is
+    // read by that tar, which knows the code page; GNU tar on Linux cannot open a zip at all, so there it is said.
+    if (await exactNames(zip)) await unpackZip(zip, fresh);
+    else if (process.platform === 'win32') await run(windowsTar(), ['-x', '-f', zip, '-C', fresh], { windowsHide: true, maxBuffer: 1 << 20 });
+    else throw new Error('it was made by Windows with file names in a Windows code page, so it can only be opened on Windows');
   } catch (e) {
     await rm(fresh, { recursive: true, force: true });
     return no(`that backup could not be opened (${((e as Error).message || '').split('\n').pop()?.trim().slice(0, 160) || 'it would not unpack'})`);
@@ -710,7 +795,17 @@ export async function restore(home: Home, name: string, appVersion: string, buil
     await keysFromHere(fresh, home.data);
     await rm(join(fresh, ELSEWHERE_MARK), { force: true });
   }
+  // One that came back unchecked (asked about before it was put back): nothing in it may act without asking.
+  const unchecked = brought && (await uncheckedBrought(home.backups)).has(basename(name));
+  if (unchecked) {
+    for (const f of await readdir(fresh).catch(() => [] as string[])) {
+      if (f !== 'agents.json' && copyOf(f, 'agents.json')) await rm(join(fresh, f), { recursive: true, force: true });
+    }
+    await actsFromHere(fresh, home.data);
+  }
   await rm(join(fresh, LINKS_NOTE), { force: true });
+  // The settings copy (src/store.ts) is made again at the next start from the settings put back, never taken from the point.
+  await rm(join(fresh, 'settings.json.bak'), { force: true });
   // The app lock is this PC's as it is now, from any backup: an old PIN never comes back in place of the one set since,
   // and a recovery code spent since never works again. The same for the link to TOMLIN OS: an older backup never
   // switches it on again, or brings back "neither" where a PIN is asked now. The swap carries this PC's own over (carryKept).
@@ -725,7 +820,7 @@ export async function restore(home: Home, name: string, appVersion: string, buil
   }
   await swapData(home, fresh);
   const v = readVersion(home);
-  const note = `Restored the backup "${name.replace(/\.zip$/, '')}". The data as it was just before is kept as the backup "${kept.replace(/\.zip$/, '')}".${elsewhere ? ' It was a restore point kept on another PC, so it held no keys to your linked PCs, no web search key, no sharing code and no PIN: this PC\'s own stayed as they were. A linked PC this PC holds no key for any more needs linking again (Network).' : ''} The app lock (PIN and recovery codes) and the link to TOMLIN OS stayed as they are now.`;
+  const note = `Restored the backup "${name.replace(/\.zip$/, '')}". The data as it was just before is kept as the backup "${kept.replace(/\.zip$/, '')}".${elsewhere ? ' It was a restore point kept on another PC, so it held no keys to your linked PCs, no web search key, no sharing code and no PIN: this PC\'s own stayed as they were. A linked PC this PC holds no key for any more needs linking again (Network).' : ''}${unchecked ? ' It could not be checked against what was sent, so what lets a model or a job act without asking stayed as this PC had it: the chat permissions (Settings, Chat permissions), the linked helpers, the app keys, and each standing job, which needs approving again (Agents).' : ''} The app lock (PIN and recovery codes) and the link to TOMLIN OS stayed as they are now.`;
   await saveNote(home, { data: v?.data ?? DATA_VERSION, app: appVersion, build, note });
   return note;
 }
@@ -819,7 +914,8 @@ export async function prepare(home: Home, root: string, appVersion: string, star
         : v.app === appVersion ? `Another build of TOMLIN ${appVersion} is using your data for the first time; the data as the build before left it is kept as the backup "${kept}".`
           : `TOMLIN ${appVersion} is using your data for the first time; the data as ${v.app} left it is kept as the backup "${kept}".`;
     const noteTitle = !name ? v.noteTitle : up ? 'Update Successful!' : undefined;
-    await writeVersion(home, { data: DATA_VERSION, app: appVersion, build, note, noteTitle });
+    // The data's own version stays as it was until this copy has started whole (dataStarted, U4).
+    await writeVersion(home, { data: v.data, app: appVersion, build, note, noteTitle });
     return { state: 'ready', note, noteTitle };
   }
   // A note left for an older copy (it was started, and closed before its page was opened) is not this version's.
@@ -846,6 +942,15 @@ export function newer(a: string, b: string): boolean {
     if (d) return d > 0;
   }
   return false;
+}
+
+/**
+ * This copy has started whole (src/server.ts, once its page answers): the data is marked with this copy's data version
+ * from now on, so an older copy refuses it. Before this, an older copy the launcher goes back to still starts (U4).
+ */
+export async function dataStarted(home: Home): Promise<void> {
+  const v = readVersion(home);
+  if (v && v.data < DATA_VERSION) await writeVersion(home, { ...v, data: DATA_VERSION });
 }
 
 /** The page's answer to the question: start with an empty home. */

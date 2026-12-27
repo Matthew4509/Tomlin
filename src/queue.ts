@@ -9,8 +9,13 @@ import { CARD_KINDS, type CardKind, PROMPT_MOST, cleanName } from './cards.ts';
 import { isSeed } from './drawrefs.ts';
 import { pickedStyle } from './styles.ts';
 import { cleanShares, type Share, type ShareLane } from './queuesplit.ts';
+import { waitWords, type Held } from './loadrules.ts';
 
-export type QKind = 'picture' | 'project' | 'chat' | 'agent';
+/**
+ * load: a chat model loaded on this PC when its turn comes (Load when it's done), by the load rules. helper: a helper's
+ * task for a PC that was busy when the lead asked (src/helpers.ts), run when its turn on that PC comes.
+ */
+export type QKind = 'picture' | 'project' | 'chat' | 'agent' | 'load' | 'helper';
 /** waiting: in line; running; done; needs: a project stopped at a step that needs him; failed; cancelled. */
 export type QState = 'waiting' | 'running' | 'done' | 'needs' | 'failed' | 'cancelled';
 
@@ -67,6 +72,12 @@ export interface QItem {
   think?: boolean;
   // ---- An agent's run (src/server/agents.ts): its run's id there; `as` is the Agent ----
   agentRun?: string;
+  // ---- A Load line: the chat model's id, and how it loads (the card's device and threads; `main`: the chat pane's own) ----
+  model?: string;
+  device?: 'auto' | 'gpu' | 'cpu';
+  threads?: number;
+  main?: boolean;
+  // ---- A helper's task: `as` is the helper (a hire's id), `chat` the lead's chat, `lanes` its PC from the start ----
   // ---- What came back ----
   /** What happened, in words written by code. */
   result?: string;
@@ -79,6 +90,8 @@ export interface QItem {
   after?: number;
   /** Times it was put back. */
   tries?: number;
+  /** Times it was put back after a try on a PC its queue is shared with (the first SHARE_FREE are not counted in `tries`). */
+  shareTries?: number;
   /** Why it waits now (its PC was busy, or the app was restarted while it ran). */
   note?: string;
   /** Read on Home: its line leaves Waiting for you. */
@@ -97,7 +110,7 @@ export const EMPTY: Queue = { paused: false, items: [] };
 export const MAX_ITEMS = 300;
 /** The most items added in one go (a pasted list). */
 export const MAX_ADD = 50;
-const KINDS: QKind[] = ['picture', 'project', 'chat', 'agent'];
+const KINDS: QKind[] = ['picture', 'project', 'chat', 'agent', 'load', 'helper'];
 const STATES: QState[] = ['waiting', 'running', 'done', 'needs', 'failed', 'cancelled'];
 export const FINISHED: QState[] = ['done', 'needs', 'failed', 'cancelled'];
 export const isFinished = (it: QItem) => FINISHED.includes(it.state);
@@ -148,9 +161,12 @@ export function cleanItem(raw: unknown): QItem | null {
     ['width', num(r.width, 64, 4096)], ['height', num(r.height, 64, 4096)], ['step', num(r.step, 0, 999)], ['replace', replaceOf(r.replace)],
     ['review', r.review === true ? true : undefined], ['waitFor', id(r.waitFor)], ['chat', id(r.chat)], ['message', str(r.message, MESSAGE_MAX)],
     ['think', r.think === true ? true : undefined], ['result', str(r.result, 600)], ['output', str(r.output, 300)], ['handed', str(r.handed, 400)],
-    ['error', str(r.error, 600)], ['after', num(r.after, 0, 1e15)], ['tries', num(r.tries, 0, 1000)], ['note', str(r.note, 300)],
+    ['error', str(r.error, 600)], ['after', num(r.after, 0, 1e15)], ['tries', num(r.tries, 0, 1000)], ['shareTries', num(r.shareTries, 0, 1000)], ['note', str(r.note, 300)],
     ['seen', r.seen === true ? true : undefined], ['agentRun', id(r.agentRun)], ['card', cardOf(r.card)],
     ['on', typeof r.on === 'string' && r.on.length <= 400 && !/[\u0000-\u001f\u007f]/.test(r.on) && r.on ? r.on : undefined],
+    ['model', typeof r.model === 'string' && r.model.length <= 400 && !/[\u0000-\u001f\u007f]/.test(r.model) && r.model ? r.model : undefined],
+    ['device', r.device === 'auto' || r.device === 'gpu' || r.device === 'cpu' ? r.device : undefined],
+    ['threads', num(r.threads, 0, 1024)], ['main', typeof r.main === 'boolean' ? r.main : undefined],
   ];
   for (const [k, v] of keep) if (v !== undefined) (it as unknown as Record<string, unknown>)[k] = v;
   return it;
@@ -170,8 +186,45 @@ export function cleanQueue(raw: unknown): Queue {
  * After a start: what was running when TOMLIN stopped runs again (its saved steps stay saved; a picture is drawn
  * again). Said on the line.
  */
-export function afterRestart(q: Queue): Queue {
-  return { ...q, items: q.items.map(it => (it.state === 'running' ? { ...it, state: 'waiting' as const, note: 'TOMLIN was closed while this ran: it runs again.' } : it)) };
+export function afterRestart(q: Queue, at = new Date().toISOString()): Queue {
+  // A helper's task lives in the answer that asked for it (memory only): after a restart nothing waits for its line.
+  return { ...q, items: q.items.map(it => (it.kind === 'helper' && !isFinished(it) ? { ...it, state: 'cancelled' as const, error: HELPER_LOST, ended: at, seen: true } : it.state === 'running' ? { ...it, state: 'waiting' as const, note: 'TOMLIN was closed while this ran: it runs again.' } : it)) };
+}
+
+/** Said on a helper's line that was in the queue when TOMLIN stopped. */
+export const HELPER_LOST = 'Lost when TOMLIN restarted: the answer that asked for it has ended. Ask the helper again.';
+
+// ---- A Load line (Load when it's done) ----
+
+/**
+ * The Load line "Load when it's done" adds: it waits on this PC's queue behind what is answering (`busy`: the model
+ * answering now, said on its line), and when its turn comes loads `model` by the load rules (src/loadrules.ts).
+ */
+export function loadLine(o: { id: string; model: string; name: string; device?: QItem['device']; threads?: number; main?: boolean; busy?: Held | null; added?: string }): QItem {
+  return cleanItem({
+    id: o.id, kind: 'load', state: 'waiting', title: `Load ${o.name}`, added: o.added ?? new Date().toISOString(), project: '',
+    lanes: ['here'], laneName: 'this PC', model: o.model, device: o.device ?? 'auto', threads: o.threads ?? 0, main: o.main !== false,
+    ...(o.busy ? { note: waitWords(o.busy, o.name) } : {}),
+  })!;
+}
+
+/** A Load line for this model still waiting or running: a second "Load when it's done" adds none. */
+export const loadWaiting = (q: Queue, model: string): QItem | undefined => q.items.find(x => x.kind === 'load' && x.model === model && (x.state === 'waiting' || x.state === 'running'));
+
+// ---- A helper's line ----
+
+/**
+ * A helper's task for a PC that was busy when the lead asked: a line on that PC's queue (its lane from the start), run
+ * when its turn comes. `pc.id` is 'here' or a linked PC's id. Null when the ids do not fit a line.
+ */
+export function helperLine(o: { id: string; chat: string; staff: { id: string; name: string }; pc: { id: string; name: string }; title: string; added?: string }): QItem | null {
+  const here = o.pc.id === 'here';
+  const it = cleanItem({
+    id: o.id, kind: 'helper', state: 'waiting', title: `${o.staff.name}: ${o.title}`.slice(0, 200), added: o.added ?? new Date().toISOString(), project: '',
+    lanes: [here ? 'here' : `pc:${o.pc.id}`], laneName: here ? 'this PC' : o.pc.name, as: o.staff.id, chat: o.chat,
+    note: `A helper's task: it starts when its turn on ${here ? 'this PC' : o.pc.name} comes.`,
+  });
+  return it?.lanes?.length ? it : null;
 }
 
 /**
@@ -215,7 +268,9 @@ export function startsOf(q: Queue, lanesOf: (it: QItem) => string[], busy: Set<s
         taken.add(share.lane);
       }
     }
-    for (const l of lanes) taken.add(l);
+    // A project put back for a while (its PC was off) keeps its own PC's place, not the one projects lane: another
+    // project could wait up to an hour behind it while nothing runs (planner audit PQ5).
+    for (const l of lanes) if (ready || it.kind !== 'project' || l !== 'jobs') taken.add(l);
     if (chat) taken.add(chat);
   }
   return out;
@@ -275,6 +330,29 @@ export function stillNeeded(q: Queue): Set<string> {
 }
 
 /**
+ * The lines kept by a clear. Clear finished (`all` false): every line still to do, and each finished picture a line
+ * still to do needs (stillNeeded). Clear the list (`all`): every line but the waiting ones, as its question says;
+ * finished lines (Home's unseen results among them) are left to Clear finished (outside audit Q04). What runs now stays
+ * either way. Pure.
+ */
+/** A project line among `adding` whose project is in the queue already (waiting or running), or twice in `adding`. */
+export function projectTwice(q: Queue, adding: QItem[]): QItem | undefined {
+  const seen = new Set(q.items.filter(x => x.kind === 'project' && (x.state === 'waiting' || x.state === 'running')).map(x => x.project));
+  for (const it of adding) {
+    if (it.kind !== 'project') continue;
+    if (seen.has(it.project)) return it;
+    seen.add(it.project);
+  }
+  return undefined;
+}
+
+export function cleared(q: Queue, all: boolean): QItem[] {
+  if (all) return q.items.filter(x => x.state !== 'waiting');
+  const needed = stillNeeded(q);
+  return q.items.filter(x => x.state === 'running' || x.state === 'waiting' || needed.has(x.id));
+}
+
+/**
  * Room for `n` more: the oldest finished lines go first, but not one a line still to do waits for (its picture is
  * wanted yet). False when the list is full of work still to do, with nothing dropped: a batch refused costs no history.
  */
@@ -309,7 +387,7 @@ export function putBack(q: Queue, id: string): string | null {
   const y = q.items[i];
   if (y.kind === 'project' && q.items.some(x => x.id !== id && x.kind === 'project' && x.project === y.project && !isFinished(x))) return `${y.projectName || y.title} is in the queue already.`;
   q.items.splice(i, 1);
-  for (const k of ['error', 'result', 'ended', 'started', 'after', 'tries', 'note', 'seen', 'lanes', 'laneName'] as const) delete y[k];
+  for (const k of ['error', 'result', 'ended', 'started', 'after', 'tries', 'shareTries', 'note', 'seen', 'lanes', 'laneName'] as const) delete y[k];
   q.items.push({ ...y, state: 'waiting' });
   return null;
 }
@@ -342,7 +420,8 @@ export interface QueueLine {
  */
 export function homeLines(q: Queue, chatTitle: (chatId: string) => string = () => ''): QueueLine[] {
   // An agent's run has its own line on Home (src/agents.ts agentHomeLines), with its report.
-  const fresh = q.items.filter(it => isFinished(it) && it.state !== 'cancelled' && !it.seen && it.kind !== 'agent');
+  // A helper's line has its answer (or why none came) in the lead's chat.
+  const fresh = q.items.filter(it => isFinished(it) && it.state !== 'cancelled' && !it.seen && it.kind !== 'agent' && it.kind !== 'helper');
   const out: QueueLine[] = [];
   const newest = (xs: QItem[]) => xs.map(x => x.ended ?? x.added).sort().at(-1) ?? '';
   for (const it of fresh.filter(x => x.state === 'needs')) {
@@ -397,22 +476,32 @@ export function countLine(q: Queue): string {
  */
 export function forNow(error: string): boolean {
   if (/did not load/i.test(error)) return false;
-  return /\bbusy\b|answering something else|drawing something else|still drawing|is drawing|could not be reached|not answering|is off\b|log off|being used by its owner|still loading|is answering now|unloaded before the picture started|lost the connection to/i.test(error);
+  return /\bbusy\b|answering something else|drawing something else|still drawing|is drawing|could not be reached|not answering|is off\b|log off|being used by its owner|still loading|is answering now|unloaded before the picture started|lost the connection to|in the line there without its turn coming|making a clip for a linked PC|already drawing a picture for another PC|still answering someone at that PC|lending its card memory/i.test(error);
 }
+
+/** A refusal because a clip holds this PC's graphics card (src/images.ts CLIP_HAS_CARD, src/runners.ts clipRefusal). */
+const CLIP_WORDS = /busy making a clip on its graphics card/i;
 
 /** Put back for now (its PC was busy or off): tried again after this long, up to MAX_TRIES times, then it fails. */
 export const AGAIN_MS = 2 * 60_000;
 export const MAX_TRIES = 30;
+/** Tries on a shared PC that are not counted against an item: after these, a shared PC that keeps failing counts too. */
+export const SHARE_FREE = 3;
 
 /**
  * What an item that ended `out` becomes: put back to run again later when its PC was only busy or off for now and it
  * has been put back fewer than MAX_TRIES times (its note says the last reason, never a pile of them); otherwise as it
- * ended. However often its PC stays off, it ends after MAX_TRIES.
+ * ended. However often its PC stays off, it ends after MAX_TRIES. `clip`: a clip is being made on this PC's graphics card
+ * now, so a try refused for it is not counted (a clip can take over the hour MAX_TRIES tries last: max round 2).
  */
-export function againLater<T extends { state: QState; error?: string }>(out: T, tries: number | undefined, now = Date.now()): T | { state: 'waiting'; note: string; after: number; tries: number } {
+export function againLater<T extends { state: QState; error?: string }>(out: T, tries: number | undefined, now = Date.now(), share: false | number = false, clip = false): T | { state: 'waiting'; note: string; after: number; tries: number; shareTries?: number } {
   const n = tries ?? 0;
   if (out.state !== 'failed' || !out.error || !forNow(out.error) || n >= MAX_TRIES) return out;
-  return { state: 'waiting', note: `${out.error.replace(/\.$/, '')}. Tried again in ${AGAIN_MS / 60_000} minutes.`, after: now + AGAIN_MS, tries: n + 1 };
+  // Tried on a PC its queue is shared with (Split the queue; `share`: the tries there so far): that PC being off is not
+  // this item's own PC being off, so its first SHARE_FREE tries there are not counted against it (planner audit PQ4).
+  // One that answers its hello but keeps failing counts after that, so the item still ends after MAX_TRIES.
+  const free = (share !== false && share < SHARE_FREE) || (clip && CLIP_WORDS.test(out.error));
+  return { state: 'waiting', note: `${out.error.replace(/\.$/, '')}. Tried again in ${AGAIN_MS / 60_000} minutes.`, after: now + AGAIN_MS, tries: free ? n : n + 1, ...(share !== false ? { shareTries: share + 1 } : {}) };
 }
 
 /** The parts of a chat line the queue reads when a message runs again (src/store.ts ChatLine). */
@@ -454,15 +543,36 @@ export function chatStage(event: string, data: Record<string, unknown>, was: str
  * (the step is to be marked done), `failed` did not come out or was cancelled, `drawing` is waiting or being drawn, and
  * `missing` has no line yet (one is to be added). Only steps still to do count. All of a project's pictures are drawn
  * on the artist's PC while its writer works on another (8 Dec 2026: they were drawn one at a time, the project waiting
- * for each, so the other PCs sat idle).
+ * for each, so the other PCs sat idle). `since`: when the project's line now running was added ('' for a caller that
+ * only looks at what is drawing). A picture that failed or was cancelled before then belongs to an earlier try, so the project added again draws that step again, as the
+ * words of its stop say (outside audit Q06); one that came back before then is still used.
  */
-export function pictureSteps(q: Queue, project: string, steps: { status: string; redoAt?: string }[], isPicture: (n: number) => boolean): { done: { n: number; item: QItem }[]; failed: { n: number; item: QItem }[]; drawing: { n: number; item: QItem }[]; missing: number[] } {
+/**
+ * A project's plan was edited (src/jobs.ts editPlan): its picture lines follow their steps to their new numbers, so a
+ * picture back from the artist's PC is credited to the step it was drawn for, never to the step that took its old
+ * number (planner audit PQ2). A line whose step was taken out belongs to no step now; one still waiting is cancelled.
+ */
+export function followEdit(q: Queue, project: string, moved: Map<number, number>, at = new Date().toISOString()): void {
+  for (const x of q.items) {
+    if (x.kind !== 'picture' || x.project !== project || x.step === undefined) continue;
+    const to = moved.get(x.step);
+    if (to !== undefined) {
+      x.step = to;
+      continue;
+    }
+    // Its item was taken out of the plan: no step owns it now. One not started yet is not drawn for nothing.
+    delete x.step;
+    if (x.state === 'waiting') Object.assign(x, { state: 'cancelled' as const, error: 'Its item was taken out of the plan.', ended: at });
+  }
+}
+
+export function pictureSteps(q: Queue, project: string, steps: { status: string; redoAt?: string }[], isPicture: (n: number) => boolean, since: string): { done: { n: number; item: QItem }[]; failed: { n: number; item: QItem }[]; drawing: { n: number; item: QItem }[]; missing: number[] } {
   const out = { done: [] as { n: number; item: QItem }[], failed: [] as { n: number; item: QItem }[], drawing: [] as { n: number; item: QItem }[], missing: [] as number[] };
   steps.forEach((s, n) => {
     if (s.status !== 'todo' || !isPicture(n)) return;
     // A step the final check sent back (src/redo.ts): a picture drawn for it before then is the one it rejected.
     const item = q.items.filter(x => x.kind === 'picture' && x.project === project && x.step === n && !(s.redoAt && x.added < s.redoAt)).sort((a, b) => a.added.localeCompare(b.added)).at(-1);
-    if (!item) out.missing.push(n);
+    if (!item || (since && item.added < since && (item.state === 'failed' || item.state === 'cancelled'))) out.missing.push(n);
     else if (item.state === 'done') out.done.push({ n, item });
     else if (item.state === 'waiting' || item.state === 'running') out.drawing.push({ n, item });
     else out.failed.push({ n, item });

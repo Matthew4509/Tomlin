@@ -19,7 +19,7 @@
 // version of it on TOMLIN's list (src/hfhashes.ts: read from disk, never looked up online). A file not on that list is
 // fine (LM Studio's, or any other source): it is said to be not on the list, never counted as a fault.
 import { createHash } from 'node:crypto';
-import { createReadStream, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { open, writeFile } from 'node:fs/promises';
 import { constants, hostname, setPriority } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -102,6 +102,9 @@ export const when = (ms: number): string => {
   const d = new Date(ms);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 };
+
+/** The day `ms` falls on by this PC's clock ("2026-12-10"): the report's title and file name. */
+export const reportDate = (ms = Date.now()): string => when(ms).slice(0, 10);
 
 /** A folder files were set aside in by hand (bad-files-<date>). */
 export const setAside = (dir: string): boolean => /[\\/]bad-files[^\\/]*([\\/]|$)/i.test(dir);
@@ -208,13 +211,14 @@ const isBackupDir = (dir: string) => /\\TOMLIN\\backups(\\|$)/i.test(dir);
  */
 export function duplicateFaults(files: Found[], sets: SplitSet[]): Fault[] {
   const out: Fault[] = [];
-  const singles = new Map<string, Found[]>();
+  const byName = new Map<string, Found[]>();
   for (const f of files) {
     if (strayEnd(f.name) || !isModelFile(f.name) || splitPart(f.name) || isBackupDir(f.dir)) continue;
     const k = f.name.toLowerCase();
-    singles.set(k, [...(singles.get(k) ?? []), f]);
+    byName.set(k, [...(byName.get(k) ?? []), f]);
   }
-  for (const same of singles.values()) {
+  const singles = [...byName.values()].flatMap(sameCopies);
+  for (const same of singles) {
     if (same.length < 2) continue;
     const equal = same.every(f => f.bytes === same[0].bytes);
     out.push({ model: plainModelName(same[0].name), folder: same.map(f => f.dir).join('; '), fault: `${same[0].name} is in ${same.length} places: ${same.map(f => `${f.dir} (${gbOrMb(f.bytes)}, ${f.bytes.toLocaleString('en-GB')} bytes)`).join('; ')}. ${equal ? 'Same size.' : 'Sizes differ.'}`, todo: (equal ? 'TOMLIN uses the first one it finds. One copy can go once the other is known to be good (--hash).' : 'At least one is damaged or another build: run again with --hash, keep the one that matches, delete the other.') + asideNote(same.map(f => f.dir)), bad: !equal, paths: same.map(f => f.path) });
@@ -229,17 +233,43 @@ export function duplicateFaults(files: Found[], sets: SplitSet[]): Fault[] {
   return out;
 }
 
+/**
+ * Files of one name split into the groups that are copies of one file: the same size, or in folders of the same name
+ * (C:\TOMLIN\models and D:\TOMLIN\models), or one set aside. Two models' own model.safetensors or mmproj-F16.gguf
+ * (each in its model's folder, sizes apart) are not copies of each other.
+ */
+function sameCopies(named: Found[]): Found[][] {
+  const top = named.map((_, i) => i);
+  const root = (i: number): number => (top[i] === i ? i : (top[i] = root(top[i])));
+  const parent = (f: Found) => basename(f.dir).toLowerCase();
+  for (let i = 0; i < named.length; i++) for (let j = i + 1; j < named.length; j++) {
+    const a = named[i];
+    const b = named[j];
+    if (a.bytes === b.bytes || parent(a) === parent(b) || setAside(a.dir) || setAside(b.dir)) top[root(j)] = root(i);
+  }
+  const groups = new Map<number, Found[]>();
+  named.forEach((f, i) => groups.set(root(i), [...(groups.get(root(i)) ?? []), f]));
+  return [...groups.values()];
+}
+
 /** Said when one of the places is a folder files were set aside in. */
 const asideNote = (dirs: string[]): string => {
   const aside = dirs.filter(setAside);
   return aside.length ? ` The copy in ${aside.join(' and ')} was set aside, perhaps as damaged: delete neither until --hash has shown which is good.` : '';
 };
 
-/** Each file's size against what TOMLIN wrote down for that file name. */
+/**
+ * A file name many models use for their own file (model.safetensors, diffusion_pytorch_model.fp16.safetensors,
+ * mmproj-F16.gguf, model.onnx): a record of that name may be another model's, so it is not held against this file.
+ */
+export const sharedName = (name: string): boolean =>
+  /^(?:diffusion_pytorch_model|pytorch_model|model|adapter_model|text_encoder(?:_\d)?|vae|unet|encoder_model|decoder_model(?:_merged)?|mmproj(?:-model)?)(?:[-_.](?:f16|f32|bf16|fp16|fp32|q\d\w*|\d{5}-of-\d{5}))*\.(?:gguf|onnx|onnx_data|onnx\.data|safetensors)$/i.test(name);
+
+/** Each file's size against what TOMLIN wrote down for that file name (not for a name many models share). */
 export function sizeFaults(files: Found[], known: Map<string, Known[]>): Fault[] {
   const out: Fault[] = [];
   for (const f of files) {
-    if (strayEnd(f.name) || !isModelFile(f.name) || f.bytes === 0) continue;
+    if (strayEnd(f.name) || !isModelFile(f.name) || f.bytes === 0 || sharedName(f.name)) continue;
     const ks = (known.get(f.name.toLowerCase()) ?? []).filter(k => k.bytes !== undefined);
     if (!ks.length || ks.some(k => k.bytes === f.bytes)) continue;
     const k = ks[0];
@@ -463,12 +493,24 @@ const safeList = (dir: string): string[] => {
   }
 };
 
-/** Every model file and left-over in `roots` (6 folders deep), each file once even when two roots overlap. */
+/**
+ * Every model file and left-over in `roots` (6 folders deep), each file once even when two roots overlap. Folders and
+ * files are told apart by where they lead, not by their path text: a junction or link to a models folder beside the
+ * real one (or a file linked into another folder) is the same files, not a second copy that "can go".
+ */
 export function walkFolders(roots: string[]): Found[] {
   const seen = new Set<string>();
+  const seenFiles = new Set<string>();
   const out: Found[] = [];
+  const real = (p: string) => {
+    try {
+      return realpathSync.native(p).toLowerCase();
+    } catch {
+      return lower(p);
+    }
+  };
   const walk = (dir: string, depth: number) => {
-    const key = lower(dir);
+    const key = real(dir);
     if (seen.has(key)) return;
     seen.add(key);
     for (const n of safeList(dir)) {
@@ -481,7 +523,14 @@ export function walkFolders(roots: string[]): Found[] {
       }
       if (st.isDirectory()) {
         if (depth < 6 && !n.startsWith('.')) walk(p, depth + 1);
-      } else if (isModelFile(n) || strayEnd(n)) out.push({ path: p, dir, name: n, bytes: st.size, at: st.mtimeMs });
+      } else if (isModelFile(n) || strayEnd(n)) {
+        // Where it leads, so a link to a file already found is not listed again. (Hard links are two names of one file:
+        // each is listed, and deleting one leaves the other.)
+        const id = real(p);
+        if (seenFiles.has(id)) continue;
+        seenFiles.add(id);
+        out.push({ path: p, dir, name: n, bytes: st.size, at: st.mtimeMs });
+      }
     }
   };
   for (const r of roots) walk(r, 0);
@@ -571,7 +620,10 @@ export const worthHashing = (f: Found, known: Map<string, Known[]>, index: HashI
  * when the list holds every published version of it and it is none of them. Not on the list: never a fault.
  */
 export function hashVerdict(f: Found, sha256: string, known: Known[], index: HashIndex, repo?: string): { ok: boolean; recorded: boolean; published: HfVerdict; fault?: Fault } {
-  const ks = known.filter(k => k.sha256);
+  // A record of another size is of another file of that name (another model's model.safetensors): its SHA-256 says
+  // nothing about this one, and a cut-short copy is said by the size check. For a name many models share, only a record
+  // of this very size counts.
+  const ks = known.filter(k => k.sha256 && (k.bytes === undefined ? !sharedName(f.name) : k.bytes === f.bytes));
   const recorded = ks.some(k => k.sha256 === sha256);
   const published = checkPublished(index, { name: f.name, bytes: f.bytes, sha256, ...(repo ? { repo } : {}) });
   const ok = recorded || published.kind === 'match';
@@ -679,7 +731,8 @@ async function main(): Promise<void> {
   const hash = args.includes('--hash');
   const oi = args.indexOf('--out');
   const pc = hostname();
-  const date = new Date().toISOString().slice(0, 10);
+  // This PC's own date, as every time inside the report is (a run near midnight is filed under the day it ran).
+  const date = reportDate();
   const out = resolve(oi >= 0 && args[oi + 1] ? args[oi + 1] : `model-audit-${pc}-${date}.md`);
   // Low priority: the PC stays usable while this reads its disks.
   try {
@@ -744,9 +797,10 @@ async function main(): Promise<void> {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main().catch(e => {
+  // A run that stopped ends with code 1, so a script running it on each PC sees it failed.
+  await main().then(() => { process.exitCode = 0; }, e => {
     console.error(`The audit stopped: ${(e as Error).message}`);
+    process.exitCode = 1;
   });
-  process.exitCode = 0;
 }
 

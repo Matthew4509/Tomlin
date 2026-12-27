@@ -7,7 +7,7 @@ import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { writeAtomic, writeAtomicSync } from './atomic.ts';
-import { log } from './log.ts';
+import { log, notSaved } from './log.ts';
 import { onExit } from './exithook.ts';
 
 /** The running mark in the log folder: this run's process, when it started and when it was last seen alive. */
@@ -37,8 +37,9 @@ export const PLANNED = 'stop-planned.json';
 export function planStop(logDir: string, why: string, now = Date.now()): void {
   try {
     writeAtomicSync(join(logDir, PLANNED), JSON.stringify({ why, at: now }));
-  } catch {
+  } catch (e) {
     // Without it the next start says it ended without saying why, as before.
+    notSaved('app', PLANNED)(e);
   }
 }
 
@@ -203,8 +204,9 @@ export function startLastWords(logDir: string, version: string, o: { now?: () =>
     try {
       // Whole or not at all: a mark cut short by a full disk would place the next silent end wrongly.
       writeAtomicSync(file, text());
-    } catch {
+    } catch (e) {
       // A mark that cannot be written must never stop the app.
+      notSaved('app', file)(e);
     }
   };
   keep();
@@ -212,7 +214,7 @@ export function startLastWords(logDir: string, version: string, o: { now?: () =>
   // Each minute's mark is written off the event loop: its flush waited on the drive, and on a USB stick writing out a
   // big copy that held every answer up for a minute or more (found 1 Dec 2026).
   setInterval(() => {
-    if (!ending) void writeAtomic(file, text()).catch(() => undefined);
+    if (!ending) void writeAtomic(file, text()).catch(notSaved('app', file));
   }, ALIVE_MS).unref();
   onExit(code => {
     ending = true;

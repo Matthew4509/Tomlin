@@ -23,6 +23,7 @@ import { expandForChat } from './cards.ts';
 import { clipHooks, clipShelf, clips, fitStart, startChosen, startInto } from './clips.ts';
 import { chatGone, chatPersonHere, chatToSend, clipModelOf, sendTarget } from './people.ts';
 import { noteKept } from './pairing.ts';
+import { notSaved } from '../log.ts';
 
 const PICTURES = join(HOME.data, 'shots', 'pictures');
 const NOT_HERE = 'That start picture is not on this PC any more. Pick it again.';
@@ -99,7 +100,7 @@ async function chatOf(b: Record<string, unknown>, make = false): Promise<{ chat:
   if ('error' in hire) return { ...hire, status: 400 };
   if (to.chat) return { chat: to.chat.id, hire };
   const made = await chatToSend(to);
-  await chats.rename(made.id, `Shot list: ${String(b.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 50)}`).catch(() => undefined);
+  await chats.rename(made.id, `Shot list: ${String(b.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 50)}`).catch(notSaved('shots', 'the chat name'));
   return { chat: made.id, hire };
 }
 

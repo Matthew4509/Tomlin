@@ -10,9 +10,28 @@ const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
 
 type Ort = typeof import('onnxruntime-node');
-let session: { run: (feeds: Record<string, unknown>) => Promise<Record<string, { data: Float32Array }>>; inputNames: readonly string[]; outputNames: readonly string[]; release?: () => Promise<void> } | null = null;
+export type Session = { run: (feeds: Record<string, unknown>) => Promise<Record<string, { data: Float32Array }>>; inputNames: readonly string[]; outputNames: readonly string[]; release?: () => Promise<void> };
+// The session as it opens, not once it has: two icons at once share one, and none is left unreleased (helpers audit H14).
+let opening: Promise<Session> | null = null;
 let ort: Ort | null = null;
 let idle: NodeJS.Timeout | null = null;
+
+/** The one session, opened by `create` if none is open or opening; dropped again after a minute idle. */
+export async function sessionOf(create: () => Promise<Session>, idleMs = 60_000): Promise<Session> {
+  const mine = (opening ??= create());
+  // A failed open is not kept: the next icon tries again.
+  const session = await mine.catch(e => {
+    if (opening === mine) opening = null;
+    throw e;
+  });
+  if (idle) clearTimeout(idle);
+  idle = setTimeout(() => {
+    if (opening === mine) opening = null;
+    void session.release?.();
+  }, idleMs);
+  idle.unref();
+  return session;
+}
 
 async function open(modelPath: string) {
   if (!ort) {
@@ -24,14 +43,8 @@ async function open(modelPath: string) {
       throw e;
     }
   }
-  if (!session) session = (await ort.InferenceSession.create(modelPath, { executionProviders: ['cpu'] })) as never;
-  if (idle) clearTimeout(idle);
-  idle = setTimeout(() => {
-    void session?.release?.();
-    session = null;
-  }, 60_000);
-  idle.unref();
-  return { ort, session: session! };
+  const o = ort;
+  return { ort, session: await sessionOf(async () => (await o.InferenceSession.create(modelPath, { executionProviders: ['cpu'] })) as never) };
 }
 
 /** The subject mask of `png`, at the picture's own size. */

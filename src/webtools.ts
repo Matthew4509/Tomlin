@@ -155,6 +155,8 @@ export interface Fetched {
   /** The page's ETag and Last-Modified, when the site gave them (a page watch asks with them next time). */
   etag?: string;
   lastModified?: string;
+  /** The connection ended before the whole page came: what came is real, but not all of it. */
+  cut?: boolean;
 }
 
 export type Fetcher = (url: string, o: { signal: AbortSignal; maxBytes: number; publicOnly: boolean; headers?: Record<string, string> }) => Promise<Fetched>;
@@ -206,10 +208,15 @@ function getOnce(url: URL, o: { signal: AbortSignal; maxBytes: number; publicOnl
     }, res => {
       const chunks: Buffer[] = [];
       let n = 0;
+      // Ended by the cap below (the body is cut at maxBytes anyway), not by the site or the line.
+      let capped = false;
       res.on('data', (c: Buffer) => {
         if (n <= o.maxBytes) chunks.push(c);
         n += c.length;
-        if (n > o.maxBytes * 4) res.destroy();
+        if (n > o.maxBytes * 4) {
+          capped = true;
+          res.destroy();
+        }
       });
       let ended = false;
       const finish = () => {
@@ -222,10 +229,12 @@ function getOnce(url: URL, o: { signal: AbortSignal; maxBytes: number; publicOnl
           if (enc.includes('gzip')) body = zlib.gunzipSync(body, { finishFlush: zlib.constants.Z_SYNC_FLUSH, ...cap });
           else if (enc.includes('br')) body = zlib.brotliDecompressSync(body, { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH, ...cap });
           else if (enc.includes('deflate')) body = zlib.inflateSync(body, { finishFlush: zlib.constants.Z_SYNC_FLUSH, ...cap });
-        } catch {
-          // Too big once unpacked, or broken: what came is read as it is (and judged unreadable below if it is not text).
+        } catch (e) {
+          // S7-03: too big once unpacked: refused in words, as the packed bytes would go on as noise for a page of type
+          // html. Broken (a site that says it packs and does not): what came is read as it is (judged below if not text).
+          if ((e as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError) return reject(new Error(`it is more than ${Math.max(1, Math.round(o.maxBytes / 2 ** 20))} MB once unpacked, so it was not read`));
         }
-        resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? '').toLowerCase(), body: body.subarray(0, o.maxBytes), url: url.href, ...(res.headers.location ? { location: String(res.headers.location) } : {}), ...(res.headers['retry-after'] ? { retryAfter: String(res.headers['retry-after']) } : {}), ...(res.headers.etag ? { etag: String(res.headers.etag).slice(0, 200) } : {}), ...(res.headers['last-modified'] ? { lastModified: String(res.headers['last-modified']).slice(0, 100) } : {}) });
+        resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? '').toLowerCase(), body: body.subarray(0, o.maxBytes), url: url.href, ...(!res.complete && !capped ? { cut: true } : {}), ...(res.headers.location ? { location: String(res.headers.location) } : {}), ...(res.headers['retry-after'] ? { retryAfter: String(res.headers['retry-after']) } : {}), ...(res.headers.etag ? { etag: String(res.headers.etag).slice(0, 200) } : {}), ...(res.headers['last-modified'] ? { lastModified: String(res.headers['last-modified']).slice(0, 100) } : {}) });
       };
       res.on('end', finish);
       res.on('close', finish);
@@ -257,7 +266,7 @@ export const fetchPublic: Fetcher = async (url, o) => {
       at = next;
       continue;
     }
-    return { status: r.status, type: r.type, body: r.body, url: r.url, ...(r.retryAfter ? { retryAfter: r.retryAfter } : {}), ...(r.etag ? { etag: r.etag } : {}), ...(r.lastModified ? { lastModified: r.lastModified } : {}) };
+    return { status: r.status, type: r.type, body: r.body, url: r.url, ...(r.cut ? { cut: true } : {}), ...(r.retryAfter ? { retryAfter: r.retryAfter } : {}), ...(r.etag ? { etag: r.etag } : {}), ...(r.lastModified ? { lastModified: r.lastModified } : {}) };
   }
   throw new Error('it redirected more than 5 times');
 };
@@ -478,8 +487,11 @@ export async function searchWeb(query: string, s: SearchSetting, signal: AbortSi
   }
   const r = await get(`https://html.duckduckgo.com/html/?q=${q}`, { signal, maxBytes: 2 << 20, publicOnly: true });
   const html = r.body.toString('utf8');
-  if (r.status !== 200 || /anomaly-modal|captcha/i.test(html)) throw new Error('DuckDuckGo did not give results just now (it sometimes holds back searches that come quickly one after another). Try again in a minute, or choose another search engine in Settings, Web search');
-  return parseDuckDuckGo(html);
+  // Its challenge page is named by its own marker; the bare word "captcha" counts only on a page with no results, as
+  // results about captchas say it too.
+  const found = r.status === 200 && !/anomaly-modal/i.test(html) ? parseDuckDuckGo(html) : [];
+  if (r.status !== 200 || /anomaly-modal/i.test(html) || (!found.length && /captcha/i.test(html))) throw new Error('DuckDuckGo did not give results just now (it sometimes holds back searches that come quickly one after another). Try again in a minute, or choose another search engine in Settings, Web search');
+  return found;
 }
 
 // ---- Going at a person's pace ----
@@ -661,7 +673,7 @@ export function cleanWebAsk(raw: unknown): WebAsk | null {
 /** One tool call, as the chat shows and keeps it under the answer. */
 export interface ToolUse {
   /** The web's two; the newer tools' uses (src/toolkit.ts) are kept in the same list under their own names. */
-  name: 'web_search' | 'open_page' | 'window_list' | 'screen_look' | 'window_focus' | 'click' | 'press_key' | 'cam_menus' | 'cam_window_state' | 'git_read' | 'run_command' | 'save_note' | 'suggest_finding' | 'list_files' | 'read_file' | 'save_file' | 'edit_file';
+  name: 'web_search' | 'open_page' | 'window_list' | 'screen_look' | 'window_focus' | 'click' | 'press_key' | 'cam_menus' | 'cam_window_state' | 'git_read' | 'run_command' | 'save_note' | 'suggest_finding' | 'list_files' | 'read_file' | 'save_file' | 'edit_file' | 'mcp' | 'ask_helper' | 'check_helpers' | 'wait_for_helpers';
   /** The query, or the address. */
   input: string;
   ok: boolean;
@@ -736,6 +748,12 @@ export interface WebTurnOpts {
   onStatus?: (words: string) => void;
 }
 
+/** Marks a seed text as a document's (not typed by the person): its addresses are allowed exactly, never their sites. */
+export const DOC_SEED = '\u0001doc\u0001';
+
+/** A document's text as a WebTurn seed (see DOC_SEED). */
+export const docSeed = (text: string): string => DOC_SEED + text;
+
 /**
  * One answer's web tools: the addresses it may open (seeded from the person's messages and documents, grown by search
  * results and the links on pages read), the pages already read (for their next parts), and what was used.
@@ -759,10 +777,15 @@ export class WebTurn {
 
   constructor(seed: string[], o: WebTurnOpts) {
     this.o = o;
-    for (const t of seed) for (const u of urlsIn(t)) {
-      this.allow(u);
-      const host = hostOf(u);
-      if (host) this.ownSites.add(host);
+    for (const t of seed) {
+      // S7-02: a document's addresses may be opened exactly as written; their sites are not the person's (text in a
+      // document may be written to steer the model to another page on that site).
+      const doc = t.startsWith(DOC_SEED);
+      for (const u of urlsIn(doc ? t.slice(DOC_SEED.length) : t)) {
+        this.allow(u);
+        const host = doc ? '' : hostOf(u);
+        if (host) this.ownSites.add(host);
+      }
     }
   }
 
@@ -907,6 +930,11 @@ export class WebTurn {
 
   /** A page fetched and turned into text: HTML, plain text, JSON, XML or a PDF (its text; a scanned one has none). */
   private async read(url: string, signal: AbortSignal): Promise<PageText & { url: string }> {
+    const page = await this.readWhole(url, signal);
+    return page.cut ? { ...page, text: `${page.text}\n\n(The page was cut off: the connection ended before all of it came.)` } : page;
+  }
+
+  private async readWhole(url: string, signal: AbortSignal): Promise<PageText & { url: string; cut?: boolean }> {
     const r = await this.polite('page', siteOf(url), callWords('open_page', JSON.stringify({ url })))(url, { signal, maxBytes: 12 << 20, publicOnly: true });
     if (r.status === 404 || r.status === 410) throw new Error(`there is no page at that address (${r.status})`);
     if (r.status === 401 || r.status === 403) throw new Error(`the site refused to show it (${r.status}): it may need a sign-in, or not let programs read it`);
@@ -921,11 +949,11 @@ export class WebTurn {
       } catch {
         // A name with a broken %-escape is shown as it is.
       }
-      return { title, text, links: [], url: r.url };
+      return { title, text, links: [], url: r.url, cut: r.cut };
     }
     const body = r.body.toString('utf8');
-    if (/^text\/plain|json|xml|csv|markdown/.test(r.type) && !/html/.test(r.type)) return { title: '', text: body.trim(), links: [], url: r.url };
+    if (/^text\/plain|json|xml|csv|markdown/.test(r.type) && !/html/.test(r.type)) return { title: '', text: body.trim(), links: [], url: r.url, cut: r.cut };
     if (r.type && !/html/.test(r.type)) throw new Error(`it is not a page with words to read (${r.type.split(';')[0]})`);
-    return { ...pageText(body, r.url), url: r.url };
+    return { ...pageText(body, r.url), url: r.url, cut: r.cut };
   }
 }

@@ -111,7 +111,7 @@ export function claudePrompt(i: ClaudeInfo): string {
     'An answer 423 means TOMLIN is locked on this PC: ask me to unlock it.',
     ...(i.appKey ? [
       '',
-      `For the PCs, the models, the staff and chats with them, use TOMLIN's app API (${APP_BASE}) with the key below, in place of the /api routes above wherever it has a route. The key is yours alone and works only from this PC. It has only the ticks you need; I see every call you make in TOMLIN, Settings, API, and I can pause or remove the key there. Never print it, log it or save it in a file that is committed.`,
+      `For the PCs, the models, the staff and chats with them, use TOMLIN's app API (${APP_BASE}) with the key below, in place of the /api routes above wherever it has a route. The key is yours alone and works only from this PC. It has only the ticks you need (they limit the app API only, not the /api routes above); I see every call you make in TOMLIN, Settings, API, and I can pause or remove the key there. Never print it, log it or save it in a file that is committed.`,
       ...rulesLines(`${api}${APP_BASE}`, i.appKey),
     ] : []),
     '',

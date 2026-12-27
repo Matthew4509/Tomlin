@@ -25,7 +25,8 @@ $('#node-fw-check').addEventListener('click', async () => {
   $('#node-fw-list').replaceChildren();
   line.textContent = 'Checking (up to a minute)…';
   try {
-    const r = await (await fetch('/api/share/reach', { cache: 'no-store' })).json();
+    // Through api: a refused or failed check says why, not "nothing in the way" from an error's body.
+    const r = await api('/api/share/reach');
     line.textContent = r.ok ? '✓ Nothing on this PC is in the way.' : '✗ Something on this PC is in the way:';
     $('#node-fw-list').replaceChildren(reachList(r.lines));
     if (r.typeThis) {
@@ -113,11 +114,13 @@ function codeKindPick(name) {
 }
 const pickedGuest = box => box.querySelector('input[type=radio]:checked')?.value === 'guest';
 
-async function linkPc(url, code, pin, fault, needPin, adminKey = false, asGuest = false) {
+async function linkPc(url, code, pin, fault, needPin, adminKey = false, asGuest = false, heal = '') {
   fault.textContent = 'Linking…';
   try {
-    // A PC started from a stick minted here (Bootable USB): this PC's admin key stands for its setup code.
-    const r = await api('/api/remotes', adminKey ? { action: 'add', url, adminKey: true } : { action: 'add', url, code, pin, ...(asGuest ? { asGuest: true } : {}) });
+    // A PC started from a stick minted here (Bootable USB): this PC's admin key stands for its setup code. `heal`: the
+    // linked PC its row offered to put back ("press Add to put it back as ..."), which Add takes over by its address
+    // only when it is sent (src/jobrun/linking.ts).
+    const r = await api('/api/remotes', adminKey ? { action: 'add', url, adminKey: true, ...(heal ? { heal } : {}) } : { action: 'add', url, code, pin, ...(asGuest ? { asGuest: true } : {}) });
     // The other PC told which code it was: its setup code links as its admin, a guest pass as a guest.
     const as = r?.linked?.role === 'guest' ? `${r.linked.claimed ? 'That PC said this one is its admin, but you said it is a guest pass: linked here as a guest all the same. ' : ''}Linked as a guest${r.linked.expires ? `, until ${new Date(r.linked.expires).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}. You can use the models its host picked for you; its owner can see what runs there.` : 'Linked as its admin.';
     // An old card of this PC (linked before under another id, not answering) was replaced: said.
@@ -146,7 +149,8 @@ async function linkPc(url, code, pin, fault, needPin, adminKey = false, asGuest 
 
 /**
  * Just linked as a guest to a PC with a newer TOMLIN: two tiles under the link line, never a question box. From this
- * network: the same TOMLIN as that PC (its files, not checked against the release signature). From GitHub, recommended:
+ * network: the same TOMLIN as that PC, its files checked against the release's signed list (greyed when it has none:
+ * a guest network passes on only a signed release, deep audit SEC-01). From GitHub, recommended:
  * TOMLIN's maker's newest release, signed and checked; greyed when GitHub cannot be reached (no internet). Each says
  * which version it gives. Nothing starts until one is pressed.
  */
@@ -172,9 +176,12 @@ async function pullFromGuest(pc, fault) {
           about: git?.error ? 'No internet here, it seems: connect, then link again or use Check online (Manage updates).' : 'The newest release from TOMLIN\'s maker, signed and checked before it is installed.',
           title: git?.error ? git.error : 'Downloads the signed release, checks it, then asks before it installs',
           go: () => fromGit(git.version) }),
-        tile({ name: 'Update from this network', icon: PULL_NET_ICON, version: `TOMLIN ${pc.pull.version}, the same as "${pc.name}"`,
-          about: `The files come from that PC, not from TOMLIN's maker: they are not checked against the release signature.${pc.pull.choose ? ' This PC is also the admin of your own PCs: they stay on their version.' : ''} Being on the same version as the network can avoid mismatches there.`,
-          title: 'Copies TOMLIN from that PC, then restarts here (about 30 seconds); the old version stays beside the new one',
+        // Only a release's signed list is taken from a network this PC is a guest on (deep audit SEC-01): greyed without one.
+        tile({ name: 'Update from this network', icon: PULL_NET_ICON, off: !pc.pull.signed, version: `TOMLIN ${pc.pull.version}, the same as "${app.pcShown(pc.id, pc.name)}"`,
+          about: pc.pull.signed
+            ? `The files come from that PC, and each is checked against the list TOMLIN's maker signed for that release.${pc.pull.choose ? ' This PC is also the admin of your own PCs: they stay on their version.' : ''} Being on the same version as the network can avoid mismatches there.`
+            : 'Not offered: that PC\'s TOMLIN carries no list signed by TOMLIN\'s maker (a release from before signed lists, or a copy run from its source), so its files cannot be checked. Update from GitHub instead.',
+          title: pc.pull.signed ? 'Copies TOMLIN from that PC, checked against the signed list, then restarts here (about 30 seconds); the old version stays beside the new one' : 'A network this PC is a guest on can pass on only a signed release',
           go: fromNetwork })),
       el('div', { class: 'team-actions' }, el('button', { class: 'btn quiet', type: 'button', text: 'Not now', onclick: () => box.remove() })),
       said);
@@ -182,8 +189,10 @@ async function pullFromGuest(pc, fault) {
   const fromNetwork = async () => {
     for (const b of box.querySelectorAll('button')) b.disabled = true;
     try {
-      await api('/api/network/pull', { pc: pc.id, guestOk: true });
-      said.textContent = `Updating this PC from "${pc.name}"…`;
+      const r = await api('/api/network/pull', { pc: pc.id, guestOk: true });
+      said.textContent = `Updating this PC from "${app.pcShown(pc.id, pc.name)}"…`;
+      // Followed in the update window, which opens this page again once the new version answers.
+      if (r?.transfer) app.openUpdate?.(r.transfer);
     } catch (e) {
       said.textContent = e.message;
       for (const b of box.querySelectorAll('button')) b.disabled = false;
@@ -297,7 +306,7 @@ $('#node-scan').addEventListener('click', async () => {
     const { found, own = [] } = await api('/api/remotes', { action: 'scan', port: Number($('#node-scan-port').value) || 8741 });
     const ranges = [...new Set(own.map(n => n.address.replace(/\.\d+$/, '.1 to .254')))];
     const looked = ranges.length ? ` Looked at every address ${ranges.join(' and ')} (this PC is ${own.map(n => `${n.address} on ${n.via}`).join(', ')}).` : ' This PC has no home-network address, so there was nothing to search: check its Wi-Fi or cable.';
-    line.textContent = found.length ? `Found ${found.length} PC${found.length > 1 ? 's' : ''} with "Use this PC as a node" on.${looked}`
+    line.textContent = found.length ? `Found ${found.length} PC${found.length > 1 ? 's' : ''} set as a node.${looked}`
       : `None found.${looked} On the other PC, press Check under "Can other PCs reach this one?": it names what is in the way there. The Link helper below tests it from here.`;
     if (!found.length) openLinkHelp();
     // PCs started from a stick minted with this PC's admin key (Bootable USB): added with no code, one by one or all.
@@ -323,7 +332,12 @@ $('#node-scan').addEventListener('click', async () => {
         el('button', { class: 'btn primary', type: 'submit', text: f.linked ? 'Link again' : 'Link' }));
       form.addEventListener('submit', async e => {
         e.preventDefault();
+        // One link at a time: a double press does not send the code twice (its second answer wrote over the first's).
+        const go = /** @type {HTMLButtonElement | null} */ (form.querySelector('button[type="submit"]'));
+        if (go?.disabled) return;
+        if (go) go.disabled = true;
         const ok = await linkPc(f.url, code.value, pinBox.hidden ? '' : pin.value, fault, () => { pinBox.hidden = false; pin.required = true; pin.focus(); }, false, pickedGuest(kind));
+        if (go) go.disabled = false;
         if (ok) form.replaceWith(el('span', { class: 'hint ok', text: '✓ Linked' }));
       });
       // Linked before: the link may have broken since (the other PC removed it, or was set up again), so it can be linked
@@ -331,7 +345,9 @@ $('#node-scan').addEventListener('click', async () => {
       if (f.linked && !f.broken && f.state !== 'new') form.hidden = true;
       // Too old for the encrypted link (updating it is the next step), or a linked PC found at a new address (Repair).
       if (f.old || f.moves) form.hidden = true;
-      const repair = f.moves ? findAgainButton({ id: f.moves.id, name: f.moves.name, url: f.url, label: 'Repair' }, (words, bad) => { fault.textContent = words; fault.classList.toggle('ok', !bad); }, () => { refreshOthers(); refreshPcs(); }) : null;
+      // A stick of this admin's not on this PC's list: no setup code links it (its words say Mint it again).
+      if (f.gone) form.hidden = true;
+      const repair = f.moves ? findAgainButton({ id: f.moves.id, name: app.pcShown(f.moves.id, f.moves.name), url: f.url, label: 'Repair' }, (words, bad) => { fault.textContent = words; fault.classList.toggle('ok', !bad); }, () => { refreshOthers(); refreshPcs(); }) : null;
       // Started from a stick minted with this PC's admin key: Add, no code; the code form stays for another admin's.
       /** @type {KeyAddButton | null} */
       let keyAdd = null;
@@ -341,7 +357,7 @@ $('#node-scan').addEventListener('click', async () => {
         keyAdd = add;
         add.onclickAdd = async () => {
           add.disabled = true;
-          const ok = await linkPc(f.url, '', '', fault, null, true);
+          const ok = await linkPc(f.url, '', '', fault, null, true, false, f.heals?.id ?? '');
           if (ok) add.replaceWith(el('span', { class: 'hint ok', text: '✓ Added' }));
           else add.disabled = false;
         };
@@ -373,8 +389,10 @@ $('#node-scan').addEventListener('click', async () => {
         });
         no.addEventListener('click', async () => {
           yes.disabled = no.disabled = true;
-          const r = await api('/api/usb', { action: 'install-away', pc: f.install.waiting }).catch(err => ({ said: err.message }));
+          const r = await api('/api/usb', { action: 'install-away', pc: f.install.waiting }).catch(err => ({ said: err.message, failed: true }));
           said.textContent = r.said;
+          // Not turned away: both answers again.
+          if (r.failed) yes.disabled = no.disabled = false;
         });
         approve = el('div', { class: 'row' }, yes, no, said);
       }
@@ -434,7 +452,8 @@ $('#addpc-usb').addEventListener('click', () => app.openUsb?.());
 /** The Cluster page (Settings, the Cluster card above My PC, and Network's Cluster part). */
 app.openCluster = () => {
   setView('cluster');
-  drawCluster(homeUi.others ?? [], homeUi.cluster ?? { on: false, members: [] });
+  // Not read yet (just started, the PCs still being asked): the page says so, never "No linked PC yet" (W1).
+  drawCluster(homeUi.others, homeUi.cluster ?? { on: false, members: [] });
   refreshOthers();
 };
 for (const b of document.querySelectorAll('[data-cluster-open]')) b.addEventListener('click', () => app.openCluster());
@@ -451,19 +470,25 @@ app.openUpdateInstall = () => {
  */
 /** @type {{ parent: ParentNode, next: ChildNode | null } | null} */
 let updateHome = null;
+/** The Updates section (#node-install), kept once found (P8-191). */
+/** @type {HTMLElement | null} */
+let updateSec = null;
 /** The linked PCs whose "Lets this PC use" list is open: it stays open while the window draws again. */
 const usesOpen = new Set();
 /** The models ("pc|model") whose Configure settings are open. */
 const cfgOpen = new Set();
 app.updateInstallInto = async host => {
-  const sec = $('#node-install');
+  // P8-191: the section as found the first time: a second draw of the window detaches it with the box it was in, and a
+  // look-up in the page would then not find it.
+  const sec = updateSec ?? $('#node-install');
   if (!sec) return;
+  updateSec = sec;
   if (!updateHome) updateHome = { parent: /** @type {ParentNode} */ (sec.parentNode), next: sec.nextSibling };
   host.replaceChildren(sec);
   await drawInstall();
 };
 app.updateInstallBack = () => {
-  const sec = $('#node-install');
+  const sec = updateSec ?? $('#node-install');
   if (!updateHome || !sec) return;
   updateHome.parent.insertBefore(sec, updateHome.next && updateHome.next.parentNode === updateHome.parent ? updateHome.next : null);
   updateHome = null;
@@ -494,14 +519,19 @@ async function removePc(p, box) {
   try {
     const { hires } = await api('/api/remotes', { action: 'on-it', id: p.id });
     const again = 'To use it again you will need its setup code.';
+    // Its standing jobs from this PC end with the link (deleted there, or paused on an older TOMLIN).
+    const jobsEnd = 'Any standing jobs this PC set on it are deleted there, also on Release for now (paused instead on an older TOMLIN).';
     const off = p.ok === false ? ` It is off now: it will still think it is linked until it hears from this PC.` : '';
     // With hires on it there is something to keep or forget; with none, stopping is all there is.
     const choice = hires.length
-      ? await askPick(box, `Stop using "${p.name}"? ${listNames(hires)} ${hires.length > 1 ? 'work' : 'works'} on it, and would move to their second model, or have none until you pick one. Release for now puts them back on it when you link it again; Remove for good does not. ${again}${off}`, [{ label: 'Release for now', value: 'release' }, { label: 'Remove for good', value: 'good', danger: true }], 'Keep it linked')
-      : (await askHere(box, `Stop using "${p.name}"? ${again}${off}`, `Stop using ${p.name}`, 'Keep it linked')) && 'good';
+      ? await askPick(box, `Stop using "${app.pcShown(p.id, p.name)}"? ${listNames(hires)} ${hires.length > 1 ? 'work' : 'works'} on it, and would move to their second model, or have none until you pick one. Release for now puts them back on it when you link it again; Remove for good does not. ${again} ${jobsEnd}${off}`, [{ label: 'Release for now', value: 'release' }, { label: 'Remove for good', value: 'good', danger: true }], 'Keep it linked')
+      : (await askHere(box, `Stop using "${app.pcShown(p.id, p.name)}"? ${again} ${jobsEnd}${off}`, `Stop using ${app.pcShown(p.id, p.name)}`, 'Keep it linked')) && 'good';
     if (!choice) return false;
-    await api('/api/remotes', { action: 'remove', id: p.id, ...(choice === 'good' ? { forGood: true } : {}) });
+    const said = await api('/api/remotes', { action: 'remove', id: p.id, ...(choice === 'good' ? { forGood: true } : {}) });
     done = true;
+    // What became of its standing jobs there (paused on an older TOMLIN, or it did not answer): said under the top bar,
+    // which stays when the window that asked closes or the page is drawn again.
+    if (said?.note) sayHere(barBox(), said.note);
   } catch (err) {
     sayHere(box, err.message);
   }
@@ -519,8 +549,11 @@ function quietWords(p, quiet) {
 
 function drawOthers(pcs) {
   homeUi.others = pcs;
+  // One box, one row (UI walk P1-1): the off system of a box whose other system answers now is in that one's card, not
+  // a tile and a count of its own (public/lib/pcwords.js foldTwins).
+  const boxes = foldTwins(pcs);
   // The grid of linked PCs (public/pcgrid.js), the same one as in Models on my other PCs.
-  window.pcGrid?.draw($('#node-grid'), pcs.filter(p => p.role !== 'guest'), homeUi.transfers ?? [], { name: p => app.pcShown(p.id, p.name), computer: p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.computer ?? '', onChanged: () => refreshOthers() });
+  window.pcGrid?.draw($('#node-grid'), boxes.filter(p => p.role !== 'guest'), homeUi.transfers ?? [], { name: p => app.pcShown(p.id, p.name), computer: p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.computer ?? '', onChanged: () => refreshOthers() });
   drawUpdateAll(pcs);
   app.drawNetMap?.();
   drawCluster(pcs, homeUi.cluster ?? { on: false, members: [] });
@@ -533,13 +566,14 @@ function drawOthers(pcs) {
     const mem = p.ok && p.memory?.ram?.bar;
     const away = p.ok && p.away ? new Date(p.away).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
     // A PC this one is a guest on says so, and when its pass ended (asked for more under Find PCs on my network).
-    const guestEnd = p.role === 'guest' && p.passEnd ? (p.passEnd.state === 'expired' ? 'Guest: the pass ended. Ask the host for more time: press Find PCs on my network above.' : 'Guest: that PC no longer lets this one in.') : null;
+    const guestEnd = p.role === 'guest' && p.passEnd ? (p.passEnd.state === 'expired' ? 'Guest: the pass ended. Ask the host for more time: press Find PCs on my network in Settings, Add another PC.' : 'Guest: that PC no longer lets this one in.') : null;
     const asGuest = p.role === 'guest' ? ` (guest${p.expires ? `, until ${new Date(p.expires).toLocaleDateString()}` : ''}${p.caps ? `; answers up to ${p.caps.answer} tokens, prompts up to ${p.caps.prompt} characters` : ''})` : '';
     const inLine = p.ok && p.line && (p.line.running || p.line.waiting) ? ` Line there: ${p.line.running} running, ${p.line.waiting} waiting.` : '';
     const state = guestEnd ?? (away ? `Logged off since ${away}: "I need to log off for now"` : p.ok ? `${p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : p.loadWord || 'Asleep: no model loaded'}${asGuest}${inLine}${p.sameBoxAlso?.length ? `. Probably the same PC as ${p.sameBoxAlso.map(n => `"${n}"`).join(', ')} (off: another system on it)` : ''}` : p.sameBox ? `Off: ${p.error.replace(/^"[^"]*" is off: /, '')}` : p.answered ? `Not linked any more: ${p.error} Press Repair.` : p.relink ? `Not linked any more: ${p.error} Find it again above, then Link again.` : 'Off: not answering');
     const back = away ? el('button', { class: 'btn primary', type: 'button', text: 'Start it again', 'data-key': `back:${p.id}` }) : null;
-    // Off: perhaps the router gave it another address. Found on the home network over its own link (src/findagain.ts).
-    const findAgain = !p.ok && !p.relink && !p.sameBox && !guestEnd ? findAgainButton(p, msg => sayHere($('#node-others-ask'), msg), () => {
+    // Off: perhaps the router gave it another address (another PC may answer at its old one: not its other system, so
+    // offered too). Found on the home network over its own link (src/findagain.ts).
+    const findAgain = !p.ok && !p.relink && !p.sameBoxId && !guestEnd ? findAgainButton({ ...p, name: app.pcShown(p.id, p.name) }, msg => sayHere($('#node-others-ask'), msg), () => {
       refreshOthers();
       refreshPcs();
     }) : null;
@@ -565,7 +599,7 @@ function drawOthers(pcs) {
       const go = confirm => api('/api/remotes', { action: 'backups-only', id: p.id, on, confirm });
       try {
         await go(false);
-        sayHere(box, on ? `"${p.name}" is now Backups only: it keeps backups (first in line for them) and does no other work.` : `"${p.name}" can take staff again: hire on its models, or move someone there.`);
+        sayHere(box, on ? `"${app.pcShown(p.id, p.name)}" is now Backups only: it keeps backups (first in line for them) and does no other work.` : `"${app.pcShown(p.id, p.name)}" can take staff again: hire on its models, or move someone there.`);
       } catch (err) {
         if (err.data?.needConfirm && (await askHere(box, err.message, 'Make it Backups only', 'Leave it as it is', false))) await go(true).catch(x => sayHere(box, x.message));
         else if (!err.data?.needConfirm) sayHere(box, `Backups only was not changed: ${err.message}`);
@@ -582,16 +616,18 @@ function drawOthers(pcs) {
       const box = $('#node-others-ask');
       try {
         await api('/api/remotes', { action: 'borrow-max', id: p.id, on: !off });
-        sayHere(box, off ? `Models loaded on this PC no longer borrow from "${p.name}", even though it allows it.` : `Models too big for this PC alone borrow the card and RAM of "${p.name}" again, while it allows it.`);
+        sayHere(box, off ? `Models loaded on this PC no longer borrow from "${app.pcShown(p.id, p.name)}", even though it allows it.` : `Models too big for this PC alone borrow the card and RAM of "${app.pcShown(p.id, p.name)}" again, while it allows it.`);
       } catch (err) {
         sayHere(box, `Don't borrow from it was not changed: ${err.message}`);
       }
       refreshOthers();
     } }), " Don't borrow from it");
     borrow.title = 'Ticked: chat models loaded on this PC never use the card and RAM of that PC. Unticked (the usual): a model too big for this PC alone borrows them whenever that PC allows it.';
-    // Unencrypted or encrypted is the cluster's choice, made once on the Cluster page (its Encrypted links switch), not
-    // per PC here: the card only says which the link is.
-    const plainLine = !p.ok || p.plainLink !== true ? null : el('span', { class: 'hint', role: 'status', text: p.plainNow ? 'Link: NOT encrypted now (both PCs chose it).' : p.plainOk ? 'Link: unencrypted from the next load (both PCs chose it).' : `Link: sealed. "${p.name}" has not ticked Allow unencrypted cluster links.` });
+    // Unencrypted or encrypted is this PC's choice for the whole cluster or Max mode load (the Cluster page's Encrypted
+    // links switch, or the card when Max mode starts), never per PC here: the card only says when a link is not sealed,
+    // or that an older TOMLIN there keeps the cluster encrypted.
+    const keeps = p.ok && p.inCluster && homeUi.cluster?.plain === true && p.plainOk !== true;
+    const plainLine = !p.ok || (!p.plainNow && !keeps) ? null : el('span', { class: 'hint', role: 'status', text: p.plainNow ? 'Link: NOT encrypted now (this PC chose Not encrypted).' : `Link: sealed. "${app.pcShown(p.id, p.name)}" runs an older TOMLIN that cannot take an unencrypted link, so the whole cluster stays encrypted until it is updated.` });
     const lendLine = !p.ok || p.backupsOnly ? null : el('span', { class: 'hint', text: p.heldByCluster ? 'In the cluster, which is on: held for models too big for this PC. No staff, chats or pictures go to it until the cluster is switched off (Cluster, above).' : lends
       ? (p.noBorrow ? "Cluster: it allows this PC to borrow its card and RAM, but Don't borrow from it is ticked here." : 'Cluster: it allows this PC to borrow its card and RAM for models too big for this PC alone. Nothing to tick here.')
       : 'Cluster: not allowed there. To borrow its card and RAM, tick Allow to be used as part of a cluster on that PC (This PC, Sharing and cluster permissions).' });
@@ -610,7 +646,7 @@ function drawOthers(pcs) {
         el('span', { class: 'sdot', 'data-state': p.ok && !away ? (p.model ? 'on' : 'asleep') : 'off', 'aria-hidden': 'true' }),
         el('strong', { text: app.pcShown(p.id, p.name) }),
         // What tells two PCs of the same name apart: its address, and on hover of the (!) what it is (as on Models on my other PCs).
-        el('span', { class: 'net-spec', tabindex: '0', role: 'img', 'aria-label': `About ${p.name}: ${pcSpecs(p).join(', ')}`, title: pcSpecs(p).join('\n'), text: '(!)' }),
+        el('span', { class: 'net-spec', tabindex: '0', role: 'img', 'aria-label': `About ${app.pcShown(p.id, p.name)}: ${pcSpecs(p).join(', ')}`, title: pcSpecs(p).join('\n'), text: '(!)' }),
         el('span', { class: 'hint', text: `· ${p.url.replace(/^https?:\/\//, '')}` })),
       el('span', { class: 'hint node-state', text: state }),
       quietLine(p),
@@ -664,10 +700,8 @@ function drawOthers(pcs) {
         } })) : null,
       // Turn it off: one PC at a time, its owner's tick (on unless unticked) and its app lock PIN asked here.
       p.ok && p.can?.includes('power-off') ? el('div', { class: 'node-update' },
-        canTurnOff(p) ? el('button', { class: 'btn', type: 'button', text: `Turn off "${p.name}"`, 'data-key': `poweroff:${p.id}`, title: 'Shuts that PC down. It asks for its app lock PIN, and stays off until someone switches it on again.', onclick: async e => {
-          if (!confirm(`Turn off "${p.name}"?
-
-It shuts down about 15 seconds after it answers, and stays off until someone switches it on again. Anything it is doing for you stops.`)) return;
+        canTurnOff(p) ? el('button', { class: 'btn', type: 'button', text: `Turn off "${app.pcShown(p.id, p.name)}"`, 'data-key': `poweroff:${p.id}`, title: 'Shuts that PC down. It asks for its app lock PIN, and stays off until someone switches it on again.', onclick: async e => {
+          if (!confirm(`Turn off ${app.pcShown(p.id, p.name)}`)) return;
           e.target.disabled = true;
           try {
             const r = await powerOffWithPin(p);
@@ -702,6 +736,7 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
       lendLine,
       plainLine,
       permsPart(p),
+      melodyPart(p),
       p.backupsOnly ? el('span', { class: 'hint', text: 'Keeps backups only: no staff, chats, jobs or pictures run here, and no model is copied to it. First in line for project backups.' }) : null,
       p.ok && !mem ? el('span', { class: 'hint', text: `Its memory is not reported: that PC runs TOMLIN ${p.version || 'older than 2.0.16'}. Update it to see its memory here.` }) : null,
       // The models it lets this PC use by name (hire staff on them here).
@@ -721,7 +756,7 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
               const settings = [
                 m.guessers?.length ? guessPick(p, m) : null,
                 m.cache && p.can?.includes('cache-set') && p.allow?.tune ? cachePick(p, m) : null,
-                p.can?.includes('tune') ? el('div', { class: 'guess-pick' }, app.finderButton(`remote:${p.id}:${m.id}`, { name: m.name, pcName: p.name, link: true })) : null,
+                p.can?.includes('tune') ? el('div', { class: 'guess-pick' }, app.finderButton(`remote:${p.id}:${m.id}`, { name: m.name, pcName: app.pcShown(p.id, p.name), link: true })) : null,
               ].filter(Boolean);
               const key = `${p.id}|${m.id}`;
               return el('li', { class: 'node-model-row' },
@@ -731,15 +766,15 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
                 settings.length ? el('details', { class: 'node-model-cfg', open: cfgOpen.has(key), ontoggle: (/** @type {Event} */ e) => { if (/** @type {HTMLDetailsElement} */ (e.target).open) cfgOpen.add(key); else cfgOpen.delete(key); } },
                   el('summary', { text: 'Configure settings' }), ...settings) : null);
             }))))),
-          p.models.some(m => m.guessers?.length) && !p.allow?.tune ? el('span', { class: 'hint', text: `To pick a Guessing model from here, "${p.name}" ticks "Allow host to test and change model run settings" there first (Network, Sharing permissions).` }) : null,
-          el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Hire staff on it', 'data-key': `hire:${p.id}`, title: `Opens Hire staff with ${p.name} picked: then choose one of its models`, onclick: () => app.openHire?.({ pc: p.id }) })))
+          p.models.some(m => m.guessers?.length) && !p.allow?.tune ? el('span', { class: 'hint', text: `To pick a Guessing model from here, "${app.pcShown(p.id, p.name)}" ticks "Allow host to test and change model run settings" there first (This PC, Sharing and cluster permissions).` }) : null,
+          el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Hire staff on it', 'data-key': `hire:${p.id}`, title: `Opens Hire staff with ${app.pcShown(p.id, p.name)} picked: then choose one of its models`, onclick: () => app.openHire?.({ pc: p.id }) })))
         : el('span', { class: 'hint', text: 'Lets this PC use: no models yet, as that PC has none. Send one there from Models.' })) : null,
       // How fast its loaded model answers for this PC (its answers here are timed; Test speed runs the example prompt there).
       p.ok && p.model && !away && !p.backupsOnly ? el('span', { class: 'hint' }, p.speed?.expect ? `Speed: ${app.speedWords(p.speed.expect)} (${p.speed.basis === 'answers' ? `the average of ${p.speed.average.n} answer${p.speed.average.n === 1 ? "" : "s"}` : 'tested'}) · ` : 'Speed: not measured yet · ', app.speedLink(`remote:${p.id}`, msg => sayHere($('#node-others-ask'), msg), refreshOthers)) : null,
       // Lets go of the models it loaded for linked PCs now (not after its idle minutes), so another can load there. It never
       // cuts one answering or drawing, nor one its own owner loaded; it needs the owner's tick, and says why not in its words.
       // Offered by the same rule as in that PC's window (pcs.js freeOffered).
-      el('div', { class: 'team-actions' }, back, findAgain, app.freeOffered?.({ answers: p.ok, away, backupsOnly: p.backupsOnly, can: p.can ?? [], loaded: p.model || p.image?.model || p.models?.some(m => m.loaded || m.busy) }) ? el('button', { class: 'btn', type: 'button', text: 'Free its memory', 'data-key': `free:${p.id}`, title: `Lets "${p.name}" unload the models it loaded for linked PCs, now, so another model can load there. One answering or drawing is left to finish.`, onclick: async e => {
+      el('div', { class: 'team-actions' }, back, findAgain, app.freeOffered?.({ answers: p.ok, away, backupsOnly: p.backupsOnly, can: p.can ?? [], loaded: p.model || p.image?.model || p.models?.some(m => m.loaded || m.busy) }) ? el('button', { class: 'btn', type: 'button', text: 'Free its memory', 'data-key': `free:${p.id}`, title: `Lets "${app.pcShown(p.id, p.name)}" unload the models it loaded for linked PCs, now, so another model can load there. One answering or drawing is left to finish.`, onclick: async e => {
         const box = $('#node-others-ask');
         e.target.disabled = true;
         try {
@@ -760,11 +795,13 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
     return [ram, gpu].filter(Boolean).join(' · ');
   };
   const find = $('#pc-find');
-  find.hidden = pcs.length < 6;
+  find.hidden = boxes.length < 6;
   const q = find.hidden ? '' : $('#node-pc-find').value.trim().toLowerCase();
   const want = find.hidden ? '' : $('#node-pc-status').value;
-  const shown = pcs.filter(p => (!q || `${app.pcShown(p.id, p.name)} ${p.url}`.toLowerCase().includes(q)) && (!want || stateOf(p) === want));
-  keepFocus($('#node-others'), pcs.length ? (shown.length ? shown.map(p => el('button', { class: 'pc-tile', type: 'button', 'data-key': `tile:${p.id}`, title: `Open ${p.name}: memory, models, Hire staff, Remove`, onclick: () => openPcDetail(p.id) },
+  // A search finds a box by its other system's name too (folded into it, so it has no tile of its own).
+  const words = p => [p, ...pcs.filter(t => twinIdOf(t, pcs) === p.id)].map(x => `${app.pcShown(x.id, x.name)} ${x.name} ${x.url}`).join(' ').toLowerCase();
+  const shown = boxes.filter(p => (!q || words(p).includes(q)) && (!want || stateOf(p) === want));
+  keepFocus($('#node-others'), pcs.length ? (shown.length ? shown.map(p => el('button', { class: 'pc-tile', type: 'button', 'data-key': `tile:${p.id}`, title: `Open ${app.pcShown(p.id, p.name)}: memory, models, Hire staff, Remove`, onclick: () => openPcDetail(p.id) },
     el('span', { class: 'sdot', 'data-state': stateOf(p), 'aria-hidden': 'true' }),
     el('span', { class: 'pc-tile-name' }, el('strong', { text: app.pcShown(p.id, p.name) }), ' ', el('span', { class: 'hint', text: p.url.replace(/^https?:\/\//, '') })),
     el('span', { class: 'hint pc-tile-state', text: wordOf(p) }),
@@ -774,7 +811,9 @@ It shuts down about 15 seconds after it answers, and stays off until someone swi
   if (homeUi.pcOpen && !open) closePcDetail();
   else if (open) {
     $('#pc-detail-title').textContent = app.pcShown(open.id, open.name);
-    keepFocus($('#pc-detail-body'), [pcCard(open)]);
+    // Its other system (off while this one runs) under it, with its own Remove: an old link of this PC can go from here.
+    const twins = pcs.filter(p => p.id !== open.id && twinIdOf(p, pcs) === open.id);
+    keepFocus($('#pc-detail-body'), [pcCard(open), ...twins.flatMap(t => [el('h4', { class: 'pc-twin-head', text: `Its other system: "${t.name}", off while this one runs` }), pcCard(t)])]);
   }
 }
 function openPcDetail(id) {
@@ -799,7 +838,7 @@ $('#node-pc-status').addEventListener('change', () => drawOthers(homeUi.others ?
  */
 function guessPick(p, m) {
   const name = id => p.models.find(x => x.id === id)?.name ?? id;
-  const sel = el('select', { 'data-key': `guess:${p.id}:${m.id}`, 'aria-label': `Guessing model for ${m.name} on ${p.name}`, title: "A smaller model of the same family on that PC guesses the next few words and this model checks them: the answer is this model's own, only the speed changes. It takes memory of its own there." },
+  const sel = el('select', { 'data-key': `guess:${p.id}:${m.id}`, 'aria-label': `Guessing model for ${m.name} on ${app.pcShown(p.id, p.name)}`, title: "A smaller model of the same family on that PC guesses the next few words and this model checks them: the answer is this model's own, only the speed changes. It takes memory of its own there." },
     el('option', { value: '', text: 'None', selected: !m.draft }),
     ...m.guessers.map(id => el('option', { value: id, text: name(id), selected: id === m.draft })));
   sel.addEventListener('change', async () => {
@@ -835,7 +874,7 @@ function cachePick(p, m) {
     sel.disabled = ram.disabled = false;
     refreshOthers();
   };
-  const sel = el('select', { 'data-key': `cache:${p.id}:${m.id}`, 'aria-label': `Memory for the context of ${m.name} on ${p.name}` },
+  const sel = el('select', { 'data-key': `cache:${p.id}:${m.id}`, 'aria-label': `Memory for the context of ${m.name} on ${app.pcShown(p.id, p.name)}` },
     ...[['f16', 'Full size (f16)'], ['q8_0', 'Half (q8_0, almost no loss)'], ['q4_0', 'Quarter (q4_0, some loss)']].map(([v, t]) => el('option', { value: v, text: t, selected: v === m.cache })));
   sel.addEventListener('change', () => send({ cache: sel.value }, () => (sel.value = m.cache)));
   const ram = el('input', { type: 'checkbox', 'data-key': `kvram:${p.id}:${m.id}`, checked: m.kvRam === true });
@@ -892,12 +931,12 @@ function openThisPc() {
   return done;
 }
 app.openThisPc = openThisPc;
-/** This PC opened at a part (THISPC_PARTS): the node switch, or the sharing and cluster permissions. */
+/** This PC opened at a part (THISPC_PARTS): the role choice at the top, or the sharing and cluster permissions. */
 async function thisPcAt(name) {
   await openThisPc();
-  const at = $(THISPC_PARTS[name] ?? '#node-on');
+  const at = $(THISPC_PARTS[name] ?? '#role-switch');
   at.scrollIntoView({ block: 'start' });
-  /** @type {HTMLElement} */ (at.matches('input') ? at : at.querySelector('input:not([hidden])') ?? at).focus?.({ preventScroll: true });
+  /** @type {HTMLElement} */ (at.matches('input') ? at : at.querySelector('[role="radio"][tabindex="0"], input:not([hidden])') ?? at).focus?.({ preventScroll: true });
 }
 /**
  * Sharing and cluster permissions, opened from My PC's Permissions row and Manage PC and updates: the one set of ticks (on
@@ -909,12 +948,12 @@ app.openSharePermissions = async () => {
   // Drawn from the server's answer first, so the ticks are found where they are now (not where the last draw left them).
   await openThisPc();
   const off = !!$('#node-allow').closest('[hidden]');
-  // The ticks show only while this PC is a node: said, beside the switch that shows them.
+  // The ticks show only while this PC is a node: said under the role choice, which shows them.
   const why = $('#node-allow-why');
   why.hidden = !off;
-  why.textContent = off ? 'The sharing and cluster permissions show once "Use this PC as a node" is turned on. Turn it on to set them.' : '';
-  const at = off ? $('#node-on') : $('#node-allow');
+  why.textContent = off ? 'The sharing and cluster permissions show once this PC is a node: pick Node above to set them.' : '';
+  const at = off ? $('#role-switch') : $('#node-allow');
   at.scrollIntoView({ block: 'start' });
-  (at.querySelector('input') ?? at).focus({ preventScroll: true });
+  /** @type {HTMLElement} */ (at.querySelector('[role="radio"][tabindex="0"], input') ?? at).focus({ preventScroll: true });
 };
 for (const b of document.querySelectorAll('[data-perms-open]')) b.addEventListener('click', () => app.openSharePermissions());

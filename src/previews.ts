@@ -62,7 +62,16 @@ export class Previews {
   }
 
   private async load(): Promise<DayState> {
-    if (!this.state) this.state = cleanDay(JSON.parse(await readFile(this.file, 'utf8').catch(() => 'null')));
+    if (!this.state) {
+      const text = await readFile(this.file, 'utf8').catch(() => 'null');
+      let raw: unknown = null;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        // A damaged file starts the day afresh, rather than failing every use.
+      }
+      this.state = cleanDay(raw);
+    }
     return this.state;
   }
   private async save(force = false): Promise<void> {
@@ -92,7 +101,10 @@ export class Previews {
       // Not running: tried again on a later message that day (only a port is checked). Running but the picture did not
       // come out: not tried again until the next day, so Edge is not started on every message.
       if (!r.ok && !r.running) return 'not running';
-      this.state = { ...(await this.load()), taken: { ...(await this.load()).taken, [project]: this.now() } };
+      // Read after the wait, then changed at once: two sites done together each spread the state from before the other's
+      // mark, so only one was kept (third audit R06).
+      await this.load();
+      this.state = { ...this.state!, taken: { ...this.state!.taken, [project]: this.now() } };
       await this.save(true);
       return r.ok ? 'taken' : 'failed';
     } finally {

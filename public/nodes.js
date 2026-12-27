@@ -62,7 +62,7 @@ const NET_ROLES = {
   admin: ['linked', 'guests', 'advanced'],
 };
 /** The parts of this PC that moved to This PC: their element there. */
-const THISPC_PARTS = { pc: '#node-on', node: '#node-on', sharing: '#thispc-sharing' };
+const THISPC_PARTS = { pc: '#role-switch', node: '#role-switch', sharing: '#thispc-sharing' };
 function netRole(role) {
   const at = NET_ROLES[role] ? role : 'admin';
   for (const s of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#nodes .net-sec'))) s.hidden = !NET_ROLES[at].includes(s.dataset.sec);
@@ -79,7 +79,7 @@ app.netSection = netSection;
 for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#net-menu .net-tab'))) b.addEventListener('click', () => (b.dataset.thispc ? thisPcAt(b.dataset.thispc) : netRole(b.dataset.role)));
 netRole(store('net-role'));
 
-/** This PC as a node: one tick, then its setup (name, setup code, optional PIN, port) and the PCs linked to it. */
+/** This PC's role (the choice at the top), then, as a node, its setup (name, setup code, optional PIN, port) and the PCs linked to it. */
 function drawNodeSwitch(n) {
   const sh = n.share;
   const typing = el => document.activeElement === el;
@@ -87,14 +87,15 @@ function drawNodeSwitch(n) {
   // cancelled, they show what the server has, focused or not (a tick cannot be half typed). Drawn from the 3-second
   // refresh before, a box could show the opposite of the server after the PIN window, and the next click undid the change.
   const saving = homeUi.nodeSaving > 0;
-  if (!saving) $('#node-on').checked = sh.on;
   roleSwitchShow();
-  $('#node-on-line').textContent = sh.error ? `Not shared: ${sh.error}`
-    : sh.on && sh.listening ? 'Enter the setup code into the other PCs to allow them remote access.'
-    : 'Off. Turn on to let your main PC use this PC\'s models (home network only).';
-  // Everything that only exists while this PC is a node (its setup, the permissions, the PIN and port) is hidden together;
-  // the Sharing and cluster permissions part says why it is empty.
+  // Under the choice: what a node does next, or why it is not shared; nothing while it is not a node.
+  const line = sh.error ? `Not shared: ${sh.error}` : sh.on && sh.listening ? 'Enter the setup code into the other PCs to allow them remote access.' : '';
+  $('#node-on-line').textContent = line;
+  $('#node-on-line').hidden = !line;
+  // Everything that only exists while this PC is a node (its setup, the permissions, the PIN and port) is hidden together,
+  // the Sharing and cluster permissions part with it.
   for (const g of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.node-gated'))) g.hidden = !sh.on;
+  $('#thispc-sharing').hidden = !sh.on;
   $('#net-sharing-off').hidden = sh.on;
   // "Open sharing permissions" said why the ticks were not showing: gone once they show.
   if (sh.on) $('#node-allow-why').hidden = true;
@@ -144,12 +145,29 @@ function drawNodeSwitch(n) {
   // Drawn again only when the PIN changes, so a click on New PIN is never lost to a refresh.
   if (sh.pinOn && $('#node-pin-line').dataset.pin !== sh.pin) {
     $('#node-pin-line').dataset.pin = sh.pin;
-    $('#node-pin-line').replaceChildren(`PIN: ${sh.pin} `, el('button', { class: 'link', type: 'button', text: 'New PIN', onclick: () => nodeShare({ newPin: true }) }));
+    $('#node-pin-line').replaceChildren(`PIN: ${sh.pin} `, el('button', { class: 'link', type: 'button', text: 'New PIN', onclick: async () => {
+      // Asked first, as New code is: a PC that links from then on needs the new PIN.
+      if (await askHere($('#node-pin-ask'), 'Make a new link PIN? PCs already linked keep working; the old PIN stops working for new links.', 'Make a new PIN', 'Keep this PIN', false)) nodeShare({ newPin: true });
+    } }));
   }
-  const psig = JSON.stringify(sh.paired);
+  // A new admin PC linked while others still are (this PC sold, moved, or its old admin PC replaced): a card that names
+  // them, with Remove the others or Keep them all. Kept them: not asked again for that link (kept in this browser).
+  const kept = (() => { try { return localStorage.getItem('tomlin.linkedKept') ?? ''; } catch { return ''; } })();
+  const ll2 = sh.lastLinked;
+  const fresh = ll2 ? sh.paired.filter(x => !x.guest && x.name === ll2.name).sort((p, q) => String(q.at).localeCompare(String(p.at)))[0] : null;
+  const before = fresh ? sh.paired.filter(x => !x.guest && x !== fresh) : [];
+  const linkedCard = fresh && before.length && kept !== ll2.at ? el('div', { class: 'set-card node-linked-card', role: 'status' },
+    el('p', {}, el('strong', { text: `Now linked to "${fresh.name}".` }), ` Still linked from before: ${before.map(x => `"${x.name}"`).join(', ')}. A PC that was sold, moved to another network or replaced should not keep its link here.`),
+    el('div', { class: 'node-code-row' },
+      el('button', { class: 'btn', type: 'button', text: before.length === 1 ? `Remove "${before[0].name}"` : 'Remove the others', onclick: async e => {
+        /** @type {HTMLButtonElement} */ (e.currentTarget).disabled = true;
+        for (const x of before) if (!(await nodeShare({ unpairId: x.id }))) break;
+      } }),
+      el('button', { class: 'btn quiet', type: 'button', text: 'Keep them all', onclick: e => { try { localStorage.setItem('tomlin.linkedKept', ll2.at); } catch { /* a browser that keeps nothing asks again */ } /** @type {HTMLElement} */ (e.currentTarget).closest('.node-linked-card')?.remove(); homeUi.drawn.paired = ''; } }))) : null;
+  const psig = JSON.stringify(sh.paired) + (linkedCard ? '|card' : '');
   if (psig !== homeUi.drawn.paired) {
     homeUi.drawn.paired = psig;
-    $('#node-paired').replaceChildren(...(sh.paired.length ? [el('p', { class: 'hint', text: 'PCs linked to this one:' }), ...sh.paired.map((x, k) => el('div', { class: 'job-remote' }, el('span', { text: x.name }), el('span', { class: 'hint', text: x.old ? 'linked before the link was encrypted: link it again from that PC' : x.guest ? `guest, since ${new Date(x.at).toLocaleDateString()}${x.expires ? `, until ${new Date(x.expires).toLocaleDateString()}` : ''}` : `since ${new Date(x.at).toLocaleDateString()}` }),
+    $('#node-paired').replaceChildren(...(linkedCard ? [linkedCard] : []), ...(sh.paired.length ? [el('p', { class: 'hint', text: 'PCs linked to this one:' }), ...sh.paired.map((x, k) => el('div', { class: 'job-remote' }, el('span', { text: x.name }), el('span', { class: 'hint', text: x.old ? 'linked before the link was encrypted: link it again from that PC' : x.guest ? `guest, since ${new Date(x.at).toLocaleDateString()}${x.expires ? `, until ${new Date(x.expires).toLocaleDateString()}` : ''}` : `since ${new Date(x.at).toLocaleDateString()}` }),
       el('button', { class: 'link', type: 'button', text: 'Remove', onclick: async () => { if (await askHere($('#node-paired-ask'), `Stop lending to "${x.name}"? It would need the setup code again.`, `Stop lending to ${x.name}`, 'Keep it linked')) nodeShare({ unpair: k, unpairId: x.id }); } })))] : []));
   }
   // A4: new PCs asking for backups kept here, each with Allow / Don't allow (owner.js).
@@ -192,6 +210,15 @@ function drawDirectLinks(sh) {
   const sig = JSON.stringify([view, here]);
   if (sig === homeUi.drawn.peers) return;
   homeUi.drawn.peers = sig;
+  // Drawn again after every saved change (and when the lists change): what was chosen in Introduce and in each Copy
+  // list is put back when it is still there, so a pick being made is not reset to the first PCs or model.
+  const a = $('#node-peer-a');
+  const b = $('#node-peer-b');
+  const keptA = a.value;
+  const keptB = b.value;
+  /** @type {Record<string, string>} */
+  const keptCopy = {};
+  for (const s of /** @type {NodeListOf<HTMLSelectElement>} */ ($('#node-peer-pairs').querySelectorAll('select[data-pair]'))) keptCopy[s.dataset.pair ?? ''] = s.selectedOptions[0]?.dataset.key ?? '';
   const said = $('#node-peer-said');
   const ask = $('#node-peer-ask');
   const when = t => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -210,7 +237,11 @@ function drawDirectLinks(sh) {
   const copyPick = p => {
     const choices = [[p.a, p.b], [p.b, p.a]].flatMap(([from, to]) => modelsOf(from.id).map(m => ({ from, to, m })));
     if (!choices.length) return el('span', { class: 'hint', text: 'Neither PC shares a model to copy.' });
-    const sel = el('select', { 'aria-label': `The model to copy between "${nm(p.a)}" and "${nm(p.b)}"` }, ...choices.map((c, i) => el('option', { value: String(i), text: `${c.m.name}: from ${nm(c.from)} to ${nm(c.to)}` })));
+    const copyKey = c => `${c.from.id}|${c.to.id}|${c.m.id}`;
+    const pair = `${p.a.id}|${p.b.id}`;
+    const sel = el('select', { 'aria-label': `The model to copy between "${nm(p.a)}" and "${nm(p.b)}"`, 'data-pair': pair }, ...choices.map((c, i) => el('option', { value: String(i), 'data-key': copyKey(c), text: `${c.m.name}: from ${nm(c.from)} to ${nm(c.to)}` })));
+    const was = choices.findIndex(c => copyKey(c) === keptCopy[pair]);
+    if (was >= 0) sel.value = String(was);
     const go = el('button', { class: 'btn', type: 'button', text: 'Copy it', onclick: async () => {
       const c = choices[Number(sel.value)];
       said.textContent = `Asking "${nm(c.to)}" to copy ${c.m.name} from "${nm(c.from)}"…`;
@@ -232,13 +263,16 @@ function drawDirectLinks(sh) {
   // A PC that cannot be chosen is greyed, and one line says why (the reason was repeated in both lists, for each PC).
   const choosable = p => p.can !== false && p.allowed;
   const opts = () => pcs.map(p => el('option', { value: p.id, text: nm(p), disabled: !choosable(p) }));
-  const a = $('#node-peer-a');
-  const b = $('#node-peer-b');
   a.replaceChildren(...opts());
   b.replaceChildren(...opts());
   const open = [...a.options].map((o, i) => (o.disabled ? -1 : i)).filter(i => i >= 0);
   a.selectedIndex = open[0] ?? -1;
   b.selectedIndex = open[1] ?? open[0] ?? -1;
+  const putBack = (s, v) => {
+    if (v && [...s.options].some(o => o.value === v && !o.disabled)) s.value = v;
+  };
+  putBack(a, keptA);
+  putBack(b, keptB);
   const stuck = pcs.filter(p => !choosable(p));
   const why = $('#node-peer-why');
   why.hidden = !stuck.length;
@@ -254,9 +288,12 @@ function drawDirectLinks(sh) {
 function followCopy(c) {
   clearTimeout(peerFollow.timer);
   const said = $('#node-peer-said');
+  // Failed asks in a row: one is asked again 3 s later (the copy goes on meanwhile), up to 5, then the fault stays.
+  let missed = 0;
   const tick = async () => {
     try {
       const r = await api('/api/share', { peerCopy: { from: c.from.id, to: c.to.id, action: 'state' } });
+      missed = 0;
       const t = r.peerCopy?.transfer;
       if (!t) return void (said.textContent = `"${c.to.name}" has no copy under way from "${c.from.name}".`);
       if (t.state === 'working') {
@@ -264,12 +301,16 @@ function followCopy(c) {
         peerFollow.timer = setTimeout(tick, 3000);
       } else said.textContent = t.said || `The copy ${t.state}.`;
     } catch (e) {
-      said.textContent = e.message;
+      said.textContent = ++missed < 5 ? `${e.message} Asking again…` : e.message;
+      if (missed < 5) peerFollow.timer = setTimeout(tick, 3000);
     }
   };
   tick();
 }
 
+/** What was typed on each guest's request for more time (its reason and length), by "<pc>|<id>", kept over a redraw. */
+/** @type {Map<string, { reason: string, length: string }>} */
+const passAskTyped = new Map();
 /**
  * Guest passes: one line each (its name, when it ends, last seen, the PCs and models it is for, or the host that gave
  * it; Remove; an ended one greyed, marked expired); a line for each linked node saying whether it holds the latest
@@ -334,14 +375,24 @@ function drawGuestPasses(sh) {
   const asig = JSON.stringify(sh.passAsks ?? []);
   if (asig !== homeUi.drawn.passAsks) {
     homeUi.drawn.passAsks = asig;
+    // What was typed for a request no longer listed (answered, here or elsewhere) goes with it.
+    const asked = new Set((sh.passAsks ?? []).map(q => `${q.pc ?? ''}|${q.id}`));
+    for (const k of passAskTyped.keys()) if (!asked.has(k)) passAskTyped.delete(k);
     const ago = t => {
       const m = Math.max(0, Math.round((Date.now() - Date.parse(t)) / 60_000));
       return m < 60 ? `${m} minute${m === 1 ? '' : 's'}` : m < 2880 ? `${Math.round(m / 60)} hour${Math.round(m / 60) === 1 ? '' : 's'}` : `${Math.round(m / 1440)} days`;
     };
     $('#node-pass-asks').replaceChildren(...(sh.passAsks ?? []).map(q => {
       // Renew for: a number of days or Never expires, the last one used first.
-      const length = el('select', { 'aria-label': `Renew ${q.name} for` }, ...(sh.renewLengths ?? []).map(x => el('option', { value: x.id, text: x.label, selected: x.id === q.defaultLength })));
+      // A reason half typed and a length picked are kept by request through a redraw (another request, a saved change).
+      const typedKey = `${q.pc ?? ''}|${q.id}`;
+      const typed = passAskTyped.get(typedKey);
+      const length = el('select', { 'aria-label': `Renew ${q.name} for` }, ...(sh.renewLengths ?? []).map(x => el('option', { value: x.id, text: x.label, selected: x.id === (typed?.length ?? q.defaultLength) })));
       const reason = el('input', { type: 'text', maxlength: '200', placeholder: 'Reason (optional)', 'aria-label': `Reason to give ${q.name}` });
+      reason.value = typed?.reason ?? '';
+      const keep = () => passAskTyped.set(typedKey, { reason: reason.value, length: length.value });
+      reason.addEventListener('input', keep);
+      length.addEventListener('change', keep);
       const send = answer => nodeShare({ passAnswer: { pc: q.pc, id: q.id, answer, length: length.value, reason: reason.value } });
       return el('div', { class: 'pass-ask-line' },
         el('p', { text: `"${q.name}"${q.pc ? ` on "${q.pcName}"` : ''}: guest pass ended ${ago(q.expired)} ago. "${q.text}"` }),
@@ -384,11 +435,14 @@ function drawGuestPasses(sh) {
   }
   // Each linked node: whether it holds the latest passes made here (only once there are any).
   const own = sh.passesMade || (sh.passes ?? []).some(x => !x.from) || pcs.some(p => !p.self && p.sync !== 'latest');
-  const sync = pcs.filter(p => !p.self);
-  const ssig = JSON.stringify([own, sync.map(p => [p.id, p.name, p.sync, p.said])]);
+  // The off system of a box whose other system answers now is that PC: not a line of its own (UI walk P1-1). One that
+  // is off holds what it took when last on, and says it is off now.
+  const sync = pcs.filter(p => !p.self && !app.pcIsTwin?.(p.id));
+  const offNow = p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.activity === 'offline';
+  const ssig = JSON.stringify([own, sync.map(p => [p.id, app.pcLabel(p.id), p.sync, p.said, offNow(p)])]);
   if (ssig !== homeUi.drawn.passSync) {
     homeUi.drawn.passSync = ssig;
-    const words = p => p.sync === 'latest' ? 'has the latest passes'
+    const words = p => p.sync === 'latest' ? `has the latest passes${offNow(p) ? ' (off now: it took them when last on)' : ''}`
       : p.sync === 'off' ? `is behind: it ${p.said}`
       : p.sync === 'old' ? `cannot hold passes: it ${p.said}`
       : p.sync === 'refused' ? `is behind: it ${p.said}`
@@ -407,7 +461,7 @@ function drawGuestPasses(sh) {
       el('label', { class: 'check node-pass-pcname' }, el('input', { type: 'checkbox', value: `pc:${p.id}`, 'data-pc': p.id, checked: ticked.has(`pc:${p.id}`) }), ' ', el('b', { text: p.self ? `This PC (${app.pcLabel('here')})` : app.pcLabel?.(p.id) || p.name }), el('span', { class: 'hint', text: passPcSpecs(p) })),
       // The models are one press away: a PC with many would otherwise list them all, again, for every pass.
       el('details', { class: 'net-more node-pass-models', 'data-pc': p.id, open: openPcs.has(p.id) || p.models.some(m => ticked.has(`m:${p.id}:${m.id}`)) }, el('summary', { text: `Models (${p.models.length})` }), ...passModelCols(p, ticked))))
-      : [el('p', { class: 'hint', text: 'Turn on "Use this PC as a node", or link a node under Find other PCs, to make a guest pass for it.' })]));
+      : [el('p', { class: 'hint', text: 'Pick Node at the top of This PC, or link a node under Find other PCs, to make a guest pass for it.' })]));
   }
 }
 
@@ -570,7 +624,11 @@ const saveGuestCaps = () => nodeShare({ guestCaps: {
 } });
 for (const id of ['#node-cap-answer', '#node-cap-prompt', '#node-cap-answer-none', '#node-cap-prompt-none', '#node-cap-web', '#node-cap-tools']) $(id).addEventListener('change', saveGuestCaps);
 
+// One pass a press: a second press while the first is being made (a double click) makes no second pass, whose code
+// would be shown in place of the first one's. A flag, as the 3-second refresh may enable the button meanwhile.
+let passMaking = false;
 $('#node-pass-make').addEventListener('click', async () => {
+  if (passMaking) return;
   const said = $('#node-pass-said');
   const label = $('#node-pass-label').value.trim();
   const nodes = [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#node-pass-nodes input[data-pc]:checked'))].map(t => ({
@@ -581,13 +639,21 @@ $('#node-pass-make').addEventListener('click', async () => {
   if (!nodes.length) return void (said.textContent = 'Tick at least one PC the pass is for.');
   if (!nodes.some(n => n.models.length)) return void (said.textContent = 'Tick at least one model the guest may use.');
   said.textContent = '';
-  await nodeShare({ passMake: { label, length: $('#node-pass-length').value, nodes } }, r => {
-    if (!r?.madePass) return;
-    showPassCode(r.madePass);
-    $('#node-pass-label').value = '';
-    $('#node-pass-new').hidden = true;
-    $('#node-pass-create').setAttribute('aria-expanded', 'false');
-  });
+  const btn = $('#node-pass-make');
+  passMaking = true;
+  btn.disabled = true;
+  try {
+    await nodeShare({ passMake: { label, length: $('#node-pass-length').value, nodes } }, r => {
+      if (!r?.madePass) return;
+      showPassCode(r.madePass);
+      $('#node-pass-label').value = '';
+      $('#node-pass-new').hidden = true;
+      $('#node-pass-create').setAttribute('aria-expanded', 'false');
+    });
+  } finally {
+    passMaking = false;
+    btn.disabled = false;
+  }
 });
 // A model ticked ticks its PC too.
 $('#node-pass-nodes').addEventListener('change', e => {
@@ -613,10 +679,11 @@ function drawNodeAllow(sh) {
     const all = $('#node-allow-all');
     // On a USB stick backups are always off (src/carry.ts ownAllow): Allow all does not wait for them there.
     const backupOk = a.backup || sh.usbNode === true;
-    all.checked = a.pull && backupOk && a.update && a.tune && a.receive && a.give && a.lend;
-    all.indeterminate = !all.checked && (a.pull || a.backup || a.update || a.tune || a.receive || a.give || a.lend);
+    all.checked = a.pull && backupOk && a.update && a.tune && a.off && a.receive && a.give && a.lend && a.peer === true && a.compute === true && a.gpu === true;
+    all.indeterminate = !all.checked && (a.pull || a.backup || a.update || a.tune || a.off || a.receive || a.give || a.lend || a.peer === true || a.compute === true || a.gpu === true);
     if (sh.lend) lendIdleShown(sh.lend.idle);
-    $('#node-plain-links').checked = sh.plainLinks === true;
+    purposeShown(a);
+    threadsShown(/** @type {HTMLSelectElement} */ ($('#node-compute-threads')), sh.computeThreads);
   }
   // A USB stick never keeps backups (src/carry.ts ownAllow): its tick is greyed and its tip says why.
   const stickTick = /** @type {HTMLInputElement} */ ($('#allow-backup'));
@@ -670,7 +737,11 @@ function drawNodeAllow(sh) {
 }
 function saveAllow(changed) {
   const now = Object.fromEntries([.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#node-allow [data-allow]'))].map(t => [t.dataset.allow, t.checked]));
-  return nodeShare({ allow: { ...now, ...changed } });
+  // Backup storage under Where this PC keeps things follows Enable backups (public/pcs.js, a node with it on is a Backup).
+  return nodeShare({ allow: { ...now, ...changed } }).then(ok => {
+    void app.thisPcRead?.();
+    return ok;
+  });
 }
 for (const t of document.querySelectorAll('#node-allow [data-allow]')) t.addEventListener('change', () => {
   const box = /** @type {HTMLInputElement} */ (t);
@@ -749,7 +820,11 @@ $('#allow-gpu-agree-later').addEventListener('click', () => {
 function clockShown(sh) {
   const c = sh.clock;
   $('#node-clock-tile').hidden = !c;
-  if (!c) return;
+  // Its own card above the permissions (shown with them, for Node and Backup): none at all with nothing to show.
+  if (!c) {
+    $('#thispc-clock').hidden = true;
+    return;
+  }
   if (!homeUi.nodeSaving) /** @type {HTMLSelectElement} */ ($('#node-clock-sync')).value = c.mode ?? 'auto';
   $('#node-clock-line').hidden = !c.warning;
   $('#node-clock-line').textContent = c.warning ?? '';
@@ -773,10 +848,27 @@ $('#node-clock-setup').addEventListener('click', async e => {
   await nodeShare({ clockSetup: true });
   go.disabled = false;
 });
+// Allow all ticks every switch here, "Allow host to turn this PC off", "Let PCs my host introduces connect to this PC
+// directly" and CPU and GPU compute for apps with them. GPU compute on Windows still needs its own Agree: this tick never
+// copies Microsoft's shader compiler (the Agree line under the switch is the only way it is copied).
 $('#node-allow-all').addEventListener('change', e => {
   const on = /** @type {HTMLInputElement} */ (e.target).checked;
-  saveAllow({ pull: on, backup: on, update: on, tune: on, receive: on, give: on, lend: on });
+  saveAllow({ pull: on, backup: on, update: on, tune: on, off: on, receive: on, give: on, lend: on, peer: on, compute: on, gpu: on });
 });
+// Primary purpose: Node | Backup (public/lib/nodepage.js purposeAllow): a preset of every switch here, in one save, as
+// Allow all is. The ticks can still be changed one by one after; neither button shows as picked when they match neither.
+const allowKeys = () => [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#node-allow [data-allow]'))].map(t => String(t.dataset.allow));
+function purposeShown(a) {
+  const now = purposeOf(a, allowKeys());
+  for (const want of ['node', 'backup']) $(`#node-purpose-${want}`).setAttribute('aria-pressed', String(now === want));
+  // A Bootable USB node never keeps backups (src/carry.ts ownAllow).
+  const stick = homeUi.nodes?.share?.usbNode === true;
+  /** @type {HTMLButtonElement} */ ($('#node-purpose-backup')).disabled = stick;
+  $('#node-purpose-backup').title = stick ? 'A PC started from a Bootable USB stick never keeps backups for other PCs.' : '';
+}
+for (const want of /** @type {const} */ (['node', 'backup'])) $(`#node-purpose-${want}`).addEventListener('click', () => void saveAllow(purposeAllow(want, allowKeys())));
+// "CPU threads apps may use" on the Run compute for apps tile: saved at once (src/compute.ts), with the app lock PIN as asked.
+$('#node-compute-threads').addEventListener('change', e => void nodeShare({ computeThreads: /** @type {HTMLSelectElement} */ (e.target).value }));
 /** The idle minutes: the control shows the chosen one, and a plain-text reading of the line gets it too (not all six choices run together). */
 function lendIdleShown(minutes) {
   $('#node-lend-idle').value = String(minutes);
@@ -787,16 +879,8 @@ $('#node-lend-idle').addEventListener('change', e => {
   lendIdleShown(minutes);
   nodeShare({ lendIdle: Number(minutes) });
 });
-// Allow unencrypted cluster links: asked once more before it goes on, as it opens this PC's model runner to the home network.
-$('#node-plain-links').addEventListener('change', e => {
-  if (/** @type {HTMLInputElement} */ (e.target).checked && !confirm('Allow unencrypted cluster links?\n\nA linked PC that asks for it borrows this PC\'s card and RAM over a link that is not encrypted. Anything on your home network could then read it, or send this PC\'s model runner commands of its own.\n\nOnly on a wired home network you trust.')) {
-    /** @type {HTMLInputElement} */ (e.target).checked = false;
-    return;
-  }
-  nodeShare({ plainLinks: /** @type {HTMLInputElement} */ (e.target).checked });
-});
 
-/** "Models other PCs can use": every model on this PC, in two columns (nothing to tick: linked PCs may use them all). */
+/** "Models other PCs can use": every model on this PC, in two columns in the See list window (nothing to tick: linked PCs may use them all). */
 function drawNodeShare(sh) {
   // Who is using this PC's models now: busy (answering or drawing for them) or loaded for them.
   const use = sh.inUse ?? [];
@@ -822,6 +906,10 @@ function drawNodeShare(sh) {
   $('#node-share-line').textContent = list.length ? `${list.length} model${list.length > 1 ? 's' : ''}: linked PCs can hire staff on ${list.length > 1 ? 'any of them' : 'it'}.` : '';
 }
 
+// See list: the models are in a window of their own, not on the page (Esc or the X closes it; the focus goes back to See list).
+$('#node-share-open').addEventListener('click', () => /** @type {HTMLDialogElement} */ ($('#node-share-dlg')).showModal());
+$('#node-share-dlg').addEventListener('close', () => /** @type {HTMLElement} */ ($('#node-share-open')).focus());
+
 // Its own line: the refresh after a change redraws the others, and a refusal must stay readable.
 // On the page that made the change: This PC (the node, its setup, the ticks) or Network (direct links, guest passes).
 function nodeFault(text) {
@@ -837,7 +925,7 @@ function nodeFault(text) {
 let nodePinClosing = 0;
 
 /**
- * The app lock PIN, asked when a change to this node needs it (F7 E3). `other`: another PC's name, whose own PIN is
+ * The app lock PIN, when the server still asks it (never while this page is unlocked). `other`: another PC's name, whose own PIN is
  * asked to update it (audit X2); it may be a password there, so the box takes either. Null when Cancel is pressed.
  */
 function askAppPin(fault, other, doing) {
@@ -870,7 +958,7 @@ function askAppPin(fault, other, doing) {
     $('#node-pin-ok').textContent = other ? `Update "${other}"` : 'Apply the change';
     $('#node-pin-about').textContent = other
       ? 'To update, enter the PIN of that PC once. It then takes this PC\'s admin key and does not ask again while this PC is unlocked.'
-      : `This PC is a node: every change to it needs the ${w} that opens TOMLIN, so whoever sits at it cannot change it.`;
+      : `Type the ${w} that opens TOMLIN.`;
     // A delete or a removal on another PC names itself (the words above are for an update).
     if (doing?.button) $('#node-pin-ok').textContent = doing.button;
     if (doing?.about) $('#node-pin-about').textContent = doing.about;
@@ -907,7 +995,8 @@ async function updatePcWithPin(pc, held, how = {}) {
       // Work in progress there that the update would interrupt: nothing was started. Said with its two choices, here
       // (one PC), or handed back to Update all, which lists every such PC once the others have started.
       if (Array.isArray(e.data?.busy) && !how.anyway) {
-        const busy = { pc, items: e.data.busy, words: e.message, canWait: e.data.canWait !== false };
+        // Named as its card is (two linked PCs can share a name): the name the server gives, else the one pressed.
+        const busy = { pc: { ...pc, name: e.data.pcName || pc.name }, items: e.data.busy, words: e.message, canWait: e.data.canWait !== false };
         if (how.collect) return { busy };
         return (await askBusyUpdate([busy], '', held))[0] ?? null;
       }
@@ -999,8 +1088,11 @@ function askBusyUpdate(list, head, held) {
 
 const shutAnywayDlg = el('dialog', { class: 'small-dlg', 'aria-labelledby': 'shut-anyway-title' });
 document.body.append(shutAnywayDlg);
-/** A linked PC that is busy with work for linked PCs: shut it down anyway (that work is ended first)? True for yes. */
-function askShutAnyway(name, said) {
+/**
+ * A linked PC that is busy with work for linked PCs, or (a Linux PC, `inUse`) has a terminal in use: shut it down anyway
+ * (that work is ended first, and the terminal closed)? True for yes.
+ */
+function askShutAnyway(name, said, inUse = false, held = false) {
   return new Promise(resolve => {
     let yes = false;
     const done = v => {
@@ -1009,10 +1101,14 @@ function askShutAnyway(name, said) {
     };
     shutAnywayDlg.replaceChildren(el('div', { class: 'help-body' },
       el('div', { class: 'dlg-top' },
-        el('h2', { id: 'shut-anyway-title', text: `"${name}" is busy` }),
+        el('h2', { id: 'shut-anyway-title', text: inUse ? `"${name}" is in use` : `"${name}" is busy` }),
         el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => done(false) })),
       el('p', { text: said }),
-      el('p', { class: 'hint', text: 'Shut down anyway ends the work it runs for linked PCs (an answer is lost; a download carries on later from where it was), then turns it off. Work its own owner started there is never ended this way.' }),
+      el('p', { class: 'hint', text: held
+        ? 'Shut down anyway turns it off now: what it is doing is cut, and must be started again there (a download carries on later from where it was).'
+        : inUse
+        ? 'Shut down anyway turns it off now, and every session open there ends. It has no desktop running, so nothing else is open there.'
+        : 'Shut down anyway ends the work it runs for linked PCs (an answer is lost; a download carries on later from where it was), then turns it off. Work its own owner started there is never ended this way.' }),
       el('div', { class: 'team-actions busy-update-acts' },
         el('button', { class: 'btn', type: 'button', text: 'Shut down anyway', onclick: () => done(true) }),
         el('button', { class: 'btn primary', type: 'button', text: 'Keep it on', onclick: () => done(false) }))));
@@ -1029,9 +1125,13 @@ async function powerOffWithPin(pc) {
   // A PC that holds this PC's admin key asks nothing; one that does not asks its own PIN once.
   let nodePin;
   let anyway = false;
+  // Someone typing in a terminal there (a Linux PC with no desktop): asked on its own, never taken from the busy question.
+  let anywayInUse = false;
+  // Its own downloads, copies, moves or an update coming in would be cut: asked on its own too.
+  let anywayHeld = false;
   for (;;) {
     try {
-      const r = await api('/api/network/power-off', { pc: pc.id, ...(nodePin === undefined ? {} : { nodePin }), ...(anyway ? { anyway: true } : {}) });
+      const r = await api('/api/network/power-off', { pc: pc.id, ...(nodePin === undefined ? {} : { nodePin }), ...(anyway ? { anyway: true } : {}), ...(anywayInUse ? { anywayInUse: true } : {}), ...(anywayHeld ? { anywayHeld: true } : {}) });
       markPcDid(pc.id, 'off');
       return r;
     } catch (e) {
@@ -1039,6 +1139,16 @@ async function powerOffWithPin(pc) {
       if (e.data?.busy && !anyway) {
         if (!(await askShutAnyway(pc.name, e.message))) throw e;
         anyway = true;
+        continue;
+      }
+      if (e.data?.inUse && !anywayInUse) {
+        if (!(await askShutAnyway(pc.name, e.message, true))) throw e;
+        anywayInUse = true;
+        continue;
+      }
+      if (e.data?.held && !anywayHeld) {
+        if (!(await askShutAnyway(pc.name, e.message, false, true))) throw e;
+        anywayHeld = true;
         continue;
       }
       if (!e.data?.needNodePin) throw e;
@@ -1055,7 +1165,7 @@ async function powerOffWithPin(pc) {
 /** The switches, in the order and words of that PC's own Network page (src/permset.ts PERM_KEYS, PERM_WORDS). */
 const PERM_TICKS = [
   ['lend', 'Allow to be used as part of a cluster'],
-  // No "Allow unencrypted cluster links": a node lets its admin choose (src/share.ts NODE_PLAIN_LINKS).
+  // No switch for unencrypted links: the host decides for the whole cluster or Max mode load (src/jobrun/maxhost.ts plainWanted).
   ['update', 'Allow host to update TOMLIN remotely'],
   ['off', 'Allow host to turn this PC off'],
   ['backup', 'Enable backups'],
@@ -1094,25 +1204,21 @@ function gpuLine(p) {
 
 function permsPart(p) {
   if (!p.ok || !p.can?.includes('perm-set')) return null;
-  const fold = el('details', { class: 'net-more node-perms' }, el('summary', { text: `Permissions on "${p.name}": cluster, updates, backups, models, apps` }));
+  const fold = el('details', { class: 'net-more node-perms' }, el('summary', { text: `Permissions on "${app.pcShown(p.id, p.name)}": cluster, updates, backups, models, apps` }));
   // Its graphics card line goes last, beside Run GPU compute for apps: first, it read as if the whole fold were about GPU compute.
   const gl = gpuLine(p);
   fold.open = permOpen.has(p.id);
   fold.addEventListener('toggle', () => (fold.open ? permOpen.add(p.id) : permOpen.delete(p.id)));
   if (p.allow?.tune !== true) {
-    fold.append(el('p', { class: 'hint', text: `To change these from here, "${p.name}" ticks "Allow host to test and change model run settings" there first (Network, Sharing permissions). That one switch is only ever changed at that PC.` }));
+    fold.append(el('p', { class: 'hint', text: `To change these from here, "${app.pcShown(p.id, p.name)}" ticks "Allow host to test and change model run settings" there first (This PC, Sharing and cluster permissions). That one switch is only ever changed at that PC.` }));
     if (gl) fold.append(gl);
     return fold;
   }
   const said = el('p', { class: 'hint', role: 'status' });
-  const now = k => (k === 'plainLinks' ? p.plainOk === true : p.allow?.[k] === true);
+  const now = k => p.allow?.[k] === true;
   fold.append(el('p', { class: 'hint', text: 'Each change needs that PC\'s own PIN (none is asked when that PC holds this PC\'s admin key), and is said on that PC\'s screen and in its log.' }),
-    el('div', { class: 'perm-cols' }, ...PERM_TICKS.filter(([k]) => (k !== 'compute' || p.can?.includes('compute')) && (k !== 'gpu' || p.can?.includes('gpu-compute'))).map(([k, words]) => el('label', { class: 'node-role', ...(k === 'backup' && p.usb ? { title: `"${p.name}" runs from a USB stick, and a stick never keeps backups.` } : {}) }, el('input', { type: 'checkbox', checked: now(k) && !(k === 'backup' && p.usb), disabled: k === 'backup' && p.usb === true, 'data-key': `perm:${p.id}:${k}`, onchange: async e => {
+    el('div', { class: 'perm-cols' }, ...PERM_TICKS.filter(([k]) => (k !== 'compute' || p.can?.includes('compute')) && (k !== 'gpu' || p.can?.includes('gpu-compute'))).map(([k, words]) => el('label', { class: 'node-role', ...(k === 'backup' && p.usb ? { title: `"${app.pcShown(p.id, p.name)}" runs from a USB stick, and a stick never keeps backups.` } : {}) }, el('input', { type: 'checkbox', checked: now(k) && !(k === 'backup' && p.usb), disabled: k === 'backup' && p.usb === true, 'data-key': `perm:${p.id}:${k}`, onchange: async e => {
       const on = /** @type {HTMLInputElement} */ (e.target).checked;
-      if (k === 'plainLinks' && on && !confirm(`Allow unencrypted cluster links on "${p.name}"?\n\nA PC that asks for it borrows "${p.name}"'s card and RAM over a link that is not encrypted. Anything on your home network could then read it, or send its model runner commands of its own.\n\nOnly on a wired home network you trust.`)) {
-        /** @type {HTMLInputElement} */ (e.target).checked = false;
-        return;
-      }
       e.target.disabled = true;
       try {
         const r = await permSetWithPin(p, { [k]: on });
@@ -1129,6 +1235,51 @@ function permsPart(p) {
   return fold;
 }
 
+// ---- Melody on startup on a linked Bootable USB stick (src/melodyswitch.ts): switched here, played from its next start ----
+const MELODY_ABOUT = 'Plays a short tune on successful startup, or an error beep if there is an issue';
+
+/**
+ * The switch on a stick's card: shown only when the stick says its melody (to the admin PC it was minted for, from a
+ * TOMLIN that has the switch); greyed with why when its start script is older than the switch. Null otherwise.
+ */
+function melodyPart(p) {
+  const m = p.ok && p.usb === true ? p.melody : null;
+  if (!m) return null;
+  const can = m.can === true && p.can?.includes('melody-set');
+  const said = el('span', { class: 'hint', role: 'status', text: can ? '' : `${m.why || 'Update the stick to switch this from here'}.` });
+  const box = el('input', { type: 'checkbox', role: 'switch', checked: m.on === true, disabled: !can, 'aria-label': 'Melody on startup', 'data-key': `melody:${p.id}`, onchange: async () => {
+    const on = box.checked;
+    box.disabled = true;
+    let nodePin;
+    try {
+      for (;;) {
+        try {
+          const r = await api('/api/network/melody-set', { pc: p.id, on, ...(nodePin === undefined ? {} : { nodePin }) });
+          said.textContent = r.said;
+          m.on = on;
+          break;
+        } catch (e) {
+          if (!e.data?.needNodePin) throw e;
+          nodePin = await askAppPin(nodePin !== undefined ? e.message : '', p.name, { button: 'Change it', about: `To switch the melody on "${p.name}", enter the PIN of that PC.` });
+          if (nodePin === null) {
+            box.checked = !on;
+            said.textContent = 'Not changed (no PIN given).';
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      box.checked = !on;
+      said.textContent = e.message;
+    }
+    box.disabled = false;
+  } });
+  return el('div', { class: 'node-update', title: MELODY_ABOUT },
+    el('label', { class: 'set-sw' }, box, el('i', { 'aria-hidden': 'true' })),
+    el('span', { text: 'Melody on startup' }),
+    said);
+}
+
 /** Whether this PC may offer to turn linked PC `p` off: it answers, runs a TOMLIN that can, and its owner's tick is on. */
 const canTurnOff = p => p.ok && !p.away && p.can?.includes('power-off') && p.allow?.off === true;
 
@@ -1138,7 +1289,7 @@ const canTurnOff = p => p.ok && !p.away && p.can?.includes('power-off') && p.all
  */
 function pcVersionWords(p, behind) {
   const x = behind ? p.update : p.pull;
-  const them = `"${p.name}"`;
+  const them = `"${app.pcShown(p.id, p.name)}"`;
   const mine = x.other ? `${x.mine}, build ${x.build}` : x.mine;
   const theirs = x.other ? `${p.version}, build ${p.build}` : p.version;
   const line = `This PC runs ${mine}; ${them} runs ${theirs}`;
@@ -1149,16 +1300,56 @@ function pcVersionWords(p, behind) {
 }
 
 /**
+ * Where pullWithAsk asks: inside the window it was pressed in (a box outside an open window cannot be pressed), else the
+ * Other PCs part's box.
+ * @returns {HTMLElement}
+ */
+function pullAskBox() {
+  // The PC window is looked for by name as well: a browser that does not focus a pressed button leaves no trail.
+  const dlg = document.activeElement?.closest?.('dialog[open]') ?? document.querySelector('#pc-dlg[open]');
+  if (!dlg) return $('#node-others-ask');
+  let box = /** @type {HTMLElement | null} */ (dlg.querySelector(':scope > .pull-ask'));
+  if (!box) {
+    box = el('div', { class: 'pull-ask', hidden: true });
+    dlg.append(box);
+  }
+  return box;
+}
+
+/**
  * Update this PC from linked PC `pc` ({ id, name, version, build }): said plainly first (the files come from
  * that PC, not from TOMLIN's maker; this PC restarts into them), then started. The pull as started, or null on Cancel.
  */
 async function pullWithAsk(pc) {
-  const ok = confirm(`Update this PC to TOMLIN ${pc.version}${pc.build ? ` (build ${pc.build})` : ''} from "${pc.name}"?\n\nThe files come from that PC, not from TOMLIN's maker: only the ones that differ are copied, each checked. Then TOMLIN restarts here (about 30 seconds): anything being written or drawn stops. The old version stays beside the new one.`);
-  return ok ? api('/api/network/pull', { pc: pc.id }) : null;
+  const box = pullAskBox();
+  const ok = await askHere(box, `Update this PC to TOMLIN ${pc.version}${pc.build ? ` (build ${pc.build})` : ''} from "${pc.name}"? The files come from that PC, not from TOMLIN's maker: only the ones that differ are copied, each checked against the list TOMLIN's maker signed for that release. Then TOMLIN restarts here (about 30 seconds): anything being written or drawn stops. The old version stays beside the new one.`, 'Update this PC', 'Not now', false);
+  if (!ok) return null;
+  // Security audit U-1: a TOMLIN there with no signed list is warned of first, as an unsigned zip is: Install anyway,
+  // and with an app lock here its PIN (asked again after a wrong one).
+  /** @type {{ anyway?: true, appPin?: string }} */
+  let more = {};
+  for (;;) {
+    try {
+      return await api('/api/network/pull', { pc: pc.id, ...more });
+    } catch (e) {
+      if (e.data?.needAnyway && !more.anyway) {
+        if (!(await askHere(box, `Warning: ${e.message}`, 'Install it anyway', 'Cancel'))) return null;
+        more = { anyway: true };
+        continue;
+      }
+      if (e.data?.needPin && more.anyway) {
+        const appPin = await askAppPin(more.appPin === undefined ? '' : e.message, undefined, { about: 'A TOMLIN that is not signed by TOMLIN\'s maker is taken from another PC only with this PC\'s app lock PIN (or password).', button: 'Install anyway' });
+        if (appPin === null) return null;
+        more = { anyway: true, appPin };
+        continue;
+      }
+      throw e;
+    }
+  }
 }
 
 /**
- * The line beside "Use this PC as a node" when it was refused for want of an app lock: where the PIN is set, and a
+ * The box under the role choice when Node was refused for want of an app lock: where the PIN is set, and a
  * button that opens the same App lock window. Gone once the node is saved, or the lock is on.
  */
 function nodePinNeed(show) {
@@ -1174,18 +1365,25 @@ $('#node-nopin-go').addEventListener('click', async e => {
   const go = /** @type {HTMLButtonElement} */ (e.target);
   if (!$('#node-nopin-tick').checked) return;
   go.disabled = true;
+  // As the role picked (Node) when the PIN was asked for.
+  const role = nodeOnAfterLockBody(store);
   store('node-on-after-lock', '');
-  const ok = await nodeShare({ on: true, refusePin: true });
+  store('node-allow-after-lock', '');
+  const ok = await nodeShare({ on: true, refusePin: true, ...role });
   if (ok) $('#node-nopin-tick').checked = false;
   go.disabled = !$('#node-nopin-tick').checked;
 });
-// Cancel in the App lock window: the node is not waiting for a PIN any more (the switch is off, as the server has it).
-$('#applock-cancel').addEventListener('click', () => store('node-on-after-lock', ''));
+// The App lock window shut with no PIN set (Cancel, its X or Escape): the node is not waiting for a PIN any more (the
+// switch is off, as the server has it). A PIN set clears these itself before the window closes (lock.js, nodes.js).
+$('#applock-new').addEventListener('close', () => {
+  if (app.lockSetJustNow) return void (app.lockSetJustNow = false);
+  store('node-on-after-lock', '');
+  store('node-allow-after-lock', '');
+});
 
 // nodeShare (saves a change to this node; true when it was saved): public/lib/nodepage.js.
 $('#node-autostart').addEventListener('change', e => nodeShare({ autostart: /** @type {HTMLInputElement} */ (e.target).checked }));
 $('#node-back-btn').addEventListener('click', () => nodeShare({ back: true }));
-$('#node-on').addEventListener('change', e => { roleSwitchShow(); nodeShare({ on: /** @type {HTMLInputElement} */ (e.target).checked }); });
 
 // Windows settings for a node on its own: Check reads which are done (src/nodewin.ts) and marks each step; it changes
 // nothing. It runs by itself when the fold is opened.
@@ -1195,7 +1393,10 @@ async function winCheck() {
   btn.disabled = true;
   said.textContent = 'Reading this PC\'s settings…';
   try {
-    const r = await (await fetch('/api/share/windows', { cache: 'no-store' })).json();
+    const res = await fetch('/api/share/windows', { cache: 'no-store' });
+    const r = await res.json().catch(() => ({}));
+    // A refusal (or an answer with no steps) is said as one: never "All done here." for steps that were not read.
+    if (!res.ok || (!r.unknown && !Array.isArray(r.steps))) throw new Error(r.error?.message ?? r.error ?? `TOMLIN answered ${res.status}.`);
     if (r.unknown) said.textContent = 'These settings are read on Windows only.';
     else {
       for (const s of r.steps ?? []) {
@@ -1215,22 +1416,52 @@ async function winCheck() {
 $('#win-check').addEventListener('click', () => void winCheck());
 $('#node-hibernate').addEventListener('toggle', e => { if (/** @type {HTMLDetailsElement} */ (e.target).open) void winCheck(); });
 
-// The Admin / Node switch at the top of This PC: the same as "Use this PC as a node" below it (Node = on), so turning it
-// on asks for the PIN and the rest exactly as that switch does. A node can still link other PCs; Admin means it is not a node.
+// The one choice at the top of This PC: Admin or Node (public/lib/pcwords.js pcRole). Admin turns the node off; Node
+// turns it on (asking for the app lock PIN, or offering to go on without one, as a node always has). A node that keeps
+// other PCs' backups (Enable backups on, "Backup" on other PCs' cards) is a Node here too: Primary purpose beside the
+// permissions picks its ticks. Guest pass is shown only while it is this PC's role: other PCs' passes give it.
+/** @type {Record<'admin' | 'node' | 'guest', string>} */
+const ROLE_IDS = { admin: '#role-admin', node: '#role-node', guest: '#role-guest' };
+/** The role picked and being saved (its PIN window may be open): shown until the save ends. */
+let rolePicked = /** @type {'admin' | 'node' | null} */ (null);
 function roleSwitchShow() {
-  const on = /** @type {HTMLInputElement} */ ($('#node-on')).checked;
-  $('#role-admin').setAttribute('aria-checked', String(!on));
-  $('#role-node').setAttribute('aria-checked', String(on));
+  const sh = homeUi.nodes?.share;
+  const role = rolePicked ?? pcRole(sh, app.thisPcGuest === true);
+  const now = role === 'backup' ? 'node' : role;
+  for (const [r, id] of Object.entries(ROLE_IDS)) $(id).setAttribute('aria-checked', String(r === now));
+  $('#role-guest').hidden = now !== 'guest';
+  $('#role-guest-line').hidden = now !== 'guest';
+  // Not a node: one line to the page where this PC finds and links other PCs, and none of the node's settings.
+  $('#role-connect').hidden = now !== 'admin' && now !== 'guest';
+  radioRove(/** @type {HTMLElement} */ ($('#role-switch')));
 }
-for (const [id, want] of /** @type {const} */ ([['#role-admin', false], ['#role-node', true]])) {
-  $(id).addEventListener('click', () => {
-    const box = /** @type {HTMLInputElement} */ ($('#node-on'));
-    if (box.checked !== want) box.click();
-  });
+app.roleSwitchShow = roleSwitchShow;
+/** A role picked: saved through the node's one path (nodeShare: the app lock PIN, or the no-PIN choice, as asked). */
+async function rolePick(/** @type {'admin' | 'node' | 'guest'} */ want) {
+  const sh = homeUi.nodes?.share;
+  // Node on a PC that is a node already (Enable backups on or off) changes nothing: its ticks stay as they are.
+  const body = want === 'guest' || (want === 'node' && sh?.on === true) ? null : roleBody(want, sh);
+  if (!body || rolePicked) return roleSwitchShow();
+  rolePicked = /** @type {'admin' | 'node'} */ (want);
+  roleSwitchShow();
+  try {
+    await nodeShare(body);
+  } finally {
+    rolePicked = null;
+    roleSwitchShow();
+  }
+  void app.thisPcRead?.();
 }
+for (const [role, id] of Object.entries(ROLE_IDS)) $(id).addEventListener('click', () => void rolePick(/** @type {'admin' | 'node' | 'guest'} */ (role)));
+$('#role-connect-open').addEventListener('click', () => app.openAddPc?.());
 $('#node-name').addEventListener('change', e => nodeShare({ name: /** @type {HTMLInputElement} */ (e.target).value }));
 $('#node-port').addEventListener('change', e => nodeShare({ port: Number(/** @type {HTMLInputElement} */ (e.target).value) }));
 $('#node-pin-on').addEventListener('change', e => nodeShare({ pinOn: /** @type {HTMLInputElement} */ (e.target).checked }));
+// Sold, given away or moved: a new setup code, and every link to this PC ended (its admin PCs and its guests), so a PC
+// it was linked to before no longer reaches it. The server already ends a host's guest passes with its link.
+$('#node-code-reset').addEventListener('click', async () => {
+  if (await askHere($('#node-code-ask'), 'Make a new setup code and end every link to this PC? Every PC linked to it now, admin PCs and guests alike, loses its link and needs the new code to link again. For a PC that is sold, given away or moved to another network.', 'End every link', 'Keep the links', false)) nodeShare({ newCode: true, unpairAll: true });
+});
 $('#node-code-new').addEventListener('click', async () => {
   if (await askHere($('#node-code-ask'), 'Make a new setup code? PCs already linked keep working; the old code stops working for new links.', 'Make a new code', 'Keep this code', false)) nodeShare({ newCode: true });
 });

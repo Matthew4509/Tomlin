@@ -16,6 +16,8 @@ let dlCopies = [];
 let dlSaid = '';
 /** The line whose Remove was pressed and waits for a yes ("<pc>|<id>"): kept here, since the window redraws often. */
 let dlAsked = '';
+/** The Remove question already drawn (and so read out once, role="alert"): drawn again each 4 s with no alert role. */
+let dlAlerted = '';
 
 const dlOpen = x => x.state === 'running' || x.state === 'waiting';
 const dlGB = n => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
@@ -38,7 +40,8 @@ async function dlRead() {
   if (count) {
     const now = going.find(x => x.state === 'running');
     const copy = dlCopies.find(t => !t.queued);
-    const pct = now ? now.words : copy?.bytes ? `${Math.floor((copy.done / copy.bytes) * 100)}%` : 'starting';
+    // A copy with every byte there is being checked or started at the other end: "finishing", not "100%" (copyleft.js).
+    const pct = now ? now.words : copy ? dlCopyPct(copy) : 'starting';
     dlChip.textContent = count === 1 ? `Downloading · ${pct}` : `${count} downloads · 1 of ${count} · ${pct}`;
     dlChip.title = 'Press to see each download, with Cancel.';
   }
@@ -74,19 +77,19 @@ function dlLine(x) {
   const key = `${x.pc}|${x.id}`;
   const where = x.pc === 'here' ? 'this PC' : x.pcName;
   const act = dlOpen(x)
-    ? el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', title: running ? 'Stops it and takes it out of the list: the next one starts. What has come is kept, so Download again carries on from it.' : 'Takes it out of the list.', onclick: () => dlDo(x.pc, x.id, 'cancel') })
+    ? el('button', { class: 'btn quiet', type: 'button', 'data-key': `${key}|cancel`, text: 'Cancel', title: running ? 'Stops it and takes it out of the list: the next one starts. What has come is kept, so Download again carries on from it.' : 'Takes it out of the list.', onclick: () => dlDo(x.pc, x.id, 'cancel') })
     : x.state === 'done' || !x.pcOk ? null
     // Remove asks once, on the line itself: the half file may be hours of downloading.
-    : dlAsked === key && x.canRemove ? el('span', { class: 'dl-line-acts', role: 'alert' },
+    : dlAsked === key && x.canRemove ? el('span', { class: 'dl-line-acts', role: dlAlerted === key ? 'group' : 'alert', 'aria-label': dlAlerted === key ? `Delete the half-downloaded file from ${where}?` : null },
       el('span', { text: `Delete the half-downloaded file from ${where}?` }),
-      el('button', { class: 'btn danger', type: 'button', text: 'Remove', onclick: () => { dlAsked = ''; dlDo(x.pc, x.id, 'remove'); } }),
-      el('button', { class: 'btn quiet', type: 'button', text: 'Keep', onclick: () => { dlAsked = ''; dlDraw(); } }))
+      el('button', { class: 'btn danger', type: 'button', 'data-key': `${key}|remove-yes`, text: 'Remove', onclick: () => { dlAsked = ''; dlDo(x.pc, x.id, 'remove'); } }),
+      el('button', { class: 'btn quiet', type: 'button', 'data-key': `${key}|keep`, text: 'Keep', onclick: () => { dlAsked = ''; dlDraw(); } }))
     : el('span', { class: 'dl-line-acts' },
       // A file of its name already here and not it: Fix now shows both and the choices (dlclash.js). This PC's lines only.
-      x.clash && x.pc === 'here' && app.fixClash ? el('button', { class: 'btn primary', type: 'button', text: 'Fix now', title: 'Shows the file already here beside the one wanted, with Delete, Keep and Show in folder.', onclick: () => app.fixClash?.(x.id) }) : null,
-      el('button', { class: 'btn quiet', type: 'button', text: 'Download again', title: 'Back at the end of the list: it carries on from what it has.', onclick: () => dlDo(x.pc, x.id, 'again') }),
+      x.clash && x.pc === 'here' && app.fixClash ? el('button', { class: 'btn primary', type: 'button', 'data-key': `${key}|fix`, text: 'Fix now', title: 'Shows the file already here beside the one wanted, with Delete, Keep and Show in folder.', onclick: () => app.fixClash?.(x.id) }) : null,
+      el('button', { class: 'btn quiet', type: 'button', 'data-key': `${key}|again`, text: 'Download again', title: 'Back at the end of the list: it carries on from what it has.', onclick: () => dlDo(x.pc, x.id, 'again') }),
       // No Remove for a linked PC on an older TOMLIN with no door for it: Download again is all it can be asked.
-      !x.canRemove ? null : el('button', { class: 'btn quiet', type: 'button', text: 'Remove', title: `Deletes the half-downloaded file from ${where} and takes this line out of the list. No PIN is asked for.`, onclick: () => { dlAsked = key; dlDraw(); } }));
+      !x.canRemove ? null : el('button', { class: 'btn quiet', type: 'button', 'data-key': `${key}|remove`, text: 'Remove', title: `Deletes the half-downloaded file from ${where} and takes this line out of the list. No PIN is asked for.`, onclick: () => { dlAsked = key; dlDraw(); /** @type {HTMLElement | null} */ (dlDlg.querySelector(`[data-key="${CSS.escape(`${key}|keep`)}"]`))?.focus(); } }));
   const words = x.state === 'failed' ? `failed: ${x.error}` : running ? `${x.words} of ${dlGB(x.bytes)}` : x.words;
   return el('li', { class: `dl-line is-${x.state}` }, ...[
     el('span', { class: 'dl-line-pc', text: x.pcName }),
@@ -111,7 +114,7 @@ function dlCopyLine(t) {
     el('span', { class: 'dl-line-pc', text: here ? `Downloading to this PC from ${t.pcName}` : `Downloading to ${t.pcName}` }),
     el('span', { class: 'dl-line-name', text: t.what }),
     el('span', { class: 'dl-line-words', text: words }),
-    el('button', { class: 'btn quiet', type: 'button', text: 'Stop', title: 'Stops it; what has come is kept, and copying it again carries on from there.', onclick: async () => { await api('/api/network/stop', { id: t.id }).catch(e => { dlSaid = e.message; }); await dlRead(); } }),
+    el('button', { class: 'btn quiet', type: 'button', 'data-key': `copy|${t.id}|stop`, text: 'Stop', title: 'Stops it; what has come is kept, and copying it again carries on from there.', onclick: async () => { await api('/api/network/stop', { id: t.id }).catch(e => { dlSaid = e.message; }); await dlRead(); } }),
     el('div', { class: 'dl-track', 'aria-hidden': 'true' }, fill));
 }
 /** Finished, in two parts: the ones that did not finish (failed, stopped, cancelled), five at first, then the newest
@@ -125,7 +128,7 @@ function dlPart(key, title, lines, n) {
   if (!lines.length) return [];
   const shown = dlMore[key] ? lines : lines.slice(0, n);
   const more = lines.length > n
-    ? el('button', { class: 'btn quiet dl-more', type: 'button', 'aria-expanded': String(dlMore[key]), text: dlMore[key] ? 'See less' : `See more (${lines.length - n} more)`, onclick: () => { dlMore[key] = !dlMore[key]; dlDraw(); } })
+    ? el('button', { class: 'btn quiet dl-more', type: 'button', 'data-key': `more|${key}`, 'aria-expanded': String(dlMore[key]), text: dlMore[key] ? 'See less' : `See more (${lines.length - n} more)`, onclick: () => { dlMore[key] = !dlMore[key]; dlDraw(); } })
     : null;
   return [el('h4', { class: 'dl-part', text: title }), el('ol', { class: 'dl-lines' }, ...shown.map(dlLine)), more].filter(Boolean);
 }
@@ -139,10 +142,11 @@ function dlDraw() {
   const off = dlLast.pcs.filter(p => !p.ok && p.why);
   const stay = dlStayOn(dlCopies, open);
   // null for a part left out (el and replaceChildren would write it as text).
-  dlDlg.replaceChildren(...[
+  // The window is drawn again every 4 s while open: the keyboard stays on the same button (each has a data-key).
+  keepPlace(dlDlg, () => dlDlg.replaceChildren(...[
     // The title with an X at the top right; Close stays at the foot.
     el('div', { class: 'dlg-top dl-top' }, el('h2', { id: 'dl-title', text: 'Downloads' }),
-      el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => dlDlg.close() })),
+      el('button', { class: 'btn quiet dlg-x', type: 'button', 'data-key': 'dl-x', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => dlDlg.close() })),
     // What must stay on for it, first: so a PC is not switched off part way through a copy.
     stay.length ? el('p', { class: 'dl-stay' }, 'This runs in the background. Other PCs can be used or turned off, as long as these stay on: ', el('b', { text: stay.join(', ') }), '.') : null,
     !open.length && !dlCopies.length ? el('p', { class: 'hint', text: 'Nothing is downloading or waiting.' }) : null,
@@ -159,8 +163,9 @@ function dlDraw() {
     ...dlPart('recent', 'Downloaded', recent, DL_RECENT_SHOWN),
     dlSaid ? el('p', { class: 'fault-line', role: 'alert', text: dlSaid }) : null,
     el('div', { class: 'team-actions' }, ...[
-      done.length ? el('button', { class: 'btn quiet', type: 'button', text: 'Clear finished', onclick: async () => { for (const p of new Set(done.filter(x => x.pcOk).map(x => x.pc))) await dlDo(p, '', 'clear'); } }) : null,
-      el('button', { class: 'btn primary', type: 'button', text: 'Close', onclick: () => dlDlg.close() })].filter(Boolean))].filter(Boolean));
+      done.length ? el('button', { class: 'btn quiet', type: 'button', 'data-key': 'dl-clear', text: 'Clear finished', onclick: async () => { for (const p of new Set(done.filter(x => x.pcOk).map(x => x.pc))) await dlDo(p, '', 'clear'); } }) : null,
+      el('button', { class: 'btn primary', type: 'button', 'data-key': 'dl-close', text: 'Close', onclick: () => dlDlg.close() })].filter(Boolean))].filter(Boolean)));
+  dlAlerted = dlAsked;
 }
 
 dlChip.addEventListener('click', async () => {

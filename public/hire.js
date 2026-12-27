@@ -13,7 +13,9 @@
   // fromMenu: opened from the Staff menu's Create, so Cancel and Close go back to that menu.
   // turn: each opening counts one, so a slow answer for an earlier one is not drawn over a later one.
   // look: the look picked; net: what the PCs have and can take; move: the hire being moved (open shapes).
-  const hs = { roleDefault: true, roleText: '', role: '', pc: '', model: '', look: /** @type {any} */ (null), lookPicked: false, q: '', waitFor: /** @type {any} */ (null), net: /** @type {any} */ (null), moving: new Map(), fromMenu: false, tools: 'any', turn: 0, fresh: false, move: /** @type {any} */ (null) };
+  const hs = { roleDefault: true, roleText: '', role: '', pc: '', model: '', look: /** @type {any} */ (null), lookPicked: false, q: '', waitFor: /** @type {any} */ (null), net: /** @type {any} */ (null), moving: new Map(), fromMenu: false, tools: 'any', turn: 0, fresh: false, move: /** @type {any} */ (null),
+    /** A hire or move sent and not answered yet: Hire staff stays greyed whatever the window draws meanwhile. */
+    busy: false };
 
   /** Names of four or five letters for Random and the name filled in on opening: a woman's, then a man's. */
   const WOMEN = ['Susan', 'June', 'Jane', 'Linda', 'Alice', 'Grace', 'Helen', 'Laura', 'Megan', 'Nancy', 'Ruth', 'Sarah', 'Emma', 'Clara', 'Ella', 'Julia', 'Maria', 'Nora', 'Olive', 'Paula', 'Rose', 'Tessa', 'Vera', 'Wendy', 'Anna', 'Beth', 'Carol', 'Diana', 'Edith', 'Fiona', 'Gwen', 'Holly', 'Irene', 'Joan', 'Kate', 'Lucy', 'Mabel', 'Molly', 'Nell', 'Polly', 'Rita', 'Sally', 'Tina'];
@@ -154,7 +156,7 @@
     $('#hs-sum-pc').textContent = pcName(hs.pc);
     $('#hs-sum-model').textContent = m ? m.label : w ? `${w.name}: still installing on ${pcName(hs.pc)} (${hs.moving.get(w.key)?.said ?? 'starting…'}). Hire now: it is theirs when it arrives.` : kind() !== 'chat' ? 'None yet: pick one after hiring' : hs.pc ? 'None picked' : 'None yet: the model loaded here';
     // Moving: a model on the PC picked, and not the one they have now.
-    $('#hs-go').disabled = hs.move ? !m || m.id === hs.move.model : !!hs.pc && !m && !w;
+    $('#hs-go').disabled = hs.busy || (hs.move ? !m || m.id === hs.move.model : !!hs.pc && !m && !w);
   }
   /** The model this hire waits for, when it is still on its way to the PC picked, for the role's kind; else null. */
   const waiting = () => (hs.waitFor && hs.waitFor.to === hs.pc && hs.waitFor.kind === kind() && hs.moving.has(hs.waitFor.key) ? hs.waitFor : null);
@@ -162,19 +164,33 @@
   // ---- Hired while their model was still installing: a line on the page says so until it arrives (or fails) ----
   /** By model key: its name, the PC it goes to, who was hired for it, and how it ended ('' while on its way). */
   const arriving = new Map();
+  /** One line's words: who was hired for the model and how far it is. */
+  const lineText = ([key, a]) => {
+    const who = a.staff.map(x => x.name).join(' and ');
+    return a.state === 'done' ? `${who} now ${a.staff.length === 1 ? 'uses' : 'use'} ${a.name} on ${pcName(a.to)}.`
+      : a.state === 'failed' ? `${a.name} did not reach ${pcName(a.to)}: ${a.why}. ${who} ${a.staff.length === 1 ? 'has' : 'have'} no model yet.`
+      : a.state === 'refused' ? `${a.name} is on ${pcName(a.to)}, but it could not be given to ${who}: ${a.why}. ${who} ${a.staff.length === 1 ? 'has' : 'have'} no model yet.`
+      : `${who} ${a.staff.length === 1 ? 'is' : 'are'} hired. ${a.name} is still installing on ${pcName(a.to)} (${hs.moving.get(key)?.said ?? 'starting…'}): it is theirs when it arrives, and they cannot answer before then. Keep this page open until it has: the copy carries on if it is closed, but they would not be given it.`;
+  };
   function drawArriving() {
-    $('#hs-arriving')?.remove();
     const rows = [...arriving.entries()].filter(([, a]) => a.staff.length);
-    if (!rows.length) return;
+    const old = /** @type {HTMLElement | null} */ (document.getElementById('hs-arriving'));
+    if (!rows.length) return void old?.remove();
+    // The same lines in the same states: only their words change (how far each is), so the status line is not made
+    // again on each tick (a screen reader reads it once) and its buttons keep the keyboard.
+    const sig = rows.map(([key, a]) => `${key}|${a.state}|${a.staff.map(x => x.id).join(' ')}`).join(',');
+    if (old && old.dataset.sig === sig) {
+      rows.forEach((r, i) => { const t = old.children[i]?.firstChild; if (t) t.textContent = lineText(r); });
+      return;
+    }
+    old?.remove();
     const line = ([key, a]) => {
-      const who = a.staff.map(x => x.name).join(' and ');
-      const text = a.state === 'done' ? `${who} now ${a.staff.length === 1 ? 'uses' : 'use'} ${a.name} on ${pcName(a.to)}.`
-        : a.state === 'failed' ? `${a.name} did not reach ${pcName(a.to)}: ${a.why}. ${who} ${a.staff.length === 1 ? 'has' : 'have'} no model yet.`
-        : `${who} ${a.staff.length === 1 ? 'is' : 'are'} hired. ${a.name} is still installing on ${pcName(a.to)} (${hs.moving.get(key)?.said ?? 'starting…'}): it is theirs when it arrives, and they cannot answer before then. Keep this page open until it has: the copy carries on if it is closed, but they would not be given it.`;
-      return el('span', { text }, a.state === 'failed' ? el('button', { class: 'btn', type: 'button', text: 'Pick a model', onclick: () => app.editStaff?.(a.staff[0].id) }) : '',
+      const text = lineText([key, a]);
+      return el('span', { text }, a.state === 'failed' || a.state === 'refused' ? el('button', { class: 'btn', type: 'button', text: 'Pick a model', onclick: () => app.editStaff?.(a.staff[0].id) }) : '',
         a.state ? el('button', { class: 'btn quiet', type: 'button', text: 'OK', onclick: () => { arriving.delete(key); drawArriving(); } }) : '');
     };
     const bar = el('div', { class: 'hs-back-bar', id: 'hs-arriving', role: 'status' }, ...rows.map(line));
+    bar.dataset.sig = sig;
     const at = document.querySelector('.shell:not([hidden]) .home-head') ?? $('#home-head') ?? document.querySelector('.home-head');
     if (at) at.after(bar);
     else document.body.prepend(bar);
@@ -184,8 +200,18 @@
     const a = arriving.get(key);
     if (!a?.staff.length) return;
     if (!c) return failedArriving(key, to, 'it arrived but that PC does not list it yet: pick it in Edit staff in a moment');
-    for (const x of a.staff) team.data = await api('/api/staff', { action: 'change', id: x.id, model: c.id, move: true }).catch(() => team.data);
-    a.state = 'done';
+    // Each change can be refused (the model will not fit that PC's memory, the person was let go): the ones refused are
+    // said with the reason, never counted as now using it.
+    const refused = [];
+    for (const x of a.staff) {
+      try {
+        team.data = await api('/api/staff', { action: 'change', id: x.id, model: c.id, move: true });
+      } catch (e) {
+        refused.push({ ...x, why: e.message });
+      }
+    }
+    if (refused.length) Object.assign(a, { state: 'refused', staff: refused, why: refused.map(x => x.why).filter((w, i, all) => all.indexOf(w) === i).join('; ') });
+    else a.state = 'done';
     drawArriving();
     await app.hireRedraw?.();
   }
@@ -309,7 +335,18 @@
     const list = offered(hs.pc).filter(c => byTools(c) && (!q || c.label.toLowerCase().includes(q))).sort((a, b) => rank(a) - rank(b) || (kind() === 'video' ? 0 : a.label.localeCompare(b.label)));
     const thing = things();
     const p = hs.pc ? d().pcs.find(x => x.id === hs.pc) : null;
-    const empty = q && offered(hs.pc).length ? [el('p', { class: 'hint', text: `No ${thing} on ${pcName(hs.pc)} match "${hs.q.trim()}".` })]
+    // Models are here, but the Tools filter left none: say how many are not tested, and offer them (not 'no models yet').
+    const untested = kind() === 'chat' && (hs.tools === 'basic' || hs.tools === 'full') ? offered(hs.pc).filter(c => !q || c.label.toLowerCase().includes(q)).length : 0;
+    const showAll = () => {
+      hs.tools = 'any';
+      const sel = /** @type {HTMLSelectElement | null} */ (document.getElementById('hs-tools-level'));
+      if (sel) sel.value = 'any';
+      drawModels();
+    };
+    const level = toolLevelText(hs.tools);
+    const empty = untested ? [el('p', { class: 'hint' }, `None of the ${untested} ${thing} here has passed a tools test yet (Tools: ${level} lists only those). `,
+      el('button', { class: 'link', type: 'button', text: 'Show all', onclick: showAll }), ', or test one under Models.')]
+      : q && offered(hs.pc).length ? [el('p', { class: 'hint', text: `No ${thing} on ${pcName(hs.pc)} match "${hs.q.trim()}".` })]
       : hs.pc ? [el('p', { class: 'hint', text: !p?.ok && !all.length ? `${pcName(hs.pc)} is off and has not said which ${thing} it shares. Start it, or pick another PC.` : `${pcName(hs.pc)} has no ${thing} yet. Send one there from Models, or pick another PC.` })]
       : [el('p', { class: 'hint' }, `No ${thing} on this PC yet. You can still hire them now and pick their model after; or `, el('button', { class: 'link', type: 'button', text: 'get a model', onclick: () => toModels(kind()) }), '.')];
     // The model kept when it is still offered; else the one loaded now on this PC; else the first on the list.
@@ -587,8 +624,18 @@
 
   /** Waits for a copy or a send to end, saying how far it is on the model's card. */
   async function follow(e, id, words) {
+    // One look that fails (TOMLIN busy for a moment) is asked again; only a list that answers without the copy, or
+    // five failed looks in a row, ends the follow.
+    let missed = 0;
     for (;;) {
-      const t = (await api('/api/network/transfers').catch(() => null))?.transfers?.find(x => x.id === id);
+      const list = await api('/api/network/transfers').catch(() => null);
+      if (!list) {
+        if (++missed >= 5) throw new Error('TOMLIN did not answer about the copy: look in Models on my other PCs (Network)');
+        await new Promise(r => setTimeout(r, 2000));
+        continue;
+      }
+      missed = 0;
+      const t = list.transfers?.find(x => x.id === id);
       if (!t) throw new Error('the copy is no longer listed: look in Models on my other PCs (Network)');
       if (t.state === 'done') return t;
       if (t.state !== 'working') throw new Error(t.said || 'it stopped');
@@ -601,8 +648,18 @@
 
   /** A direct copy from one linked PC to another, followed until it ends (the host only asks how far it is). */
   async function followDirect(e, from, to, words) {
+    // A look that fails (either PC slow to answer for a moment) is asked again, up to five in a row.
+    let missed = 0;
     for (;;) {
-      const t = (await api('/api/share', { peerCopy: { from, to, action: 'state' } })).peerCopy?.transfer;
+      let t;
+      try {
+        t = (await api('/api/share', { peerCopy: { from, to, action: 'state' } })).peerCopy?.transfer;
+        missed = 0;
+      } catch (err) {
+        if (++missed >= 5) throw err;
+        await new Promise(r => setTimeout(r, 2000));
+        continue;
+      }
       if (!t) throw new Error(`${pcName(to)} has no copy under way from ${pcName(from)}`);
       if (t.state === 'done') return t;
       if (t.state !== 'working') throw new Error(t.said || 'it stopped');
@@ -634,8 +691,11 @@
       } else if (route.from.pc) {
         const r = await api('/api/network/copy', { pc: route.from.pc, model: route.from.model, kind: k });
         await follow(e, r.transfer.id, `Copying from ${route.from.name || pcName(route.from.pc)}`);
-        await loadNet();
-        local = hs.net?.mine.find(m => m.kind === k && keyOf(k, m.id) === e.key)?.id ?? null;
+        // This PC's own list read now, the window open or shut (loadNet reads nothing once it is shut).
+        const net = await api('/api/network').catch(() => null);
+        if (net) hs.net = { ...net, fresh: true };
+        if (dlg.open) drawAllModels();
+        local = hs.net?.mine?.find(m => m.kind === k && keyOf(k, m.id) === e.key)?.id ?? null;
       }
       if (target && !route.direct) {
         if (!local) throw new Error('it came to this PC but is not listed here yet: send it from Models on my other PCs');
@@ -803,15 +863,17 @@
   // A hire with no saved look is drawn everywhere from their id (look.js fromId, as in Edit staff and the office): the same
   // look here, kept as it is while a PC or model is picked, never a new made-up one.
   app.openMove = (m, pc = '') => app.openHire({ role: m.role, pc: pc || 'here', move: { id: m.id, name: m.name, first: m.name.split(/\s+/)[0], look: m.look ?? (app.look?.ready() ? app.look.fromId(m.id, m.role) : null), model: m.model ?? null } });
-  /** A model hidden, shown, deleted or got: the cards are read again while the window is open. */
+  /**
+   * A model hidden, shown, deleted or got: the staff and their models are read again, also with the window shut (a model
+   * that arrives after Hire staff closed it is looked for in them, arrived); the cards are drawn while it is open.
+   */
   app.hireRedraw = async () => {
-    if (!dlg.open) return;
     try {
       team.data = await api('/api/staff');
-      drawAll();
     } catch {
-      // The window keeps what it had.
+      return; // The window keeps what it had.
     }
+    if (dlg.open) drawAll();
   };
   /** @type {(() => unknown)[]} */ (hiddenRedraws).push(() => {
     if (dlg.open) drawAll();
@@ -870,8 +932,8 @@
     const first = String(p.name).trim().split(/\s+/)[0] || 'them';
     const back = el('button', { class: 'btn primary', type: 'button', text: p.move ? `Back to moving ${p.move.first}` : `Back to hiring ${first}`, onclick: () => app.openHire(unpark(p)) });
     const bar = el('div', { class: 'hs-back-bar', id: 'hs-back-bar', role: 'status' },
-      el('span', { text: `${p.move ? `Moving ${p.move.first}` : `Hiring ${first}`} is kept while you get a model here.` }), back,
-      el('button', { class: 'btn quiet', type: 'button', text: 'Let it go', onclick: dropBack }));
+      el('span', { text: p.move ? `${p.move.first} is waiting for you to choose a model for the move.` : `${first === 'them' ? 'Your new hire' : first} is waiting for you to choose a model.` }), back,
+      el('button', { class: 'btn quiet', type: 'button', text: 'Dismiss', onclick: dropBack }));
     $('#models-page .home-head')?.after(bar);
   }
   // Add new: the Models page (Models: add or remove), as "get a model" does; the hire waits.
@@ -889,12 +951,15 @@
     e.preventDefault();
     const go = $('#hs-go');
     const goText = go.textContent;
+    if (hs.busy) return;
+    hs.busy = true;
     go.disabled = true;
     go.textContent = hs.move ? 'Moving…' : 'Hiring…';
     fault('');
     try {
       if (hs.move) {
-        team.data = await api('/api/staff', { action: 'change', id: hs.move.id, model: hs.model });
+        // A move: the server refuses a model that will not fit that PC's memory (src/server/team.ts), said in the fault line.
+        team.data = await api('/api/staff', { action: 'change', id: hs.move.id, model: hs.model, move: true });
         dlg.close();
         await app.afterMove?.(hs.move.id);
         return;
@@ -918,6 +983,7 @@
     } catch (err) {
       fault(err.message);
     } finally {
+      hs.busy = false;
       go.disabled = false;
       go.textContent = goText;
       drawSummary();

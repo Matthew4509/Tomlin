@@ -41,7 +41,7 @@ export interface NodeReport { ok: boolean; lines: Line[]; typeThis: string | nul
 
 export interface LinkFacts {
   own: Own[];
-  /** The person's answer to "Is TOMLIN open on the other PC, with Use this PC as a node ticked?" (null: not sure). */
+  /** The person's answer to "Is TOMLIN open on the other PC, with Node picked on its This PC page?" (null: not sure). */
   nodeOn: boolean | null;
   address: string;
   name: string;
@@ -158,7 +158,7 @@ function automaticSteps(alias: string): string[] {
 
 export function nodeChecklist(f: NodeFacts): NodeReport {
   const lines: Line[] = [];
-  if (!f.on) lines.push({ state: 'bad', text: 'Use this PC as a node is off: other PCs cannot link to it.', steps: ['Turn on Use this PC as a node, above.'] });
+  if (!f.on) lines.push({ state: 'bad', text: 'This PC is not a node: other PCs cannot link to it.', steps: ['Pick Node at the top of This PC.'] });
   else if (!f.listening) lines.push({ state: 'bad', text: `TOMLIN could not open port ${f.port} for other PCs (another program may be using it).`, steps: ['Under Advanced: port, try another port, such as 8742.', 'Type the same port on your main PC.'] });
 
   const home = f.adapters.filter(a => adapterKind(a.alias, a.description) === 'home');
@@ -200,7 +200,7 @@ export function nodeChecklist(f: NodeFacts): NodeReport {
   for (const a of f.adapters.filter(x => adapterKind(x.alias, x.description) === 'virtual')) lines.push({ state: 'info', text: `Ignore ${a.alias} (${a.address}): it belongs to a virtual-machine, hotspot or Bluetooth program, not your home network.` });
 
   const ok = !lines.some(l => l.state === 'bad');
-  lines.push({ state: 'info', text: "These are this PC's own settings. Whether other PCs get through is tested from your main PC: Network, Find PCs on my network, then the Link helper there." });
+  lines.push({ state: 'info', text: "These are this PC's own settings. Whether other PCs get through is tested from your main PC: Settings, Add another PC, Find PCs on my network, then the Link helper there." });
   return { ok, lines, typeThis: ok ? typeThis : null };
 }
 
@@ -257,7 +257,7 @@ export function diagnoseLink(f: LinkFacts): Verdict {
   if (!f.own.length) return bad('This PC has no home-network connection, so it cannot reach another PC.', ['Plug in its network cable, or join your home Wi-Fi.', 'Then press Check again.']);
   const here = start(f.own[0].address);
   lines.push({ state: 'info', text: `This PC: ${f.own.map(o => `${o.address} on ${o.alias}`).join(', ')}${f.own[0].gateway ? `, router ${f.own[0].gateway}` : ''}.` });
-  if (f.nodeOn === false) return bad('Start TOMLIN on the other PC first.', ['On the other PC: open TOMLIN (Start menu, TOMLIN).', 'This PC: turn on Use this PC as a node (it asks for an app lock PIN first).', 'Then press Check here again.']);
+  if (f.nodeOn === false) return bad('Start TOMLIN on the other PC first.', ['On the other PC: open TOMLIN (Start menu, TOMLIN).', 'This PC: pick Node at the top (it asks for an app lock PIN first).', 'Then press Check here again.']);
 
   const advice = f.address ? addressAdvice(f.address, f.own, f.port) : null;
   if (advice?.problem) return bad(advice.problem, advice.suggest ? [`Use ${advice.suggest}, then press Check again.`] : [`On the other PC: TOMLIN, Settings, Network. Its address is under This PC's address: type the one that starts ${here}.`]);
@@ -296,14 +296,14 @@ export function diagnoseLink(f: LinkFacts): Verdict {
     return { state: 'ok', title: `TOMLIN answers at ${at}${f.whoami.version ? ` (${f.whoami.version})` : ''}.`, steps: ['Type its setup code (shown on This PC there) and press Link. Leave Link PIN empty unless it shows one.'], lines };
   }
   if (f.probe === 'open') return bad(`Something answers at ${at}, but not as TOMLIN.`, ['Check the port: 8741 unless it was changed on that PC (Network, Advanced: port).']);
-  if (f.probe === 'refused') return bad(`${target} is there, but TOMLIN's node is not listening on port ${port}.`, [`On ${who}: open TOMLIN, This PC, turn on Use this PC as a node.`, 'If it is ticked, compare its port (Advanced: port) with the one here.']);
+  if (f.probe === 'refused') return bad(`${target} is there, but TOMLIN's node is not listening on port ${port}.`, [`On ${who}: open TOMLIN, This PC, pick Node at the top.`, 'If Node is picked, compare its port (Advanced: port) with the one here.']);
   if (advice?.warn) {
     v6Line();
     lines.push({ state: 'warn', text: advice.warn });
     return bad(`${target} is on a different network from this PC.`, [...onThatPc(who), 'Or, if that PC is on another router (a second router, an extender with its own network, or a guest Wi-Fi), connect it to the same router or Wi-Fi as this PC.']);
   }
   if (f.ping) return bad(`${target} is on, but something on it blocks port ${port}.`, [
-    `On ${who}: TOMLIN, Settings, Network, press Check under "Can other PCs reach this one?" and do what it says.`,
+    `On ${who}: TOMLIN, Settings, This PC, press Check under "Can other PCs reach this one?" and do what it says.`,
     'If Check finds nothing wrong, its antivirus or security program is blocking: in it, trust your home network or allow Node.js.',
     'Or run Install TOMLIN.cmd again there and answer Yes to the firewall question.',
   ]);

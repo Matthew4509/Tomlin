@@ -81,11 +81,21 @@ export function replaceStick(r: UsbRecords, oldId: string, fresh: StickRecord): 
 }
 
 /**
+ * A record of TOMLIN on a PC's own drive (installed from an install stick, or put on a drive from a stick), not a live
+ * stick. One box can run both: two systems, each linked by its own key.
+ */
+export const onDrive = (s: Pick<StickRecord, 'drive'>): boolean => s.drive === 'installed' || s.drive === 'drive';
+
+/**
  * A stick linked as `pc` after taking over the PC `from` (minted again on that box): any other stick record still naming
- * `from` (the key it was minted with before) comes off, and the new one no longer needs its `was`.
+ * `from` (the key it was minted with before) comes off, and the new one no longer needs its `was`. Only a record of the
+ * same kind comes off: a live stick and TOMLIN on that box's own drive are two systems, and the one not linking now is
+ * still there (the stick that installed TOMLIN on the box still starts it, and links itself with no code).
  */
 export function tookOver(r: UsbRecords, stickId: string, from: string): UsbRecords {
-  return { ...r, sticks: r.sticks.filter(s => s.id === stickId || (s.pc !== from && s.was !== from)).map(s => (s.id === stickId ? (({ was: _, ...rest }) => rest)(s) : s)) };
+  const me = r.sticks.find(s => s.id === stickId);
+  const otherKind = (s: StickRecord) => !!me && onDrive(s) !== onDrive(me);
+  return { ...r, sticks: r.sticks.filter(s => s.id === stickId || otherKind(s) || (s.pc !== from && s.was !== from)).map(s => (s.id === stickId ? (({ was: _, ...rest }) => rest)(s) : s)) };
 }
 
 /** usb.json made safe. A key or stick that is not whole is dropped (a shared key from 2.1.18 and before is one). */
@@ -100,7 +110,10 @@ export function cleanRecords(raw: unknown): UsbRecords {
     const pc = typeof s.pc === 'string' && /^[0-9a-f]{8}$/.test(s.pc) ? s.pc : undefined;
     const lastSeen = when(s.lastSeen);
     const was = typeof s.was === 'string' && /^[0-9a-f]{8}$/.test(s.was) ? s.was : undefined;
-    return [{ id, pub, at: str(s.at, 40), drive: str(s.drive, 8), name: str(s.name, 40), ...(pc ? { pc } : {}), ...(lastSeen ? { lastSeen } : {}), ...(s.lost === true ? { lost: true } : {}), ...(was ? { was } : {}) }];
+    // "installed" (src/installkey.ts approvedRecord) is 9 letters: a cut at 8 kept "installe", which the page showed and
+    // the scan's "installed from your stick" words never matched. One cut so is read back whole.
+    const drive = str(s.drive, 12);
+    return [{ id, pub, at: str(s.at, 40), drive: drive === 'installe' ? 'installed' : drive, name: str(s.name, 40), ...(pc ? { pc } : {}), ...(lastSeen ? { lastSeen } : {}), ...(s.lost === true ? { lost: true } : {}), ...(was ? { was } : {}) }];
   });
   const kinds = (Array.isArray(o.kinds) ? o.kinds : []).slice(0, 200).flatMap((k): HardwareKind[] => {
     if (!k || typeof k.kind !== 'string' || !k.kind) return [];

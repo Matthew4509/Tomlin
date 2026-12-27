@@ -5,7 +5,7 @@ import { freemem, uptime } from 'node:os';
 import { log } from '../log.ts';
 import { runnerFetch } from '../engine.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
-import { holdPreload, LastingFaults, preloadHeld, preloadWhy, WARM_ASK, WARM_TOKENS } from '../preload.ts';
+import { holdPreload, LastingFaults, preloadHeld, preloadOn, preloadWhy, WARM_ASK, WARM_TOKENS } from '../preload.ts';
 import { nowModel, roleOf } from '../staff.ts';
 import type { Pane } from '../pane.ts';
 import { staff, staffId, store } from './core.ts';
@@ -15,6 +15,9 @@ import { finderBusy } from './finder.ts';
 import { transfers } from '../jobrun/copies.ts';
 import { jobRoutes } from './jobs.ts';
 import { speedTestRunning } from '../speedtest.ts';
+import { linkedAskedAt } from '../jobrun/node.ts';
+import { lentTo } from '../jobrun/maxnode.ts';
+import { videoBusy } from '../video.ts';
 
 export { holdPreload };
 
@@ -55,7 +58,7 @@ export async function preloadTick(): Promise<void> {
     const copying = transfers.view().some(t => t.state === 'working' && t.kind !== 'fetch');
     const last = lastUse();
     const why = preloadWhy({
-      on: s.chat.preload !== false,
+      on: preloadOn(s.chat.preload),
       model,
       held: preloadHeld(last),
       triedUnused: (tried.get(model) ?? 0) > last,
@@ -67,6 +70,9 @@ export async function preloadTick(): Promise<void> {
       ramFree: freemem(),
       place,
       lasting: model ? lasting.why(model, stamp) : '',
+      ...(jobRoutes.shareOn() && linkedAskedAt() > 0 ? { linkedAgoMs: Date.now() - linkedAskedAt() } : {}),
+      lentTo: lentTo() ?? '',
+      clip: videoBusy(),
     });
     if (why) {
       lastWhy = why;
@@ -74,8 +80,8 @@ export async function preloadTick(): Promise<void> {
     }
     tried.set(model, Date.now());
     lastWhy = '';
-    log.info('chat', `Loading ${entry?.name ?? model} early: TOMLIN is idle and it fits in the free RAM. A chat sent now waits for this load.`);
-    const r = await connectChat(model, s.chat.asked, s.chat.threads, false, undefined, undefined, { keep: true });
+    log.info('chat', `Loading ${entry?.name ?? model} early: TOMLIN is idle and it fits in the free RAM. A chat with it sent now joins this load; a load of any other model stops it first.`);
+    const r = await connectChat(model, s.chat.asked, s.chat.threads, false, undefined, undefined, { keep: true, early: true });
     if ('error' in r) {
       if (lasting.keep(model, r.error, stamp)) log.info('chat', `${entry?.name ?? model} is not loaded early again until its file or this PC's model runners change.`);
       return void log.info('chat', `Loading ${entry?.name ?? model} early did not work: ${r.error}`);

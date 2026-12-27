@@ -67,10 +67,12 @@
   }
 
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // The raw text is split on the words (longest first, in one pass), then each piece is escaped: a word is never
+  // looked for inside &amp; or a <mark> tag.
   function mark(s, w) {
-    let h = esc(s);
-    for (const x of w) h = h.replace(new RegExp(`(${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'), '<mark>$1</mark>');
-    return h;
+    if (!w.length) return esc(s);
+    const re = new RegExp(`(${[...w].sort((a, b) => b.length - a.length).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
+    return s.split(re).map((p, i) => (i % 2 ? `<mark>${esc(p)}</mark>` : esc(p))).join('');
   }
   /** About 150 characters of the page's text round the first word found in it. */
   function snippet(c, w) {

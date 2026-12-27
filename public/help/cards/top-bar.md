@@ -21,7 +21,7 @@ Settings, Theme picks Day, Night, Auto (day from sunrise to sunset) or the same 
 
 ## Connect Claude
 Place: Home > Connect Claude
-On Home, Connect Claude gives a prompt to paste into Claude (Anthropic's assistant, outside TOMLIN), so Claude can split tasks and manage your network through TOMLIN. Generate key puts a key in the prompt and needs this PC's app lock PIN.
+On Home, Connect Claude gives a prompt to paste into Claude (Anthropic's assistant, outside TOMLIN), so Claude can split tasks and manage your network through TOMLIN. Generate key puts a key in the prompt.
 
 ## Tone for writing and How the host talks
 Place: Chat > Model settings > Tone for writing

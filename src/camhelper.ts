@@ -11,7 +11,7 @@
 // tool name but its own fixed ones. Nothing here clicks, types or runs a menu item.
 import { randomBytes } from 'node:crypto';
 import * as link from './link.ts';
-import { isPrivateAddress } from './share.ts';
+import { cleanName, isPrivateAddress } from './share.ts';
 import type { ToolDef } from './webtools.ts';
 
 /** The helper's name on the wire, as "smart-manager" is a node's. */
@@ -86,12 +86,17 @@ export interface HelperAnswer { status: number; body: Record<string, unknown> }
 export const TOOL_TEXT_MAX = 60_000;
 const PAIR_TRIES = 5;
 const PAIR_REST_MS = 10 * 60_000;
+/** Addresses whose wrong codes are counted at once; the oldest is let go past this. */
+const PAIR_ADDRESSES = 256;
 
 /** The helper, as a function of one request: who it is, linking, and one tool read. Everything else is refused. */
 export class Helper {
   private readonly seen = new link.Seen();
-  private wrong = 0;
-  private restUntil = 0;
+  /**
+   * Wrong codes by address (helpers audit H12): five from one address rest that address only, so a stray device on
+   * the Wi-Fi cannot keep the laptop from ever being linked. The code has about 60 bits, so many addresses do not help.
+   */
+  private readonly wrong = new Map<string, { n: number; restUntil: number }>();
   private busy = false;
   state: HelperState;
   private readonly d: HelperDeps;
@@ -108,7 +113,8 @@ export class Helper {
     if (a.method === 'GET' && a.path === '/helper/whoami') return { status: 200, body: { app: HELPER_APP, link: link.LINK_VERSION, id: this.state.id, name: this.state.name, models: [], tools: [...HELPER_TOOLS] } };
     if (a.method !== 'POST') return { status: 404, body: { error: 'There is nothing here.' } };
     if (a.path === '/helper/pair') {
-      if (now < this.restUntil) return { status: 429, body: { error: 'Too many wrong codes. Wait ten minutes, then try again.' } };
+      const by = String(a.address);
+      if (now < (this.wrong.get(by)?.restUntil ?? 0)) return { status: 429, body: { error: 'Too many wrong codes. Wait ten minutes, then try again.' } };
       const from = String(a.body.from ?? '').slice(0, 64);
       if (!from) return { status: 400, body: { error: 'The main PC did not say who it is.' } };
       const key = await link.pairKey(this.state.code, '');
@@ -119,13 +125,14 @@ export class Helper {
         made = null;
       }
       if (!made) {
-        if (++this.wrong >= PAIR_TRIES) {
-          this.wrong = 0;
-          this.restUntil = now + PAIR_REST_MS;
-        }
+        const w = this.wrong.get(by) ?? { n: 0, restUntil: 0 };
+        this.wrong.delete(by);
+        if (++w.n >= PAIR_TRIES) Object.assign(w, { n: 0, restUntil: now + PAIR_REST_MS });
+        this.wrong.set(by, w);
+        if (this.wrong.size > PAIR_ADDRESSES) this.wrong.delete(this.wrong.keys().next().value!);
         return { status: 400, body: { error: 'The setup code is not the one shown on the laptop.' } };
       }
-      this.wrong = 0;
+      this.wrong.delete(by);
       this.state = { ...this.state, links: [...this.state.links.filter(l => l.from !== from), { from, name: String(a.body.name ?? '').slice(0, 40), key: link.keysText(made.keys) }].slice(-8) };
       await this.d.save(this.state);
       return { status: 200, body: { ...made.answer, tools: [...HELPER_TOOLS], models: [] } };
@@ -170,7 +177,7 @@ export const helperView = (h: HelperLink) => ({ id: h.id, name: h.name, url: h.u
 
 export function cleanHelpers(raw: unknown): HelperLink[] {
   return (Array.isArray(raw) ? raw : []).filter((h): h is HelperLink => !!h && typeof h === 'object').map(h => ({
-    id: String(h.id ?? ''), name: String(h.name ?? 'Laptop helper').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'Laptop helper', url: String(h.url ?? ''), key: String(h.key ?? ''),
+    id: String(h.id ?? ''), name: cleanName(h.name ?? 'Laptop helper') || 'Laptop helper', url: String(h.url ?? ''), key: String(h.key ?? ''),
     tools: (Array.isArray(h.tools) ? h.tools : []).filter(isHelperTool),
   })).filter(h => /^[0-9a-f]{8}$/.test(h.id) && /^http:\/\/[^/]+$/.test(h.url) && !!link.keysOf(h.key)).slice(0, 4);
 }

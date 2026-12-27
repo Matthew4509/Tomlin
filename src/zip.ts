@@ -11,11 +11,12 @@
 // Tested in test/zip.test.ts.
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, open, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Transform, Writable, type Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+import { isInside } from './isinside.ts';
 
 /** One entry to write: a file read from `abs`, bytes given as `data`, or a folder (`dir`, its name ending in "/"). */
 export interface ZipItem {
@@ -407,6 +408,14 @@ export async function checkZip(file: string, expected?: ZipEntry[], o: { onBytes
 export const allUtf8Names = async (file: string): Promise<boolean> => (await listZip(file)).every(z => z.utf8);
 
 /**
+ * A name Windows would not keep as listed: a part that is a device name (CON, NUL, COM1, with or without an ending) or
+ * ends in a dot or a space (Windows drops those, so two names in the list could land on one file).
+ */
+export function windowsUnsafe(name: string): boolean {
+  return name.split('/').some(p => p !== '' && p !== '.' && p !== '..' && (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(p) || /[. ]$/.test(p)));
+}
+
+/**
  * Opens a zip into the folder `dir`, each file under the exact name in the zip's list, with its time. No file lands
  * outside `dir`, and each is unpacked no further than its listed size and has its CRC-32 compared again. Throws on any
  * fault, leaving what was unpacked so far: the caller removes `dir`.
@@ -420,7 +429,7 @@ export async function unpackZip(file: string, dir: string): Promise<void> {
       const to = resolve(root, z.name);
       // Windows' tar lists the folder itself first, as "./" (every data backup it made has one).
       if (z.name.endsWith('/') && to === root) continue;
-      if (!to.startsWith(root + sep) || (process.platform === 'win32' && /[\\:]/.test(z.name))) throw new Error(`${z.name} could land outside its folder`);
+      if (to === root || !isInside(to, root) || (process.platform === 'win32' && (/[\\:]/.test(z.name) || windowsUnsafe(z.name)))) throw new Error(`${z.name} could land outside its folder`);
       if (z.name.endsWith('/')) {
         await mkdir(to, { recursive: true });
         continue;

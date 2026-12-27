@@ -333,7 +333,7 @@ export function afterWords(o: { nvidia: boolean; secureBoot: boolean | null }): 
     '1. Take the stick out, then restart. The PC starts from its own drive. (If it starts the stick again, or Windows,',
     '   pick its Debian drive in the PC\'s boot menu at power-on: F9, F12 or Esc on most PCs.)',
     '2. Leave a network cable in for its first start: TOMLIN fetches a few packages from Debian (a minute or two).',
-    '3. On the admin PC: Network, Find PCs on my network. This PC is listed as waiting: press Approve, then Add.',
+    '3. On the admin PC: Settings, Add another PC, Find PCs on my network. This PC is listed as waiting: press Approve, then Add.',
   ];
   if (o.nvidia && o.secureBoot === true) {
     out.push(

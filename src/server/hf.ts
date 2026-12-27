@@ -2,7 +2,7 @@
 // in another folder.
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { plainFault } from '../plainfault.ts';
-import { open, readFile, rm, stat } from 'node:fs/promises';
+import { open, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
 import { FileClash, cursorPlaces, fetchChecked, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
@@ -18,7 +18,7 @@ import { searchModels } from '../find.ts';
 import { sameDir } from '../models.ts';
 import { SPARE, driveOf, drives, freeOn, otherDriveHint } from '../modelhome.ts';
 import { approvedHomes, noRoomWords, placeDownload, placedWhy, queuedByDrive } from '../autodrive.ts';
-import { writeAtomic } from '../atomic.ts';
+import { readData, updateData, writeAtomic } from '../atomic.ts';
 import { randomBytes } from 'node:crypto';
 import * as DQ from '../dlqueue.ts';
 import { jobsHere } from '../drivejobs.ts';
@@ -161,16 +161,16 @@ async function inTurns<T, R>(items: T[], n: number, f: (x: T) => Promise<R>): Pr
 /** `via`: 'torrent' for one fetched by qBittorrent (src/server/torrents.ts); none for a Hugging Face download. */
 export interface ModelSource { repo: string; rev: string; bytes: number; at: string; via?: 'torrent'; files?: { path: string; sha256: string }[] }
 const SOURCES = join(HOME.data, 'model-sources.json');
+/** For reading only: {} when it is not there or cannot be read now (a damaged file is set aside, src/atomic.ts readData). */
 export async function modelSources(): Promise<Record<string, ModelSource>> {
-  try {
-    const j = JSON.parse(await readFile(SOURCES, 'utf8'));
-    return j && typeof j === 'object' && !Array.isArray(j) ? j : {};
-  } catch {
-    return {};
-  }
+  return readData<Record<string, ModelSource>>(SOURCES, {}).catch(() => ({}));
 }
+/**
+ * Adds one model's source in the file's own turn from a fresh read: two downloads ending at once both stay, and a read
+ * fault (the file held past a wait, no access) saves nothing, where it once wrote this one entry over every model's (S1-42).
+ */
 export async function keepSource(name: string, s: ModelSource): Promise<void> {
-  await writeAtomic(SOURCES, JSON.stringify({ ...(await modelSources()), [name]: s }, null, 2));
+  await updateData<Record<string, ModelSource>>(SOURCES, {}, now => ({ ...now, [name]: s }), 2);
 }
 
 /**
@@ -557,8 +557,10 @@ export const hfPost: Routes = {
     const chat = chatModels.outside().find(f => sameDir(f.dir, dir))?.chat ?? 0;
     return view({ chat, said: had ? `${dir} is connected already: ${chat} chat model${chat === 1 ? '' : 's'} there.` : `Using the models in ${dir} where they are: ${chat} chat model${chat === 1 ? '' : 's'} found there.` });
   },
-  // Looks for folders of .gguf models on this PC (where LM Studio, Jan and GPT4All keep them, the user folder's models
-  // and Downloads, then each drive for up to 40 s), leaving out TOMLIN's own folder and the ones connected already.
+  // Looks for folders of .gguf models on this PC (where LM Studio, Jan and GPT4All keep them, the Hugging Face cache, the
+  // user folder's models and Downloads, then each drive for up to 40 s), leaving out TOMLIN's own folder and the ones
+  // connected already, each named by where it came from (from). Ollama's models are listed on their own, with no folder
+  // to connect: ollama says how many there are.
   '/api/models/find': async ({ res }) => {
     if (finding) return json(res, 409, { error: 'TOMLIN is looking already. Wait for it to finish.' });
     finding = true;
@@ -567,8 +569,9 @@ export const hfPost: Routes = {
       const connected = chatModels.namedAll();
       const found = r.folders
         .filter(f => !connected.some(d => sameDir(d, f.dir)) && !chatModels.copies().some(d => sameDir(d, f.dir)))
-        .map(f => ({ dir: f.dir, models: f.models.length, bytes: f.models.reduce((n, m) => n + m.bytes, 0) }));
-      return json(res, 200, { found, timedOut: r.timedOut });
+        .map(f => ({ dir: f.dir, from: f.from, models: f.models.length, bytes: f.models.reduce((n, m) => n + m.bytes, 0) }));
+      const ollama = r.ollama ? { dir: r.ollama.dir, models: r.ollama.models.length, bytes: r.ollama.models.reduce((n, m) => n + m.bytes, 0) } : null;
+      return json(res, 200, { found, timedOut: r.timedOut, ollama });
     } catch (e) {
       return json(res, 500, { error: `The look for models stopped (${plainFault(e)}).` });
     } finally {

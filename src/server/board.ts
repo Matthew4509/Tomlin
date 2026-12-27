@@ -156,6 +156,9 @@ export const boardPost: Routes = {
   '/api/board/move': async ({ res, b }) => {
     // {project, card: {kind, name}, from, to}: that card's waiting pictures for `from` go to artist `to`.
     const project = String(b.project ?? '');
+    // The project first, as Share does: a project gone while its board was open moved its pictures, then said it failed (third audit CR10).
+    const f = await folderFor(project);
+    if ('error' in f) return json(res, f.status, { error: f.error });
     const card = b.card as { kind?: unknown; name?: unknown } | null;
     const to = String(b.to ?? '');
     if (!(await artists()).some(a => a.id === to && a.model)) return json(res, 400, { error: 'Pick an artist on your staff who has a picture model (Staff).' });

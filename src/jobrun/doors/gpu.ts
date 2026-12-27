@@ -5,6 +5,7 @@
 import * as carry from '../../carry.ts';
 import { cleanGpuJob, gpuRefusal, runGpuJob } from '../../gpu.ts';
 import { log } from '../../log.ts';
+import { hostLog } from '../../pclog.ts';
 import { inUse } from '../../pcbusy.ts';
 import { d } from '../shared.ts';
 import { doneTally, loadedHere, loadedRefusal } from './compute.ts';
@@ -32,7 +33,7 @@ export const gpuCompute: Door = async (c, n) => {
   res.once('close', () => { if (!res.writableEnded) stop.abort(); });
   const a = await runGpuJob(asked.job, stop.signal, `link:${who.hash}`);
   if (!a.ok) {
-    log.info('compute', `GPU for "${who.name}": refused or failed (${a.code}): ${a.error}`);
+    log.info('compute', `GPU for ${hostLog(who)}: refused or failed (${a.code}): ${a.error}`);
     return workerJson(res, a.status, { error: a.error, code: a.code });
   }
   doneTally.add(who.name, `the GPU (${a.adapter})`, a.ms);

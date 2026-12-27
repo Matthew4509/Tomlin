@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" width="160" height="90" role="img"><title>Start an old PC from a USB stick</title><rect width="160" height="90" rx="10" fill="#e8eefc"/>
+<rect x="70" y="18" width="40" height="56" rx="5" fill="#8a94a3"/>
+<rect x="77" y="26" width="26" height="4" rx="2" fill="#e8eefc"/><rect x="77" y="34" width="26" height="4" rx="2" fill="#e8eefc" opacity=".6"/>
+<rect x="84" y="50" width="12" height="6" rx="1.5" fill="#20252d"/>
+<circle cx="90" cy="64" r="3.5" fill="#7fe0a8"/>
+<rect x="30" y="46" width="34" height="16" rx="4" fill="#2457d6"/>
+<rect x="64" y="49" width="14" height="10" rx="1.5" fill="#c8cfda" stroke="#8a94a3" stroke-width="1.5"/>
+<path d="M38 54h14" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+<path d="M120 30a14 14 0 0 1 0 20M127 24a24 24 0 0 1 0 32" fill="none" stroke="#2457d6" stroke-width="3" stroke-linecap="round"/>
+</svg>

@@ -3,7 +3,7 @@
 // covers everything. One tick, on by default, still tells him when a job is stuck waiting for him.
 // Kept in data/mute.json. Plain functions, tested in test/mute.test.ts; the server keeps the file, the page draws it.
 import { join } from 'node:path';
-import { readData, writeAtomic } from './atomic.ts';
+import { inFileTurn, readData, writeAtomic } from './atomic.ts';
 
 /** One mute: when it ends (an ISO time), or null = until he unmutes. */
 export interface Mute {
@@ -118,8 +118,21 @@ export class MuteStore {
   }
 
   async save(m: Mutes): Promise<Mutes> {
-    this.cache = sweep(m);
-    await writeAtomic(join(this.dir, 'mute.json'), JSON.stringify(this.cache, null, 1));
-    return this.cache;
+    return this.change(() => m);
+  }
+
+  /**
+   * A change made from the mutes as they are now, in the file's turn: two at once (two windows, a chat deleted while
+   * another is muted) each read, changed and wrote the whole list, so one was lost. In force only once it is saved: a
+   * mute whose save failed stayed in force until a restart (third audit R04).
+   */
+  change(fn: (now: Mutes) => Mutes): Promise<Mutes> {
+    const file = join(this.dir, 'mute.json');
+    return inFileTurn(file, async () => {
+      const next = sweep(fn(await this.get()));
+      await writeAtomic(file, JSON.stringify(next, null, 1));
+      this.cache = next;
+      return next;
+    });
   }
 }

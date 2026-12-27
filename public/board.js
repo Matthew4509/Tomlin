@@ -6,12 +6,59 @@
 // then makes them. Read again every 10 s while open. Opened from the project page and the Project tab.
 // Uses app.js's helpers ($, el, api, app, store).
 'use strict';
+
+/**
+ * The board's menu bar (Board, Queue, View) by keyboard, as a menu bar works: Left and Right go along the bar (round the
+ * ends; with a menu open the next one opens), Down (or Enter) on a heading opens its menu at the first item, Up and Down
+ * go through the items, and Escape closes the open menu with the focus back on its heading (not the whole board). The
+ * bar is one stop for Tab: the heading last reached. True when the key was taken.
+ * @param {Element} bar
+ * @param {KeyboardEvent} e
+ */
+function boardMenuKey(bar, e) {
+  const heads = /** @type {HTMLElement[]} */ ([...bar.querySelectorAll('.board-mi > summary')]);
+  const at = /** @type {Element} */ (e.target);
+  const mi = /** @type {HTMLDetailsElement | null} */ (at.closest?.('.board-mi'));
+  if (!mi || e.altKey || e.ctrlKey || e.metaKey) return false;
+  const head = /** @type {HTMLElement} */ (mi.querySelector('summary'));
+  const items = /** @type {HTMLElement[]} */ ([...mi.querySelectorAll('.board-drop [role="menuitem"], .board-drop input')]);
+  const i = heads.indexOf(head);
+  const go = (to, open) => {
+    const next = heads[(to + heads.length) % heads.length];
+    const was = mi.open;
+    mi.open = false;
+    const d = /** @type {HTMLDetailsElement} */ (next.parentElement);
+    if (open || was) d.open = true;
+    for (const h of heads) h.tabIndex = h === next ? 0 : -1;
+    (d.open ? /** @type {HTMLElement | null} */ (d.querySelector('.board-drop [role="menuitem"], .board-drop input')) ?? next : next).focus();
+  };
+  if (e.key === 'Escape') {
+    if (!mi.open) return false;
+    mi.open = false;
+    head.focus();
+  } else if (e.key === 'ArrowRight') go(i + 1, false);
+  else if (e.key === 'ArrowLeft') go(i - 1, false);
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (at === head) {
+      if (e.key === 'ArrowUp') return false;
+      mi.open = true;
+      items[0]?.focus();
+    } else {
+      const n = items.indexOf(/** @type {HTMLElement} */ (at));
+      items[(n + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+    }
+  } else return false;
+  e.preventDefault();
+  e.stopPropagation();
+  return true;
+}
+
 {
   const dlg = $('#board-dlg');
   /** `data` is the /api/board answer and `plan` the last share plan (server shapes). */
   const ui = { id: '', data: /** @type {any} */ (null), timer: 0, plan: /** @type {any} */ (null) };
 
-  const gb = n => (n ? `${Math.round((n / 2 ** 30) * 10) / 10} GB` : '');
+  const gb = n => (n ? gbText(n) : '');
   const span = s => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round((s / 3600) * 10) / 10} h`);
   const clock = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const ends = s => (s > 0 ? `${clock(s)} (in ${span(s)})` : 'now');
@@ -50,7 +97,7 @@
   function linePart(d) {
     if (!d.line.length) return [el('p', { class: 'hint', text: 'Nothing waiting for this project. Make a sheet in Character sets, and its views line up here.' })];
     return [el('ul', { class: 'board-list' }, ...d.line.map(g => {
-      const pick = el('select', { 'aria-label': `Move ${g.card.name} to`, title: g.running ? 'One view is drawing now: the rest follow it on the same artist, so they stay' : 'Give the pictures still waiting to another artist', disabled: g.running || !g.waiting },
+      const pick = el('select', { 'aria-label': `Move ${g.card.name} to`, 'data-key': `board-move:${g.card.name}:${g.as}`, title: g.running ? 'One view is drawing now: the rest follow it on the same artist, so they stay' : 'Give the pictures still waiting to another artist', disabled: g.running || !g.waiting },
         el('option', { value: '', text: 'Move to…' }),
         ...d.artists.filter(a => a.id !== g.as).map(a => el('option', { value: a.id, text: `${a.name}, ${a.model}, ${a.pc}` })));
       pick.addEventListener('change', () => pick.value && move(g, pick.value));
@@ -71,20 +118,29 @@
     $('#board-sub').textContent = `${d.cast.filter(c => c.kind === 'character').length} characters, ${drawn} with pictures${d.castModel ? `. Cast's model: ${d.castModel}` : ''}`;
     $('#board-cast').replaceChildren(...castPart(d));
     $('#board-pcs').replaceChildren(...pcsPart(d));
-    $('#board-line').replaceChildren(...linePart(d));
+    // A "Move to…" list in use (open, or the keyboard on it) is not drawn over by the 10 s read: it closed, and focus went.
+    // Otherwise focus comes back to the same list.
+    const line = $('#board-line');
+    const using = document.activeElement?.tagName === 'SELECT' && line.contains(document.activeElement);
+    if (!using) keepPlace(line, () => line.replaceChildren(...linePart(d)));
     const last = d.pcs.filter(p => p.left).reduce((m, p) => Math.max(m, p.ends), 0);
     $('#board-ends').textContent = d.pcs.filter(p => p.left).map(p => `${p.name}: ${clock(p.ends)}`).join(' · ') + (last ? `. All done about ${clock(last)}.` : '');
     $('#board-pause-word').textContent = ui.paused ? 'Resume' : 'Pause';
   }
 
   async function load() {
+    // The project this read is for: an answer that comes after the board was opened on another project is dropped.
+    const id = ui.id;
     try {
-      ui.data = await api(`/api/board?project=${encodeURIComponent(ui.id)}`);
-      ui.paused = (await api('/api/queue').catch(() => ({ paused: false }))).paused;
+      const data = await api(`/api/board?project=${encodeURIComponent(id)}`);
+      const paused = (await api('/api/queue').catch(() => ({ paused: false }))).paused;
+      if (ui.id !== id) return;
+      ui.data = data;
+      ui.paused = paused;
       say('');
       draw();
     } catch (e) {
-      say(e.message);
+      if (ui.id === id) say(e.message);
     }
   }
 
@@ -134,8 +190,9 @@
     try {
       const r = await api('/api/queue/pause', { paused: !ui.paused });
       ui.paused = r.paused;
-      say(r.paused ? 'The queue is paused: what was drawing went back in line.' : 'The queue runs again.');
+      // Said after the read, which clears the line.
       await load();
+      say(r.paused ? 'The queue is paused: what was drawing went back in line.' : 'The queue runs again.');
     } catch (e) {
       say(e.message);
     }
@@ -157,6 +214,17 @@
   // One menu open at a time; a click outside closes it.
   for (const d of /** @type {NodeListOf<HTMLDetailsElement>} */ (dlg.querySelectorAll('.board-mi'))) d.addEventListener('toggle', () => { if (d.open) for (const o of dlg.querySelectorAll('.board-mi')) if (o !== d) o.removeAttribute('open'); });
   dlg.addEventListener('pointerdown', e => { if (!/** @type {Element} */ (e.target).closest('.board-mi')) for (const o of dlg.querySelectorAll('.board-mi[open]')) o.removeAttribute('open'); });
+  // The menu bar's keys; Escape with a menu open closes the menu, never the board (its cancel is refused then).
+  const bar = /** @type {Element} */ (dlg.querySelector('.board-menu'));
+  for (const [n, h] of [...bar.querySelectorAll('.board-mi > summary')].entries()) /** @type {HTMLElement} */ (h).tabIndex = n ? -1 : 0;
+  dlg.addEventListener('keydown', e => void boardMenuKey(bar, e));
+  dlg.addEventListener('cancel', e => {
+    const open = /** @type {HTMLDetailsElement | null} */ (dlg.querySelector('.board-mi[open]'));
+    if (!open) return;
+    e.preventDefault();
+    open.open = false;
+    /** @type {HTMLElement} */ (open.querySelector('summary')).focus();
+  });
   $('#board-places').checked = store('board-places') === '1';
   $('#board-places').addEventListener('change', e => { store('board-places', /** @type {HTMLInputElement} */ (e.target).checked ? '1' : '0'); draw(); });
   dlg.addEventListener('close', () => { clearInterval(ui.timer); ui.timer = 0; });

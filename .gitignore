@@ -20,3 +20,9 @@ speedrun-*.jsonl
 slotspeed-*.jsonl
 tools/dllama/
 usage.json
+
+# Review, audit, handoff and release-note drafts kept in the project folder
+/AUDIT-*
+/REVIEW-*
+/HANDOFF-*
+/RELEASE-NOTES-*

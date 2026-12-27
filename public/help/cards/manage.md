@@ -8,7 +8,7 @@ Manage gathers one press each for all your linked PCs together: update them all,
 - Hardware scan, Scan now: reads the processor, RAM and graphics cards of this PC and every linked PC again, and says what changed. Otherwise TOMLIN reads them only when it starts, so press it after adding a card or memory.
 - Add my new sticks: finds every PC started from a stick minted here that is not linked yet and adds it with this PC's admin key, no code.
 - Shut down all: turns off the linked PCs one after the other, after you say yes. Each turns off about 15 seconds after it answers; this PC stays on.
-- Linux updates (only with stick PCs): Check Linux updates downloads Debian's updates once here and sends them to the sticks.
+- Linux updates (only with stick PCs): Check Linux updates downloads Debian's updates once here and sends them to the sticks. A PC with Debian installed updates itself, and the kernel and NVIDIA holds an older TOMLIN left there are released once at its next start and named in that PC's Graphics card check.
 More, under a tile, says more. Results shows each PC's row after a scan or Add my new sticks.
 
 ## Usual mistakes

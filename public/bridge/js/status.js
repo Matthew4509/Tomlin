@@ -34,6 +34,10 @@ function renderStatus() {
   $('st-tokens').textContent = stats.tokensError ? 'Token count failed' : stats.tokensBusy ? 'Counting tokens…' : stats.tokensAt ? 'Tokens counted ' + fmtWhen(Date.parse(stats.tokensAt)) : '';
   $('n-folders').textContent = stats.workingFolders.length || '';
   $('about-version').textContent = 'Bridge, part of TOMLIN ' + stats.version + (stats.dryRun ? ' (test copy: windows are reported, not opened)' : '');
+  // Test switches left set change how parts of the Bridge work: named here, as in TOMLIN's log at the start.
+  const sw = stats.testSwitches || [];
+  $('about-switches').textContent = sw.length ? 'Test switches are set, so parts of the Bridge use stand-ins: ' + sw.join(', ') + '. Remove them from the environment unless you are testing.' : '';
+  $('about-switches').hidden = !sw.length;
   // A test copy says so everywhere a person could mistake it for the real one (in a test copy, Run local copy
   // reports the browser instead of opening it, which looks broken if you do not know).
   $('testbar').hidden = !stats.dryRun;

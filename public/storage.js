@@ -61,13 +61,15 @@
   const hereDrive = drive => st.where?.drives?.find(d => d.drive === drive) ?? null;
   const pcState = p => (p.here ? '' : !p.ok ? (p.answered ? 'Answered, but did not let this PC in' : 'Not answering now') : p.slow ? 'On, slow to answer' : 'On');
 
-  async function load(fresh) {
+  /** `moveTick`: the once-a-second look while models move: only the move's row is drawn again, not every tile and picker. */
+  async function load(fresh, moveTick = false) {
     const [w, n] = await Promise.all([
       api(fresh ? '/api/storage/drives' : '/api/models/where', fresh ? {} : undefined).catch(e => (say(e.message), null)),
       api('/api/network/storage').catch(() => null),
     ]);
     if (w) st.where = w;
     if (n) st.net = n;
+    if (moveTick && st.where?.move?.state === 'moving') return drawMove();
     draw();
   }
 
@@ -79,6 +81,8 @@
       await load(false);
       return true;
     } catch (e) {
+      // Drawn again from what was last read: a list or tick changed and refused shows what it really is.
+      draw();
       say(e.message);
       return false;
     }
@@ -168,10 +172,13 @@
     const why = here ? '' : !p.ok ? pcState(p) : p.modelsWhy;
     const pick = el('select', { 'aria-label': `The drive ${p.name} runs its models from`, disabled: !!why || !drives.length, title: why || 'New downloads and copies go to <drive>\\TOMLIN\\models. The models already on the other drive stay there and are still used.' },
       ...(now ? [] : [el('option', { value: '', text: 'Not known' })]),
+      // Its models drive missing from the drives it sent (a linked PC said D: and listed C:, E: and F:): shown as it
+      // is, not as an empty box.
+      ...(now && !drives.some(d => d.drive === now) ? [el('option', { value: now, text: `${now} (not in its list of drives now)` })] : []),
       ...drives.map(d => el('option', { value: d.drive, text: `${driveName(d)}, ${size(d.free)} free`, disabled: here && isFat(d.fs) })));
     pick.value = now ?? '';
     pick.addEventListener('change', () => (here ? ask('/api/models/where', { dir: `${pick.value}\\TOMLIN\\models` }) : ask('/api/network/models-where', { pc: p.id, drive: pick.value })));
-    const about = here && w ? [`Models folder ${w.dir}`, w.missing ? `${w.missing} is not there now` : '', w.advice || ''].filter(Boolean).join(' · ') : why || (now ? `New models go to its ${now}` : '');
+    const about = here && w ? [`Models folder ${w.dir}`, w.missing ? `${w.missing} is not there now` : '', w.advice || ''].filter(Boolean).join(' · ') : why || (now && !drives.some(d => d.drive === now) ? `New models go to its ${now}, which it does not have now: a copy to it fails until you pick one of its drives here` : now ? `New models go to its ${now}` : '');
     return el('div', { class: 'set-row' }, tileIcon(),
       el('span', { class: 'set-txt' }, el('b', { text: p.name }), el('span', { class: 'set-about', text: about })),
       el('span', { class: 'set-side' }, pick,
@@ -194,11 +201,12 @@
     const otherDrive = !!w?.toMove?.from?.some(f => f.slice(0, 2).toUpperCase() !== String(w.drive).slice(0, 2).toUpperCase());
     const what = moving ? `Moving ${w.move.now || 'the models'}: ${size(w.move.got)} of ${size(w.move.bytes)}.`
       : w.toMove.files ? `${w.toMove.files} model file${w.toMove.files === 1 ? ' is' : 's are'} still in ${w.toMove.from.join(' and ')} (${size(w.toMove.bytes)}), and used from there. Moving them is not needed${otherDrive ? '; it frees that drive' : ''}.` : w.move.said;
-    box.replaceChildren(el('div', { class: 'set-row' }, el('span', { class: 'set-txt' }, el('b', { text: 'Models in a folder used before' }), el('span', { class: 'set-about', text: what })),
-      el('span', { class: 'set-side' }, moving ? el('button', { class: 'btn', type: 'button', onclick: () => ask('/api/models/move/stop', {}) }, 'Stop')
-        : w.toMove.files ? el('button', { class: 'btn', type: 'button', title: 'Copied, checked, then removed from the old folder. A model that is loaded is left where it is.', onclick: () => { st.wasMoving = true; ask('/api/models/move', {}); } }, otherDrive ? `Move them to ${w.drive}` : 'Move them to the new folder') : '')));
+    // Drawn again each second while they move: the keyboard stays on Stop.
+    keepPlace(box, () => box.replaceChildren(el('div', { class: 'set-row' }, el('span', { class: 'set-txt' }, el('b', { text: 'Models in a folder used before' }), el('span', { class: 'set-about', text: what })),
+      el('span', { class: 'set-side' }, moving ? el('button', { class: 'btn', type: 'button', 'data-key': 'storage-move-stop', onclick: () => ask('/api/models/move/stop', {}) }, 'Stop')
+        : w.toMove.files ? el('button', { class: 'btn', type: 'button', 'data-key': 'storage-move-go', title: 'Copied, checked, then removed from the old folder. A model that is loaded is left where it is.', onclick: () => { st.wasMoving = true; ask('/api/models/move', {}); } }, otherDrive ? `Move them to ${w.drive}` : 'Move them to the new folder') : ''))));
     clearTimeout(st.timer);
-    if (moving) st.timer = setTimeout(() => load(false), 1000);
+    if (moving) st.timer = setTimeout(() => load(false, true), 1000);
     st.wasMoving = moving;
   }
 

@@ -5,26 +5,32 @@ import * as share from '../share.ts';
 import { cancelGiveBack, startGiveBack } from '../giveback.ts';
 import { log } from '../log.ts';
 import { d, sleep } from './shared.ts';
-import { drawing, saveShare, serving, shareLoaded, shareState } from './node.ts';
+import { drawing, lineKick, saveShare, serving, shareLoaded, shareState } from './node.ts';
+
+/**
+ * Changes this PC's sharing state only once the change is on the disk (third audit CR07, CR08): it is made on a copy,
+ * the copy is saved, and only then is it the state here. A save that fails leaves this PC as it was, in memory and on the
+ * disk alike, so pressing again works; before, the press was taken in memory (answered, or started again) while the
+ * models were never unloaded (or never loaded again), and pressing again was refused.
+ */
+const changeShare = (edit: Partial<share.ShareState>): Promise<void> => share.changeSaved(shareState, edit, saveShare);
 
 /**
  * Someone at this PC pressed "I need to use the pc" (the lock screen's button) (the lock screen, no PIN):
  * no new work from now; a step already running finishes; then every model here is unloaded. The main PC reads it
  * in the next hello ("I need to log off for now") and sends the work elsewhere.
  */
-export async function goAway(until?: string): Promise<{ ok: true } | { error: string }> {
+export async function goAway(until?: string, also: Partial<share.ShareState> = {}): Promise<{ ok: true } | { error: string }> {
   await shareLoaded;
   if (!shareState.on) return { error: 'This PC is not a node, so there is nothing to stop.' };
-  if (!shareState.away) {
-    const image = d.imagePane.view;
-    shareState.away = { since: new Date().toISOString(), held: { chat: d.loadedChats(), image: image.state === 'connected' ? image.model : null }, ...(until ? { until } : {}) };
-    await saveShare();
-  } else if (until) {
-    shareState.away.until = until;
-    await saveShare();
-  }
+  const image = d.imagePane.view;
+  const away = !shareState.away ? { since: new Date().toISOString(), held: { chat: d.loadedChats(), image: image.state === 'connected' ? image.model : null }, ...(until ? { until } : {}) } : until ? { ...shareState.away, until } : null;
+  // `also`: what goes with the press in the same save (the main PC's yes to the lock screen's request).
+  if (away || Object.keys(also).length) await changeShare({ ...also, ...(away ? { away } : {}) });
   startGiveBack(() => !!shareState.away, stopped => log.info('compute', `stopped for its owner after a minute: ${stopped.join(' and ')} job`));
   void dropWhenFree();
+  // The requests still waiting in the line look now, and are let go (N2: node.ts lineTurn).
+  lineKick();
   return { ok: true };
 }
 
@@ -34,13 +40,14 @@ export async function askAnswered(b: Record<string, unknown>, by: string): Promi
   if (!a || a.at !== b.at) return { status: 409, body: { error: `that request is no longer waiting on ${shareState.name} (a newer one was sent, or it was answered).` } };
   if (a.answer) return { status: 409, body: { error: `that request was answered already (${a.answer === 'yes' ? 'logged out' : 'not now'}, by ${a.by ?? 'a linked PC'}).` } };
   const yes = b.yes === true;
-  shareState.ask = { ...a, answer: yes ? 'yes' : 'no', by: String(by).slice(0, 40), answeredAt: new Date().toISOString() };
+  const ask = { ...a, answer: yes ? ('yes' as const) : ('no' as const), by: String(by).slice(0, 40), answeredAt: new Date().toISOString() };
   if (!yes) {
-    await saveShare();
+    await changeShare({ ask });
     return { status: 200, body: { text: `"${shareState.name}" was told: not now.` } };
   }
   const until = share.askUntil(a.hours);
-  const r = await goAway(until);
+  // Answered and logged out in one save: a save that fails leaves the request waiting, so the yes can be given again.
+  const r = await goAway(until, { ask });
   if ('error' in r) return { status: 409, body: r };
   return { status: 200, body: { text: `"${shareState.name}" is logged out until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}: no new work goes there, and its models are unloaded once the work running there finishes. It starts again by itself then.` } };
 }
@@ -66,11 +73,9 @@ export async function comeBack(confirm: boolean, by: string): Promise<{ status: 
   if (!a) return { status: 200, body: { text: `${shareState.name} is working already.` } };
   const minutes = Math.floor((Date.now() - Date.parse(a.since)) / 60_000);
   if (minutes < 60 && !confirm) return { status: 409, body: { needConfirm: true, error: `someone at ${shareState.name} pressed "I need to use the pc" ${minutes < 1 ? 'less than a minute' : `${minutes} minute${minutes > 1 ? 's' : ''}`} ago. Start it again anyway? (After an hour it starts without asking.)` } };
-  shareState.away = null;
-  cancelGiveBack();
   // The request that logged it out is done with: the lock screen no longer shows its answer.
-  if (shareState.ask?.answer) shareState.ask = null;
-  await saveShare();
+  await changeShare({ away: null, ...(shareState.ask?.answer ? { ask: null } : {}) });
+  cancelGiveBack();
   void loadAgain(a.held);
   const what = [...a.held.chat, ...(a.held.image ? [a.held.image] : [])].length;
   return { status: 200, body: { text: `${shareState.name} is working again${what ? ', loading its models' : ''} (started by ${by}).` } };

@@ -49,6 +49,14 @@ export class Faces {
     return Object.fromEntries(kept.flat());
   }
 
+  /** Index changes one at a time: two at once would each read the index and the later write would lose the other. */
+  private turn: Promise<unknown> = Promise.resolve();
+  private inTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.turn.then(fn);
+    this.turn = p.catch(() => undefined);
+    return p;
+  }
+
   private async write(map: FaceMap): Promise<void> {
     await writeAtomic(join(this.dir, 'index.json'), JSON.stringify(map, null, 1));
   }
@@ -59,18 +67,20 @@ export class Faces {
     await mkdir(this.dir, { recursive: true });
     await writeAtomic(join(this.dir, faceFile(who)), await fitTo(image, { width: FACE_SIZE, height: FACE_SIZE }, 'crop'));
     const face: Face = { picture: from.id, prompt: from.prompt.slice(0, 300), at: now.toISOString() };
-    await this.write({ ...(await this.all()), [who]: face });
+    await this.inTurn(async () => this.write({ ...(await this.all()), [who]: face }));
     return face;
   }
 
   /** Takes `who`'s photo away (they show their initials again). True when there was one. */
-  async clear(who: string): Promise<boolean> {
-    const map = await this.all();
-    if (!isFaceKey(who) || !map[who]) return false;
-    delete map[who];
-    await this.write(map);
-    await rm(join(this.dir, faceFile(who)), { force: true });
-    return true;
+  clear(who: string): Promise<boolean> {
+    return this.inTurn(async () => {
+      const map = await this.all();
+      if (!isFaceKey(who) || !map[who]) return false;
+      delete map[who];
+      await this.write(map);
+      await rm(join(this.dir, faceFile(who)), { force: true });
+      return true;
+    });
   }
 
   /** The file of `who`'s photo, or null. */

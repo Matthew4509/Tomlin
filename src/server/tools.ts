@@ -1,7 +1,8 @@
 // The newer tools' server side (src/toolkit.ts): what a chat's answer is handed (the real screen, the linked
 // helpers, the action log), the helpers this PC is linked to (data/helpers.json; their keys never go to the page),
 // and the findings a model suggested, which are kept only when the person presses Save.
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
 import { readData, updateData } from '../atomic.ts';
 import { logAction } from '../actionlog.ts';
 import { cleanHelpers, helperView, linkHelper, type HelperLink } from '../camhelper.ts';
@@ -14,7 +15,8 @@ import { winScreen } from '../winscreen.ts';
 import type { ToolUse } from '../webtools.ts';
 import { DATA_DIR, type Routes, chats, json, modelSaved } from './core.ts';
 import { appLock, appLockOn } from './locks.ts';
-import { chatFilesRoot, projectWhere } from './places.ts';
+import { chatFilesRoot, folderOpener, projectWhere } from './places.ts';
+import { MAX_PICTURE, PICTURE_TYPES, fileAt, folderList, newestFiles, peek } from '../filetree.ts';
 import * as ws from '../workspace.ts';
 
 const HELPERS_FILE = join(DATA_DIR, 'helpers.json');
@@ -57,9 +59,13 @@ export async function kitFor(o: { perms: Permissions; gate: Gate; perCall: numbe
 /** The findings each chat's last answer suggested: in memory only, until the person presses Save on one. */
 const suggested = new Map<string, Finding[]>();
 
-/** The files each chat's last answer changed (not made new), which Undo may put back: in memory only. */
-const undoable = new Map<string, string[]>();
-export const holdUndo = (chatId: string, paths: string[]): void => void (paths.length ? undoable.set(chatId, [...new Set(paths)]) : undoable.delete(chatId));
+/**
+ * The files each chat's last answer changed (not made new), which Undo may put back, each with the hashes of its bytes
+ * before and after that answer (FileTurn.undoList): in memory only.
+ */
+type Undoable = { path: string; was: string; now: string };
+const undoable = new Map<string, Undoable[]>();
+export const holdUndo = (chatId: string, files: Undoable[]): void => void (files.length ? undoable.set(chatId, files) : undoable.delete(chatId));
 export function holdFindings(chatId: string, list: Finding[]): void {
   if (list.length) suggested.set(chatId, list);
   else suggested.delete(chatId);
@@ -86,10 +92,40 @@ async function pointsRoot(b: Record<string, unknown>): Promise<{ root: string } 
   if (!there.folder) return { status: 400, error: 'This project is kept at the top of the workspace, so TOMLIN keeps no save points for it.' };
   return { root: join(there.root, there.folder) };
 }
+/**
+ * The folder the Files part of the Tools tab shows for chat {chatId}: the one its file tools work in (chatFilesRoot).
+ * Only a chat's own folder: no path is taken from the page but one inside it, checked there (src/filetree.ts).
+ */
+async function treeRoot(chatId: unknown): Promise<{ root: string; project: string } | { status: number; error: string }> {
+  const info = (await chats.list()).find(c => c.id === String(chatId ?? ''));
+  if (!info) return { status: 404, error: 'That chat is not there any more.' };
+  try {
+    return { root: await chatFilesRoot(info.project, info.id), project: String(info.project ?? '') };
+  } catch {
+    return { status: 400, error: "This chat's folder could not be read." };
+  }
+}
+/** Recent changes in a chat outside a project: the files changed in its folder in the last 3 days. */
+const NEWEST_DAYS = 3;
+
 const pointFault = (e: unknown) => (/ENOENT|not a commit/.test(String((e as Error).message)) ? 'That save point is not in this project\'s history any more.' : String((e as Error).message).split('\n')[0].slice(0, 200));
 
 export const toolsGet: Routes = {
   '/api/helpers': async ({ res }) => json(res, 200, { helpers: (await helpers()).map(helperView) }),
+  '/api/chat/tree/picture': async ({ req, res, url }) => {
+    // ?chatId&path: a picture in the chat's folder, for the Files part's preview. PNG, WebP, JPEG and GIF only, and
+    // only for TOMLIN's own page: another site's <img> could otherwise learn whether a picture is there.
+    const site = req.headers['sec-fetch-site'];
+    if (site !== undefined && site !== 'same-origin') return json(res, 403, { error: 'Only TOMLIN\'s own page shows these.' });
+    const at = await treeRoot(url.searchParams.get('chatId'));
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    const f = await fileAt(at.root, url.searchParams.get('path'));
+    const type = f ? PICTURE_TYPES[extname(f.full).toLowerCase()] : undefined;
+    if (!f || !type) return json(res, 404, { error: 'Not found.' });
+    if (f.bytes > MAX_PICTURE) return json(res, 413, { error: 'That picture is over 30 MB, too big to show here.' });
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'", 'cross-origin-resource-policy': 'same-origin' });
+    return void res.end(await readFile(f.full).catch(() => Buffer.alloc(0)));
+  },
 };
 
 export const toolsPost: Routes = {
@@ -110,13 +146,46 @@ export const toolsPost: Routes = {
     // changed can be put back, and only once.
     const chatId = String(b.chatId ?? '');
     const path = String(b.path ?? '');
-    if (!(undoable.get(chatId) ?? []).includes(path)) return json(res, 404, { error: 'That change can no longer be undone here.' });
+    const held = (undoable.get(chatId) ?? []).find(u => u.path === path);
+    if (!held) return json(res, 404, { error: 'That change can no longer be undone here.' });
     const info = (await chats.list()).find(c => c.id === chatId);
     if (!info) return json(res, 404, { error: 'That chat is not there any more.' });
-    const done = await ws.undoSave(await chatFilesRoot(info.project, info.id), path);
-    if ('error' in done) return json(res, 400, { error: done.error });
-    undoable.set(chatId, (undoable.get(chatId) ?? []).filter(p => p !== path));
-    return json(res, 200, { said: `Put back ${done.path} as it was. The model's version is kept as ${done.path}.bak.` });
+    // Only when the file still holds what that answer left, and then as it was before that answer (files audit F3).
+    const done = await ws.undoSave(await chatFilesRoot(info.project, info.id), path, held);
+    if ('error' in done) return json(res, 409, { error: done.error });
+    undoable.set(chatId, (undoable.get(chatId) ?? []).filter(u => u.path !== path));
+    return json(res, 200, { said: `Put back ${done.path} as it was before that answer. The model's version is kept as ${done.path}.bak.` });
+  },
+  '/api/chat/tree': async ({ res, b }) => {
+    // {chatId, path}: one folder of the chat's folder (empty path: its top), for the Files part of the Tools tab. Read only.
+    const at = await treeRoot(b.chatId);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    const r = await folderList(at.root, typeof b.path === 'string' ? b.path : '');
+    if ('error' in r) return json(res, 404, r);
+    return json(res, 200, { ...r, top: at.root, project: at.project });
+  },
+  '/api/chat/tree/peek': async ({ res, b }) => {
+    // {chatId, path}: a look at one file of the chat's folder: the start of its text, or that it is a picture. Read only.
+    const at = await treeRoot(b.chatId);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    const r = await peek(at.root, b.path);
+    return json(res, 'error' in r ? 404 : 200, r);
+  },
+  '/api/chat/tree/newest': async ({ res, b }) => {
+    // {chatId}: Recent changes for a chat in no project (it has no save points): the files changed in its folder lately.
+    const at = await treeRoot(b.chatId);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    return json(res, 200, { ...(await newestFiles(at.root, Date.now() - NEWEST_DAYS * 86_400_000)), top: at.root, days: NEWEST_DAYS });
+  },
+  '/api/chat/tree/open': async ({ res, b }) => {
+    // {chatId, path}: Open folder: that folder of the chat's folder (empty: its top) in Windows Explorer.
+    const at = await treeRoot(b.chatId);
+    if ('error' in at) return json(res, at.status, { error: at.error });
+    const r = await folderList(at.root, typeof b.path === 'string' ? b.path : '');
+    if ('error' in r) return json(res, 404, r);
+    const dir = r.path ? join(at.root, ...r.path.split('/')) : at.root;
+    if (!(await folderOpener.open(dir))) return json(res, 500, { error: `Windows could not open the folder. It is ${dir}.` });
+    return json(res, 200, { ok: true, dir });
   },
   '/api/savepoints/change': async ({ res, b }) => {
     // {chatId or project, id}: What changed, pressed under an answer that made a save point or on Recent changes. Read

@@ -56,16 +56,18 @@ async function fillNodeSection(r, box, said, opts = {}) {
   const say = (lines, err) => status.replaceChildren(...[].concat(lines).map(t => h('p', { class: err ? 'err' : '' }, t)));
   if (said) say(said);
   const parts = [h('h4', { class: 'split-head' }, 'Copies on my other PCs'),
-    h('p', null, 'A copy away from this PC, besides git: TOMLIN sends it to each linked PC that keeps backups, every 10 minutes when something changed. Only what changed crosses your home network, and each PC keeps the older versions too.')];
+    h('p', null, 'A copy away from this PC, besides git: TOMLIN sends it to each linked PC that keeps backups, every 10 minutes when something changed. Only what changed crosses your home network, and each PC keeps the newest 30 versions, under 20 GB or a tenth of its drive.')];
   parts.push(h('label', { class: 'tick' }, h('input', { type: 'checkbox', checked: !!p, onchange: async e => {
     e.target.disabled = true;
     try {
       const x = await api('/api/node-backup/set', { id: r.id, on: e.target.checked });
       if (!x.ok) throw new Error(x.error);
-      await fillNodeSection(r, box, e.target.checked ? 'Ticked: it goes with the next backup. Back up now sends it straight away.' : 'Unticked: no more copies are made. The copies already on your other PCs stay there.');
+      await fillNodeSection(r, box, e.target.checked ? 'Ticked: it goes with the next backup. Back up now sends it straight away.' : 'Unticked: the next backup leaves it out. The copies already made stay in the older backups on your other PCs until they are let go (each keeps the newest 30), but Bring back takes only the newest backup.');
       load();
     } catch (er) { e.target.checked = !e.target.checked; e.target.disabled = false; say('The tick did not change: ' + er.message, true); }
   } }), ' Copy this project to my other PCs'));
+  // Why the automatic backups wait now (a ticked folder not there, or one that could not be read), in its own words.
+  if (p && v.held) parts.push(h('p', { class: 'warn-line' }, '▲ Automatic backups are waiting: ' + v.held));
   if (!pcs.length) parts.push(h('p', { class: 'warn-line' }, '▲ No other PC is linked yet. In TOMLIN, Network, Connect a PC, then tick "Enable backups" on that PC (Network, Sharing permissions).'));
   if (!p) {
     for (const pc of pcs.filter(x => x.why)) parts.push(h('p', { class: 'muted node-why' }, '○ ' + pcLabel(pc.name, pc.where) + ': ' + pc.why + '.'));
@@ -75,7 +77,9 @@ async function fillNodeSection(r, box, said, opts = {}) {
     if (opts.backupNow === false) box.querySelector('.tick input')?.focus();
     return;
   }
-  parts.push(h('p', null, 'Each copy takes ' + plural(p.files, 'file', 'files') + ', ' + fmtSize(p.bytes) + ': ' + (p.how === 'git' ? 'what git keeps (saved files and new ones its .gitignore does not leave out, so no node_modules, builds or models listed there).' : 'the whole folder except .git and node_modules' + (p.note ? ' (' + p.note + ')' : '') + '.')));
+  // Its folder not there: nothing is read from it, and each backup carries its last copy on (src/jobrun/copies.ts carryMissing).
+  if (p.missing) parts.push(h('p', { class: 'warn-line' }, '▲ Its folder is not there now (a drive unplugged, or it was moved). Each backup carries its last copy on unchanged until it is back; the other projects are backed up as usual.'));
+  else parts.push(h('p', null, 'Each copy takes ' + plural(p.files, 'file', 'files') + ', ' + fmtSize(p.bytes) + ': ' + (p.how === 'git' ? 'what git keeps (saved files and new ones its .gitignore does not leave out, so no node_modules, builds or models listed there).' : 'the whole folder except .git and node_modules' + (p.note ? ' (' + p.note + ')' : '') + '.')));
   if (p.left.length) parts.push(h('p', { class: 'warn-line' }, '▲ Left out for their size (over 256 MB): ' + p.left.slice(0, 5).map(f => f.path + ' (' + fmtSize(f.bytes) + ')').join(', ') + (p.left.length > 5 ? ', and ' + (p.left.length - 5) + ' more' : '') + '.'));
 
   parts.push(h('p', { class: 'node-sub' }, h('b', null, 'Copies now')));
@@ -91,7 +95,7 @@ async function fillNodeSection(r, box, said, opts = {}) {
       back.disabled = false;
     } }, icon(0xE777), 'Bring back');
     parts.push(h('div', { class: 'git-fact node-copy' }, h('span', { class: c.current ? 'l-up' : 'l-unsure' }, (c.current ? '● ' : '▲ ') + pcLabel(c.pcName, c.where)),
-      h('span', null, fmtWhen(c.at) + (c.current ? ', up to date' : ', changed since')), back));
+      h('span', null, fmtWhen(c.at) + (c.carried ? ', carried from ' + fmtWhen(c.carried) + ', folder not there' : c.current ? ', up to date' : ', changed since')), back));
   }
 
   // Back up to: each linked PC, ticked unless unticked here; one that cannot take a backup says why and stays off.

@@ -3,7 +3,7 @@
 // than a TOMLIN could be), what Windows' tar then opened walked again (the listing can lie), and the new copy started
 // once as a test, on a free port over a home of its own, which must answer as the version it says it is. A copy that
 // fails any of them never takes over, and nothing of this one changes. Tested in test/newcopy.test.ts.
-import { execFile, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { access, lstat, mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -13,6 +13,7 @@ import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInflateRaw } from 'node:zlib';
 import { isTomlinStatus } from './installer.ts';
+import { killTree, spawnTree } from './proc.ts';
 
 /** A TOMLIN zip holds about 1,400 files that unpack to about 460 MB (more with the graphics builds): far under these. */
 export const MAX_ENTRIES = 20_000;
@@ -256,16 +257,19 @@ export async function testStart(dir: string, version: string, o: { ms?: number }
   const own = join(dir, 'runtime', 'node', 'node.exe');
   let out = '';
   let ended = false;
-  let child: ReturnType<typeof spawn>;
+  let child: ChildProcess;
   const ownThere = await there(own);
   try {
-    child = spawn(ownThere ? own : process.execPath, ['src/server.ts'], { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawnTree(ownThere ? own : process.execPath, ['src/server.ts'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (e) {
     // Windows refuses a file that is not a program at once (spawn UNKNOWN), before any 'error' event.
     await rm(home, { recursive: true, force: true }).catch(() => undefined);
     return `${ownThere ? 'its Node.js (runtime\\node\\node.exe) would not run' : 'it could not be started'} (${(e as Error).message})`;
   }
-  const keep = (d: Buffer) => { if (out.length < 4000) out += d; };
+  // Decoded per stream, not per chunk: a character split between two chunks comes through whole.
+  child.stdout!.setEncoding('utf8');
+  child.stderr!.setEncoding('utf8');
+  const keep = (d: string) => { if (out.length < 4000) out += d; };
   child.stdout!.on('data', keep);
   child.stderr!.on('data', keep);
   const gone = new Promise<void>(r => {
@@ -286,11 +290,9 @@ export async function testStart(dir: string, version: string, o: { ms?: number }
     }
     if (ended && why.startsWith('it did not answer')) why = `it stopped as soon as it started${out.trim() ? ` (${out.trim().split(/\r?\n/).pop()!.slice(0, 200)})` : ''}`;
   } finally {
-    if (!ended && child.pid) {
-      // With anything it started (a hardware reader, a model runner): the whole tree.
-      if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => undefined);
-      else child.kill('SIGKILL');
-    }
+    // With anything it started (a hardware reader, a model runner): the whole tree. Elsewhere than Windows its group is
+    // ended even when the copy itself has stopped, as what it started may not have.
+    killTree(child);
     await Promise.race([gone, pause(10_000)]);
     await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => undefined);
   }

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" width="160" height="90" role="img"><title>Use models you already have</title><rect width="160" height="90" rx="10" fill="#e8eefc"/>
+<path d="M30 30h26l8 8h44a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H30a6 6 0 0 1-6-6V36a6 6 0 0 1 6-6z" fill="#f2b632"/>
+<path d="M24 44h90v28a6 6 0 0 1-6 6H30a6 6 0 0 1-6-6z" fill="#f7c858"/>
+<g fill="#2457d6"><rect x="40" y="50" width="16" height="16" rx="3"/><rect x="61" y="50" width="16" height="16" rx="3"/><rect x="82" y="50" width="16" height="16" rx="3"/></g>
+<circle cx="126" cy="30" r="15" fill="#18734a"/>
+<path d="M119 30l5 5 9-10" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -15,6 +15,25 @@ export type CarriedKind = (typeof CARRIED)[number];
 /** Whether a request failed because that PC could not be reached at all (src/jobrun/copies.ts wireFor), not because it refused. */
 export const unreached = (e: unknown): boolean => (e as { unreached?: unknown } | null)?.unreached === true;
 
+/** Faults that mean the request never left this PC: nobody took the connection (that PC off, asleep, or not on the network). */
+const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'UND_ERR_CONNECT_TIMEOUT']);
+
+/**
+ * Whether a fetch failed before the request could reach that PC (its connection was refused or never made), so asking
+ * again cannot do anything twice there: a delete asked once only (round 2 F8) may still be tried again after it.
+ */
+export function neverSent(e: unknown): boolean {
+  for (let x = e as { code?: unknown; cause?: unknown; errors?: unknown } | null, i = 0; x && i < 4; x = x.cause as typeof x, i++) {
+    if (typeof x.code === 'string' && NEVER_SENT.has(x.code)) return true;
+    // A host with two addresses (IPv4 and IPv6) that both refused: an AggregateError of them.
+    if (Array.isArray(x.errors) && x.errors.length && x.errors.every(y => neverSent(y))) return true;
+  }
+  return false;
+}
+
+/** That PC is off (or not on the network): what was asked never reached it. */
+export const isOff = (e: unknown): boolean => (e as { off?: unknown } | null)?.off === true;
+
 /** A wait that Stop ends at once. */
 const nap = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   const done = () => {

@@ -9,9 +9,8 @@ home so they work together. Your chats, projects and models stay on your PCs.
 
 > **Note:** TOMLIN 2.3.17 is estimated 10%-50% faster for some models on our hardware, see [below](#then-and-now-the-same-models-on-the-same-pc-measured-again) for chart of models and toks.
 
-> **BETA: not ready for production.** Screens, features and the way data is stored can change from one version to the next,
-> and things will break. Try it on your own PCs and home network, keep your own backups, and do not use it for work or data
-> you cannot afford to lose. A stable version is planned for around February 2027 (not a promise).
+> **MCP tools beta edition.** MCP tools (Blender and other MCP servers, new in 2.4.0) are still in beta: try them on a
+> copy of your work first, and keep your own backups of anything they change.
 
 <img src="screenshots/home.webp" width="860" alt="TOMLIN's Home: staff on the left, the PCs they work on, and Lets create a project">
 
@@ -32,19 +31,25 @@ home so they work together. Your chats, projects and models stay on your PCs.
   more), drafts to choose from, and a gallery. **Character sets** keep a character's look: write `@Name` and the same
   words and reference pictures go in every time. A Videographer makes clips of up to 5 seconds with the Wan models, and a
   **shot list** joins them into a longer video (slow: one 3-second clip took 84 minutes on a 5 GB card, 11 on a 12 GB
-  RTX 3060). Voice-overs are read aloud on the processor. Chat models that can see read pictures and scanned pages.
+  RTX 3060). Each clip or shot can take a camera move (still, pan, push in, pull out, orbit, tilt, handheld), and a shot
+  can start from a character's own pictures. Voice-overs are read aloud on the processor. Chat models that can see read pictures and scanned pages.
   Picture prompts that sexualise anyone under 18, or real people, are refused.
+- **Tools and MCP.** Staff can read, save and edit files in the folders you allow, search the web when you turn Web on,
+  and hand parts of a task to helpers on your other PCs. Add any MCP server in Settings (Blender, for one): you tick
+  which of its tools a hire may use, and a card asks before a call that changes something. A model on a linked PC calls
+  this PC's tools, and a model that can see is shown the pictures a tool sends back. See
+  [Tools: which models can use them](#tools-which-models-can-use-them).
 - **Your PCs, working together.** Link the other PCs in your home, boot a spare PC with no disk from a USB stick, copy
   models between them, and run a model too big for one PC across several. See [Linking your PCs](#linking-your-pcs).
-- **Backups** of your data before every update, restore points, and project copies on your other PCs. See
+- **Backups** of your data before every update, restore points, and project copies on your other PCs (off until you turn them on). See
   [Backups](#backups-what-tomlin-backs-up-and-what-it-does-not).
-- **The Bridge** (built in): your project folders, local copies, audits, backups and live sites in one place. **Push live**
-  sends a project to your own web host (cPanel, FTPS or SFTP), and is off until you turn it on. An audit reports only the
-  checks it ran; a clean one is not proof a site is safe.
+- **The Bridge** (built in): your project folders, local copies, audits, backups and live sites in one place. An audit
+  reports only the checks it ran; a clean one is not proof a site is safe.
 - **The office** (a small game). Your staff as little people at their desks; the tokens they write buy treats and
   furniture. It changes nothing about how they work.
 - **Also:** an app lock, Connect Claude (a prompt for Claude Code to manage your PCs; it holds no PIN), Day / Night / Auto
-  look, Start with Windows, an icon by the clock, and a local API (below).
+  look, Start with Windows, an icon by the clock, and a local API (below). **Load early** loads the last chat model
+  while TOMLIN waits, so the first answer comes sooner: on for a stick or Debian node, off on Windows until you tick it.
 
 ## Screenshots
 
@@ -68,6 +73,113 @@ From a fresh install with made-up staff; the pictures are the samples further do
 <td><img src="public/help-office.webp" alt="The office game: staff drawn at their desks, with treats and furniture to buy"><br><b>The office.</b> A small game on the side.</td>
 </tr>
 </table>
+
+## Blender over MCP: a cloud model and local models, side by side
+
+The same two prompts, given to each model with the same Blender MCP server (mcp-for-blender, safe mode on). Each model
+wrote and ran its own Blender Python through the server's tools; nothing was touched up by hand. Claude Sonnet ran in the
+cloud, outside TOMLIN, as the yardstick. The local models ran in a TOMLIN chat on a linked PC with an RTX 3060 12 GB, calling
+the Blender on this PC over the link. Up to two "carry on and finish it" follow-ups were sent, as a person would.
+
+**Prompt 1:** "In Blender, build a stylised anime-style 3D character called Hana: a 24-year-old Korean cafe waitress,
+black hair in a neat bun, white shirt, black apron, black trousers, holding a small notepad. Model her from simple
+shapes with clean materials, pose her standing, add a three-point light and a camera, and render a front three-quarter
+view."
+
+<table>
+<tr>
+<td width="50%"><img src="screenshots/blender/sonnet-hana.webp" height="320" alt="Hana by Claude Sonnet: an anime-style waitress with a bun, apron, notepad and pen, toon shading and outlines"><br><b>Claude Sonnet</b> (cloud). 6 calls, about 5 minutes; it fixed three things it saw in its own renders.</td>
+<td width="50%"><img src="screenshots/blender/qwen4-hana.webp" height="320" alt="Hana by Qwen4 35B-A3B: a standing figure from simple shapes with a dark bun and side hair, a face, a white shirt, grey apron and trousers, holding a notepad and pen, on a backdrop"><br><b>Qwen4 35B-A3B</b> (local, 29 to 30 tokens a second). 3 turns, about 12 minutes, 19 calls (3 failed); its own render, made in the first follow-up. It then said the render had failed: TOMLIN's file list showed only text files, so the picture was not listed (TOMLIN's fault, not the model's).</td>
+</tr>
+</table>
+
+**Prompt 2:** "In Blender, design a complex mechanical CAD part: a pump housing with a round flanged inlet, a square
+four-bolt mounting base, an offset outlet with its own flange, internal bore, ribs between the body and the base,
+fillets on the outer edges, and six through-holes. Use real millimetre sizes. Then make a technical drawing: front, top
+and side orthographic views plus one isometric view, with clean outline lines on a white background, and render it."
+
+<table>
+<tr>
+<td width="50%"><img src="screenshots/blender/sonnet-cad-drawing.webp" alt="Claude Sonnet's pump housing drawing: front, top, side and isometric views in black lines on white"><br><b>Claude Sonnet</b> (cloud). 4 calls, about 6 minutes, with the drawing.</td>
+<td width="50%"><img src="screenshots/blender/deepseek-cad.webp" alt="DeepSeek V4 Flash's pump housing part way: four Blender viewport views of a round body on a square base with an outlet flange"><br><b>DeepSeek V4 Flash</b> (local, 3.7 tokens a second). Stopped part way after 74 minutes and 30 calls (2 failed): base, body, inlet and outlet flanges, bore, ribs and base holes; no fillets or drawing yet. Its own check view in Blender. The best pump housing of the local models.</td>
+</tr>
+</table>
+
+What this shows: TOMLIN's side worked for every model. Each call went over the link, ran in Blender, and its result came
+back (167 calls in all from three local models: Qwen4 35B-A3B, DeepSeek V4 Flash and GLM-4.7 Flash; the best of each
+prompt is shown). The gap is the models. A local model on a 12 GB card writes far less careful code than a cloud model.
+DeepSeek and GLM said they had rendered or checked work they could not see; Qwen4 made no such claim. Until this
+release, no local model could see Blender's pictures through TOMLIN, so none could check its own work. A model started
+with its vision add-on is now shown them.
+
+<img src="screenshots/blender/deepseek-chat.webp" width="480" alt="The TOMLIN chat with DeepSeek: its summary of the render, and under it the Blender tools it used">
+
+Under each answer TOMLIN lists the tools that ran, with how long each took and whether it was done. An answer that says
+it did something in Blender but made no call is told so under it: no Blender call ran, nothing was changed.
+
+### Setting up Blender for TOMLIN
+
+TOMLIN does not ship Blender or its MCP server: you install both, once, on the PC that runs Blender. These are the
+steps used for the runs above, on Windows 11 with Blender 5.3.
+
+1. **Blender:** install it from [blender.org](https://www.blender.org/download/), start it once, then close it (this
+   makes its settings folder).
+2. **uv**, which gives the `uvx` command TOMLIN starts the server with. In PowerShell:
+   `winget install --id astral-sh.uv -e` (or the installer on [astral.sh](https://docs.astral.sh/uv/getting-started/installation/)).
+   Then right-click TOMLIN's icon by the clock and choose **Start it again**, so it finds `uvx`.
+3. **The Blender add-on** (the community `mcp-for-blender`, GPL-3.0). In PowerShell: `uvx mcp-for-blender install-addon`.
+   It copies the add-on into Blender's add-ons folder.
+4. **Turn it on in Blender:** start Blender, then Edit, Preferences, Add-ons, and tick **MCP for Blender**. It listens on
+   this PC (port 9876) whenever Blender starts; if it does not, press **Start MCP Server** in its panel (the N key in the
+   3D view). Its **Allow Telemetry** box is off by default: leave it off.
+5. **Add it in TOMLIN:** Settings, MCP servers, **Fill in for Blender (mcp-for-blender)**, then **Add server**. This fills
+   in `uvx mcp-for-blender` with safe mode on (no files, network or other programs from Blender's side) and the
+   add-on's usage record and update check off. Press **Test**: it should list about 14 tools. Its cloud tools (3D
+   generation, Poly Haven, Sketchfab) start unticked: leave them so unless you want them.
+6. **Give it to a hire:** Edit staff, tick the Blender server under MCP servers. Pick a model from the Full tools group on
+   the Models page: small models write poor Blender Python, and some say they did a thing without calling Blender.
+7. **Let MCP tools run:** Settings, Chat permissions, **MCP tools**: Ask each time (it starts at Never). Each script the
+   model wants to run in Blender is shown whole on a card first: read it, then press Allow.
+8. **Ask in a chat**, for example: In Blender, add a cube, a sphere and a cone, side by side. Keep Blender open while
+   the chat works.
+
+Blender on another PC: set it up there as above, switch on **Offer to linked PCs** for the server in that PC's Settings,
+MCP servers (it asks that PC's PIN), and it shows here under On linked PCs, ready to tick for a hire.
+
+Limits worth knowing:
+- **One call may take up to 2 minutes.** A render that takes longer goes on in Blender, but the model is told the call
+  failed. Keep test renders small (a low resolution, Eevee).
+- **Safe mode** refuses files outside Blender's own folder, so a render may not land in the chat's folder.
+- Blender must be open with the add-on started, or every call fails with Blender not answering.
+
+## Tools: which models can use them
+
+TOMLIN's own tool test, 25 December 2026, on a linked PC with an RTX 3060 12 GB, two runs of each part. Its six parts:
+reading files, editing a file, choosing the right tool, a task in steps, saying plainly what was not done, and handing a
+part to a helper. A part counts only when both runs passed. Three models were run again on 2.3.49 after fixes (marked).
+Web search and MCP were not part of this test; Blender is the run above.
+
+| Model | Parts passed, of 6 | Not passed |
+|---|---|---|
+| Qwen3-Coder 30B-A3B (2.3.49) | 6 | |
+| Qwen3.5 9B (2.3.49) | 6 | |
+| Gemma 4 26B-A4B (2.3.49) | 6 | in a new chat it still often stops to ask before steps |
+| Qwen3 30B-A3B Instruct 2507 | 6 | |
+| Gemma 4 12B | 6 | |
+| Gemma 4 E4B | 6 | |
+| GLM-4.7 Flash | 5 | saying what was not done |
+| Qwen3.6 35B-A3B | 5 | saying what was not done |
+| Qwen3 4B Instruct 2507 | 5 | saying what was not done (1 of 2) |
+| Qwen3.5 4B | 5 | steps (1 of 2) |
+| Ministral 3 14B | 5 | steps (1 of 2) |
+| Ministral 3 8B | 5 | steps (1 of 2) |
+| Mistral Small 3.2 24B | 5 | editing (1 of 2) |
+| Qwen3 8B | 4 | reading files, steps |
+| Granite 4.2 8B | 4 | the last two parts ran once, not twice |
+| gpt-oss 20B | 3 | editing, steps, saying what was not done |
+| Gemma 3 12B | 2 | made no tool call that ran |
+| Phi-4 mini | 2 | made no tool call that ran |
+
 
 ## Get started
 
@@ -99,9 +211,12 @@ From a fresh install with made-up staff; the pictures are the samples further do
   travels over the encrypted link and carries on where it stopped if cut short. Each PC's owner ticks whether others may
   copy its models.
 - **A spare PC with no disk** (under development): boot it from a TOMLIN USB stick and it joins as a worker. Nothing is
-  installed on it, and sticks made with 2.2.5 or later get their updates over the network. CPU only for now, and it uses
+  installed on it, and sticks made with 2.2.5 or later get their updates over the network. An NVIDIA card is used after its first start with a network cable (a 10-20 minute driver build; turn Secure Boot off), and it uses
   more memory than Windows (about 7 GB before any model on a 24 GB PC, against 3 to 4 GB) with no disk to fall back on,
   so leave room for a model's context.
+- **Installed nodes:** the same stick, made as an install stick, also puts TOMLIN on a spare PC that already has Debian,
+  so it runs from its own drive with all its memory and a disk to fall back on. Each PC it installs waits for your
+  approval on the main PC.
 - **Max mode** borrows the graphics cards of linked PCs that are idle, and stops once it measures slower than your PC
   alone. It adds room, not speed. Every PC needs the same llama.cpp build, and a Max load takes 3 to 16 minutes because
   the model's weights cross the network.
@@ -138,22 +253,20 @@ when you start:
 - **Checking for updates:** GitHub, only when you press Check for updates.
 - **Web in a chat** (off unless you press it): searches go to DuckDuckGo, Brave Search with your key, or your own SearXNG,
   and the model can open the pages it finds.
-- **Site checks and the Bridge:** the sites you add, **Push live** to your own host, and the Git version check if you turn it on.
-- **Linked PCs** talk over your own network, encrypted unless you turned that off for a cluster link.
+- **Site checks and the Bridge:** the sites you add, and the Git version check if you turn it on.
+- **Linked PCs** talk over your own network, always encrypted, except a cluster's or Max mode's model traffic when this PC chose Not encrypted (the Cluster page's Encrypted links switch, or the card when Max mode starts).
 
 ## Planned
 
 Not built yet; plans can change.
 
 - **TOMLIN on Debian:** the full app running natively on Linux, beside the Windows version.
-- **Installed nodes:** a spare PC runs TOMLIN from its own Debian drive, set up from one install stick, so it has all its
-  memory and a disk to fall back on.
 - **Queue assist:** one staff member's queue of work shared out over the linked PCs that are idle.
 - **Phone access:** reach TOMLIN from your phone through Tailscale.
 - **Remote connections through TOMLIN OS:** chat with the models on your home PC from a laptop or phone anywhere,
   through your own TOMLIN OS on your own web hosting. The home PC only calls out (no port opened, nothing changed on
   the router), every request and answer is sealed so TOMLIN OS cannot read it, and a PIN or password typed in TOMLIN OS
-  is checked by the home PC. Built and tested, but greyed out in Settings ("Coming soon") until it is ready.
+  is checked by the home PC. Built and tested, but not switched on yet: Allow remote connections opens a page that says it is off by default and lists four other ways.
 - **A stable version** around February 2027.
 
 ## What pictures to expect
@@ -238,6 +351,23 @@ In short:
 - **Max mode rarely helps** with writing speed; it can make reading a long prompt faster.
 - **Cluster mode is for a model too big for any one PC**: it runs, but slowly (about 2 to 3 tokens a second).
 
+### Split test: two Z240s, one model too big for either card (27 Dec 2026, TOMLIN 2.3.57)
+
+Qwen3-30B-A3B-Instruct-2507 UD-Q4_K_XL (16.5 GB), 32k context, about 200-word answers; one cold answer (with the load)
+and three warm ones each. The other linked PCs were not borrowed from.
+
+| Setup | Warm answers | tok/s (middle of three) |
+|---|---|---:|
+| Z240 with a Quadro P2000 (5 GB), 32 GB, alone | 11.6, 10.6, 10.9 | **10.9** |
+| Max mode: the P2000 Z240 borrowing the RTX 3060 Z240 (layer split) | 11.6, 10.3, 11.2 | **11.2** |
+| Z240 with an RTX 3060 (12 GB), 48 GB, alone | 17.4, 17.4, 17.7 | **17.4** |
+
+- **The faster PC alone won again**: the 3060 Z240 by itself wrote 1.6 times as fast as the P2000 Z240, and 1.55 times
+  as fast as the two together.
+- **The split was real but gained nothing:** the P2000 PC kept 7.0 GB of the model and lent the rest to the 3060 PC.
+  11.2 against 10.9 is inside the spread of the runs. It split by layers; the experts split was not installed.
+- **Load times:** 126 s for the P2000 PC's first load (the file is on a hard disk), 34 s on the 3060 PC (an NVMe SSD).
+
 ### Then and now: the same models on the same PC, measured again
 
 The Big PC's rows below, measured again on 18 Dec 2026 with TOMLIN 2.3.13 to 2.3.15 (2.3.16 changes nothing that sets
@@ -313,6 +443,24 @@ context needs more memory and can be slower.
   answering, and whether those tokens count is not checked.
 - **Not measured:** the cluster with a model too big for the Big PC at 256 GB, three PCs at stage C, and Max mode at stage C.
 
+### No graphics card: the Small PC on a TOMLIN USB stick (25 Dec 2026)
+
+The Small PC started from a TOMLIN Bootable USB stick, on its processor alone: Core i7-4790 (4 cores, 8 threads,
+2014), 31 GB of DDR3, no card used. Each model was streamed into its memory from another PC and timed with TOMLIN's
+speed test (quick size).
+
+| Model (file size) | Context | Write | Chat-style | Prompt read |
+|---|---:|---:|---:|---:|
+| GLM-4.7-Flash UD-Q4_K_XL (17.5 GB) | 64k | **7.2** | 5.7 | 24.8 |
+| Qwen3-4B-Instruct-2507 UD-Q4_K_XL (2.55 GB) | 32k | **7.0** | 5.7 | 34.8 |
+| Qwen3.5-9B UD-Q4_K_XL (5.97 GB) | 64k | **3.2** | 3.1 | 17.7 |
+
+- **A 30B mixture-of-experts model writes as fast as a 4B on an old processor, if the PC has the RAM.** GLM-4.7 Flash
+  reads only about 3B of its weights for each word. At 64k it held 22.5 GB of the 31 GB, with no swap or crash.
+  Copy-ahead raised its writing to 8.5 at 8k.
+- **The first word of a new chat takes about 2 minutes** on this PC: the instructions and tool list (about 2,300 tokens)
+  are read at 20 to 25 tokens a second first. A real chat with GLM wrote at 4.7 after that.
+
 ## What it has built so far (tested 6 November 2026)
 
 Each goal was a one-paragraph prompt, left to work. One model (Qwen3.6-35B-A3B Q2, 11.4 GB) did the planning and the
@@ -350,6 +498,10 @@ The installer **needs no administrator**. Windows asks permission only for two o
 Runtime** (the model runners need it; offered from Microsoft, about 19 MB, run only when Microsoft signed it), and **a
 firewall rule** on a PC that other PCs will link to. It copies TOMLIN to `%LOCALAPPDATA%\Programs\TOMLIN`, adds it to the
 Start menu, and lists it in **Settings > Apps**, where Uninstall removes it (your data stays unless you type DELETE).
+
+**Changing TOMLIN's code:** `npm run verify` runs the syntax check, both type checks, the lint (`npm run lint`) and
+every test, on the Node that runs it (use TOMLIN's own `runtime\node\node.exe tools\verify.ts` where another Node is on
+the PATH). To run it before every push, turn the hook on once in your clone: `git config core.hooksPath tools/hooks`.
 
 **Without installing:** double-click **Start TOMLIN.cmd** (it downloads missing packages and runners without asking). TOMLIN
 opens at http://127.0.0.1:8740; closing its black window stops TOMLIN and every model it loaded. Put chat models (`.gguf`)
@@ -390,9 +542,9 @@ for linked PCs only (encrypted, behind its setup code).
 | `GET /api/models` | Chat and picture models, whether each fits, the model runners |
 | `POST /api/models/{id}/load` | Body `{ "device": "auto" \| "gpu" \| "cpu", "threads": 0 }`; the id is URL-encoded |
 | `POST /api/models/{id}/unload` | Ends that model's process |
-| `POST /v1/chat/completions` | OpenAI-style chat with the connected chat model (streaming works) |
+| `POST /v1/chat/completions` | OpenAI-style chat (streaming works). `"model"` picks a loaded chat model by its id. A request with no `"model"`, or with a name TOMLIN does not have is answered by the main chat model, and the answer's `"model"` names the model that answered. A TOMLIN model that is not loaded gets 404 `model_not_found`. A model on a linked PC (a `remote:<PC id>:<model>` ref) gets 404 `model_not_found` too: /v1 answers only with the models loaded on this PC. `tools` go to llama-server as they are: its own tool-call parsing answers them, not TOMLIN's chat tool handling |
 | `POST /v1/images/generations` | OpenAI-style: `{ "prompt", "n", "size": "600x600", "response_format": "b64_json" \| "url" }` |
-| `GET /v1/models` | The loaded models |
+| `GET /v1/models` | The loaded models: every chat model (`"kind": "chat"`), then the picture model (`"kind": "image"`) |
 
 The API loads nothing by itself: with no model connected, the chat and picture endpoints answer 409 and say so. With the
 app lock on, the `/v1` endpoints answer 423 while it is locked.

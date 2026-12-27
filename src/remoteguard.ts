@@ -45,6 +45,8 @@ export class RemoteSessions {
       this.open.delete(name);
       return false;
     }
+    // Taken out and put back, so it moves to the end: add() then ends the one idle longest, not the oldest made.
+    this.open.delete(name);
     this.open.set(name, mono());
     return true;
   }

@@ -50,7 +50,8 @@ export async function widenForWeb(runner: Pane, say: (text: string) => void, sig
   }
   say(`Web is on: starting ${entry.name} again with a context of ${plan.ctx.toLocaleString('en-GB')} tokens, to leave room for pages…`);
   await runner.disconnect();
-  const got = await connectChat(id, ask.asked, ask.threads, false, { ...run, ctx: plan.ctx });
+  // A normal load at that context (o.ctx), not a speed test's try: the context note, the automatic cache and the log go as for any load.
+  const got = await connectChat(id, ask.asked, ask.threads, false, undefined, undefined, { ctx: plan.ctx });
   const why = 'error' in got ? got.error : await loaded(got.runner, id, signal);
   if (!why && 'runner' in got) {
     say([webCtxWords(run.ctx, plan.ctx), plan.limit].filter(Boolean).join(' '));
@@ -58,7 +59,7 @@ export async function widenForWeb(runner: Pane, say: (text: string) => void, sig
   }
   // Did not load with the larger context: back to how it ran, and said.
   say(`${entry.name} did not start with ${plan.ctx.toLocaleString('en-GB')} tokens (${why.replace(/\.$/, '')}). Starting it again as it was…`);
-  const back = await connectChat(id, ask.asked, ask.threads, false, run);
+  const back = await connectChat(id, ask.asked, ask.threads, false, undefined, undefined, { ctx: run.ctx });
   const backWhy = 'error' in back ? back.error : await loaded(back.runner, id, signal);
   if (backWhy || !('runner' in back)) throw new Error(`${entry.name} could not be started again: ${(backWhy || 'it did not load').replace(/\.$/, '')}. Press Connect beside the model to load it.`);
   say(`Web is on, but ${entry.name} stays at ${run.ctx.toLocaleString('en-GB')} tokens, so pages will fill it after a page or two.`);

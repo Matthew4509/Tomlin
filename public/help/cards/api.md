@@ -22,3 +22,12 @@ Calls lists when, which app, what and the answer. Show all shows every call.
 ## Usual mistakes
 - A lost key cannot be shown again: Remove it under Keys and make a new one.
 - A PC linked with a guest pass is never listed: a guest link carries no app calls.
+
+## Apps that send tools
+Place: Settings > API
+An app that sends its own tools to POST /v1/chat/completions gets the model as it is: TOMLIN does none of a chat's tool work for it.
+- Your app runs the tools. TOMLIN shows no cards for them.
+- A broken call comes back as it came, not asked again with the reason.
+- Qwen 3.5 and later can be slower with tools here than in a chat.
+- A /v1 ask never uses the MCP servers.
+- A model started without its own chat template cannot take tools.

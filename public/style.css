@@ -643,7 +643,7 @@ dialog#code-save::backdrop { background: rgba(0,0,0,.55); }
 /* Shell: the rail on the left, then Home or the two panes */
 .shell { flex: 1; display: flex; min-height: 0; }
 .shell > .panes { flex: 1; min-width: 0; }
-.shell:not([data-view="chat"]) > .panes, .shell:not([data-view="home"]) > .home, .shell:not([data-view="nodes"]) > #nodes, .shell:not([data-view="thispc"]) > #thispc, .shell:not([data-view="updates"]) > #updates-page, .shell:not([data-view="cluster"]) > #cluster-page, .shell:not([data-view="guests"]) > #guests-page, .shell:not([data-view="models"]) > #models-page, .shell:not([data-view="settings"]) > #settings, .shell:not([data-view="data"]) > #settings-data, .shell:not([data-view="perms"]) > #settings-perms, .shell:not([data-view="colours"]) > #settings-colours, .shell:not([data-view="usb"]) > #settings-usb, .shell:not([data-view="remote"]) > #settings-remote, .shell:not([data-view="addpc"]) > #settings-addpc, .shell:not([data-view="allchats"]) > #allchats-page, .shell:not([data-view="manage"]) > #settings-manage, .shell:not([data-view="roles"]) > #settings-roles, .shell:not([data-view="storage"]) > #storage-page, .shell:not([data-view="modelstore"]) > #modelstore-page, .shell:not([data-view="help"]) > #help { display: none; }
+.shell:not([data-view="chat"]) > .panes, .shell:not([data-view="home"]) > .home, .shell:not([data-view="nodes"]) > #nodes, .shell:not([data-view="thispc"]) > #thispc, .shell:not([data-view="updates"]) > #updates-page, .shell:not([data-view="cluster"]) > #cluster-page, .shell:not([data-view="guests"]) > #guests-page, .shell:not([data-view="models"]) > #models-page, .shell:not([data-view="settings"]) > #settings, .shell:not([data-view="data"]) > #settings-data, .shell:not([data-view="perms"]) > #settings-perms, .shell:not([data-view="mcp"]) > #settings-mcp, .shell:not([data-view="colours"]) > #settings-colours, .shell:not([data-view="usb"]) > #settings-usb, .shell:not([data-view="remote"]) > #settings-remote, .shell:not([data-view="addpc"]) > #settings-addpc, .shell:not([data-view="allchats"]) > #allchats-page, .shell:not([data-view="manage"]) > #settings-manage, .shell:not([data-view="roles"]) > #settings-roles, .shell:not([data-view="storage"]) > #storage-page, .shell:not([data-view="modelstore"]) > #modelstore-page, .shell:not([data-view="help"]) > #help { display: none; }
 .back { display: none; }
 .rail { flex: 0 0 248px; min-width: 0; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 10px 8px 16px; display: flex; flex-direction: column; gap: 2px; }
 .rail-head { font-size: var(--fs-md); margin: 14px 8px 4px; }
@@ -749,8 +749,6 @@ dialog.preview-big { width: min(720px, calc(100vw - 32px)); }
 .sdot[data-state="off"]::after { content: ""; position: absolute; left: -1px; right: -1px; top: 50%; height: 3px; margin-top: -1.5px; background: var(--bad); transform: rotate(-45deg); }
 .sdot[data-state="none"] { border-width: 2px; border-style: dashed; }
 @media (prefers-reduced-motion: reduce) { .sdot { animation: none !important; } }
-/* Allow unencrypted cluster links (a node's own tick, under Allow to be used as part of a cluster) */
-.node-plain { display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; }
 /* A transfer waiting on the other PC (starting it there, checking, unpacking): a small turning wheel before its line */
 /* The turning wheel in place of the yellow (!) on a PC's card in the left panel while it is being updated. */
 .net-spin.rail-spin { flex: none; width: 14px; height: 14px; margin-right: 0; }
@@ -768,6 +766,8 @@ dialog.preview-big { width: min(720px, calc(100vw - 32px)); }
 .home-start-n { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--panel); font-size: var(--fs-sm); font-weight: 700; }
 .home-head { display: flex; align-items: center; gap: 10px; }
 .home-head h2 { margin: 0; font-size: var(--fs-xl); }
+/* The X at the right end of a page's title row (home.js closePage, lib/closex.js). */
+:is(.home-head, .person-page-head) > .page-x { margin-left: auto; }
 .home-part h3, .home-setup h3 { margin: 0 0 8px; font-size: var(--fs-lg); }
 .home-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 /* Developer notes on Home: one line, the words then a button for each */
@@ -832,6 +832,8 @@ dialog.preview-big { width: min(720px, calc(100vw - 32px)); }
 .node-role-row > .node-role { flex: 0 1 auto; }
 .node-disk { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .perm-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 16px; }
+/* W11: a long tick's words wrap beside its box, not under it as a line of their own ("Let linked PCs pull TOMLIN updates from here"). */
+.perm-cols > .node-role { flex-wrap: nowrap; }
 @media (max-width: 700px) { .perm-cols { grid-template-columns: 1fr; } }
 .node-model-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .node-model-name { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
@@ -999,6 +1001,7 @@ dialog#new-chat { width: min(1040px, 96vw); }
 .team-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .team-row .rail-text { flex: 1 1 180px; min-width: 0; }
 .team-row .btn svg { vertical-align: -3px; }
+#help .home-head .btn .help-ico { vertical-align: -2px; margin-right: 2px; }
 .team-about { margin-top: 14px; }
 
 /* Staff window: your staff on the left; Hire new (the default) or Edit Staff on the right, each side scrolling on its own. */
@@ -1036,6 +1039,11 @@ dialog.ask-pop .team-actions { justify-content: center; }
 dialog.ask-pop .quick-hire { justify-items: center; }
 dialog.ask-pop .field { align-items: center; width: min(340px, 100%); }
 dialog.ask-pop .field select { width: 100%; }
+/* Add my new sticks and Add all (manage.js askList): what was found, one line a PC with Add beside it, Cancel under. */
+dialog.add-ask .add-ask-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; margin: 0 0 14px; }
+dialog.add-ask .add-ask-list { margin: 0; padding: 0; list-style: none; text-align: left; }
+/* Under a PC just added (manage.js addedMore): the same-PC line, its two buttons, and Details. */
+.manage-same { margin: 6px 0 4px; }
 dialog.ask-pop .fault { text-align: left; }
 /* The Staff menu: two tiles side by side, Hire staff (a name with the dice, then Create) and Manage staff */
 /* See all staff: everyone, under the PC they work on */
@@ -1092,7 +1100,8 @@ dialog.ask-pop .fault { text-align: left; }
 .mp-pick { font-weight: 600; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 760px) {
-  .mp-grid { grid-template-columns: 1fr; }
+  /* minmax: the widest card no longer sets the column wider than a phone (UI walk P2-6). */
+  .mp-grid { grid-template-columns: minmax(0, 1fr); }
   .mp-side { position: static; display: flex; flex-wrap: wrap; gap: 4px 6px; max-height: none; overflow: visible; }
   .mp-side h3 { width: 100%; }
   .mp-side ul, .mp-cats { display: contents; }
@@ -1192,9 +1201,11 @@ dialog.guide-dlg::backdrop { background: rgba(0,0,0,.55); }
 .guide-tile { display: grid; gap: 6px; align-content: start; text-align: left; padding: 14px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; font: inherit; }
 .guide-tile:hover, .guide-tile:focus-visible { border-color: var(--accent); box-shadow: var(--shadow); }
 .guide-tile strong { font-size: var(--fs-md); }
+.guide-pic { display: block; width: 100%; height: auto; border-radius: 8px; }
 .guide-steps { display: grid; gap: 10px; margin: 10px 0 14px; padding: 0; list-style: none; }
-.guide-step { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.guide-step { display: grid; grid-template-columns: auto 22px 1fr auto; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .guide-step-txt { display: grid; gap: 2px; }
+.guide-step-icon { color: var(--accent, currentColor); }
 dialog.finder-dlg { width: min(720px, 96vw); max-height: 92vh; overflow: auto; }
 .finder h3 { margin: 12px 0 4px; font-size: var(--fs-md); }
 .finder-done { margin: 12px 0 4px; font-size: var(--fs-lg); text-align: center; }
@@ -1414,7 +1425,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .rail-avatar.is-artist .face-img { inset: 3px; width: calc(100% - 6px); height: calc(100% - 6px); }
 .rail-name { font-weight: 500; }
 .rail-links li { padding: 0; }
-.rail-links .link { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 10px; text-decoration: none; color: var(--ink); font-size: var(--fs-md); }
+.rail-links .link { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 10px; text-decoration: none; color: var(--ink); font-size: var(--fs-md); text-align: left; }
 .rail-links .link:hover { background: var(--hover); }
 .rail-links .link svg { flex: none; color: var(--ink-soft); }
 /* Set up sits at the foot of the left panel and stays in view while the rest scrolls; folded, it is one line. */
@@ -1493,7 +1504,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .home-item { padding: 14px 16px; border-radius: var(--radius); }
 .setup-card { border-color: var(--line); border-radius: var(--radius); padding: 16px; }
 .setup-card:not(.done) { box-shadow: var(--shadow); }
-.home-ask { order: -1; padding: 20px 20px 16px; border-radius: 20px; box-shadow: var(--shadow); gap: 16px; }
+.home-ask { padding: 20px 20px 16px; border-radius: 20px; box-shadow: var(--shadow); gap: 16px; }
 .home-ask-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
 .home-ask .team-actions { justify-content: flex-end; }
 .home-empty { padding: 14px 16px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--ink-soft); font-size: var(--fs-sm); margin: 0; }
@@ -1671,10 +1682,6 @@ dialog#calc { background: var(--panel); color: var(--ink); width: min(980px, 96v
 .notify-vol input { flex: 1; max-width: 220px; }
 
 /* ---- A chat with a hire on another PC: this PC's model list, Connect and its state are hidden ---- */
-/* "Models other PCs may use" on a node: one tick per model, side by side, wrapping. */
-.node-share .node-share-list { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0; }
-.node-share .node-share-list .check { margin: 0; }
-.node-share .node-share-list > .hint { flex-basis: 100%; margin: 4px 0 0; }
 .node-busy { margin: 6px 0; font-size: 13px; color: var(--ink-soft); }
 .node-busy[data-busy="yes"], .node-busy[data-busy="loaded"] { color: var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 6px 10px; }
 .node-busy[data-busy="yes"]::before { content: "● "; }
@@ -1768,6 +1775,11 @@ body.app-locked > :not(#applock) { display: none !important; }
 .applock-head { display: flex; align-items: center; gap: 10px; }
 .applock-head .applock-mark { align-self: center; flex: none; }
 .applock-off-note { text-align: center; }
+/* Settings, App lock: Change PIN, New recovery codes and Disable PIN lock each open a card (lock.js lockCard), one step at a time. */
+.lock-card-step { display: flex; flex-direction: column; gap: 10px; }
+.lock-card-step p { margin: 0; }
+.lock-card-step .team-actions { justify-content: flex-end; margin-top: 4px; }
+.lock-card-step [hidden] { display: none; }
 /* Settings, Manage: its three tools as tiles, three across (one under another on a narrow window), each button at the foot. */
 /* All chats: search and two filters, then a tile for each chat (hover: its first message) */
 #allchats-page > * { max-width: 1100px; }
@@ -1828,8 +1840,11 @@ body.app-locked > :not(#applock) { display: none !important; }
 .applock-row .btn { width: 100%; }
 /* The PIN, then Unlock at its right: the order it is read and typed in. */
 .applock-row.applock-pin-row { grid-template-columns: minmax(0, 1fr) 7.5rem; }
+/* The node's ask: its words, the hours, then Send now at the right. */
+.applock-row.applock-ask-row { grid-template-columns: minmax(0, 1fr) 7rem 7.5rem; }
+.applock-node-about { margin: 0; }
 .applock-row input, .applock-row select { width: 100%; min-width: 0; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
-@media (max-width: 480px) { .applock-row { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 480px) { .applock-row, .applock-row.applock-ask-row { grid-template-columns: minmax(0, 1fr); } }
 /* "Keep this window open" while an update comes in: a ring mark as well as the words. */
 .applock-keep { margin: 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; }
 .applock-keep::before { content: "⟳ "; }
@@ -2156,7 +2171,8 @@ dialog#snippets-dlg::backdrop, dialog#prompt-save-dlg::backdrop { background: rg
   .home-side.folded { flex: 0 0 auto; }
   /* Hidden: a thin strip at the right with one arrow that opens it (the number above it when something is urgent) */
   .home-side.folded .home-side-sum { flex-direction: column; padding: 10px 6px; gap: 6px; }
-  .home-side.folded .home-side-tabs { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* Out of the Tab order and away from screen readers while folded: the summary itself opens it (ACC-P2-3) */
+  .home-side.folded .home-side-tabs { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; visibility: hidden; }
   .home-side.folded .home-side-open { display: inline-flex; }
   .home-side.folded .home-side-sum:hover { background: var(--track); }
   .home-side.folded .rail-count { order: -1; }
@@ -2187,8 +2203,8 @@ dialog#send-to::backdrop { background: rgba(0,0,0,.55); }
 /* Import models: the two tiles are the page itself */
 .mp-folder .team-hire { margin-top: 10px; }
 /* The search box at half the width, Search, then All | Not installed | Installed and Models on my other PCs (every list) */
-.mp-show-line { display: inline-flex; flex-wrap: nowrap; gap: 6px; align-items: center; flex: none; max-width: 100%; }
-.mp-net { border: 1px solid var(--line); background: var(--panel); color: var(--ink); white-space: nowrap; }
+.mp-show-line { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 auto; max-width: 100%; }
+.mp-net { border: 1px solid var(--line); background: var(--panel); color: var(--ink); white-space: normal; }
 .mp-bar-row { flex-wrap: wrap; align-items: center; }
 .mp-show { flex: none; }
 .mp-pager { flex-wrap: wrap; align-items: center; width: fit-content; max-width: 100%; margin: 12px 0 4px; border-radius: 18px; }
@@ -2603,17 +2619,17 @@ dialog#upd-dlg { width: min(680px, 94vw); }
 /* Settings puts its menu at the top of the left panel, alone: no PCs, staff or chats. It stays there on every page it
    opens, with the page open marked, so the next one is one press away. Every other page has no menu at the foot of the
    panel: the TOMLIN - HOME and Settings lines were removed (Home is the logo and the Home row, Settings is the top bar). */
-.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"]) > .rail > :not(#rail-setup-fold) { display: none; }
-.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"]) > .rail > .rail-setup { position: static; margin: 0; padding: 0; border-top: 0; background: transparent; }
-.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"]) > .rail #rail-settings-sub { padding-left: 14px; }
-.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="remote"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]):not([data-view="roles"]):not([data-view="modelstore"]):not([data-view="guests"]) > .rail #rail-settings-sub { display: none; }
-.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="remote"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]):not([data-view="roles"]):not([data-view="modelstore"]):not([data-view="guests"]) > .rail > .rail-setup { display: none; }
+.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"], [data-view="mcp"]) > .rail > :not(#rail-setup-fold) { display: none; }
+.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"], [data-view="mcp"]) > .rail > .rail-setup { position: static; margin: 0; padding: 0; border-top: 0; background: transparent; }
+.shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"], [data-view="mcp"]) > .rail #rail-settings-sub { padding-left: 14px; }
+.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="remote"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]):not([data-view="roles"]):not([data-view="modelstore"]):not([data-view="guests"]):not([data-view="mcp"]) > .rail #rail-settings-sub { display: none; }
+.shell:not([data-view="settings"]):not([data-view="models"]):not([data-view="storage"]):not([data-view="nodes"]):not([data-view="thispc"]):not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]):not([data-view="updates"]):not([data-view="data"]):not([data-view="perms"]):not([data-view="colours"]):not([data-view="usb"]):not([data-view="remote"]):not([data-view="addpc"]):not([data-view="cluster"]):not([data-view="manage"]):not([data-view="agents"]):not([data-view="memory"]):not([data-view="roles"]):not([data-view="modelstore"]):not([data-view="guests"]):not([data-view="mcp"]) > .rail > .rail-setup { display: none; }
 /* The page on screen: the selection blue, bold, so the line under the mouse (the faint grey hover) never looks like a
    second page marked. */
 .rail-links .link[aria-current="page"] { background: var(--select); color: var(--select-ink); font-weight: 600; }
 .rail-links .link[aria-current="page"] svg { color: var(--select-ink); }
 /* On a phone the menu sits above the page */
-@media (max-width: 760px) { .shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"]) > .rail { display: flex; } }
+@media (max-width: 760px) { .shell:is([data-view="settings"], [data-view="models"], [data-view="storage"], [data-view="nodes"], [data-view="thispc"], [data-view="staff"], [data-view="jobs"], [data-view="files"], [data-view="updates"], [data-view="data"], [data-view="perms"], [data-view="colours"], [data-view="usb"], [data-view="remote"], [data-view="addpc"], [data-view="cluster"], [data-view="manage"], [data-view="agents"], [data-view="memory"], [data-view="roles"], [data-view="modelstore"], [data-view="guests"], [data-view="mcp"]) > .rail { display: flex; } }
 /* Staff, Jobs and Files as pages (home.js showAsPage): the window's own box, backdrop and height let go */
 .shell:not([data-view="staff"]):not([data-view="jobs"]):not([data-view="files"]) > #setup-page { display: none; }
 #setup-page > dialog.as-page { position: static; display: block; inset: auto; width: 100%; max-width: var(--page-w); height: auto; max-height: none; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: inherit; overflow: visible; }
@@ -2892,6 +2908,10 @@ dialog#hire-dlg.hs-moving #hs-random, dialog#hire-dlg.hs-moving #hs-look-btn, di
 .hs-tools input[type="search"] { flex: 0 1 340px; min-width: 0; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--field); color: var(--field-ink); font: inherit; font-size: var(--fs-sm); }
 .hs-models { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .hs-models > p { grid-column: 1 / -1; }
+/* Narrow (a 1024 window, or Hire staff beside the Settings menu): one tile a row, so the name is not squeezed into a
+   40px column under "Installed" (UI walk P2-1). By the list's own width, as the page beside it can be any width. */
+.hs-models { container-type: inline-size; }
+@container (max-width: 560px) { .hs-models > .hs-model { grid-column: 1 / -1; } }
 .hs-model { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 10px 12px; }
 .hs-model-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .hs-state { font-size: var(--fs-sm); color: var(--ink-soft); white-space: nowrap; }
@@ -3187,6 +3207,8 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .todo-fault { color: var(--bad); }
 /* Settings: tiles, three across, so the last row is the low-priority three */
 .settings-groups { display: grid; gap: 22px; max-width: var(--page-w); }
+.settings-find { flex: 0 1 280px; min-width: 0; margin-left: auto; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--field); color: var(--field-ink); font-size: var(--fs-sm); }
+.home-head > .settings-find + .page-x { margin-left: 0; }
 .settings-group > h3 { margin: 0 0 10px; font-size: var(--fs-md); font-weight: 600; }
 .settings-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: var(--page-w); }
 .settings-tile { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 2px 12px; align-content: start; padding: 14px; text-align: left; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: background .15s, border-color .15s; }
@@ -3246,7 +3268,9 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .stick-choices .stick-choice { display: block; margin: 2px 0; }
 /* The models part's buttons share one row; the free-space words sit under them on a row of their own, so long words never push a button down. */
 .pc-free-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
-.pc-card-part > .pc-free-space { display: block; margin: 6px 0 0; font-size: 12px; }
+.pc-card-part > .pc-free-space { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 12px; }
+.pc-free-space .hint { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.pc-free-space .link { font-size: 12px; }
 .pc-models-body { display: grid; gap: 8px; margin-top: 8px; }
 .pc-models-body[hidden] { display: none; }
 /* This PC is: an admin PC, then (after the bar) a node and a network backup; below them where models and backups are kept. */
@@ -3333,6 +3357,41 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 /* "Waiting for your OK to read notes.txt…" (B10, chatview.js): floats at the foot of the chat while the card waits */
 .msg .permit .permit-wait { position: sticky; bottom: 8px; z-index: 1; margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--warn); border-radius: var(--r-ctl); background: var(--warn-bg); color: var(--warn); box-shadow: var(--shadow); font-size: var(--fs-sm); }
 .msg .permit .permit-mark { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 3px solid var(--accent); border-radius: 50%; box-shadow: 0 0 0 2px var(--accent-ink); pointer-events: none; }
+/* A helper's card (chatview.js helperAsk): who, where and whether its model is loaded on one line, the task's title with
+   the whole task folded under it, the buttons, then one small line of how long it waits (not the floating note) */
+.msg .permit.helper-ask .helper-ask-task { margin: 0 0 8px; }
+.msg .permit.helper-ask .helper-ask-line { display: flex; align-items: center; margin: 0 0 4px; }
+.msg .permit.helper-ask .helper-ask-who { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 2px; min-width: 0; }
+.msg .permit.helper-ask .rail-avatar { width: 24px; height: 24px; margin-right: 6px; font-size: var(--fs-xs); }
+.msg .permit.helper-ask .helper-ask-part { color: var(--ink-soft); font-size: var(--fs-sm); }
+.msg .permit.helper-ask .helper-ask-fold > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; cursor: pointer; }
+.msg .permit.helper-ask .helper-ask-show { color: var(--accent); font-size: var(--fs-sm); }
+.msg .permit.helper-ask .helper-ask-full { margin: 6px 0 0; padding: 6px 8px; max-height: 12em; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: var(--fs-sm); }
+.msg .permit.helper-ask .helper-ask-fold .helper-ask-line { margin: 6px 0 0; }
+.msg .permit .permit-wait.helper-ask-wait { position: static; margin: 4px 0 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--ink-soft); font-size: var(--fs-sm); }
+.msg .permit .helper-ask-wait .link { font-size: var(--fs-sm); }
+/* Change helper: a row of small staff cards for each task; the one shown on the card is marked */
+.msg .permit .helper-pick { display: grid; gap: 6px; margin: 0 0 8px; }
+.msg .permit .helper-pick[hidden] { display: none; }
+.msg .permit .helper-pick-for { margin: 0; font-size: var(--fs-sm); color: var(--ink-soft); }
+.msg .permit .helper-pick-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.msg .permit .helper-choice { display: flex; align-items: center; gap: 6px; max-width: 260px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--panel); color: var(--ink); text-align: left; cursor: pointer; font: inherit; font-size: var(--fs-sm); }
+.msg .permit .helper-choice:hover { border-color: var(--accent); }
+.msg .permit .helper-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg .permit .helper-choice.is-on { border: 2px solid var(--accent); }
+.msg .permit .helper-choice.is-busy .helper-choice-sub { color: var(--warn); }
+.msg .permit .helper-choice .rail-avatar { width: 24px; height: 24px; font-size: var(--fs-xs); }
+.msg .permit .helper-choice-text { display: grid; min-width: 0; }
+.msg .permit .helper-choice-sub { color: var(--ink-soft); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+/* TOMLIN's lines under the answer for a helper working on alone (chathelpers.js paintLive): its stage in plain words */
+#chat-log .helper-live { margin: 4px 0 8px; padding: 6px 10px; border-left: 3px solid var(--accent); color: var(--ink-soft); font-size: var(--fs-sm); }
+#chat-log .helper-live[hidden] { display: none; }
+#chat-log .helper-live .helper-live-line { margin: 0; }
+#chat-log .helper-live .helper-live-line + .helper-live-line { margin-top: 4px; }
+#chat-log .helper-live .helper-live-line.is-over { color: var(--ink); }
+/* Stop on a helper's Subagents row: a run belongs to its chat, so this is its own stop */
+.helpers-panel .helper-stop { justify-self: start; padding: 0 8px; font-size: var(--fs-sm); }
+.helpers-panel .helper-stop[hidden] { display: none; }
 .msg .findings .row { align-items: baseline; }
 @media (max-width: 620px) { .tier-row { grid-template-columns: 8.5em 1fr; } .tier-row .hint { grid-column: 1 / -1; } }
 
@@ -3384,7 +3443,9 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 /* ---- Network, Setup: the models in two columns (text LLMs | image LLMs), and Sharing permissions as tiles: an icon,
    the name with its (!) (the help shows on hover or focus), and a switch. The tiles' look follows a card grid: white
    rounded cards with a soft shadow, a tinted icon square at the top left, the switch at the top right. ---- */
-.node-share .node-share-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 8px 0; }
+/* See list on This PC (nodes.js drawNodeShare): the models in a window of their own, text and image side by side. */
+#node-share-dlg { width: min(720px, calc(100vw - 32px)); }
+#node-share-dlg .node-share-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 8px 0; }
 .share-col { min-width: 0; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .share-col h4 { margin: 0 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }
 .share-col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
@@ -3392,10 +3453,13 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .share-col .hint { margin: 0; }
 .share-model-name { min-width: 0; overflow-wrap: anywhere; }
 .share-model-size { flex: none; color: var(--ink-soft); white-space: nowrap; }
-.node-share .node-share-list > .hint { grid-column: 1 / -1; }
-@media (max-width: 560px) { .node-share .node-share-list { grid-template-columns: minmax(0, 1fr); } }
+#node-share-dlg .node-share-list > .hint { grid-column: 1 / -1; }
+@media (max-width: 560px) { #node-share-dlg .node-share-list { grid-template-columns: minmax(0, 1fr); } }
 .share-all { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; font-weight: 600; }
 .share-all label { cursor: pointer; }
+/* Primary purpose: Node | Backup beside Allow all, a preset of the ticks; the one they match shows as picked. */
+.share-purpose { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 12px; font-weight: 600; }
+.share-purpose .btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
 /* Allow all with some ticked, some not: the knob halfway. */
 .perm-switch input:indeterminate + .perm-knob { background: var(--ink-soft); }
 .perm-switch input:indeterminate + .perm-knob::after { transform: translateX(8px); }
@@ -3403,7 +3467,6 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .share-tile { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow-sm); transition: box-shadow .2s, border-color .2s; }
 .share-tile:hover { box-shadow: var(--shadow); }
 .share-tile:has(input[data-allow]:checked) { border-color: var(--accent); }
-.share-tile-wide { grid-column: 1 / -1; }
 .share-tile-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .share-icon { flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
 .share-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -3411,13 +3474,18 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .share-tile-name label { min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
 .share-tile .hint { margin: 0; }
 .share-tile select { font-size: var(--fs-sm); }
-/* The (!): a small round mark; its words show under the name while it is hovered or has the focus. */
+/* The (i): a small "i in a circle" mark; its words show under the name while it is hovered or has the focus. */
 .info { display: inline-flex; flex: none; }
-/* Guest passes' row: the ! beside the switch (its tip opens under the row). */
-.set-row:has(.pass-side) { position: relative; }
-.pass-side { display: inline-flex; align-items: center; gap: 10px; }
-.info-mark { width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border: 1.5px solid var(--ink-soft); border-radius: 50%; background: none; color: var(--ink-soft); font-size: 12px; font-weight: 700; line-height: 1; cursor: help; }
-.info-mark:hover, .info-mark:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
+/* Guest passes' row and Clock sync's: the (i) beside the switch (its tip opens under the row). */
+.set-row:has(.pass-side, .clock-side) { position: relative; }
+.pass-side, .clock-side { display: inline-flex; align-items: center; gap: 10px; }
+.info-mark { width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--ink-soft); line-height: 1; cursor: help; }
+.info-mark svg { display: block; }
+.info-mark:hover, .info-mark:focus-visible { color: var(--accent); outline: none; }
+/* "You can learn more about permissions here": a small lightbulb that opens the Help topic. */
+.perm-learn { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; vertical-align: middle; border: 0; border-radius: 50%; background: none; color: var(--accent); cursor: pointer; }
+.perm-learn:hover, .perm-learn:focus-visible { background: var(--accent-soft); }
+.perm-learn svg { display: block; }
 .info-tip { display: none; position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 20; padding: 8px 10px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-ctl); box-shadow: var(--shadow-lg); font-size: var(--fs-sm); font-weight: 400; line-height: 1.4; }
 .info:hover .info-tip, .info:focus-within .info-tip { display: block; }
 /* The PIN window of a linked PC that holds the host PIN: either PIN opens it. */
@@ -3425,7 +3493,10 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .pin-either .info-mark { flex: none; cursor: default; }
 
 /* ---- Network: a small menu, one section at a time, long words behind a (?) ---- */
-.net-menu { display: flex; flex-wrap: wrap; gap: 2px 4px; max-width: var(--page-w); margin: 2px 0 6px; padding: 4px 0; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 3; background: var(--bg); }
+/* W10: held at the top of the scrolling page, not under its top padding (32 px, 16 px when narrow), where the page showed */
+/* through above it as it scrolled. */
+.net-menu { display: flex; flex-wrap: wrap; gap: 2px 4px; max-width: var(--page-w); margin: 2px 0 6px; padding: 4px 0; border-bottom: 1px solid var(--line); position: sticky; top: -32px; z-index: 3; background: var(--bg); }
+@media (max-width: 760px) { .net-menu { top: -16px; } }
 .net-tab { padding: 5px 12px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
 .net-tab:hover { background: var(--track); }
 .net-tab.on { background: var(--track); box-shadow: inset 0 -2px 0 var(--accent); font-weight: 600; }
@@ -3448,7 +3519,8 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .node-at-once-box { display: grid; gap: 6px; }
 /* A clock more than 2 minutes out (src/clocksync.ts): said in the warning colour, on the node and on its card. */
 .hint.clock-warn { color: var(--warn); }
-#node-clock-tile select { justify-self: start; }
+/* Clock sync's card: its (i) tip may open below the card, so the card does not clip it. */
+#node-clock-tile { overflow: visible; }
 /* Add another PC, Test network, the guest buttons: a row of buttons, folds under it. */
 .net-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 14px 0 0; }
 .net-actions > .btn, .net-add > summary { cursor: pointer; }
@@ -3469,6 +3541,9 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 .pc-tile { position: relative; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 8px; min-width: 0; padding: 8px 10px; text-align: left; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
 .pc-tile:hover, .pc-tile:focus-visible { border-color: var(--accent); }
 .pc-tile > .pc-tile-state, .pc-tile > .pc-tile-tiny { grid-column: 2; }
+/* Its dot holds the first column (UI walk P2-2): placed on the corner as on a staff card, the name took that column and
+   "224 GB · RTX 3060" was left one word per line in what remained. */
+.pc-tile > .sdot { position: relative; right: auto; bottom: auto; }
 .pc-tile-name { min-width: 0; overflow-wrap: anywhere; }
 .pc-detail { border: 1px solid var(--accent); border-radius: 12px; padding: 10px; display: grid; gap: 8px; background: var(--panel); }
 .pc-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -3518,7 +3593,8 @@ dialog.vend-dlg { width: min(460px, calc(100vw - 32px)); max-width: none; paddin
 #setup-page > dialog.as-page > .help-body > .page-crumbs { display: block; margin: 0 0 14px; }
 #setup-page > dialog.as-page > .help-body > .dlg-top { position: static; margin: 0 0 12px; padding: 0; background: none; border: 0; box-shadow: none; }
 #setup-page > dialog.as-page > .help-body > .dlg-top h2 { font-size: var(--fs-xl); font-weight: 600; }
-#setup-page > dialog.as-page :is(#team-close, #hs-close), #setup-page > dialog.as-page > .help-body > .dlg-top > form[method="dialog"] { display: none; }
+/* Its X stays at the right of its title row, as on every other page (lib/closex.js): it goes back as the first name does. */
+#setup-page > dialog.as-page > .help-body > .dlg-top .dlg-x { margin-left: auto; }
 /* On a phone a page with a breadcrumb needs no "‹ Chats and staff" as well: the breadcrumb is its way back. */
 @media (max-width: 760px) { [data-crumb] .back { display: none; } }
 
@@ -3547,8 +3623,13 @@ details.set-row > summary:hover { background: var(--hover); }
 .set-txt { flex: 1 1 auto; min-width: 0; display: grid; gap: 1px; }
 .set-txt b { font-weight: 600; font-size: var(--fs-md); }
 .set-about { color: var(--ink-soft); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.set-tries { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.set-where { display: block; margin-top: 4px; color: var(--ink-soft); font-size: var(--fs-xs); }
+.set-where:empty { display: none; }
 .set-about:empty { display: none; }
 .set-side { flex: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; max-width: 60%; }
+/* A box of long choices (Data and lock's "Every 10 minutes (busy: ...)") is no wider than its row: on a phone it ran past its card. */
+.set-side select { max-width: 100%; }
 .set-chev { color: var(--ink-soft); display: inline-grid; transition: transform .15s; }
 details[open] > summary .set-chev { transform: rotate(90deg); }
 .set-inside { padding: 2px 16px 16px 66px; display: grid; gap: 12px; }
@@ -3558,6 +3639,14 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .set-said:empty { display: none; }
 .set-line { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .set-line .field { display: grid; gap: 4px; font-size: var(--fs-xs); font-weight: 600; }
+/* Settings, MCP servers (public/mcpservers.js) */
+.mcp-form { display: grid; gap: 12px; margin-top: 10px; }
+.mcp-field { display: grid; gap: 4px; }
+.mcp-field textarea, .mcp-field input { max-width: 100%; font-family: var(--mono, monospace); }
+.mcp-env { display: grid; gap: 6px; }
+.mcp-tools { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.mcp-tools li { display: grid; gap: 2px; }
+.mcp-fault { white-space: pre-wrap; max-height: 14em; overflow: auto; font-size: var(--fs-xs); margin: 4px 0 0; }
 .set-foot { justify-content: space-between; align-items: center; }
 .set-more > summary { cursor: pointer; color: var(--ink-soft); font-size: var(--fs-xs); }
 .set-more[open] > summary { margin-bottom: 6px; }
@@ -3588,6 +3677,10 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .set-seg button:hover { color: var(--ink); }
 .set-seg button[aria-checked="true"] { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 22%, transparent); }
 .set-seg button:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+/* On a phone a four-way switch wraps inside its card, so its last choice ("Allowed") is not cut off (UI walk P2-5). */
+@media (max-width: 760px) { .set-seg { flex-wrap: wrap; max-width: 100%; } }
+/* A row whose button is wide: on a phone the button goes under the words, not beside them one word a line (UI walk P2-3). */
+@media (max-width: 760px) { div.set-row.set-row-stack { flex-wrap: wrap; } .set-row-stack > .set-txt { flex-basis: 200px; } .set-row-stack > .set-side { max-width: 100%; margin-left: auto; } }
 @media (max-width: 700px) {
   div.set-row, details.set-row > summary { flex-wrap: wrap; }
   .set-side { max-width: none; width: 100%; justify-content: flex-start; padding-left: 50px; }
@@ -3657,6 +3750,9 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 /* The Max switch when it cannot run: a dashed edge and the softer text colour (readable, not faded); the reason in words in #max-why. */
 .g-shelf.greyed { border-style: dashed; color: var(--ink-soft); }
 .chat-form .max-why { text-align: right; }
+/* The padlock beside the Max switch: closed (the soft text colour) while Max mode runs encrypted, open (the warning colour) while it does not. */
+.max-lock { display: inline-flex; align-items: center; padding: 0 6px 0 2px; color: var(--ink-soft); cursor: help; }
+.max-lock.open { color: var(--warn); }
 
 /* The Cluster page: linked PCs on the left, the cluster on the right; a PC is dragged across or moved with its button. */
 .cluster-lead { max-width: var(--page-w); margin: 4px 0 12px; padding-left: 2px; }
@@ -3785,7 +3881,11 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .help-chat-log { flex: 1 1 auto; min-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .help-chat-line { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; padding: 6px 8px; border-radius: 8px; }
 .help-chat-line.user { background: var(--user); align-self: flex-end; max-width: 90%; }
-.help-chat-line.assistant { background: transparent; }
+.help-chat-line.assistant { background: transparent; white-space: normal; }
+/* An answer's Markdown, drawn as elements (lib/helpwords.js). */
+.help-chat-line.assistant :is(p, ol, ul) { margin: 0 0 6px; }
+.help-chat-line.assistant :is(ol, ul) { padding-left: 20px; }
+.help-chat-line.assistant > div > :last-child { margin-bottom: 0; }
 .help-chat-shown { color: var(--good); font-size: var(--fs-sm); }
 .help-chat-form { display: flex; flex-direction: column; gap: 6px; }
 .help-chat-form textarea { width: 100%; min-height: 64px; resize: vertical; font: inherit; font-size: var(--fs-sm); background: var(--field); color: var(--field-ink); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 6px 8px; box-sizing: border-box; }
@@ -4002,7 +4102,10 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 .ms-dot.backup { background: transparent; border: 2px solid var(--accent); box-sizing: border-box; }
 .ms-model.ms-backup { border-style: dashed; }
 /* Side by side's colour key: one line of marks, each with its meaning. */
-.ms-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0 0 10px; font-size: var(--fs-xs); color: var(--ink-soft); }
+.ms-key { display: grid; grid-template-columns: repeat(3, minmax(0, max-content)); align-items: start; gap: 4px 32px; margin: 0 0 10px; font-size: var(--fs-xs); color: var(--ink-soft); }
+.ms-key-col { display: flex; flex-direction: column; gap: 4px; }
+.ms-key-head { color: var(--ink); }
+@media (max-width: 700px) { .ms-key { grid-template-columns: 1fr; } }
 .ms-key-item { display: inline-flex; align-items: center; gap: 6px; }
 .ms-key-box { display: inline-block; width: 16px; height: 12px; border: 1px solid var(--line); border-radius: 3px; flex: none; }
 .ms-key-box.lit { border: 1px dashed var(--accent); background: var(--accent-soft); }
@@ -4017,6 +4120,24 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 .ms-steps { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 4px; }
 .ms-ask p { margin: 0 0 8px; }
 .ms-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+/* The move window: the model, its size and how many drives hold it; Move or copy to, Move, Copy; Delete and Cancel.
+   The X at its top right, clear of the first line. */
+.ms-ask > .ms-x { position: absolute; top: 6px; right: 8px; }
+.ms-win-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin: 2px 44px 10px 0; }
+.ms-win-name { overflow-wrap: anywhere; }
+/* Move or copy to [drive] [Move] [Copy] on one line: the drive list gives way first, the buttons never go under it */
+.ms-win-to { align-items: center; flex-wrap: nowrap; margin: 0 0 8px; }
+.ms-win-to > label { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+.ms-win-to select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.ms-win-to > .btn { flex: none; }
+.ms-win-to > .ms-win-no { min-width: 0; }
+/* No room, or nothing to move: in the warning colour (amber), in place of Move and Copy. */
+.ms-win-no { color: var(--warn); }
+.ms-win-foot { margin-top: 8px; }
+/* Across your network: the other copies, ticked, then Delete selected copies */
+.ms-net { margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); }
+.ms-net-head { margin: 0 0 6px; font-size: var(--fs-sm); font-weight: 600; }
+.ms-net-list { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 8px; }
 /* Model storage, the Backups tab (modelbackups.js) */
 .ms-tabs { display: flex; margin: 0 0 10px; }
 .bk-list { display: grid; gap: 6px; }
@@ -4073,6 +4194,9 @@ dialog.bk-dlg::backdrop { background: rgba(0,0,0,.55); }
 .usb-card p { margin: 0; }
 .usb-step h3 { display: flex; align-items: center; }
 .usb-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+/* Melody on startup: the listen button sits just after its tick, not pushed to the far side. */
+.usb-melody { align-items: center; }
+.usb-melody .icon-btn { margin-left: 0; padding: 2px 6px; line-height: 0; }
 .usb-row input[type="text"] { min-width: 220px; }
 .usb-models { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .usb-model-list { list-style: none; margin: 6px 0; padding: 0; max-height: 320px; overflow-y: auto; font-size: var(--fs-xs); }
@@ -4086,6 +4210,12 @@ dialog.bk-dlg::backdrop { background: rgba(0,0,0,.55); }
 .remote-way-on .remote-way-tag { border-color: var(--good); color: var(--good); }
 .remote-steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--ink-soft); }
 .remote-sub { margin: 4px 0 0; font-size: var(--fs-md); font-weight: 600; }
+/* Remote connections off (public/remote.js remoteOff): the warning first, then one card a way. */
+.remote-off-warn { border-color: var(--warn); display: grid; gap: 6px; padding: 14px 16px; }
+.remote-off-warn p { margin: 0; }
+.remote-off-card { display: grid; gap: 8px; padding: 14px 16px; }
+.remote-off-card .hint { margin: 0; }
+.remote-code { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--field-ink); font: max(12px, var(--fs-sm))/1.45 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .remote-install > summary { cursor: pointer; }
 .remote-install[open] { display: grid; gap: 8px; }
 .remote-field { display: grid; gap: 4px; min-width: 0; }
@@ -4587,6 +4717,28 @@ dialog#board-dlg { background: var(--panel); color: var(--ink); width: min(1200p
 .side-changes .pp-point-line > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .side-changes .side-files { list-style: none; margin: 2px 0 0; padding: 0; font-size: var(--fs-sm); color: var(--ink-soft); overflow-wrap: anywhere; }
 .side-changes .snippet-btns { margin-top: 8px; }
+/* Recent changes in a chat with no project: each file name opens it in Files (recentside.js). */
+.side-file-link { min-width: 0; padding: 0; border: 0; background: none; color: var(--accent, currentColor); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+/* Files in the Tools tab: the open chat's folder as a tree, and a look at one file (filesside.js). */
+.side-tree .tree-list { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; font-size: var(--fs-sm); }
+.side-tree .tree-row { padding-left: calc(var(--depth, 0) * 14px); }
+.side-tree .tree-row.hint { margin: 2px 0; padding: 2px 0 2px calc(var(--depth, 0) * 14px + 18px); }
+.side-tree .tree-item { display: flex; align-items: baseline; gap: 4px; width: 100%; padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.side-tree .tree-item:hover, .side-tree .tree-item:focus-visible { background: var(--line); }
+.side-tree .tree-item.current { font-weight: 600; outline: 1px solid var(--accent, currentColor); }
+.side-tree .tree-mark { flex: none; width: 14px; text-align: center; }
+.side-tree .tree-name { min-width: 0; overflow-wrap: anywhere; }
+.side-tree .tree-folder .tree-name { font-weight: 600; }
+.side-tree .tree-shut { cursor: default; color: var(--ink-soft); }
+.side-tree .tree-shut:hover { background: transparent; }
+.tree-said:empty { display: none; }
+.side-tree .tree-size { margin: 0 0 0 auto; flex: none; white-space: nowrap; }
+.side-tree > .snippet-btns { margin-top: 8px; }
+.side-tree .tree-look { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.side-tree .tree-look-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; font-size: var(--fs-sm); }
+.side-tree .tree-look-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.side-tree .tree-text { max-height: 360px; overflow: auto; margin: 6px 0 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.side-tree .tree-picture { display: block; max-width: 100%; max-height: 360px; margin: 6px 0 0; border-radius: 6px; }
 /* The open chat's pictures in the Tools tab (chatpics.js): a small picture beside its words, each opening full size. */
 .side-pics-body > .hint { margin: 0 0 8px; }
 .side-pics-body .side-pics { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -4657,7 +4809,7 @@ dialog#board-dlg { background: var(--panel); color: var(--ink); width: min(1200p
 /* The X added by dlgx.js to windows that only had Close or Cancel at the foot. */
 .dlg-x-auto { position: absolute; top: 8px; right: 8px; z-index: 3; }
 dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
-#setup-page > dialog.as-page > .dlg-x-auto { display: none; }
+#setup-page > dialog.as-page:has(> .dlg-x-auto) { position: relative; }
 
 /* The warning sign at the top right of a PC's window (pcs.js pcWarnSign): amber, with how many warnings today. */
 .pc-head > .pc-warn { justify-self: end; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--warn); font-size: var(--fs-xs); font-weight: 600; }
@@ -4713,6 +4865,11 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .apps-log-at { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ink-soft); }
 .apps-log tr.is-refused td { color: var(--bad); }
 #apps-wants-text { font-size: var(--fs-md); overflow-wrap: anywhere; }
+/* An agent job an app wants set: the whole recipe as it will run, one field a line, the Task in full. */
+#apps-wants-job { font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; border: 1px solid var(--line); padding: 8px; margin: 8px 0; }
+#apps-wants-job > div + div { margin-top: 4px; }
+/* Its Task in a block of its own (a thicker border): a line inside it never reads as one of the recipe's fields. */
+#apps-wants-task { border: 2px solid var(--line); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; padding: 8px; margin: 4px 0 8px; }
 
 /* The Queue page (public/queuepage.js): one column per PC, the work lined up for it as cards, what runs now on top. */
 .shell:not([data-view="queue"]) > #queue-page { display: none; }
@@ -4830,7 +4987,8 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .out-form { margin-top: 6px; }
 
 /* Folder in the chat box (I5): the panel under the box where a chat is given a folder of yours or a whole drive. */
-.folder-panel { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 8px; }
+.folder-panel { position: relative; margin: 8px 0 0; padding: 10px 44px 10px 12px; border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 8px; }
+.folder-panel > .panel-x { position: absolute; top: 6px; right: 6px; }
 .folder-panel p { margin: 0; }
 .folder-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .folder-row input[type="text"] { flex: 1 1 260px; min-width: 0; }
@@ -4873,9 +5031,16 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .cmd-box code { flex: 1; min-width: 0; font-family: Consolas, ui-monospace, monospace; font-size: var(--fs-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 0; user-select: all; }
 .cmd-box .btn, .cmd-box button { flex: none; }
 
-/* This PC: the Admin / Node switch at the top (nodes.js roleSwitchShow; the same as Use this PC as a node). */
-.role-switch { flex: none; align-self: flex-start; width: auto; display: inline-flex; gap: 0; margin: 4px 0 18px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
-.role-switch button { display: grid; gap: 2px; min-width: 170px; padding: 10px 18px; border: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+/* This PC: its one role, picked at the top (nodes.js roleSwitchShow): Admin, Node, Backup, or Guest pass when it is so. */
+.role-switch { flex: none; align-self: flex-start; width: auto; max-width: 100%; display: inline-flex; flex-wrap: wrap; gap: 0; margin: 4px 0 18px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+.role-switch button { display: grid; gap: 2px; min-width: 150px; padding: 10px 18px; border: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.role-switch button:disabled, .role-switch button[aria-disabled="true"] { cursor: default; }
+.role-switch button:disabled { opacity: .55; }
+/* This PC scrolls in one place, the page itself: its heading and X stay at the top. Each Settings page is the box its parts are
+   placed in, so a part placed out of the flow (a legend read only by a screen reader) stays inside the page's scrolling
+   and never gives the whole window a second scroll bar. */
+.nodes, .models-page { position: relative; }
+#thispc > .home-head { position: sticky; top: -32px; z-index: 4; margin: -32px 0 0; padding: 32px 0 10px; background: var(--bg); }
 .role-switch button + button { border-left: 1px solid var(--line); }
 .role-switch button b { font-size: var(--fs-md); }
 .role-switch button small { font-size: var(--fs-xs); color: var(--ink-soft, inherit); }
@@ -4911,6 +5076,9 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .helpers-panel .helper-name { font-weight: 600; }
 .helpers-panel .helper-pc, .helpers-panel .helper-model, .helpers-panel .helper-tps, .helpers-panel .helper-took { color: var(--ink-soft); }
 .helpers-panel .helper-task { grid-column: 1 / -1; color: var(--ink); }
+.helpers-panel .helper-title { grid-column: 1 / -1; font-weight: 600; color: var(--ink); }
+.helpers-panel .helper-stage { grid-column: 1 / -1; color: var(--warn); }
+.helpers-panel .helper-line > span[hidden] { display: none; }
 .helpers-panel .helper-state[data-state="working"] { color: var(--accent); font-weight: 600; }
 .helpers-panel .helper-state[data-state="waiting"] { color: var(--warn); }
 .helpers-panel .helper-state[data-state="done"] { color: var(--good); }
@@ -4969,7 +5137,35 @@ dialog:has(> .dlg-x-auto) :is(h2, h3):first-of-type { padding-right: 40px; }
 .home-layout-pick { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px 16px 14px; margin: 16px 0 0; display: grid; gap: 8px; }
 .home-layout-pick legend { font-weight: 600; padding: 0 4px; }
 
-/* Recommended for this PC (Models page): the picks over the list. */
-.mp-rec { margin: 0 0 1rem; padding: 0.6rem 0.8rem; border: 1px solid var(--line); border-radius: var(--radius); }
-.mp-rec h3 { margin: 0 0 0.2rem; font-size: 1rem; }
-.mp-rec > .hint { margin: 0 0 0.4rem; }
+/* Recommended for this PC (Models page): See recommendations over the list, with the line about this PC beside it; the picks are in its window. */
+.mp-rec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 1rem; }
+.mp-rec-body h2 { margin: 0 0 0.2rem; font-size: var(--fs-lg); }
+.mp-rec-body > .hint { margin: 0 0 0.4rem; }
+
+/* Sub agents (Tools tab, subagentsside.js): faces in three lists, each one's words in the line under them. */
+.subagents-body h3 { margin: 8px 0 4px; font-size: var(--fs-sm); font-weight: 600; }
+.subagents-body > h3:first-child { margin-top: 0; }
+.sa-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.sa-who { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 56px; padding: 4px 2px; border: 1px solid transparent; border-radius: var(--r-ctl); background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.sa-who:hover { background: var(--hover); }
+.sa-who:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sa-who.pinned { border-color: var(--accent); }
+.sa-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); }
+/* The state mark on the face: green free or working, amber waiting or loading, grey not loaded, offline or busy. */
+.sa-dot { position: absolute; top: 30px; left: 34px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--panel); background: var(--ink-soft); }
+.sa-working .sa-dot, .sa-free .sa-dot { background: var(--good); }
+.sa-waiting .sa-dot, .sa-loading .sa-dot { background: var(--warn); }
+.sa-offline .rail-avatar { opacity: 0.55; }
+.sa-said { display: flex; flex-direction: column; gap: 1px; min-height: 0; margin: 2px 0 0; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.sa-said:empty { display: none; }
+.sa-all { margin-top: 8px; }
+.sa-all > summary { cursor: pointer; }
+.sa-all > summary h3 { display: inline; margin: 0; }
+.sa-all > .hint, .sa-all > .sa-group { margin-top: 4px; }
+
+/* Keyboard: a skip link first, seen only when it has focus, and a clear focus mark on fields, the message box, the Staff select and menus. */
+.skip-link { position: absolute; left: 8px; top: -60px; z-index: 1000; padding: 8px 12px; border-radius: 8px; background: var(--panel); color: var(--ink); border: 2px solid var(--accent); font-size: var(--fs-md); }
+.skip-link:focus { top: 8px; }
+#panes:focus { outline: none; }
+.field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible, .g-search:focus-visible, .home-staff-select:focus-visible, .rail-menu-item:focus-visible, .rp-list:focus-visible, .cab-pick:focus-visible, .cab-btn:focus-visible, .info-mark:focus-visible, .role-picker .rp-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chat-form:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }

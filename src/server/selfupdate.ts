@@ -6,7 +6,6 @@
 // this one (or the same version with other files). Update now starts it once as a test; only when it answers does this
 // copy end and its launcher start the new one, as an update pushed from a linked PC does (src/update.ts). The old copy
 // stays beside it for going back. Linked PCs are then updated from this one with Update it (or Update all linked PCs).
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
@@ -14,11 +13,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { dropBody } from '../bodyread.ts';
 import { freeBytes, roomWhy } from '../carry.ts';
 import { missingFiles } from '../installer.ts';
-import { moveSure } from '../keep.ts';
+import { exactNames, moveSure } from '../keep.ts';
+import { unpackZip } from '../zip.ts';
 import { entriesWhy, testStart, unpackedWhy, uploadLeftovers, uploadPlaces, zipEntries } from '../newcopy.ts';
 import { installRefusal, latestOf, noRelease, repoOf, type SigCode, sigOf, stoppedWhy, WARN, zipCheck, type Latest } from '../release.ts';
 import { appLockOn, appPinCheck } from './locks.ts';
@@ -27,6 +26,8 @@ import { BUILD, HOME, ROOT, type Routes, VERSION, chatModels, chats, json, resta
 import { starAsk, updatedBefore } from '../starask.ts';
 import { backupRunning } from './bridge.ts';
 import { jobRoutes } from './jobs.ts';
+import { ownWorkList } from '../jobrun/node.ts';
+import { ownUpdateWords } from '../updatebusy.ts';
 
 /** A TOMLIN zip is about 190 MB; anything past this is not one. */
 const MAX_ZIP = 2 * 1024 ** 3;
@@ -35,8 +36,6 @@ const ZIP_QUIET_MS = 60_000;
 /** Beside this copy, as the new copy will be (the same drive, so the move in is a rename). */
 const PARENT = dirname(ROOT);
 const { zip: ZIP, staging: STAGING } = uploadPlaces(PARENT);
-const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-const run = promisify(execFile);
 
 type Check = { code: SigCode; why: string };
 /** The zip opened and checked, waiting for "Update now": where it came from, and how its signature checked. */
@@ -77,9 +76,11 @@ async function openZip(source: 'file' | 'git', signature: (version: string) => C
     await rm(STAGING, { recursive: true, force: true });
     return { error };
   };
-  // Windows' own tar opens zip files (it refuses names that climb out of the folder).
+  // Opened by TOMLIN's own reader, on any system: every name exact (a name in an unknown code page is refused, not
+  // guessed), none outside STAGING, each file no bigger than listed and its CRC-32 checked.
   try {
-    await run(tar, ['-x', '-f', ZIP, '-C', STAGING], { windowsHide: true, maxBuffer: 1 << 20 });
+    if (!(await exactNames(ZIP))) return no('That zip\'s file names are in an old Windows code page, so TOMLIN cannot open it exactly. Download the TOMLIN zip again, then try it here.');
+    await unpackZip(ZIP, STAGING);
   } catch {
     return no(notAZip);
   }
@@ -103,24 +104,26 @@ async function openZip(source: 'file' | 'git', signature: (version: string) => C
 const REPO = repoOf(process.env.TOMLIN_RELEASE_REPO || JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')).repository);
 const API = (process.env.TOMLIN_RELEASE_API || 'https://api.github.com').replace(/\/$/, '');
 const HEADERS = { accept: 'application/vnd.github+json', 'user-agent': `TOMLIN/${VERSION}` };
-/** The download from git now: what it is doing, how far, and how it ended (a fault, or ready to Update now). */
-let git: { state: 'downloading' | 'checking' | 'opening' | 'ready' | 'failed'; version: string; got: number; bytes: number; error: string } | null = null;
+/** The release download now: what it is doing, how far, and how it ended (a fault, or ready to Update now). Sent to
+ * the page as `git`. */
+let releaseDownload: { state: 'downloading' | 'checking' | 'opening' | 'ready' | 'failed'; version: string; got: number; bytes: number; error: string } | null = null;
 
 /** The newest release on GitHub, or why it could not be read (fault, reason, way out in one sentence each). */
-async function latest(): Promise<Latest | string> {
-  if (!REPO) return 'This TOMLIN does not name its GitHub repo, so it cannot check git. Use Update via zip with a zip from the TOMLIN releases page.';
+async function latest(): Promise<{ ok: true; release: Latest } | { ok: false; why: string }> {
+  const no = (why: string) => ({ ok: false as const, why });
+  if (!REPO) return no('This TOMLIN does not name its GitHub repo, so it cannot check git. Use Update via zip with a zip from the TOMLIN releases page.');
   let r: Response;
   try {
     r = await fetch(`${API}/repos/${REPO}/releases/latest`, { headers: HEADERS, signal: AbortSignal.timeout(20_000) });
   } catch (e) {
-    return `GitHub did not answer (${(e as Error).name === 'TimeoutError' ? 'it took too long' : 'no connection'}). Check this PC is online, then press Check online again; or use Update via zip with a zip copied from another PC.`;
+    return no(`GitHub did not answer (${(e as Error).name === 'TimeoutError' ? 'it took too long' : 'no connection'}). Check this PC is online, then press Check online again; or use Update via zip with a zip copied from another PC.`);
   }
-  if (r.status === 404) return noRelease(REPO, VERSION);
-  if (r.status === 403 || r.status === 429) return 'GitHub is turning this PC away for asking too often just now. Wait an hour, then press Check online again.';
-  if (!r.ok) return `GitHub answered ${r.status}. Try Check online again later.`;
+  if (r.status === 404) return no(noRelease(REPO, VERSION));
+  if (r.status === 403 || r.status === 429) return no('GitHub is turning this PC away for asking too often just now. Wait an hour, then press Check online again.');
+  if (!r.ok) return no(`GitHub answered ${r.status}. Try Check online again later.`);
   // A stand-in GitHub (TOMLIN_RELEASE_API, for checks) serves its own downloads; the real one's are on github.com.
   const l = latestOf(await r.json().catch(() => null), process.env.TOMLIN_RELEASE_API ? `${API}/` : undefined);
-  return typeof l === 'string' ? `Nothing to take: ${l}.` : l;
+  return typeof l === 'string' ? no(`Nothing to take: ${l}.`) : { ok: true, release: l };
 }
 
 /** Downloads `url` to `to` (at most `max` bytes), counting as it goes; its SHA-256. */
@@ -145,21 +148,21 @@ async function download(url: string, to: string, max: number, onBytes: (n: numbe
 async function fetchRelease(l: Latest): Promise<void> {
   busy = true;
   ready = null;
-  git = { state: 'downloading', version: l.version, got: 0, bytes: l.zip.bytes, error: '' };
-  const fail = (error: string) => { git = { ...git!, state: 'failed', error }; };
+  releaseDownload = { state: 'downloading', version: l.version, got: 0, bytes: l.zip.bytes, error: '' };
+  const fail = (error: string) => { releaseDownload = { ...releaseDownload!, state: 'failed', error }; };
   try {
     const sigRes = await fetch(l.sig.url, { headers: { 'user-agent': HEADERS['user-agent'] }, redirect: 'follow', signal: AbortSignal.timeout(60_000) });
     const sig = sigRes.ok ? await sigRes.json().catch(() => null) : null;
     if (!sig) return fail(`Its signature could not be downloaded (GitHub answered ${sigRes.status}). Press Check online again later.`);
-    const sha = await download(l.zip.url, ZIP, MAX_ZIP, n => { if (git) git.got = n; });
-    git = { ...git, state: 'checking' };
+    const sha = await download(l.zip.url, ZIP, MAX_ZIP, n => { if (releaseDownload) releaseDownload.got = n; });
+    releaseDownload = { ...releaseDownload, state: 'checking' };
     // A download is never opened without the release signature (a hand-picked zip may be, after a warning).
     const c = zipCheck(sig, l.version, sha);
     if (c.code) return fail(`TOMLIN ${l.version} was downloaded but not opened: ${c.why}.`);
-    git = { ...git, state: 'opening' };
+    releaseDownload = { ...releaseDownload, state: 'opening' };
     const opened = await openZip('git', () => c);
     if ('error' in opened) return fail(opened.error);
-    git = { ...git, state: 'ready' };
+    releaseDownload = { ...releaseDownload, state: 'ready' };
   } catch (e) {
     fail(`The download stopped: ${stoppedWhy(e)}. Press Check online again to start it again.`);
   } finally {
@@ -180,13 +183,20 @@ export async function takeZip(req: IncomingMessage, res: ServerResponse): Promis
   };
   if (!restarts()) return refuse(409, notRestarting);
   if (busy) return refuse(409, 'A zip is being opened already. Wait for it, then try again.');
+  // Taken before the first wait (S1-38), so a second zip sent in that gap is refused; each refusal below lets it go.
+  busy = true;
   const sig = sigOf(req.headers['x-tomlin-sig']);
   const size = Number(req.headers['content-length']);
-  if (Number.isFinite(size) && size > MAX_ZIP) return refuse(413, 'That file is too big to be a TOMLIN zip (they are about 200 MB).');
+  if (Number.isFinite(size) && size > MAX_ZIP) {
+    busy = false;
+    return refuse(413, 'That file is too big to be a TOMLIN zip (they are about 200 MB).');
+  }
   // The zip, and its files opened beside it (about two and a half times the zip).
-  const room = Number.isFinite(size) && size > 0 ? roomWhy(Math.round(size * 3.5), await freeBytes(PARENT), 'this PC') : null;
-  if (room) return refuse(507, `The zip was not taken: ${room}`);
-  busy = true;
+  const room = Number.isFinite(size) && size > 0 ? roomWhy(Math.round(size * 3.5), await freeBytes(PARENT).catch(e => { busy = false; throw e; }), 'this PC') : null;
+  if (room) {
+    busy = false;
+    return refuse(507, `The zip was not taken: ${room}`);
+  }
   ready = null;
   try {
     await rm(STAGING, { recursive: true, force: true });
@@ -233,15 +243,16 @@ export const selfUpdateGet: Routes = {
     const star = !!REPO && starAsk({ updated: updatedBefore({ root: ROOT, dataDir: HOME.data }), staff: staff.list().length, models: chatModels.list().length, chats: (await chats.list().catch(() => [])).length });
     // When this copy was put here (its folder made: each version is unzipped into a folder of its own), for "Last updated".
     const installed = await stat(ROOT).then(s => s.birthtime.toISOString(), () => null);
-    return json(res, 200, { version: VERSION, build: update.shortBuild(BUILD), installed, restarts: restarts(), ready: ready ? { version: ready.version, build: update.shortBuild(ready.build), ...signing(ready.check) } : null, git, repo: REPO, busy, star });
+    return json(res, 200, { version: VERSION, build: update.shortBuild(BUILD), installed, restarts: restarts(), ready: ready ? { version: ready.version, build: update.shortBuild(ready.build), ...signing(ready.check) } : null, git: releaseDownload, repo: REPO, busy, star });
   },
 };
 
 export const selfUpdatePost: Routes = {
   // Check for updates: the newest release on GitHub, and whether it is newer than this copy (nothing is downloaded yet).
   '/api/install/git-check': async ({ res }) => {
-    const l = await latest();
-    if (typeof l === 'string') return json(res, 502, { error: l });
+    const got = await latest();
+    if (!got.ok) return json(res, 502, { error: got.why });
+    const l = got.release;
     return json(res, 200, { version: l.version, published: l.published, notes: l.notes, bytes: l.zip.bytes, newer: update.newer(l.version, VERSION), mine: VERSION, repo: REPO });
   },
   // Download it: the zip and its signature come down, are checked, and the zip is opened; the page follows `git` (GET
@@ -249,14 +260,24 @@ export const selfUpdatePost: Routes = {
   '/api/install/git-get': async ({ res, b }) => {
     if (!restarts()) return json(res, 409, { error: notRestarting });
     if (busy) return json(res, 409, { error: 'An update is being downloaded or opened already. Wait for it, then try again.' });
-    const l = await latest();
-    if (typeof l === 'string') return json(res, 502, { error: l });
-    if (l.version !== b.version) return json(res, 409, { error: `GitHub now has TOMLIN ${l.version}, not ${String(b.version)}. Press Check online again.` });
-    if (!update.newer(l.version, VERSION)) return json(res, 409, { error: `This PC runs ${VERSION} already: nothing newer on GitHub.` });
-    const room = roomWhy(Math.round((l.zip.bytes || 200 * 1024 ** 2) * 3.5), await freeBytes(PARENT), 'this PC');
-    if (room) return json(res, 507, { error: `Not downloaded: ${room}` });
-    void fetchRelease(l);
-    return json(res, 202, { version: l.version, bytes: l.zip.bytes });
+    // Taken before the first wait (S1-38): a second press meanwhile is refused, never a second download into one file.
+    busy = true;
+    let started = false;
+    try {
+      const got = await latest();
+      if (!got.ok) return json(res, 502, { error: got.why });
+      const l = got.release;
+      if (l.version !== b.version) return json(res, 409, { error: `GitHub now has TOMLIN ${l.version}, not ${String(b.version)}. Press Check online again.` });
+      if (!update.newer(l.version, VERSION)) return json(res, 409, { error: `This PC runs ${VERSION} already: nothing newer on GitHub.` });
+      const room = roomWhy(Math.round((l.zip.bytes || 200 * 1024 ** 2) * 3.5), await freeBytes(PARENT), 'this PC');
+      if (room) return json(res, 507, { error: `Not downloaded: ${room}` });
+      // fetchRelease holds busy from here and lets it go when it ends.
+      void fetchRelease(l);
+      started = true;
+      return json(res, 202, { version: l.version, bytes: l.zip.bytes });
+    } finally {
+      if (!started) busy = false;
+    }
   },
   // Update now: the checked copy is started once as a test, then becomes tomlin-<version> beside this one, and this copy
   // ends so it starts. anyway: the person pressed Install anyway on a hand-picked zip's warning.
@@ -264,43 +285,56 @@ export const selfUpdatePost: Routes = {
     if (!ready || ready.version !== b.version) return json(res, 409, { error: 'That zip is no longer waiting here (TOMLIN started again, or another was picked). Upload it again.' });
     if (!restarts()) return json(res, 409, { error: notRestarting });
     if (busy) return json(res, 409, { error: 'An update is being opened or tested already. Wait for it, then try again.' });
-    // Not signed: never a download; a hand-picked zip only with Install anyway, and with an app lock set only with its PIN.
-    // The PIN is for this very zip: one picked while the PIN was checked is never the one installed.
-    const was = ready;
-    const refused = await installRefusal({ code: was.check.code, source: was.source, anyway: b.anyway, lockOn: appLockOn(), pin: b.appPin, pinCheck: appPinCheck });
-    if (refused) return json(res, refused.status, refused);
-    if (ready !== was) return json(res, 409, { error: 'That zip is no longer waiting here (another was picked meanwhile). Nothing was changed. Upload it again.' });
-    const serving = jobRoutes.servingNow();
-    if (serving.length) return json(res, 409, { error: 'A linked PC is using this one now (an answer or a picture). Wait for it to finish, then press Update now again.' });
-    if (backupRunning()) return json(res, 409, { error: backupRunning() });
-    const { dir, version } = was;
-    // Started once as a test before anything changes: a copy that does not come up never takes over.
+    // Busy from here until this copy ends (stable review U1): another window's zip, download or Cancel can never clear the
+    // staging folder while the new copy is being moved into place. Set before the first wait below (the PIN check, the
+    // look at this PC's own work): a second Update now in that gap started a second test start on the same folder. Every
+    // refusal on the way clears it again (the finally).
     busy = true;
-    const failed = await testStart(dir, version).catch(e => `it could not be started (${(e as Error).message})`).finally(() => { busy = false; });
-    if (failed) {
+    try {
+      // Not signed: never a download; a hand-picked zip only with Install anyway, and with an app lock set only with its PIN.
+      // The PIN is for this very zip: one picked while the PIN was checked is never the one installed.
+      const was = ready;
+      const refused = await installRefusal({ code: was.check.code, source: was.source, anyway: b.anyway, lockOn: appLockOn(), pin: b.appPin, pinCheck: appPinCheck });
+      if (refused) return json(res, refused.status, refused);
+      if (ready !== was) return json(res, 409, { error: 'That zip is no longer waiting here (another was picked meanwhile). Nothing was changed. Upload it again.' });
+      const serving = jobRoutes.servingNow();
+      if (serving.length) return json(res, 409, { error: 'A linked PC is using this one now (an answer or a picture). Wait for it to finish, then press Update now again.' });
+      if (backupRunning()) return json(res, 409, { error: backupRunning() });
+      // This PC's own downloads, copies and moves, its transfers with linked PCs, and an update a linked PC is putting in:
+      // the restart would cut them, so they are named and the update waits for them (stable review U2; the same list as a
+      // host's Shut down of this PC asks about, handoff L3).
+      const own = await ownWorkList().catch(() => [] as string[]);
+      if (own.length) return json(res, 409, { error: ownUpdateWords(own), held: own });
+      const { dir, version } = was;
+      // Started once as a test before anything changes: a copy that does not come up never takes over.
+      const failed = await testStart(dir, version).catch(e => `it could not be started (${(e as Error).message})`);
+      if (failed) {
+        ready = null;
+        await rm(STAGING, { recursive: true, force: true }).catch(() => undefined);
+        return json(res, 422, { error: `TOMLIN ${version} was not installed: started once as a test, ${failed}. Nothing was changed, and this copy goes on as it is. Download the zip again, or tell TOMLIN's maker.` });
+      }
+      if (ready !== was) return json(res, 409, { error: 'That zip is no longer waiting here (another was picked while it was tested). Upload it again.' });
+      releaseDownload = null;
+      for (const d of ['models/chat', 'models/image/loras']) await mkdir(join(dir, ...d.split('/')), { recursive: true });
+      const final = await update.newFolder(PARENT, version);
+      // A virus scanner can still hold a file it has just looked at: tried again for a few seconds before it gives up.
+      try {
+        await moveSure(dir, final);
+      } catch (e) {
+        return json(res, 409, { error: `TOMLIN ${version} could not be moved into place (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}): a program may still be reading it. Nothing was changed, and this copy goes on as it is. Wait a minute, then press Update now again.` });
+      }
       ready = null;
       await rm(STAGING, { recursive: true, force: true }).catch(() => undefined);
-      return json(res, 422, { error: `TOMLIN ${version} was not installed: started once as a test, ${failed}. Nothing was changed, and this copy goes on as it is. Download the zip again, or tell TOMLIN's maker.` });
+      json(res, 200, { folder: basename(final), version });
+      console.log(`TOMLIN ${version} was uploaded: this copy ends and ${basename(final)} starts.`);
+      await restartInto(final);
+    } finally {
+      busy = false;
     }
-    if (ready !== was) return json(res, 409, { error: 'That zip is no longer waiting here (another was picked while it was tested). Upload it again.' });
-    git = null;
-    for (const d of ['models/chat', 'models/image/loras']) await mkdir(join(dir, ...d.split('/')), { recursive: true });
-    const final = await update.newFolder(PARENT, version);
-    // A virus scanner can still hold a file it has just looked at: tried again for a few seconds before it gives up.
-    try {
-      await moveSure(dir, final);
-    } catch (e) {
-      return json(res, 409, { error: `TOMLIN ${version} could not be moved into place (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}): a program may still be reading it. Nothing was changed, and this copy goes on as it is. Wait a minute, then press Update now again.` });
-    }
-    ready = null;
-    await rm(STAGING, { recursive: true, force: true }).catch(() => undefined);
-    json(res, 200, { folder: basename(final), version });
-    console.log(`TOMLIN ${version} was uploaded: this copy ends and ${basename(final)} starts.`);
-    await restartInto(final);
   },
   '/api/install/zip-drop': async ({ res }) => {
     ready = null;
-    if (!busy) git = null;
+    if (!busy) releaseDownload = null;
     if (!busy) await rm(STAGING, { recursive: true, force: true }).catch(() => undefined);
     return json(res, 200, { ok: true });
   },

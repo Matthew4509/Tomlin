@@ -5,6 +5,7 @@
 // Tested in test/toolkit.test.ts.
 import { appendFile, mkdir, open, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { notSaved } from './log.ts';
 
 export interface Action { kind: string; window: string; action: string; outcome: string }
 
@@ -56,7 +57,8 @@ async function writeLine(dir: string, a: Action, now: Date): Promise<void> {
       return;
     }
     await appendFile(file, `${now.toISOString()}\t${one(a.kind, 20)}\t${one(a.window, 120)}\t${one(a.action, 160)}\t${one(a.outcome, 160)}\n`);
-  } catch {
-    // nothing to do
+  } catch (e) {
+    // Never a fault of the action itself, but the log says so.
+    notSaved('actions', 'the action log')(e);
   }
 }

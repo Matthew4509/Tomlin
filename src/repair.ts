@@ -20,6 +20,7 @@ import { cscBuild, oldExe, renameSoon, STAMP, traySum, type Build } from './tray
 import { appFiles, launcherIn, newFolder } from './update.ts';
 import { systemDir, VCRT_URL, vcrtMissingAsync } from './vcrt.ts';
 import { psQuote } from './psquote.ts';
+import { notSaved } from './log.ts';
 
 /** The Windows parts, passed in (tests use stand-ins). */
 export interface RepairDeps {
@@ -188,7 +189,7 @@ export async function planRepair(o: { here: string; version: string; env?: NodeJ
         try {
           await renameSoon(fresh, exe);
         } catch (error) {
-          if (await there(old)) await rename(old, exe).catch(() => undefined);
+          if (await there(old)) await rename(old, exe).catch(notSaved('repair', exe));
           throw error;
         }
         await writeFile(join(P.root, STAMP), await traySum(target.dir));

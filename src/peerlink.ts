@@ -8,7 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { linkKeep, type GuestPass } from './guestpass.ts';
 import { keysOf, keysText } from './link.ts';
-import { hashToken, isPrivateAddress } from './share.ts';
+import { cleanName as keepName, hashToken, isPrivateAddress } from './share.ts';
 
 /** What a peer may be used for. */
 export type PeerScope = 'copy' | 'runner' | 'cluster';
@@ -108,7 +108,7 @@ const PC_ID = /^[0-9a-f]{8}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const at = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
 const isDate = (v: unknown): v is string => typeof v === 'string' && !Number.isNaN(Date.parse(v));
-const cleanName = (v: unknown) => String(v ?? '').replace(/[^\w .'()-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+const cleanName = (v: unknown) => keepName(String(v ?? '').replace(/\s+/g, ' '), 60, true);
 const cleanScopes = (v: unknown): PeerScope[] => PEER_SCOPES.filter(s => Array.isArray(v) && v.includes(s));
 /** Home-network addresses only: one that points anywhere else is dropped, never called. */
 /** A link door's port as said; 8741 (the usual one) when it is not a port. */

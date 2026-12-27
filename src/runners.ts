@@ -4,6 +4,26 @@
 // is refused in plain words. Pure: the server gives what each runner holds and what is free, and this says where the
 // model goes.
 import { gbText } from './bytes.ts';
+import { crashedHere, cudaOrder, type GpuFacts, type RuntimePin } from './runtimes.ts';
+
+/**
+ * The CUDA runner for a model held to some cards (its Cards setting): the first installed in those cards' order, never
+ * one this PC's first-run test failed on (`failed`) or one known to crash on those cards, as Auto's own order leaves
+ * them out (MAX-P1-1: the held-cards pick took cudaOrder bare, so a runner Auto refuses here could start). Undefined:
+ * none, and the start takes Auto's pick.
+ */
+export function heldCardsCuda(pins: Record<string, RuntimePin>, gpus: GpuFacts[], driver: string | null, failed: ReadonlySet<string>, installed: (id: string) => boolean): string | undefined {
+  return cudaOrder(pins, 'llama', gpus, driver, { avoid: failed }).filter(id => !crashedHere(pins[id], gpus, driver)).find(installed);
+}
+
+/**
+ * Why a chat model is not loaded now ('' when it may be): a clip being made holds this PC's graphics card (src/video.ts
+ * videoBusy), and a chat load onto the card beside it runs one or both out of its memory. A load on the processor only
+ * goes on. Words a queue reads as "for now" (src/queue.ts forNow), so its work is tried again after the clip.
+ */
+export function clipRefusal(clip: boolean, asked: string, name: string): string {
+  return clip && asked !== 'cpu' ? `This PC is busy making a clip on its graphics card, so ${name} is not loaded beside it now. Try again once the clip is done.` : '';
+}
 
 const GB = 2 ** 30;
 

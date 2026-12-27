@@ -84,9 +84,15 @@ function driveAskBox() {
   return driveUi.ask;
 }
 
+/** Counts each "Install onto a drive…" press: only the answer to the last one is drawn into the shared box. */
+let driveAsked = 0;
+
 /** "Install onto a drive…" pressed: that PC is asked for its drives, and they are listed to pick one. */
 async function driveOpen(pc, pcName) {
   const box = driveAskBox();
+  // Two PCs' Install onto a drive pressed one after the other: the first PC's late answer must not take the box
+  // (the heading and the drive picked would silently be that PC's).
+  const turn = ++driveAsked;
   const close = el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => box.close() });
   box.replaceChildren(el('div', { class: 'help-body' },
     el('h2', { id: 'drive-dlg-title', text: `Install onto a drive: ${pcName}` }),
@@ -97,12 +103,14 @@ async function driveOpen(pc, pcName) {
   try {
     list = await api('/api/network/drive-list', { pc });
   } catch (e) {
+    if (turn !== driveAsked) return;
     box.replaceChildren(el('div', { class: 'help-body' },
       el('h2', { id: 'drive-dlg-title', text: `Install onto a drive: ${pcName}` }),
       el('p', { class: 'fault-line', role: 'alert', text: e.message }),
       el('div', { class: 'team-actions' }, close)));
     return;
   }
+  if (turn !== driveAsked) return;
   driveListDraw(box, pc, list);
 }
 

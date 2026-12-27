@@ -3,7 +3,7 @@
 // the next time, then its TOMLIN stopped answering. A fixed rule cannot know every PC, so a stall teaches it: the next
 // split gives that PC at most LEARN_SHARE of what it held, for LEARN_DAYS. A later stall lowers it again; it never rises
 // by itself before then. Pure parts first (tested in test/speedsplit.test.ts), then the glue (saved in lend-caps.json).
-import { log } from '../log.ts';
+import { log, notSaved } from '../log.ts';
 import { d } from './shared.ts';
 
 /** What a stall leaves: the cap, when it was learned, and why (plain words, for the log). */
@@ -74,6 +74,6 @@ export async function lenderLost(id: string, name: string, why: string): Promise
   holding.delete(id);
   const next = learn(await lendCaps(), id, held, why);
   caps = next;
-  await d.store.writeJson(CAPS_FILE, next).catch(() => undefined);
-  log.warn('max', `"${name}" stopped answering while it held ${(held / GB).toFixed(1)} GB of layers in its RAM (${why}). From now on it is given at most ${(next[id].bytes / GB).toFixed(1)} GB for ${LEARN_DAYS} days.`);
+  await d.store.writeJson(CAPS_FILE, next).catch(notSaved('max', CAPS_FILE));
+  log.warn('max', `${name} stopped answering while it held ${(held / GB).toFixed(1)} GB of layers in its RAM (${why}). From now on it is given at most ${(next[id].bytes / GB).toFixed(1)} GB for ${LEARN_DAYS} days.`);
 }

@@ -20,11 +20,9 @@ function projectsOf(ids) {
   return { list: out };
 }
 const driveIdOf = v => (typeof v === 'string' && /^[0-9a-f]{12}$/.test(v) ? v : null);
-// The demo backs up to a made-up drive in temp: no folder window, no real drive needed.
-const DEMO_FOLDER = require('../backup').DEMO_DRIVE;
 
 const get = {
-  '/api/backup': async () => ({ ...(await B().view()), demo: cfg.DEMO, dryRun: cfg.DRY }),
+  '/api/backup': async () => ({ ...(await B().view()), dryRun: cfg.DRY }),
   '/api/backup/status': () => ({ job: B().status() }),
 };
 
@@ -32,7 +30,6 @@ const post = {
   // Turn on backups / Add a drive: the folder window, or a typed path (when the window is not there, or a test copy).
   '/api/backup/drive/add': async ({ body }) => {
     let chosen = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : null;
-    if (!chosen && cfg.DEMO) chosen = DEMO_FOLDER;
     if (!chosen) {
       const r = await desktop.pickFolder('backup');
       if (r.cancelled) return { ok: true, cancelled: true };

@@ -78,3 +78,43 @@ export async function sweepUnpinned(dir: string, pinned: string[]): Promise<Swep
   }
   return out;
 }
+
+/** A clip file the runner made, waiting to be fetched or put on the shelf, is older than this only when it was left (src/videolink.ts KEEP_MS). */
+export const CLIP_AGE_MS = 30 * 60_000;
+
+/**
+ * The clip files only a clip on its way writes, directly in data\videos (never the shelf's month folders, where every
+ * clip kept is): the video runner's own file ("clip-2026-12-25-1a2b3c4d.webm", src/video.ts) and a clip fetched from a
+ * linked PC ("clip-2026-12-25T01-02-03-456Z-1a2b3c4d.webm", its ".part" while it comes, src/videolink.ts fetchClip).
+ * Each is moved onto the shelf, sent to the asking PC or deleted when its clip ends; one still there was left by a
+ * restart (a linked PC remembers the clips it made only in memory: S7-16) or a crash.
+ */
+export const LEFT_CLIP = /^clip-(?:\d{4}-\d{2}-\d{2}-[0-9a-f]{8}\.webm|\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{8}\.(?:mp4|webm)(?:\.part)?)$/;
+
+/**
+ * Removes clip files left in `dir` (data\videos) by a restart or a crash. May delete: only plain files directly in
+ * `dir` (never in a folder inside it: the shelf's clips are in month folders, start pictures in "starts") whose name is
+ * one LEFT_CLIP takes, not written to for `ageMs` (CLIP_AGE_MS unless given). Never clips.jsonl, never a file the shelf
+ * lists. Never throws.
+ */
+export async function sweepLeftClips(dir: string, o: { ageMs?: number; now?: number } = {}): Promise<Swept> {
+  const out: Swept = { files: 0, bytes: 0, names: [] };
+  const age = o.ageMs ?? CLIP_AGE_MS;
+  const now = o.now ?? Date.now();
+  try {
+    for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      if (!e.isFile() || !LEFT_CLIP.test(e.name)) continue;
+      const file = join(dir, e.name);
+      const s = await stat(file).catch(() => null);
+      if (!s?.isFile() || now - s.mtimeMs < age) continue;
+      if (await rm(file, { force: true }).then(() => true, () => false)) {
+        out.files++;
+        out.bytes += s.size;
+        out.names.push(file);
+      }
+    }
+  } catch {
+    // Left as it is.
+  }
+  return out;
+}

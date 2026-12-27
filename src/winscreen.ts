@@ -7,7 +7,7 @@
 // screen. This file cannot be tested without a real desktop; test/screentools.test.ts only checks that the script
 // parses.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Looked, ScreenBackend, Stroke, Win } from './screentools.ts';
@@ -230,9 +230,12 @@ Reply @{ error = 'unknown' }
 `;
 
 let scriptFile: string | null = null;
-/** The script as a file in a temporary folder of its own, written once a run (PowerShell takes a long script only so). */
+/**
+ * The script as a file in a temporary folder of its own, written once a run (PowerShell takes a long script only so),
+ * and again in a new folder when a temp clean-up has removed it.
+ */
 function scriptPath(): string {
-  if (!scriptFile) {
+  if (!scriptFile || !existsSync(scriptFile)) {
     scriptFile = join(mkdtempSync(join(tmpdir(), 'tomlin-screen-')), 'screen.ps1');
     // With a byte-order mark: Windows PowerShell 5.1 reads a file without one in the PC's old code page.
     writeFileSync(scriptFile, `\ufeff${SCREEN_PS1}`, 'utf8');
@@ -248,8 +251,11 @@ function ask(body: Record<string, unknown>, timeoutMs = 90_000): Promise<Record<
     let out = '';
     let err = '';
     const timer = setTimeout(() => child.kill(), timeoutMs);
-    child.stdout.on('data', (d: Buffer) => { if (out.length < 40 * 2 ** 20) out += d.toString('utf8'); });
-    child.stderr.on('data', (d: Buffer) => { if (err.length < 4000) err += d.toString('utf8'); });
+    // Decoded per stream, not per chunk: a character split between two chunks comes through whole.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => { if (out.length < 40 * 2 ** 20) out += d; });
+    child.stderr.on('data', (d: string) => { if (err.length < 4000) err += d; });
     child.on('error', e => { clearTimeout(timer); reject(e); });
     child.on('close', () => {
       clearTimeout(timer);

@@ -1,5 +1,5 @@
-// Which graphics cards a model runs on (card choice). Each card runner (CUDA, Vulkan) names the cards it can use in its
-// own way ("CUDA0", "Vulkan1"), and in its own order, so the names are read from the runner itself (llama-server
+// Which graphics cards a model runs on (card choice). Each card runner (CUDA, Vulkan, ROCm) names the cards it can use in its
+// own way ("CUDA0", "Vulkan1", "ROCm0"), and in its own order, so the names are read from the runner itself (llama-server
 // --list-devices) and the same physical card is matched across runners by its name and size. A model's chosen cards are
 // kept as every runner's name for them (RunOptions.cards), so the choice holds whichever runner starts it. A chip built
 // into the processor is left out: it shares the RAM (Auto already skips it for chat). Plain parts, tested in
@@ -26,13 +26,13 @@ export interface Card {
 }
 
 /** A card id a runner may give (and the only kind a setting may keep). */
-export const CARD_ID = /^(CUDA|Vulkan)\d{1,2}$/;
+export const CARD_ID = /^(CUDA|Vulkan|ROCm)\d{1,2}$/;
 
 /** The devices in `llama-server --list-devices` output ("  CUDA0: NVIDIA GeForce RTX 3060 (12287 MiB, 11234 MiB free)"). */
 export function parseDevices(out: string): RunnerDevice[] {
   const found: RunnerDevice[] = [];
   for (const line of out.split(/\r?\n/)) {
-    const m = /^\s*((?:CUDA|Vulkan)\d{1,2}):\s*(.+?)\s*\((\d+) MiB, (\d+) MiB free\)\s*$/.exec(line);
+    const m = /^\s*((?:CUDA|Vulkan|ROCm)\d{1,2}):\s*(.+?)\s*\((\d+) MiB, (\d+) MiB free\)\s*$/.exec(line);
     if (m) found.push({ id: m[1], desc: m[2], total: Number(m[3]) * MIB, free: Number(m[4]) * MIB });
   }
   return found;
@@ -96,10 +96,10 @@ export function startCards(saved: string[] | undefined, cards: Card[], builtInHe
   return builtInHere && cards.length ? cards.flatMap(c => c.ids) : saved;
 }
 
-/** The ids in `ids` that `device`'s runner knows ("CUDA…" for CUDA, "Vulkan…" for Vulkan; none for the CPU). */
-export function idsFor(device: 'cpu' | 'vulkan' | 'cuda', ids: string[] | undefined): string[] {
+/** The ids in `ids` that `device`'s runner knows ("CUDA…" for CUDA, "Vulkan…" for Vulkan, "ROCm…" for ROCm; none for the CPU). */
+export function idsFor(device: 'cpu' | 'vulkan' | 'cuda' | 'rocm', ids: string[] | undefined): string[] {
   if (device === 'cpu' || !ids) return [];
-  const prefix = device === 'cuda' ? 'CUDA' : 'Vulkan';
+  const prefix = device === 'cuda' ? 'CUDA' : device === 'rocm' ? 'ROCm' : 'Vulkan';
   return ids.filter(id => id.startsWith(prefix) && /^\d+$/.test(id.slice(prefix.length)));
 }
 

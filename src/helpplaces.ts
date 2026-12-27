@@ -122,3 +122,21 @@ export const WORDS_PLEASE = 'That place is shown on the screen now. Answer the q
 
 /** Asked when an answer came back empty (Qwen3.5-4B did this 10 times in 375): the words are wanted, from the passages. */
 export const WORDS_AGAIN = 'Your answer came back empty. Answer the question in words now: a few numbered steps, from the passages.';
+
+/** The places the last answer showed, from its "Showed you: A, B" note (Help's kept chat). */
+export function shownBefore(lines: ReadonlyArray<{ role: string; note?: string }>): Set<string> {
+  const out = new Set<string>();
+  const last = [...lines].reverse().find(l => l.role === 'assistant');
+  const m = /^Showed you: (.+)$/.exec(last?.note ?? '');
+  if (m) for (const p of m[1].split(', ')) if (p.trim()) out.add(p.trim());
+  return out;
+}
+
+/**
+ * True when `place` is one the last answer showed and none of this question's passages is at it: a small model copies
+ * the last place from the chat so far (an off-topic question then said "Showed you: Settings > Network" again), so it
+ * is not shown.
+ */
+export function staleShow(place: string, before: ReadonlySet<string>, passages: ReadonlyArray<{ place: string }>): boolean {
+  return before.has(place) && !passages.some(p => p.place === place);
+}

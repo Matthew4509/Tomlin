@@ -225,10 +225,12 @@ const keyOf = p => path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
 const META_TTL = 60000;
 const metaCache = new Map();
 // stale: an answer past its minute will do (warmMeta is walking the folder again meanwhile).
-function meta(dir, fresh, stale) {
+// cacheOnly: a folder never walked gets no date or description, never a walk on this thread.
+function meta(dir, fresh, stale, cacheOnly) {
   const k = keyOf(dir);
   const hit = metaCache.get(k);
   if (!fresh && hit && (stale || Date.now() - hit.at < META_TTL)) return hit;
+  if (cacheOnly) return hit || { at: 0, updated: null, description: '' };
   const m = { at: Date.now(), updated: lastUpdated(dir), description: firstProseLine(dir) };
   metaCache.set(k, m);
   return m;
@@ -305,7 +307,7 @@ function listProjects(settings, opts = {}) {
     if (ov.hide) continue;
     const pj = { ...obj(readJson(path.join(f.dir, 'project.json'))), ...ov };
     const root = f.working || path.dirname(f.dir);
-    const m = meta(f.dir, opts.fresh, opts.stale);
+    const m = meta(f.dir, opts.fresh, opts.stale, opts.cacheOnly);
     const skipped = [];
     rows.push({
       id,

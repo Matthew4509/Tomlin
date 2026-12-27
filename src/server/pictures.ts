@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Remote } from '../store.ts';
 import * as brains from '../brains.ts';
+import { cardName } from '../pclog.ts';
 import { detectMode, type Mode } from '../modes.ts';
 import { drawsPictures } from '../staff.ts';
 import type { Picture } from '../gallery.ts';
@@ -115,7 +116,7 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
   if (badSeed) return { status: 400, body: { error: badSeed } };
   // One picture at a time on each linked PC; pictures on different PCs go at once, and the Images window shows each (T1).
   if (running(awayJobs.get(away.r.id))) {
-    return { status: 409, body: { error: `${away.name}'s PC ("${away.r.name}") is busy drawing the last picture. Add this one to the queue: it is drawn when that one is done.`, queue: true } };
+    return { status: 409, body: { error: `${away.name}'s PC ("${cardName(away.r)}") is busy drawing the last picture. Add this one to the queue: it is drawn when that one is done.`, queue: true } };
   }
   const look = pickedStyle(b.style);
   const chosen = look ? look.mode : typeof b.mode === 'string' && b.mode !== 'auto' ? b.mode : detectMode(prompt, null).mode;
@@ -124,8 +125,8 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
   const extra = extraWords(look);
   const asked = { ...b, ...(extra.negative ? { negative: bothNegative(typeof b.negative === 'string' ? b.negative : '', extra.negative) } : {}) };
   const size = (v: unknown) => (typeof v === 'number' && v >= 256 && v <= 2048 ? Math.round(v) : undefined);
-  const job: AwayJob = { id: randomBytes(6).toString('hex'), pc: away.r.id, pcName: away.r.name, who: away.name, state: 'starting', step: 0, steps: 0, startedAt: Date.now(), etaSeconds: null as number | null, perStep: null as number | null, prompt,
-    note: `Asking ${away.name} on "${away.r.name}" to draw it…` as string | null, error: null as string | null, results: [] as unknown[], chat: chat || null, ac: new AbortController(), ...(typeof b.as === 'string' && b.as ? { as: b.as } : {}) };
+  const job: AwayJob = { id: randomBytes(6).toString('hex'), pc: away.r.id, pcName: cardName(away.r), who: away.name, state: 'starting', step: 0, steps: 0, startedAt: Date.now(), etaSeconds: null as number | null, perStep: null as number | null, prompt,
+    note: `Asking ${away.name} on "${cardName(away.r)}" to draw it…` as string | null, error: null as string | null, results: [] as unknown[], chat: chat || null, ac: new AbortController(), ...(typeof b.as === 'string' && b.as ? { as: b.as } : {}) };
   awayJobs.set(away.r.id, job);
   // A PC drawn on long ago (unlinked since, or not used again) is not kept: its last picture is in the gallery.
   for (const [pc, j] of awayJobs) if (!AWAY_RUNNING.includes(j.state) && Date.now() - j.startedAt > KEEP_DRAWING_MS + 3600_000) awayJobs.delete(pc);
@@ -137,7 +138,7 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
         if (typeof p.text === 'string') {
           job.state = 'starting';
           Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
-          job.note = `${away.name} on "${away.r.name}": ${p.text}…`;
+          job.note = `${away.name} on "${cardName(away.r)}": ${p.text}…`;
           return;
         }
         if (typeof p.state === 'string' && AWAY_RUNNING.includes(p.state)) job.state = p.state;
@@ -145,7 +146,7 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
         // decode counts down from its own first figure.
         if (typeof p.state === 'string' && p.state !== 'decoding') Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
         // What that PC says about this picture (moved to its CPU, drawn smaller), in place of "Loading … there".
-        if (typeof p.note === 'string' && p.note.trim()) job.note = `${away.name} on "${away.r.name}": ${p.note.trim().slice(0, 400)}`;
+        if (typeof p.note === 'string' && p.note.trim()) job.note = `${away.name} on "${cardName(away.r)}": ${p.note.trim().slice(0, 400)}`;
         if (typeof p.step === 'number') job.step = p.step;
         if (typeof p.steps === 'number') job.steps = p.steps;
         job.etaSeconds = typeof p.etaSeconds === 'number' ? p.etaSeconds : null;
@@ -154,9 +155,9 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
         if (p.state === 'decoding' && job.decodeAt === undefined && job.etaSeconds !== null) Object.assign(job, { decodeAt: Date.now(), decodeEta: Math.max(1, job.etaSeconds) });
         if (job.step > 0) job.perStep = (Date.now() - job.startedAt) / 1000 / job.step;
       }, job.ac.signal);
-      const pic = await images.receive({ png: got.png, prompt, modelPrompt: got.modelPrompt, mode: got.mode, modelName: got.modelName, pc: away.r.name, seconds: got.seconds, made: got.made, chat: job.chat ?? undefined });
+      const pic = await images.receive({ png: got.png, prompt, modelPrompt: got.modelPrompt, mode: got.mode, modelName: got.modelName, pc: cardName(away.r), seconds: got.seconds, made: got.made, chat: job.chat ?? undefined });
       job.results = [pic];
-      job.note = got.note ? `${away.r.name} ${got.note}` : null;
+      job.note = got.note ? `${cardName(away.r)} ${got.note}` : null;
       job.state = 'done';
       Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
     } catch (error) {
@@ -164,8 +165,8 @@ async function startAway(away: { r: Remote; model?: string; name: string }, b: R
       Object.assign(job, { decodeAt: undefined, decodeEta: undefined });
       const why = (error as Error).message;
       job.error = job.ac.signal.aborted ? null : /no picture model is connected|not loaded|asleep/i.test(why)
-        ? `${away.name} is asleep on "${away.r.name}": press Wake up above to load their model there, then Generate again.`
-        : `${away.name} on "${away.r.name}" could not draw it: ${why}`;
+        ? `${away.name} is asleep on "${cardName(away.r)}": press Wake up above to load their model there, then Generate again.`
+        : `${away.name} on "${cardName(away.r)}" could not draw it: ${why}`;
     }
   })();
   return { status: 202, body: { id: job.id, job: paneJob() } };
@@ -205,6 +206,20 @@ export async function roomForClip(): Promise<string[]> {
   }
   if (out.length) await new Promise(res => setTimeout(res, 1500));
   return out;
+}
+
+/**
+ * A clip made on this PC's graphics card (a Videographer here, or a linked PC's clip): the card is kept for it until it
+ * ends, so no picture is drawn or picture model loaded there beside it (those are refused as busy and tried again
+ * later). First a picture model on the card is let go once its pictures are done, then chat models not answering
+ * (roomForClip). A sd-cli clip beside sd-server on one card ended "out of memory" or "exit code 1" (pictures audit VID-01).
+ */
+export function clipOnCard<T>(make: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return images.keepCardFor(async () => {
+    const freed = [await images.freeCard(signal).catch(() => ''), ...(await roomForClip().catch(() => [] as string[]))].filter(Boolean);
+    if (freed.length) console.log(`Unloaded ${freed.join(' and ')} (not drawing or answering) to make room on the card for a clip.`);
+    return make();
+  });
 }
 
 /**
@@ -255,16 +270,16 @@ export async function queuedPicture(o: { prompt: string; as?: string; mode?: str
     const prompt = withWords(recipe?.boost && !style ? withWords(o.prompt, recipe.boost) : o.prompt, extra.boost);
     // The words to leave out go too (the asked ones, the style's, then the artist's own): that PC adds its own for the mode after them.
     const negative = [o.negative?.trim(), extra.negative, recipe?.negative].filter(Boolean).join(', ');
-    progress({ text: `Asking "${away.r.name}" to draw it` });
+    progress({ text: `Asking "${cardName(away.r)}" to draw it` });
     const refImages = await refPictures(refPaths, REFS_SENT_MOST);
     // Asked with the queue item's request id: when the link is lost, or this PC is closed while that PC draws, the picture
     // waits there and the next try collects it (src/jobrun/pictureback.ts). That PC forgets it only once it is saved here.
     const got = await jobRoutes.drawOn(away.r, { prompt, style, width: o.width, height: o.height, ...(negative ? { negative } : {}), ...(away.model ? { model: away.model } : {}), ...drawChoices({ quality: o.quality, seed: o.seed }), ...(refImages.length ? { refImages } : {}), queue: true, ...(o.rid ? { rid: o.rid } : {}) }, progress, signal);
-    const pic = await images.receive({ png: got.png, prompt: o.prompt, modelPrompt: got.modelPrompt, mode: got.mode, modelName: got.modelName, pc: away.r.name, seconds: got.seconds, made: got.made, ...(o.rid ? { queued: o.rid } : {}) });
+    const pic = await images.receive({ png: got.png, prompt: o.prompt, modelPrompt: got.modelPrompt, mode: got.mode, modelName: got.modelName, pc: cardName(away.r), seconds: got.seconds, made: got.made, ...(o.rid ? { queued: o.rid } : {}) });
     await got.taken();
     // What drew it, as that PC said: its model's id (a TOMLIN from before it sent one says none) and name.
-    const drawn = { model: got.made?.model || null, modelName: got.modelName, pc: away.r.name };
-    return { pic, where: `"${away.r.name}"`, by, ...(got.note ? { note: got.note } : {}), drawn };
+    const drawn = { model: got.made?.model || null, modelName: got.modelName, pc: cardName(away.r) };
+    return { pic, where: `"${cardName(away.r)}"`, by, ...(got.note ? { note: got.note } : {}), drawn };
   }
   const v = images.pane.view;
   const want = first?.kind === 'here' ? first.id : v.state === 'connected' ? v.model ?? null : null;
@@ -274,7 +289,7 @@ export async function queuedPicture(o: { prompt: string; as?: string; mode?: str
     const dropped = await roomForPicture(want);
     progress({ text: `${dropped.length ? `Unloaded ${dropped.join(' and ')} to make room. ` : ''}Loading ${name}` });
     if (signal.aborted) return { error: 'Stopped.' };
-    if (!(await loadImage(want))) return { error: `${name} did not load on this PC: it is busy with another picture, or too big for the memory free now` };
+    if (!(await loadImage(want, signal))) return { error: signal.aborted ? 'Stopped.' : `${name} did not load on this PC: it is busy with another picture, or too big for the memory free now` };
     // Stopped while it loaded (that can take minutes): no picture is asked for.
     if (signal.aborted) return { error: 'Stopped.' };
   }

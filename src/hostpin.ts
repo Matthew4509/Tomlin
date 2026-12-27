@@ -13,6 +13,7 @@
 // src/jobrun/hostpins.ts (the main PC that sets one).
 import { createHash, randomBytes } from 'node:crypto';
 import { cleanKind, cleanSecret, hashSecret, secretMatches, type LockKind } from './lock.ts';
+import { hostLog } from './pclog.ts';
 
 /** The host-only doors of a PC: take a host PIN from this link (with the PC's own PIN), and take it away. */
 export const SET_DOOR = '/worker/host-pin-set';
@@ -24,6 +25,27 @@ export const CAN = 'host-pin';
  * the admin PC's own unlock is the only PIN asked. An older PC does not say it and is asked its own PIN once as before.
  */
 export const FREE_CAN = 'admin-key-free';
+/**
+ * How long after a link is made (with the setup code shown on this PC, so someone at this PC took part) it may take the
+ * admin key with nothing typed (security audit L-1). Later, a link that holds no key is asked this PC's own PIN once, as
+ * before 2.2.56: a linked PC that turns hostile cannot make itself this PC's admin.
+ */
+export const FREE_MINUTES = 15;
+/** Said where a PC with no app lock holds no key from the asking PC: no PIN can be typed, so the way is linking again. */
+export const RELINK_WORDS = ` (or link it again with the setup code shown there: a PC takes the admin key with nothing typed only in the ${FREE_MINUTES} minutes after it is linked)`;
+
+/**
+ * Whether link `who` may take a host key now with nothing typed: never after this PC's owner took its key away; yes when
+ * it holds one already (a new key in place of its own gives it nothing more), when it was linked with the admin key this
+ * PC was minted with (a Bootable USB stick), or in the FREE_MINUTES after it was linked.
+ */
+export function freeKeyNow(who: { link: string; at?: string; byKey?: boolean }, pins: HostPins, now = Date.now()): boolean {
+  if (pins.wasTaken(who.link)) return false;
+  if (pins.get(who.link) || who.byKey === true) return true;
+  const at = Date.parse(who.at ?? '');
+  // A minute either way for the clock moving under it; a link dated far ahead is not trusted.
+  return Number.isFinite(at) && now - at > -60_000 && now - at < FREE_MINUTES * 60_000;
+}
 /** On a PC: the host PINs it holds, by link. */
 export const HELD_FILE = 'host-pins.json';
 /** On a PC: wrong PINs typed for it on other PCs, kept over a restart. */
@@ -99,6 +121,11 @@ export class TryGuard {
   private f: TriesFile;
   private save: (f: TriesFile) => Promise<void>;
   private now: () => number;
+  /**
+   * The times of tries counted and not yet found right, by link (in memory only): a right one takes its own time back
+   * out of the all-links count (S5-04), so 20 right PINs or admin-key calls in 10 minutes never stop every link.
+   */
+  private open = new Map<string, number[]>();
   constructor(raw: unknown, save: (f: TriesFile) => Promise<void>, now = () => Date.now()) {
     this.f = cleanTries(raw);
     this.save = save;
@@ -161,6 +188,7 @@ export class TryGuard {
       e.tries = [];
     }
     this.f.links[key] = e;
+    this.open.set(key, [...(this.open.get(key) ?? []), t]);
     this.f.all = [...this.f.all.filter(x => t - x < TRY_WINDOW && x >= this.f.allUntil), t];
     if (this.f.all.length >= ALL_LINKS) {
       this.f.allUntil = t + TRY_WINDOW;
@@ -169,14 +197,36 @@ export class TryGuard {
     this.tidy(t);
     await this.write();
   }
-  /** A right PIN from this link: its count and its longer waits start again. */
+  /**
+   * A right PIN from this link: its count and its longer waits start again, and the try it was counted as comes out of
+   * the all-links count too (only the link's own entry was cleared before, so right tries added up to a stop of all).
+   */
   async right(key: string): Promise<void> {
-    if (!(key in this.f.links)) return;
-    delete this.f.links[key];
-    await this.write();
+    let changed = false;
+    const mine = this.open.get(key);
+    const at = mine?.pop();
+    if (mine && !mine.length) this.open.delete(key);
+    if (at !== undefined) {
+      const i = this.f.all.lastIndexOf(at);
+      if (i >= 0) {
+        this.f.all.splice(i, 1);
+        changed = true;
+      }
+    }
+    if (key in this.f.links) {
+      delete this.f.links[key];
+      changed = true;
+    }
+    if (changed) await this.write();
   }
   /** Links with nothing left to remember go; past MAX_KEPT, the ones heard from longest ago go. */
   private tidy(t: number): void {
+    // A try not found right within the window (a wrong one) is no longer looked for.
+    for (const [k, p] of this.open) {
+      const q = p.filter(x => t - x < TRY_WINDOW);
+      if (q.length) this.open.set(k, q);
+      else this.open.delete(k);
+    }
     const last = (e: LinkTries) => Math.max(e.until, e.tries.at(-1) ?? 0);
     for (const [k, e] of Object.entries(this.f.links)) if (!e.level && e.until <= t && !e.tries.some(x => t - x < TRY_WINDOW)) delete this.f.links[k];
     const keys = Object.keys(this.f.links);
@@ -242,6 +292,13 @@ export class HostPins {
     for (const k of Object.keys(this.held)) delete this.taken[k];
     this.save = save;
   }
+  /** Changes one at a time, each built from what the one before left (two at once kept only the later). */
+  private turn: Promise<unknown> = Promise.resolve();
+  private inTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.turn.then(fn);
+    this.turn = p.catch(() => undefined);
+    return p;
+  }
   private async write(held: Record<string, HeldPin>, taken: Record<string, string>): Promise<void> {
     const f: HeldFile = { ...held };
     for (const [k, at] of Object.entries(taken)) if (!held[k]) f[k] = { taken: at };
@@ -259,16 +316,22 @@ export class HostPins {
   /** Kept for `link` in place of any it had; written before it is used. */
   async set(link: string, name: string, kind: LockKind, secret: string, at = new Date().toISOString(), keyId?: string): Promise<void> {
     if (!isLink(link)) throw new Error('that link has no id, so it cannot hold a host PIN.');
-    const next = { ...this.held, [link]: { kind, ...(await hashSecret(secret)), name: name.slice(0, 40), at, ...(keyId ? { keyId } : {}) } };
-    const taken = { ...this.taken };
-    delete taken[link];
-    await this.write(next, taken);
+    const hashed = await hashSecret(secret);
+    await this.inTurn(async () => {
+      const next = { ...this.held, [link]: { kind, ...hashed, name: name.slice(0, 40), at, ...(keyId ? { keyId } : {}) } };
+      const taken = { ...this.taken };
+      delete taken[link];
+      await this.write(next, taken);
+    });
   }
   /**
    * Taken away from one link (by its whole id, or the 12 characters the page shows); true when there was one. `byOwner`:
    * this PC's owner took it on this PC's page, so that link must type this PC's own PIN again to hold one.
    */
-  async drop(id: string, byOwner = false): Promise<boolean> {
+  drop(id: string, byOwner = false): Promise<boolean> {
+    return this.inTurn(() => this.dropNow(id, byOwner));
+  }
+  private async dropNow(id: string, byOwner: boolean): Promise<boolean> {
     const keys = Object.keys(this.held).filter(k => (id.length === 64 ? k === id : id.length >= 12 && k.startsWith(id)));
     if (!keys.length) return false;
     const next = { ...this.held };
@@ -282,13 +345,15 @@ export class HostPins {
     return true;
   }
   /** The link is gone from this PC: nothing is kept for it. */
-  async forget(link: string): Promise<void> {
-    if (!this.held[link] && !this.taken[link]) return;
-    const next = { ...this.held };
-    const taken = { ...this.taken };
-    delete next[link];
-    delete taken[link];
-    await this.write(next, taken);
+  forget(link: string): Promise<void> {
+    return this.inTurn(async () => {
+      if (!this.held[link] && !this.taken[link]) return;
+      const next = { ...this.held };
+      const taken = { ...this.taken };
+      delete next[link];
+      delete taken[link];
+      await this.write(next, taken);
+    });
   }
   /** The id of the host key this link gave (not secret), or '' when it holds none or a typed PIN. */
   keyIdOf(link: string | undefined): string {
@@ -343,11 +408,14 @@ export async function pinGate(g: GateDeps, v: unknown, who: string, doing: Doing
     return { ok: true };
   }
   if (!lock) {
-    return { status: 409, error: doing === 'power' ? 'has no app lock, so another PC cannot turn it off: set one there (the padlock, top right), then try again'
+    // With no PIN to type, linking again with the setup code shown there gives it the admin key (P3-5).
+    const relink = doing === 'host' ? '' : RELINK_WORDS;
+    const said = doing === 'power' ? 'has no app lock, so another PC cannot turn it off: set one there (the padlock, top right), then try again'
       : doing === 'perms' ? 'has no app lock, so another PC cannot change its permissions: set one there (the padlock, top right), then try again'
       : doing === 'host' ? 'has no app lock, so it takes no host PIN: set one there (the padlock, top right), then try again'
       : doing ? 'has no app lock, so it deletes no model for another PC: set one there (the padlock, top right), then try again'
-      : 'has no app lock, so it takes no update from another PC: set one there (the padlock, top right), then update it again' };
+      : 'has no app lock, so it takes no update from another PC: set one there (the padlock, top right), then update it again';
+    return { status: 409, error: `${said}${relink}` };
   }
   const wait = g.guard.lockedFor(who) || g.guard.pausedFor();
   if (wait) return { status: 429, error: `had too many wrong ${w}s typed for it: wait ${waitWords(wait)}, then ${doing === false ? 'update it' : 'try'} again` };
@@ -364,12 +432,12 @@ export async function pinGate(g: GateDeps, v: unknown, who: string, doing: Doing
  * host PIN, in one sealed request; Drop: this link's host PIN goes (nothing is asked: it only takes away). A guest is
  * refused here too, though it never gets this far (src/guestpass.ts).
  */
-export async function hostPinDoor(p: string, b: Record<string, unknown>, who: { key: string; link: string; name: string; guest: boolean }, d: { pcName: () => string; check: (v: unknown, who: string, doing: Doing, host?: { pin: unknown; link: string }) => Promise<Checked>; pins: HostPins }): Promise<{ status: number; json: Record<string, unknown> }> {
+export async function hostPinDoor(p: string, b: Record<string, unknown>, who: { key: string; link: string; name: string; guest: boolean; /** When the link was made here. */ at?: string; /** Made with the admin key this PC was minted with. */ byKey?: boolean }, d: { pcName: () => string; check: (v: unknown, who: string, doing: Doing, host?: { pin: unknown; link: string }) => Promise<Checked>; pins: HostPins; now?: () => number }): Promise<{ status: number; json: Record<string, unknown> }> {
   const pc = d.pcName();
   if (who.guest) return { status: 403, json: { error: `a guest cannot hold a host PIN on "${pc}".` } };
   if (p === DROP_DOOR) {
     const dropped = await d.pins.drop(who.link);
-    if (dropped) console.log(`"${who.name}" took its host PIN away from this PC.`);
+    if (dropped) console.log(`${hostLog({ hash: who.link, name: who.name })} took its host PIN away from this PC.`);
     return { status: 200, json: { ok: true, dropped } };
   }
   if (p !== SET_DOOR) return { status: 404, json: { error: 'this PC does not know that door.' } };
@@ -379,13 +447,17 @@ export async function hostPinDoor(p: string, b: Record<string, unknown>, who: { 
   // A host key says its short id (so the host knows later whether this PC holds the one it has now); a typed PIN says none.
   const keyId = isKeyId(b.keyId) && kind === 'password' ? b.keyId : undefined;
   // 2.2.56: the admin key is taken from this link with nothing typed. The link is not a guest's, so it was made with this
-  // PC's setup code (shown only on this PC): whoever linked it as admin could already see this PC. Not after this PC's
-  // owner took that link's key away here: then this PC's own PIN is asked again, as before.
-  const free = !!keyId && b.hostPin === undefined && (b.appPin === undefined || b.appPin === '') && !d.pins.wasTaken(who.link);
+  // PC's setup code (shown only on this PC). Since the security audit (L-1) only in the minutes after it was linked, or
+  // in place of a key it holds (freeKeyNow): a link made long ago, which may be a PC turned hostile, types this PC's own
+  // PIN once. Not after this PC's owner took that link's key away here: then this PC's own PIN is asked again, as before.
+  const asked = !!keyId && b.hostPin === undefined && (b.appPin === undefined || b.appPin === '');
+  const free = asked && freeKeyNow(who, d.pins, d.now?.());
   const ok = free ? ({ ok: true } as const) : b.hostPin !== undefined ? await d.check(undefined, who.key, 'host', { pin: b.hostPin, link: who.link }) : await d.check(b.appPin, who.key, 'host');
-  if ('error' in ok) return { status: ok.status, json: { error: `"${pc}" ${ok.error}.`, needPin: ok.status === 403 } };
+  // With no app lock here there is no PIN to type: linking again with the setup code is the way.
+  const relink = asked && 'status' in ok && ok.status === 409 && !d.pins.wasTaken(who.link) ? RELINK_WORDS : '';
+  if ('error' in ok) return { status: ok.status, json: { error: `"${pc}" ${ok.error}${relink}.`, needPin: ok.status === 403 } };
   await d.pins.set(who.link, who.name, kind, secret, undefined, keyId);
-  console.log(`"${who.name}" gave this PC its ${keyId ? 'host key' : 'host PIN'}.`);
+  console.log(`${hostLog({ hash: who.link, name: who.name })} gave this PC its ${keyId ? 'host key' : 'host PIN'}.`);
   return { status: 200, json: { ok: true, said: `"${pc}" holds the ${keyId ? 'host key' : 'host PIN'} now.` } };
 }
 

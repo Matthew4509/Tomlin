@@ -3,12 +3,14 @@
 // starts "*/" (a character no Windows file name can hold, so the two can never be confused).
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { writeAtomicSync } from './atomic.ts';
 import { listModels, listModelsAsync, splitPart, type ModelFile } from './llama.ts';
 import { listOllama, listOllamaAsync, ollamaDir, type OllamaModel } from './ollama.ts';
 import { uncheckedTorrentFiles } from './torrentdirs.ts';
 import { checkingFiles } from './checking.ts';
+import { sourceOf, type FoundFrom } from './find.ts';
+import { CopyProof } from './copyproof.ts';
 
 const OTHER = '*/';
 /** A walk of the models folders the caller waited this long for is said in the log (the disk was slow to answer). */
@@ -121,7 +123,6 @@ export class Models {
   own: string;
   private settingFile: string;
   private envOther: string | undefined;
-  private ollama: string | null;
   /** models/chat folders of other copies of TOMLIN beside this one: their files count as this copy's own. */
   copies: () => string[] = () => [];
   /** A folder in RAM that models streamed here are kept in (src/memmodels.ts); null: none. Its files count as this copy's own. */
@@ -148,6 +149,11 @@ export class Models {
    * drive kinds and measured load speeds, src/modelhome.ts driveRank). With nothing known, loadPath gives path().
    */
   speedOf: (dir: string) => number = () => 0;
+  /**
+   * Whether another copy is byte for byte the listed one (src/copyproof.ts): a load uses a faster copy only once it is
+   * proved so (R1). The server keeps its sums on disk and has proofs wait while a model loads.
+   */
+  proof = new CopyProof();
   /** A walk in the background (one at a time), and which forget() it started after: one from before is thrown away. */
   private walking: Promise<void> | null = null;
   private forgotten = 0;
@@ -159,12 +165,30 @@ export class Models {
   }
 
   /** `envOther`: a folder given by TOMLIN_MODELS; models-folder.txt, when there is one, wins (the page can change it). */
-  /** `ollama`: Ollama's models folder; by default found on its own (TOMLIN_OLLAMA moves it, for tests). */
-  constructor(own: string, settingFile: string, envOther?: string, ollama: string | null = process.env.TOMLIN_OLLAMA ?? ollamaDir()) {
+  /**
+   * `ollama`: Ollama's models folder; by default found on its own (TOMLIN_OLLAMA moves it, for tests), and looked for
+   * again now and then, so Ollama installed while TOMLIN runs is seen without a restart.
+   */
+  constructor(own: string, settingFile: string, envOther?: string, ollama?: string | null) {
     this.own = own;
-    this.ollama = ollama;
+    this.ollamaAuto = ollama === undefined && !process.env.TOMLIN_OLLAMA;
+    this.ollamaSet = ollama !== undefined ? ollama : process.env.TOMLIN_OLLAMA ?? ollamaDir();
+    this.ollamaAt = Date.now();
     this.settingFile = settingFile;
     this.envOther = envOther;
+  }
+
+  private ollamaSet: string | null;
+  private ollamaAuto: boolean;
+  private ollamaAt: number;
+
+  /** Ollama's models folder now (null: none). Found on its own: looked for again at most every 30 s. */
+  get ollama(): string | null {
+    if (this.ollamaAuto && Date.now() - this.ollamaAt >= 30_000) {
+      this.ollamaAt = Date.now();
+      this.ollamaSet = ollamaDir();
+    }
+    return this.ollamaSet;
   }
 
   /** Keeps this copy's own chat models in `dir` from now on (the folder used before is given as one of `copies`). */
@@ -245,11 +269,14 @@ export class Models {
     return out;
   }
 
-  /** Each other folder as the page shows it: the folder, whether it is there now, and how many chat models it gave. */
-  outside(): { dir: string; missing: boolean; chat: number }[] {
+  /**
+   * Each other folder as the page shows it: the folder, whether it is there now, how many chat models it gave, and where
+   * it came from when its path says (LM Studio, the Hugging Face cache; null for any other folder).
+   */
+  outside(): { dir: string; missing: boolean; chat: number; from: FoundFrom | null }[] {
     const gone = this.othersMissing();
     const list = this.list();
-    return this.namedAll().map(dir => ({ dir, missing: gone.includes(dir), chat: list.filter(m => m.where === 'other' && m.folder !== undefined && sameDir(m.folder, dir)).length }));
+    return this.namedAll().map(dir => ({ dir, missing: gone.includes(dir), chat: list.filter(m => m.where === 'other' && m.folder !== undefined && sameDir(m.folder, dir)).length, from: sourceOf(dir) }));
   }
 
   /** Adds `dir` to the other folders (at the end; nothing changes when it is one already). */
@@ -406,6 +433,9 @@ export class Models {
    * loading uses it: a move, delete or backup acts on path()'s copy, so it never takes a file from another program's
    * folder. Chosen from the last listing (made when models come, go or move), so a load costs no walk: one look at the
    * disk checks the pick is still there, and a copy gone since (deleted outside TOMLIN) gives the next fastest.
+   * A faster copy is used only once it is proved byte for byte the listed copy, every part (R1: one of the same name and
+   * size was loaded unchecked, so an older version or a copy with flipped bits loaded silently). One not proved yet is
+   * read in the background, and the listed copy loads meanwhile; one proved different is never used.
    */
   loadPath(id: string): string | null {
     const base = this.path(id);
@@ -423,7 +453,14 @@ export class Models {
     const own = rank(base);
     // Faster than path()'s own copy, fastest first (a tie keeps the order found); path()'s copy stays the last word.
     const faster = [...new Set(alts.map(p => resolve(p)))].filter(p => p.toLowerCase() !== resolve(base).toLowerCase()).map(p => ({ p, r: rank(p) })).filter(x => x.r > own).sort((a, b) => b.r - a.r);
-    for (const { p } of faster) if (existsSync(p)) return p;
+    const parts = partPaths(basename(m.file), m.parts);
+    const inDir = (first: string) => parts.map(n => join(dirname(first), n));
+    for (const { p } of faster) {
+      if (!existsSync(p)) continue;
+      const said = this.proof.said(inDir(base), inDir(p));
+      if (said === true) return p;
+      if (said === undefined) this.proof.later(inDir(base), inDir(p));
+    }
     return base;
   }
 

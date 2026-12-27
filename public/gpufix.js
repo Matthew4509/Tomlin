@@ -10,7 +10,8 @@ const GPU_EVERY_MS = 10_000;
 /** The longest the window follows a fix (it goes on on that PC if the window is closed). */
 const GPU_FOLLOW_MS = 60 * 60_000;
 
-const gpuUi = { box: /** @type {HTMLDialogElement | null} */ (null), timer: 0 };
+/** `run` counts each opening and each fix followed: an answer that comes back after a newer one began is dropped. */
+const gpuUi = { box: /** @type {HTMLDialogElement | null} */ (null), timer: 0, run: 0 };
 
 function gpuBox() {
   if (!gpuUi.box) {
@@ -42,19 +43,32 @@ function gpuFinding(f) {
   ];
 }
 
+/**
+ * The kernel and NVIDIA packages whose old holds TOMLIN released on that installed PC (src/nvfix.ts readReleased), as one
+ * line; null when there are none (an older PC sends none).
+ */
+function gpuReleased(facts) {
+  const names = (Array.isArray(facts?.released) ? facts.released : []).filter(x => typeof x === 'string' && /^(?:linux-image-|linux-headers-|linux-kbuild-|nvidia-|libnvidia-|firmware-nvidia-)[a-z0-9.+-]{0,100}$/.test(x)).slice(0, 64);
+  return names.length ? el('p', { class: 'hint', text: `TOMLIN released its old holds on: ${names.join(', ')}. Hold any again with: sudo apt-mark hold <name>. After a kernel update, run the Graphics card check again.` }) : null;
+}
+
 /** "Graphics card check…" pressed: that PC is asked about its card. */
 async function gpuOpen(pc, pcName) {
+  // A fix followed before (its tick may be waiting for an answer) stops drawing here.
+  clearTimeout(gpuUi.timer);
+  const run = ++gpuUi.run;
   gpuDraw(pcName, el('p', { class: 'hint', role: 'status', text: 'Checking its graphics card…' }));
   let r;
   try {
     r = await api('/api/network/gpu-check', { pc });
   } catch (e) {
-    gpuDraw(pcName, el('p', { class: 'fault-line', role: 'alert', text: e.message }));
+    if (run === gpuUi.run) gpuDraw(pcName, el('p', { class: 'fault-line', role: 'alert', text: e.message }));
     return;
   }
+  if (run !== gpuUi.run) return;
   const f = r.finding ?? {};
   const fixBtn = f.fix && r.canFix ? el('button', { class: 'btn', type: 'button', text: `Fix: install NVIDIA's driver ${f.fix.driver}…`, onclick: () => gpuWarn(pc, pcName, f) }) : null;
-  gpuDraw(pcName, ...gpuFinding(f), fixBtn ? el('div', { class: 'team-actions' }, fixBtn) : null);
+  gpuDraw(pcName, ...gpuFinding(f), gpuReleased(r.facts), fixBtn ? el('div', { class: 'team-actions' }, fixBtn) : null);
 }
 
 /** The warning before the fix: what it does, step by step, and a tick that must be set. */
@@ -89,9 +103,10 @@ function gpuWarn(pc, pcName, f) {
 /** Follows the fix by checking again every 10 s until it ends (that PC is not reachable while its TOMLIN is stopped). */
 function gpuFollow(pc, pcName, t0) {
   clearTimeout(gpuUi.timer);
+  const run = ++gpuUi.run;
   const again = () => { gpuUi.timer = window.setTimeout(() => void tick(), GPU_EVERY_MS); };
   const tick = async () => {
-    if (!gpuUi.box?.open) return;
+    if (!gpuUi.box?.open || run !== gpuUi.run) return;
     const mins = Math.round((Date.now() - t0) / 60_000);
     /** @type {any} */
     let r = null;
@@ -100,6 +115,8 @@ function gpuFollow(pc, pcName, t0) {
     } catch {
       // Expected while its TOMLIN is stopped for the driver change.
     }
+    // The window opened again (this PC or another) while the look was out: this follow ends, drawing nothing.
+    if (run !== gpuUi.run || !gpuUi.box?.open) return;
     const fix = r?.facts?.fix ?? null;
     if (fix && (fix.state === 'done' || fix.state === 'restart' || fix.state === 'failed')) {
       gpuDraw(pcName, el('p', { class: fix.state === 'failed' ? 'fault-line' : 'hint', role: 'status', text: fix.said || fix.state }), ...gpuFinding(r.finding ?? {}));

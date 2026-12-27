@@ -1,4 +1,6 @@
 // Copies between linked PCs (src/carry.ts), this PC's side: models both ways, restore points, and updates pushed.
+import { backupAsk } from '../backupask.ts';
+import type { Store } from '../store.ts';
 import { createHash } from 'node:crypto';
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -9,6 +11,7 @@ import * as carry from '../carry.ts';
 import * as modelcopies from '../modelcopies.ts';
 import { assignedTo, staffLines, type Assigned } from '../assigned.ts';
 import * as update from '../update.ts';
+import { HELD_KNOWN } from '../poweroff.ts';
 import * as stickupdate from '../stickupdate.ts';
 import * as hostpin from '../hostpin.ts';
 import { PERM_CAN, PERM_DOOR } from '../permset.ts';
@@ -24,7 +27,7 @@ import { cleanPin, hashSecret } from '../lock.ts';
 import { cleanBackupName, NUDGE_CHECKS } from '../owner.ts';
 import type { Remote } from '../store.ts';
 import { d, sleep } from './shared.ts';
-import { asksTo, clusterHeld, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
+import { asksTo, clusterHeld, freshHello, hello, helloHooks, lastHello, onHomeNetwork, remoteStatus, workerPost } from './links.ts';
 import * as stick from '../stickmodel.ts';
 import { computeNow } from '../compute.ts';
 import { checkPublished, publishedSentence, shippedHashes, withRecorded, type HashIndex } from '../hfhashes.ts';
@@ -36,18 +39,24 @@ import type { Hello } from '../jobrun.ts';
 import { pictureStreamWhy, streamRoomWhy, streamWhy, whereOf } from '../memmodels.ts';
 import { cacheBytes, modelShape } from '../gguf.ts';
 import * as linux from '../linuxupdate.ts';
+import { NVFIX_CAN } from '../nvfix.ts';
 import { log } from '../log.ts';
+import { failNote, logCheck, rangesOf, timed, type How } from './streamlog.ts';
+import { setStreams } from './pcsnap.ts';
+import { failedName } from '../failedcopies.ts';
 import { labelOf } from './maxhost.ts';
-import { carried, cleanKept, followFetch, keptDue, plainAsk, unreached, type CarriedKind, type CarriedMeta, type KeptAsk } from './comeback.ts';
+import { cardName, pcLog, pcLogId } from '../pclog.ts';
+import { carried, cleanKept, followFetch, isOff, keptDue, neverSent, plainAsk, unreached, type CarriedKind, type CarriedMeta, type KeptAsk } from './comeback.ts';
 
 // ---- Copies between linked PCs (src/carry.ts): this PC's side ----
 
 /** How this PC talks to a linked PC for copies: sealed requests, a piece of a file each way as sealed bytes. */
-export function wireFor(r: Remote): carry.Wire {
+/** `once`: no second try when the network drops (a call that may already have run there, such as an MCP tool call). */
+export function wireFor(r: Remote, o: { once?: boolean } = {}): carry.Wire {
   const keys = link.keysOf(r.key);
   // Two linked PCs with one name are told apart in what is said and logged (src/brains.ts pcLabels).
   const label = labelOf(r);
-  if (!keys) throw new Error(`"${label}" was linked before links were encrypted. Link it again: Network, Find PCs on my network, then its setup code.`);
+  if (!keys) throw new Error(`"${label}" was linked before links were encrypted. Link it again: Settings, Add another PC, Find PCs on my network, then its setup code.`);
   const said = async (res: Response, id: string): Promise<Record<string, unknown>> => {
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     const v = (typeof data.box === 'string' ? link.openAnswer(keys, id, 0, data.box) : data) as Record<string, unknown>;
@@ -84,7 +93,10 @@ export function wireFor(r: Remote): carry.Wire {
         if (stop?.aborted) throw new Error('Stopped.');
         // The network dropped for a moment: twice more, a few seconds apart, before it counts.
         // `unreached`: the link was lost, not refused, so what was asked may wait for that PC to come back (src/jobrun/comeback.ts).
-        if (++tries > 2) throw Object.assign(new Error(`"${label}" could not be reached at ${r.url} (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true });
+        // Asked once only (`once`: a delete): still tried again when it never left this PC (that PC refused the connection
+        // or is not on the network), since nothing can then happen twice there (round 2 F8). Such a fault says off.
+        const off = neverSent(e);
+        if (++tries > (o.once && !off ? 0 : 2)) throw Object.assign(new Error(`"${label}" could not be reached at ${r.url} (${(e as Error).message}). Press it again to carry on from where it stopped.`), { unreached: true, ...(off ? { off: true } : {}) });
         await sleep(3000);
       }
     }
@@ -168,8 +180,7 @@ const sealRefusedInRow = new Map<string, number>();
  */
 function pieceRefused(r: Remote, keys: Buffer, o: { why: link.PieceWhy; said: Record<string, unknown>; sum: link.PieceSum | null; sealed: Buffer | null; id: string; ids: string[]; again: number }): void {
   const got = (o.said.got && typeof o.said.got === 'object' ? o.said.got : {}) as { len?: unknown; crc?: unknown };
-  const label = labelOf(r);
-  log.warn('link', `A piece sent to "${label}" was refused as ${o.why} (try ${o.again + 1}): sent ${o.sum?.len ?? '?'} bytes, crc ${o.sum?.crc ?? '?'}; it read ${String(got.len ?? '?')} bytes, crc ${String(got.crc ?? '?')}; request ${o.id}.`);
+  log.warn('link', `A piece sent to ${pcLog(r)} was refused as ${o.why} (try ${o.again + 1}): sent ${o.sum?.len ?? '?'} bytes, crc ${o.sum?.crc ?? '?'}; it read ${String(got.len ?? '?')} bytes, crc ${String(got.crc ?? '?')}; request ${o.id}.`);
   if (o.why !== 'seal') {
     sealRefusedInRow.delete(r.id);
     return;
@@ -183,17 +194,16 @@ function pieceRefused(r: Remote, keys: Buffer, o: { why: link.PieceWhy; said: Re
   const opensHere = o.sealed ? (link.openBytes(link.toNode(keys), o.sealed, `piece|${o.id}`) ? 'yes' : 'no') : 'not kept';
   const crcNow = o.sealed ? link.pieceSum(o.sealed).crc : '?';
   const fingerprint = createHash('sha256').update(keys).digest('hex').slice(0, 12);
-  log.warn('link', `Pieces to "${label}" were refused as sealed wrongly ${n} times in a row. This PC's state: fetch dispatcher ${dispatcher?.constructor?.name ?? 'none'}, fetch ${globalThis.fetch.name || 'unnamed'}, clock offset to it ${link.nodeNow(r.url) - Date.now()} ms, keys fingerprint ${fingerprint} (${keys.length} bytes, sending key ${link.toNode(keys).length} bytes), the piece opens here with the same key: ${opensHere}, its crc now ${crcNow} (sent ${o.sum?.crc ?? '?'}), last request ids ${o.ids.join(' ')}.`);
+  log.warn('link', `Pieces to ${pcLog(r)} were refused as sealed wrongly ${n} times in a row. This PC's state: fetch dispatcher ${dispatcher?.constructor?.name ?? 'none'}, fetch ${globalThis.fetch.name || 'unnamed'}, clock offset to it ${link.nodeNow(r.url) - Date.now()} ms, keys fingerprint ${fingerprint} (${keys.length} bytes, sending key ${link.toNode(keys).length} bytes), the piece opens here with the same key: ${opensHere}, its crc now ${crcNow} (sent ${o.sum?.crc ?? '?'}), last request ids ${o.ids.join(' ')}.`);
 }
 
 /** Forgets the pieces refused in a row (tests). */
 export const forgetSealRefused = () => sealRefusedInRow.clear();
 
-/** The transfers with linked PCs; a failure is logged with the PC told apart from another of the same name. */
-export const transfers = new carry.Transfers((pc, name) => {
-  const r = d?.store?.peek()?.remotes.find(x => x.id === pc);
-  return r ? labelOf(r) : name;
-});
+/** The transfers with linked PCs; a failure is logged with the PC as its card names it and its mode (src/pclog.ts). */
+export const transfers = new carry.Transfers((pc, name) => pcLogId(pc, name));
+// What this PC streams now, for the picture of it in a check's log line (src/jobrun/pcsnap.ts).
+setStreams(() => transfers.view());
 
 // ---- Asks carried on when their PC went off and came back, or this PC started again (src/jobrun/comeback.ts) ----
 
@@ -251,7 +261,7 @@ async function begin(kind: CarriedKind, b: Record<string, unknown>) {
 export async function resumeKept(): Promise<number> {
   const { due, old } = keptDue(cleanKept(await d.store.readJson<unknown>(KEPT_FILE, [])), Date.now());
   let n = 0;
-  for (const ask of old) log.warn('transfer', `${ask.kind} of "${ask.what}" with "${ask.pcName}" was asked more than a day ago and is not carried on.`);
+  for (const ask of old) log.warn('transfer', `${ask.kind} of "${ask.what}" with ${pcLogId(ask.pc, ask.pcName)} was asked more than a day ago and is not carried on.`);
   const dropped = new Set(old.map(x => x.id));
   for (const ask of due) {
     const t = transfers.start({ kind: ask.kind, what: ask.what, pc: ask.pc, pcName: ask.pcName }, keptRun(ask, null));
@@ -374,8 +384,10 @@ function proved(sums: { name: string; bytes: number; sha256: string }[], index: 
  * "Checked byte for byte", and whether the new copy was proved read back from its drive (src/diskread.ts). When it was
  * not (an older TOMLIN on the other PC, or a drive or system that cannot be read directly), the bytes may have come
  * from the memory the system keeps of a file just written, or from the drive: which is not known, so neither is claimed.
+ * `memory`: streamed into that PC's memory ("Stream on demand"), never written to a drive, so it is read back from there.
  */
-export function checkedWords(disk: boolean): string {
+export function checkedWords(disk: boolean, memory = false): string {
+  if (memory) return 'checked byte for byte, read back from the memory it is held in';
   return disk ? 'checked byte for byte, read back from its drive' : 'checked byte for byte (not proved read from its drive: it may have come from memory)';
 }
 
@@ -443,10 +455,20 @@ export function uncheckedWhy(e: unknown, signal: AbortSignal, pcName: string): s
  * may be that PC's own model of the same name (another version or build), which is fine as it is.
  * `which`: what verifySent's onWhich said (null: the sizes differed, so the files were not read again).
  */
-export function failedWords(o: { pc: string; bad: string; aside: string; which: carry.SentVerdict | null; move: boolean }): string {
+export function failedWords(o: { pc: string; bad: string; aside: string; which: carry.SentVerdict | null; move: boolean; dropped?: boolean; also?: string[] }): string {
   const head = `The copy on "${o.pc}" is not the same as this PC's file (${o.bad}), read twice on both PCs${o.move ? ', so nothing was removed from this PC' : ''}.`;
   const w = o.which ? carry.whichSide(o.which) : null;
   const pub = w?.repo ? `the published file of ${w.repo} on Hugging Face` : 'the published file';
+  // Streamed into that PC's memory: the copy was let go there, so its memory is free for the next try.
+  if (o.dropped) {
+    // A split model: its other parts there were let go too, as a model cannot be loaded from some of its parts.
+    const n = o.also?.length ?? 0;
+    const parts = n ? `, and so ${n === 1 ? 'was its other part' : `were its other ${n} parts`} there (${o.also!.join(', ')}), as the model cannot be loaded without every part` : '';
+    const gone = ` The copy this PC streamed into the memory of "${o.pc}" was let go there${parts}, so that memory is free again.`;
+    if (w?.side === 'there' || w?.hereDamaged) return `${head}${gone} This PC's file is the damaged one: download the model again on this PC, then stream it again.`;
+    if (w?.side === 'here') return `${head}${gone} This PC's file is ${pub}, so the bytes were damaged on the way or in that PC's memory: stream it again. If it fails again at another place, that PC's memory or the network may be at fault.`;
+    return `${head}${gone} Which side went wrong was not worked out: stream it again. If it fails again at another place, that PC's memory or the network may be at fault; at the same place, this PC's file.`;
+  }
   const set = o.aside ? ` The copy this PC sent was set aside on "${o.pc}" as ${o.aside}: it is not listed there and is not counted as a copy.` : '';
   const again = o.move ? 'move it again' : 'send it again';
   const keep = ` Nothing was deleted on either PC. If the file on "${o.pc}" is that PC's own model of the same name, it is fine as it is; to replace it, delete it there yourself first, then ${again}.`;
@@ -467,15 +489,24 @@ export function failedWords(o: { pc: string; bad: string; aside: string; which: 
  * same ranges (carry.verifySent). A copy that differs is set aside there (as <name>.failed, so it is not listed or counted
  * as a copy) and this throws what happened and what to do. A check that cannot finish gives back why, never a pass.
  */
-export async function proveSent(w: carry.Wire, o: { kind: carry.CarryKind; model: string; name: string; files: carry.FileRef[]; pcName: string; progress: Parameters<carry.TransferRun>[0]; signal: AbortSignal; where?: 'memory'; range?: number; published?: HashIndex }): Promise<Proof> {
+export async function proveSent(w: carry.Wire, o: { kind: carry.CarryKind; model: string; name: string; files: carry.FileRef[]; pcName: string; progress: Parameters<carry.TransferRun>[0]; signal: AbortSignal; where?: 'memory'; range?: number; published?: HashIndex; sent?: { bytes: number; ms: number } | null; logName?: string }): Promise<Proof> {
   const total = o.files.reduce((n, f) => n + f.bytes, 0);
+  const began = Date.now();
+  // The log line of this check on both PCs (src/jobrun/streamlog.ts): a pass as well as a failure. `logName`: the PC as
+  // the log names it (src/pclog.ts pcLog); its quoted name without one.
+  const note = (ok: boolean, bad?: string, diff?: carry.RangeDiff | null) => logCheck(w, { ok, how: o.where === 'memory' ? 'stream' : 'send', name: o.name, bytes: total, ranges: rangesOf(o.files, o.range), sent: o.sent ?? null, checkMs: Date.now() - began, ...(bad ? failNote(bad, diff ?? null, o.pcName) : {}) }, o.logName ?? `"${o.pcName}"`);
   o.progress({ stage: 'check', done: 0, bytes: total });
   const sentFiles = o.files.map(f => ({ name: f.name, bytes: f.bytes }));
   const where = o.where === 'memory' ? { where: o.where } : {};
   let aside = '';
+  let dropped = false;
+  let also: string[] = [];
   const onBad = async (k: number) => {
     const a = await w.ask('/worker/carry-aside', { kind: o.kind, model: o.model, name: o.name, files: sentFiles, file: k, ...where }).catch(() => null);
     aside = a?.aside === true ? String(a.file ?? '') : '';
+    dropped = a?.dropped === true;
+    // The names it let go of besides (a split model's other parts in memory): only names of this model's files.
+    also = Array.isArray(a?.also) ? (a.also as unknown[]).filter((x): x is string => typeof x === 'string' && sentFiles.some(f => f.name === x)) : [];
   };
   let bad: string | null;
   const sums: { name: string; bytes: number; sha256: string }[] = [];
@@ -484,16 +515,21 @@ export async function proveSent(w: carry.Wire, o: { kind: carry.CarryKind; model
   const onWhich = (v: carry.SentVerdict) => void (which = v);
   let disk = false;
   const onDisk = (all: boolean) => void (disk = all);
+  // A range that still differs is looked at closer (carry.narrowDiff): what it shows is said after the words, and kept as `diff`.
+  let diff: carry.RangeDiff | null = null;
+  const onDiff = (x: carry.RangeDiff) => void (diff = x);
   try {
-    bad = await carry.verifySent(w, { kind: o.kind, model: o.model, name: o.name, files: o.files, progress: o.progress, signal: o.signal, onBad, onWhole, onWhich, onDisk, ...where, ...(o.range ? { range: o.range } : {}), ...(o.published ? { published: o.published } : {}) });
+    bad = await carry.verifySent(w, { kind: o.kind, model: o.model, name: o.name, files: o.files, progress: o.progress, signal: o.signal, onBad, onWhole, onWhich, onDisk, onDiff, ...where, ...(o.range ? { range: o.range } : {}), ...(o.published ? { published: o.published } : {}) });
   } catch (e) {
     return { checked: false, why: uncheckedWhy(e, o.signal, o.pcName) };
   }
   if (!bad) {
     await sayChecked(w, { kind: o.kind, model: o.model, name: o.name, files: sentFiles, ...where });
+    await note(true);
     return proved(sums, o.published, disk);
   }
-  throw new Error(failedWords({ pc: o.pcName, bad, aside, which, move: false }));
+  await note(false, bad, diff);
+  throw Object.assign(new Error(carry.withDiff(failedWords({ pc: o.pcName, bad, aside, which, move: false, dropped, ...(also.length ? { also } : {}) }), diff, o.pcName)), { diff });
 }
 
 /**
@@ -510,24 +546,30 @@ export async function sayChecked(w: carry.Wire, ask: Record<string, unknown>): P
  * the rest this copy wrote are deleted (carry.dropPulled), so nothing damaged is listed or counted here; this throws
  * what happened and what to do. A check that cannot finish gives back why, never a pass.
  */
-export async function provePulled(w: carry.Wire, o: { kind: 'chat' | 'image'; model: string; got: { files: string[]; wrote: string[] }; bytes: number; pcName: string; progress: Parameters<carry.TransferRun>[0]; signal: AbortSignal; range?: number }): Promise<Proof> {
+export async function provePulled(w: carry.Wire, o: { kind: 'chat' | 'image'; model: string; got: { files: string[]; wrote: string[] }; bytes: number; pcName: string; progress: Parameters<carry.TransferRun>[0]; signal: AbortSignal; range?: number; name?: string; how?: How; sent?: { bytes: number; ms: number } | null; logName?: string }): Promise<Proof> {
   o.progress({ stage: 'check', done: 0, bytes: o.bytes });
+  const began = Date.now();
+  const note = async (ok: boolean, bad?: string, diff?: carry.RangeDiff | null) => logCheck(w, { ok, how: o.how ?? 'copy', name: o.name ?? basename(o.got.files[0] ?? o.model), bytes: o.bytes, ranges: rangesOf(await Promise.all(o.got.files.map(async f => ({ bytes: await carry.sizeOf(f) }))), o.range), sent: o.sent ?? null, checkMs: Date.now() - began, ...(bad ? failNote(bad, diff ?? null, o.pcName) : {}) }, o.logName ?? `"${o.pcName}"`);
   let bad: string | null;
   const sums: { name: string; bytes: number; sha256: string }[] = [];
   const onWhole = (k: number, name: string, sha256: string) => void sums.push({ name: basename(o.got.files[k] ?? name), bytes: 0, sha256 });
   let disk = false;
   const onDisk = (all: boolean) => void (disk = all);
+  let diff: carry.RangeDiff | null = null;
+  const onDiff = (x: carry.RangeDiff) => void (diff = x);
   try {
-    bad = await carry.verifyPulled(w, { kind: o.kind, model: o.model, paths: o.got.files, wrote: o.got.wrote, progress: o.progress, signal: o.signal, onWhole, onDisk, ...(o.range ? { range: o.range } : {}) });
+    bad = await carry.verifyPulled(w, { kind: o.kind, model: o.model, paths: o.got.files, wrote: o.got.wrote, progress: o.progress, signal: o.signal, onWhole, onDisk, onDiff, ...(o.range ? { range: o.range } : {}) });
   } catch (e) {
     return { checked: false, why: uncheckedWhy(e, o.signal, o.pcName) };
   }
   if (!bad) {
     for (const [k, x] of sums.entries()) x.bytes = await carry.sizeOf(o.got.files[k]);
+    await note(true);
     return proved(sums, undefined, disk);
   }
+  await note(false, bad, diff);
   const dropped = await carry.dropPulled(o.got);
-  throw new Error(`The copy here is not the same as the file on "${o.pcName}" (${bad}), so it is not used and not listed here. ${dropped ? 'The copy here was deleted: copy it again.' : 'Delete what is left of it here (Models), then copy it again.'}`);
+  throw Object.assign(new Error(carry.withDiff(`The copy here is not the same as the file on "${o.pcName}" (${bad}), so it is not used and not listed here. ${dropped ? 'The copy here was deleted: copy it again.' : 'Delete what is left of it here (Models), then copy it again.'}`, diff, o.pcName)), { diff });
 }
 
 /** The words for a copy whose check could not finish: plainly not proved, and how to prove it. */
@@ -545,46 +587,54 @@ async function copyPlan(b: Record<string, unknown>): Promise<Plan> {
   const pc = (await netPcs()).find(x => x.id === r.id)!;
   // A Backups only PC's kept models can be copied from it too (src/carry.ts networkList).
   const shared = [...pc.models, ...(pc.backupsOnly ? pc.held ?? [] : [])].find(m => m.id === model && m.kind === kind);
-  const why = !shared ? `"${r.name}" no longer shares that model.` : carry.copyWhy(pc, model);
+  const why = !shared ? `"${cardName(r)}" no longer shares that model.` : carry.copyWhy(pc, model);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`.replace(/\.\.$/, '.') } };
   const w = wireFor(r);
   const dest = destFor(kind, model, r.name);
   // Model storage's Move from a linked PC: copied here, checked range by range against its file, then deleted there.
   const thenRemove = b.thenRemove === true;
-  return { meta: { kind: thenRemove ? 'move' : 'copy', what: shared!.name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
+  return { meta: { kind: thenRemove ? 'move' : 'copy', what: shared!.name, pc: r.id, pcName: labelOf(r) }, run: async (progress, signal) => {
     progress({ stage: 'get' });
-    const got = await carry.pull(w, { kind, model, dest, progress, signal });
+    // How many bytes came and how fast, for the check's log line (src/jobrun/streamlog.ts).
+    const pulling = timed(progress);
+    const got = await carry.pull(w, { kind, model, dest, progress: pulling.progress, signal });
     if (!thenRemove) {
       // G4: a Copy is checked byte for byte too, and listed here only once it is proved (or said plainly not to be).
-      const proof = await provePulled(w, { kind, model, got, bytes: shared!.bytes, pcName: r.name, progress, signal }).catch(e => {
+      const proof = await provePulled(w, { kind, model, got, bytes: shared!.bytes, pcName: labelOf(r), logName: pcLog(r), progress, signal, name: shared!.name, sent: pulling.took() }).catch(e => {
         d.carry.onInstalled();
         throw e;
       });
       d.carry.onInstalled();
-      if (!proof.checked) return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}) from "${r.name}": ${notChecked(proof.why)} To prove it, delete it here and copy it again.`;
-      return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${r.name}" and ${checkedWords(proof.disk)}. ${proof.published} ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
+      if (!proof.checked) return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}) from "${cardName(r)}": ${notChecked(proof.why)} To prove it, delete it here and copy it again.`;
+      return `${shared!.name} is on this PC now (${GBs(shared!.bytes)}), copied from "${cardName(r)}" and ${checkedWords(proof.disk)}. ${proof.published} ${kind === 'image' ? 'An artist can draw with it.' : 'Pick it in the chat or for a hire.'}`;
     }
     d.carry.onInstalled();
     const pulledSums: { name: string; bytes: number; sha256: string }[] = [];
     const onPulled = (k: number, name: string, sha256: string) => void pulledSums.push({ name: basename(got.files[k] ?? name), bytes: 0, sha256 });
-    const bad = await carry.verifyPulled(w, { kind, model, paths: got.files, wrote: got.wrote, progress, signal, onWhole: onPulled });
+    const came = pulling.took();
+    const checking = Date.now();
+    let pulledDiff: carry.RangeDiff | null = null;
+    const bad = await carry.verifyPulled(w, { kind, model, paths: got.files, wrote: got.wrote, progress, signal, onWhole: onPulled, onDiff: x => void (pulledDiff = x) });
+    await logCheck(w, { ok: !bad, how: 'move-here', name: shared!.name, bytes: shared!.bytes, ranges: rangesOf(await Promise.all(got.files.map(async f => ({ bytes: await carry.sizeOf(f) })))), sent: came, checkMs: Date.now() - checking, ...(bad ? failNote(bad, pulledDiff, r.name) : {}) }, pcLog(r));
     if (bad) {
       const dropped = await carry.dropPulled(got);
       d.carry.onInstalled();
-      throw new Error(`The copy here did not check out against the file on "${r.name}" (${bad}), so nothing was deleted there. ${dropped ? 'The copy here was deleted: try again.' : 'Delete the copy here, then try again.'}`);
+      throw Object.assign(new Error(carry.withDiff(`The copy here did not check out against the file on "${cardName(r)}" (${bad}), so nothing was deleted there. ${dropped ? 'The copy here was deleted: try again.' : 'Delete the copy here, then try again.'}`, pulledDiff, r.name)), { diff: pulledDiff });
     }
     for (const [k, x] of pulledSums.entries()) x.bytes = await carry.sizeOf(got.files[k]);
     // Held against the download record of the PC it came from too (an older TOMLIN there says none): this PC seldom has one.
     const theirs = cleanSums(await w.ask('/worker/carry-files', { kind, model, sums: true }).then(a => a.sums).catch(() => null));
     const risk = await removeRisk(kind, model, shared!.name, got.files.length, pulledSums, theirs);
     if (risk) {
-      log.warn('carry', `Move of ${shared!.name} from ${r.name}: kept there: ${risk}`);
-      return `${shared!.name} is on this PC now and matched the file on "${r.name}" byte for byte, but it stays on "${r.name}": ${risk}. Check both before you delete either.`;
+      log.warn('carry', `Move of ${shared!.name} from ${pcLog(r)}: kept there: ${risk}`);
+      return `${shared!.name} is on this PC now and matched the file on "${cardName(r)}" byte for byte, but it stays on "${cardName(r)}": ${risk}. Check both before you delete either.`;
     }
     // Only the files copied and checked go there (an older PC there ignores the list: the copy here was whole, see pull).
     const gone = await removeModelOn({ pc: r.id, kind, id: model, files: got.files.map(f => basename(f)), ...(typeof b.nodePin === 'string' ? { nodePin: b.nodePin } : {}) });
-    if (gone.status !== 200) return `${shared!.name} is on this PC now, copied and checked, but it stays on "${r.name}": ${String((gone.body as { error?: unknown }).error ?? 'it could not be deleted there')} Select it there on Model storage and press Delete when you are ready.`;
-    return `${shared!.name} is on this PC now, checked against its file, and deleted from "${r.name}" (${GBs(shared!.bytes)} freed there).`;
+    // Its answer was lost and that PC could not be looked at since (N5): not said to stay there, as it may be gone.
+    if ((gone.body as { unknown?: unknown }).unknown === true) return `${shared!.name} is on this PC now, copied and checked. ${String((gone.body as { error?: unknown }).error)}`;
+    if (gone.status !== 200) return `${shared!.name} is on this PC now, copied and checked, but it stays on "${cardName(r)}": ${String((gone.body as { error?: unknown }).error ?? 'it could not be deleted there')} Select it there on Model storage and press Delete when you are ready.`;
+    return `${shared!.name} is on this PC now, checked against its file, and deleted from "${cardName(r)}" (${GBs(shared!.bytes)} freed there).`;
   } };
 }
 
@@ -653,9 +703,12 @@ async function sendPlan(b: Record<string, unknown>): Promise<Plan> {
   const w = wireFor(r);
   // A hire to put on it once it has arrived (the move window): done here, so the window may be closed while it copies.
   const hire = kind === 'chat' && typeof b.hire === 'string' && d.staff.get(b.hire) ? b.hire : '';
-  return { meta: { kind: 'send', what: name, pc: r.id, pcName: r.name }, keep: where !== 'memory', run: async (progress, signal) => {
+  return { meta: { kind: 'send', what: name, pc: r.id, pcName: labelOf(r) }, keep: where !== 'memory', run: async (progress, signal) => {
     progress({ stage: 'send', done: 0, bytes: files.reduce((n, f) => n + f.bytes, 0) });
-    const sent = await carry.push(w, { kind, model, name, files, progress, signal, ...(where === 'memory' ? { where } : {}) });
+    // How many bytes went and how fast, for the check's log line (src/jobrun/streamlog.ts).
+    const sending = timed(progress);
+    const sent = await carry.push(w, { kind, model, name, files, progress: sending.progress, signal, ...(where === 'memory' ? { where } : {}) });
+    const went = sending.took();
     const memory = where === 'memory';
     // G4: every byte of what is there is checked against this PC's file, as a Move does. A copy on its drive is checked
     // even when nothing was sent (one left by an earlier send that was cut short, or one not proved then, is proved now).
@@ -663,19 +716,19 @@ async function sendPlan(b: Record<string, unknown>): Promise<Plan> {
     // A copy that fails its check throws here, before a hire is put on it.
     // Held against this PC's download record of it as well as the list that ships with TOMLIN, so its words can say it is the published file.
     const published = kind === 'chat' || kind === 'image' ? await publishedFor(kind, name, model) : undefined;
-    const proof = memory && !sent ? null : await proveSent(w, { kind, model, name, files, pcName: r.name, progress, signal, ...(memory ? { where: 'memory' as const } : {}), ...(published ? { published } : {}) });
+    const proof = memory && !sent ? null : await proveSent(w, { kind, model, name, files, pcName: labelOf(r), logName: pcLog(r), progress, signal, sent: went, ...(memory ? { where: 'memory' as const } : {}), ...(published ? { published } : {}) });
     const moved = hire ? await moveHireThere(r, files[0].name, hire) : '';
-    if (!proof) return moved ? `${name} is on "${r.name}" now.${moved}` : `${name} was on "${r.name}" already: nothing was sent.`;
+    if (!proof) return moved ? `${name} is on "${cardName(r)}" now.${moved}` : `${name} was on "${cardName(r)}" already: nothing was sent.`;
     // Checked: said so. Not checked: said plainly first, with how to prove it last.
-    const said = proof.checked ? `${checkedWords(proof.disk)}.${proof.published ? ` ${proof.published}` : ''}` : notChecked(proof.why);
+    const said = proof.checked ? `${checkedWords(proof.disk, memory)}.${proof.published ? ` ${proof.published}` : ''}` : notChecked(proof.why);
     const tail = proof.checked ? '' : ' Press Copy file again to check it: nothing is sent again, both PCs read it through.';
-    if (moved) return `${name} is on "${r.name}" now, ${said}${moved}${tail}`;
-    if (!sent) return proof.checked ? `${name} was on "${r.name}" already: nothing was sent, and it was ${checkedWords(proof.disk)} against this PC's file.${proof.published ? ` ${proof.published}` : ''}` : `${name} was on "${r.name}" already: nothing was sent, and it is NOT checked (${proof.why}).${tail}`;
+    if (moved) return `${name} is on "${cardName(r)}" now, ${said}${moved}${tail}`;
+    if (!sent) return proof.checked ? `${name} was on "${cardName(r)}" already: nothing was sent, and it was ${checkedWords(proof.disk)} against this PC's file.${proof.published ? ` ${proof.published}` : ''}` : `${name} was on "${cardName(r)}" already: nothing was sent, and it is NOT checked (${proof.why}).${tail}`;
     if (memory) return proof.checked
-      ? `${name} is in the memory of "${r.name}" now, ${said} Nothing was written to its drive. It is gone when "${r.name}" is turned off, and is copied again when next needed.`
-      : `${name} is in the memory of "${r.name}" now, with nothing written to its drive: ${said} It is gone when "${r.name}" is turned off, and is copied again, and checked, when next needed.`;
-    if (kind === 'video') return `${name} is on "${r.name}" now, ${said} A Videographer there can make clips with it once it has the video runner (Models, Model runners).${tail}`;
-    return `${name} is on "${r.name}" now, ${said} This PC can use it.${tail}`;
+      ? `${name} is in the memory of "${cardName(r)}" now, ${said} Nothing was written to its drive. It is gone when "${cardName(r)}" is turned off, and is copied again when next needed.`
+      : `${name} is in the memory of "${cardName(r)}" now, with nothing written to its drive: ${said} It is gone when "${cardName(r)}" is turned off, and is copied again, and checked, when next needed.`;
+    if (kind === 'video') return `${name} is on "${cardName(r)}" now, ${said} A Videographer there can make clips with it once it has the video runner (Models, Model runners).${tail}`;
+    return `${name} is on "${cardName(r)}" now, ${said} This PC can use it.${tail}`;
   } };
 }
 
@@ -694,7 +747,7 @@ async function moveHireThere(r: Remote, file: string, hireId: string): Promise<s
     if (m) {
       const ref = `remote:${r.id}:${m.id}`;
       if (who.model !== ref) await d.staff.change(hireId, { model: ref });
-      return ` ${who.name.split(/\s+/)[0]} is on "${r.name}" now.`;
+      return ` ${who.name.split(/\s+/)[0]} is on "${cardName(r)}" now.`;
     }
     await sleep(2000);
   }
@@ -745,17 +798,19 @@ export async function linuxOn(b: Record<string, unknown>) {
   try {
     h = await hello(r, 5000);
   } catch (e) {
-    return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
+    return { status: 502, body: { error: `"${cardName(r)}" could not be reached (${(e as Error).message}).` } };
   }
-  if (h.usb !== true) return { status: 409, body: { error: `"${r.name}" is not a Bootable USB stick: its own system updates itself (Windows Update), not through TOMLIN.` } };
-  if (!h.can.includes(linux.LINUX_CAN)) return { status: 409, body: { error: `"${r.name}" was minted before TOMLIN could update its Linux. Mint it again (Settings, Bootable USB), then Check works for it.` } };
+  if (h.usb !== true) return { status: 409, body: { error: `"${cardName(r)}" is not a Bootable USB stick: its own system updates itself (Windows Update), not through TOMLIN.` } };
+  // The helper is set up on a live stick only (tools/usbnode/start.sh, T9-01): a PC with Debian installed (it has the NVIDIA
+  // fix door, which is set up there only) updates itself with Debian's own updates.
+  if (!h.can.includes(linux.LINUX_CAN)) return { status: 409, body: { error: h.can.includes(NVFIX_CAN) ? `"${cardName(r)}" runs TOMLIN on its own installed Debian, which updates itself: run "sudo apt update && sudo apt upgrade" there. TOMLIN does not hold or send its updates.` : `"${cardName(r)}" does not take Linux updates through TOMLIN: a stick minted before it could (mint it again, Settings, Bootable USB, then Check works for it), or a PC with Debian installed, which updates itself with "sudo apt upgrade".` } };
   const install = b.action === 'install';
   const w = wireFor(r);
   const cache = join(d.carry.keptRoot, 'Linux updates');
-  const t = transfers.start({ kind: 'linux', what: install ? 'Linux updates: install' : 'Linux updates: check', pc: r.id, pcName: r.name }, async (progress, signal) => {
+  const t = transfers.start({ kind: 'linux', what: install ? 'Linux updates: install' : 'Linux updates: check', pc: r.id, pcName: labelOf(r) }, async (progress, signal) => {
     const now = await w.ask('/worker/linux-state', {});
     const codename = linux.cleanCodename(now.codename);
-    if (!codename) throw new Error(`"${r.name}" did not say which Debian release it runs.`);
+    if (!codename) throw new Error(`"${cardName(r)}" did not say which Debian release it runs.`);
     const send = async (files: { path: string; file: string; bytes: number; sha256: string }[]) => {
       const total = files.reduce((n, f) => n + f.bytes, 0);
       let before = 0;
@@ -772,12 +827,12 @@ export async function linuxOn(b: Record<string, unknown>) {
       await w.ask('/worker/linux-plan', {});
       progress({ stage: 'check', done: 0, bytes: 0 });
       const end = await linux.follow(w, signal);
-      if (end.state !== 'planned') throw new Error(end.said || `"${r.name}" could not work out its Linux updates.`);
-      return linux.planWords(r.name, end.plan);
+      if (end.state !== 'planned') throw new Error(end.said || `"${cardName(r)}" could not work out its Linux updates.`);
+      return linux.planWords(cardName(r), end.plan);
     }
-    if (now.state !== 'planned') throw new Error(`Press Check for "${r.name}" first: it has no list of Linux updates to install.`);
+    if (now.state !== 'planned') throw new Error(`Press Check for "${cardName(r)}" first: it has no list of Linux updates to install.`);
     const plan = linux.cleanPlan(now.plan);
-    if (!plan.length) return `Linux is up to date on "${r.name}": nothing to install.`;
+    if (!plan.length) return `Linux is up to date on "${cardName(r)}": nothing to install.`;
     // Each package once: one another stick fetched already is taken from the backup folder.
     const total = plan.reduce((n, f) => n + f.bytes, 0);
     const files: { path: string; file: string; bytes: number; sha256: string }[] = [];
@@ -791,8 +846,8 @@ export async function linuxOn(b: Record<string, unknown>) {
     await w.ask('/worker/linux-install', {});
     progress({ stage: 'start', done: total, bytes: total });
     const end = await linux.follow(w, signal);
-    if (end.state !== 'installed') throw new Error(end.said || `Not all of the Linux updates installed on "${r.name}".`);
-    return `"${r.name}": ${end.said}`;
+    if (end.state !== 'installed') throw new Error(end.said || `Not all of the Linux updates installed on "${cardName(r)}".`);
+    return `"${cardName(r)}": ${end.said}`;
   });
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
 }
@@ -871,7 +926,7 @@ export function streamAheadOnHello(r: Remote, h: Hello, deps: { round?: typeof s
     const key = `${r.id} ${h.up.since} drop ${id}`;
     if (aheadTried.has(key)) continue;
     aheadTried.add(key);
-    log.info('stick', `${id}: let go from the RAM of "${r.name}" while it lends its memory (no hire has it set to load to ram there; it is streamed again when a chat needs it).`);
+    log.info('stick', `${id}: let go from the RAM of ${pcLog(r)} while it lends its memory (no hire has it set to load to ram there; it is streamed again when a chat needs it).`);
     void (deps.drop ?? ((pc: string, model: string) => dropFromStick(r, model)))(r.id, id).catch(() => undefined);
   }
   if (aheadBusy.has(r.id) || transfers.view().some(t => t.pc === r.id && t.state === 'working')) return;
@@ -881,16 +936,16 @@ export function streamAheadOnHello(r: Remote, h: Hello, deps: { round?: typeof s
     const key = `${r.id} ${h.up.since} ${s.model} ${s.why}`;
     if (aheadSaid.has(key)) continue;
     aheadSaid.add(key);
-    log.info('stick', `${s.model} was not saved to the drive of "${r.name}": ${s.why}. It is streamed into its RAM when a chat needs it.`);
+    log.info('stick', `${s.model} was not saved to the drive of ${pcLog(r)}: ${s.why}. It is streamed into its RAM when a chat needs it.`);
   }
   // "Stream model, load to ram when pc is on": once it is there, it is loaded (once each start), never while the stick
   // lends its memory or is busy.
-  const busy = stick.loadWhy(r.name, h, deps.heldByCluster ?? clusterHeld(r.id));
+  const busy = stick.loadWhy(cardName(r), h, deps.heldByCluster ?? clusterHeld(r.id));
   for (const model of busy ? [] : plan.load.slice(0, 1)) {
     const key = `${r.id} ${h.up.since} load ${model}`;
     if (aheadTried.has(key)) continue;
     aheadTried.add(key);
-    log.info('stick', `${model}: loaded on "${r.name}" now, so the first chat does not wait (a hire has it set to load to ram there).`);
+    log.info('stick', `${model}: loaded on ${pcLog(r)} now, so the first chat does not wait (a hire has it set to load to ram there).`);
     void (deps.load ?? ((pc: string, m: string) => loadOn({ pc, model: m })))(r.id, model).catch(() => undefined);
   }
   if (!plan.send.length) return;
@@ -930,12 +985,20 @@ export async function streamBack(offer: LoadBack, stage: (text: string) => void,
     if (sent.status !== 200) throw new Error(String((sent.body as { error?: unknown }).error ?? 'it could not be sent'));
     id = (sent.body as { transfer: { id: string } }).transfer.id;
   }
-  const stop = () => transfers.stop(id);
+  // Stop ends only a stream this call started; one it joined (streamed ahead, or another chat's) goes on, and this
+  // only stops waiting. A Stop pressed while the send was being asked is not missed.
+  const mine = !going;
+  const stop = () => { if (mine) transfers.stop(id); };
+  if (signal.aborted) {
+    stop();
+    throw new Error('Stopped.');
+  }
   signal.addEventListener('abort', stop, { once: true });
   try {
     let told = -1;
     for (;;) {
       await new Promise(r => setTimeout(r, 1000));
+      if (signal.aborted) break;
       const t = transfers.view().find(x => x.id === id);
       if (!t) throw new Error('the stream was lost from the list');
       if (t.state === 'done') break;
@@ -1006,10 +1069,13 @@ async function movePlan(b: Record<string, unknown>): Promise<Plan> {
   const name = kind === 'image' ? (d.pictureModels().find(m => m.id === model)?.name.replace(/\s*\(.*\)$/, '') ?? model) : (d.chatList().find(m => m.id === model)?.name ?? model);
   const total = files.reduce((n, f) => n + f.bytes, 0);
   const w = wireFor(r);
-  return { meta: { kind: 'move', what: name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
+  return { meta: { kind: 'move', what: name, pc: r.id, pcName: labelOf(r) }, run: async (progress, signal) => {
     progress({ stage: 'send', done: 0, bytes: total });
-    await carry.push(w, { kind, model, name, files, progress, signal });
+    const sending = timed(progress);
+    await carry.push(w, { kind, model, name, files, progress: sending.progress, signal });
+    const went = sending.took();
     progress({ stage: 'check', done: 0, bytes: total });
+    const checking = Date.now();
     // G3: the copy that failed is set aside there (as <name>.failed), so it is never listed or counted as another copy
     // of this model, and a later Delete here is never told it is safe because of it. An older TOMLIN there cannot.
     let aside = '';
@@ -1026,20 +1092,22 @@ async function movePlan(b: Record<string, unknown>): Promise<Plan> {
     const onWhole = (k: number, sha256: string) => void sums.push({ name: files[k].name, bytes: files[k].bytes, sha256 });
     let disk = false;
     const onDisk = (all: boolean) => void (disk = all);
-    const bad = await carry.verifySent(w, { kind, model, name, files, progress, signal, onBad, onWhich, onWhole, onDisk, published: await publishedFor(kind, name, model) });
-    if (bad) throw new Error(failedWords({ pc: r.name, bad, aside, which, move: true }));
+    let diff: carry.RangeDiff | null = null;
+    const bad = await carry.verifySent(w, { kind, model, name, files, progress, signal, onDiff: x => void (diff = x), onBad, onWhich, onWhole, onDisk, published: await publishedFor(kind, name, model) });
+    await logCheck(w, { ok: !bad, how: 'move', name, bytes: total, ranges: rangesOf(files), sent: went, checkMs: Date.now() - checking, ...(bad ? failNote(bad, diff, r.name) : {}) }, pcLog(r));
+    if (bad) throw Object.assign(new Error(carry.withDiff(failedWords({ pc: cardName(r), bad, aside, which, move: true }), diff, cardName(r))), { diff });
     const risk = await removeRisk(kind, model, name, files.length, sums);
     if (risk) {
-      log.warn('carry', `Move of ${name} to ${r.name}: kept on this PC: ${risk}`);
-      return `${name} is on "${r.name}" now and matched this PC's file byte for byte, but it stays on this PC: ${risk}. Check the copy on "${r.name}" before you delete either (Model storage, or a model check with --hash).`;
+      log.warn('carry', `Move of ${name} to ${pcLog(r)}: kept on this PC: ${risk}`);
+      return `${name} is on "${cardName(r)}" now and matched this PC's file byte for byte, but it stays on this PC: ${risk}. Check the copy on "${cardName(r)}" before you delete either (Model storage, or a model check with --hash).`;
     }
     // Proved alike on both PCs, and nothing says this PC's read was wrong: listed there from now (with a risk it is
     // not said, so the copy there is listed only once nothing has read it for a while, src/checking.ts).
     await sayChecked(w, { kind, model, name, files: sentFiles });
     // Only the files sent and checked go here: when any other file of the model is here, none do.
     const gone = await d.removeModel!(kind, model, files.map(f => f.name));
-    if (gone.status !== 200) return `${name} is on "${r.name}" now, copied and checked, but it stays on this PC: ${String(gone.body.error ?? 'it could not be removed')} Delete it here when you are ready.`;
-    return `${name} is on "${r.name}" now, ${checkedWords(disk)}, and removed from this PC (${GBs(total)} freed).`;
+    if (gone.status !== 200) return `${name} is on "${cardName(r)}" now, copied and checked, but it stays on this PC: ${String(gone.body.error ?? 'it could not be removed')} Delete it here when you are ready.`;
+    return `${name} is on "${cardName(r)}" now, ${checkedWords(disk)}, and removed from this PC (${GBs(total)} freed).`;
   } };
 }
 
@@ -1097,7 +1165,7 @@ async function fetchPlan(b: Record<string, unknown>, again = false): Promise<Pla
   const ask = image ? { kind: 'image', id: String(b.id ?? '') } : { kind: 'chat', repo: String(b.repo ?? ''), rev: String(b.rev ?? ''), name: String(b.name ?? '') };
   const what = String(b.what ?? '').slice(0, 120) || (image ? ask.id : ask.name) || 'A model';
   const w = wireFor(r);
-  return { meta: { kind: 'fetch', what, pc: r.id, pcName: r.name }, run: (progress, signal) => followFetch(w, { ask, what, pcName: r.name, progress, signal, again }) };
+  return { meta: { kind: 'fetch', what, pc: r.id, pcName: labelOf(r) }, run: (progress, signal) => followFetch(w, { ask, what, pcName: labelOf(r), progress, signal, again }) };
 }
 
 /**
@@ -1140,7 +1208,7 @@ async function runnerPlan(b: Record<string, unknown>): Promise<Plan> {
   const w = wireFor(r);
   const rt = d.runner.runtimes;
   const total = pin.parts.reduce((n, p) => n + p.bytes, 0);
-  return { meta: { kind: 'runner', what: pin.name, pc: r.id, pcName: r.name }, run: async (progress, signal) => {
+  return { meta: { kind: 'runner', what: pin.name, pc: r.id, pcName: labelOf(r) }, run: async (progress, signal) => {
     if (!rt.zipsHerePin(id)) {
       progress({ stage: 'get', done: 0, bytes: total });
       await rt.fetchZipsPin(id, p => progress({ done: p.got, bytes: p.bytes }), signal);
@@ -1148,16 +1216,10 @@ async function runnerPlan(b: Record<string, unknown>): Promise<Plan> {
     progress({ stage: 'send', done: 0, bytes: total });
     const files = pin.parts.map((p, k) => ({ path: rt.zipOfPin(id, k), bytes: p.bytes, sha256: p.sha256 }));
     const sent = await runnerpush.pushRunner(w, { id, files, progress, signal });
-    if (sent === 'had') return `"${r.name}" has ${pin.name} already.`;
-    return `${pin.name} is on "${r.name}" now, checked and unpacked: the next model loaded there uses it. Its files stay on this PC (${GBs(total)}) for another PC; Remove takes them away.`;
+    if (sent === 'had') return `"${cardName(r)}" has ${pin.name} already.`;
+    return `${pin.name} is on "${cardName(r)}" now, checked and unpacked: the next model loaded there uses it. Its files stay on this PC (${GBs(total)}) for another PC; Remove takes them away.`;
   } };
 }
-
-/** Whether linked PC `r` last said it holds this PC's host PIN (src/hostpin.ts). */
-const holdsHostPin = (r: Remote): boolean => {
-  const h = lastHello(r.id);
-  return !!h?.can.includes(hostpin.CAN) && h.hostPin === true && !h.hostKey;
-};
 
 /**
  * A hire left a model that was streamed into a linked PC's memory ("Stream on demand"): when no hire here uses it any
@@ -1174,11 +1236,11 @@ export async function freeStreamLeft(ref: string | null | undefined, stillUsed: 
   if (!r || !h || !h.usb || !m || m.memory !== true || m.loaded || (m.assigned?.length ?? 0) > 0) return '';
   try {
     await wireFor(r).ask('/worker/model-remove', { kind: 'chat', id: m.id });
-    const said = `${m.name} was let go from the memory of "${r.name}": no hire uses it now.`;
-    console.log(said);
-    return said;
+    const said = (pc: string) => `${m.name} was let go from the memory of ${pc}: no hire uses it now.`;
+    console.log(said(pcLog(r)));
+    return said(`"${cardName(r)}"`);
   } catch (e) {
-    console.log(`${m.name} stays in the memory of "${r.name}": ${(e as Error).message}`);
+    console.log(`${m.name} stays in the memory of ${pcLog(r)}: ${(e as Error).message}`);
     return '';
   }
 }
@@ -1205,6 +1267,34 @@ export async function letGoOn(ref: string | null | undefined, kind: 'chat' | 'im
 }
 
 /**
+ * What is said of a delete on a linked PC whose answer was lost on the way (stable review N5), by what is there now
+ * (`there`: the model's files are still there, are gone, or null: it could not be looked at). The delete is asked once
+ * only: asked again after a lost answer, it was refused (the model was gone, or a typed PIN used), and a move said the
+ * model "stays" on that PC when it had been deleted.
+ */
+export function lostRemoveAnswer(pcName: string, there: boolean | null): { status: number; body: { said?: string; error?: string; unknown?: true } } {
+  if (there === false) return { status: 200, body: { said: `Deleted from "${pcName}" (its answer was lost on the way, but the model is no longer there).` } };
+  if (there === true) return { status: 409, body: { error: `"${pcName}" did not answer in time, and the model is still there. Try again.` } };
+  return { status: 409, body: { error: `The connection to "${pcName}" was lost as it was asked to delete the model, and it could not be looked at since, so it is not known here whether it was deleted. Look at it on Model storage for "${pcName}" before you try again.`, unknown: true } };
+}
+
+/** A delete that never reached that PC (round 2 F8). */
+export const offRemoveWords = (pcName: string) => `"${pcName}" is off or not on the network now, so the model was not deleted there. Try again once it is on.`;
+
+/** That PC's own words for a model it does not have (src/carry.ts shared): the files are gone. */
+export const NOT_THERE = /^that model is not on ".*" any more\.$/;
+
+/** Whether a model's files are still on a linked PC: asked of its copy door (null: that could not be told). */
+async function filesThere(r: Remote, kind: 'chat' | 'image', model: string): Promise<boolean | null> {
+  try {
+    const a = await wireFor(r, { once: true }).ask('/worker/carry-files', { kind, model });
+    return Array.isArray(a.files) && a.files.length > 0;
+  } catch (e) {
+    return NOT_THERE.test(String((e as { said?: unknown }).said ?? '')) ? false : null;
+  }
+}
+
+/**
  * Deletes a model from a linked PC's disk (kind and id only; that PC checks the id against its own models and its
  * owner's "Accept models from linked PCs" tick, and refuses a hidden, loaded or Ollama model in its own words).
  */
@@ -1215,17 +1305,54 @@ export async function removeModelOn(b: Record<string, unknown>) {
   const why = carry.removeWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   try {
-    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
+    const sent = await pinTyped(b, keyIdHeld(r), r);
     // `files`: the end of a move, the file names it copied and checked: that PC deletes only those, and none when it holds more.
     const proved = Array.isArray(b.files) ? { files: b.files.filter((x): x is string => typeof x === 'string') } : {};
-    const a = await wireFor(r).ask('/worker/model-remove', { kind: b.kind === 'image' ? 'image' : 'chat', id: String(b.id ?? ''), ...proved, ...sent });
+    // Sent once (N5): its answer lost, what is there is looked at below rather than asking again.
+    const a = await wireFor(r, { once: true }).ask('/worker/model-remove', { kind: b.kind === 'image' ? 'image' : 'chat', id: String(b.id ?? ''), ...proved, ...sent });
     await ownPinTaken(sent, r);
-    log.info('storage', `${String(b.id ?? 'A model')} deleted from "${r.name}"${proved.files ? ' at the end of a move' : ''}.`);
+    log.info('storage', `${String(b.id ?? 'A model')} deleted from ${pcLog(r)}${proved.files ? ' at the end of a move' : ''}.`);
     // That PC says "this PC" of itself: here it is named (1 Dec: a stick's delete read as one on the admin PC).
-    return { status: 200, body: { said: String(a.said ?? `Deleted from "${r.name}".`).replace(/\bfrom this PC\b/, `from "${r.name}"`) } };
+    return { status: 200, body: { said: String(a.said ?? `Deleted from "${cardName(r)}".`).replace(/\bfrom this PC\b/, `from "${cardName(r)}"`) } };
   } catch (e) {
+    // It never reached that PC (off, asleep, or not on the network): nothing was deleted, said so.
+    if (unreached(e) && isOff(e)) return { status: 409, body: { error: offRemoveWords(cardName(r)) } };
+    if (unreached(e)) {
+      const there = await filesThere(r, b.kind === 'image' ? 'image' : 'chat', String(b.id ?? ''));
+      log.info('storage', `The answer to deleting ${String(b.id ?? 'a model')} from ${pcLog(r)} was lost; looked at since: ${there === null ? 'not known' : there ? 'still there' : 'gone'}.`);
+      return lostRemoveAnswer(cardName(r), there);
+    }
     const { status, said, data } = e as { status?: number; said?: string; data?: Record<string, unknown> };
     // Its app lock PIN is asked on this page and checked there (a wrong one is counted there, per link).
+    if (data?.needPin === true) return { status: 403, body: { error: said || (e as Error).message, needNodePin: true } };
+    if (status === 403 && said) return { status: 403, body: { error: said } };
+    return { status: status === 400 || status === 404 ? status : 409, body: { error: (e as Error).message } };
+  }
+}
+
+/**
+ * Deletes a file a linked PC set aside after a send failed its check (<name>.failed in its models folder, never listed
+ * as a model there): Model storage shows it from that PC's hello. As removeModelOn: that PC's "Accept models from linked
+ * PCs" tick and its app lock PIN typed here; only the file name crosses, and that PC deletes only a .failed file it lists.
+ */
+export async function removeFailedOn(b: Record<string, unknown>) {
+  const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
+  if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
+  const name = failedName(b.name);
+  if (!name) return { status: 400, body: { error: 'Only a file set aside after a failed check (its name ends in .failed) can be deleted this way.' } };
+  const pc = (await netPcs()).find(x => x.id === r.id)!;
+  const why = carry.removeWhy(pc);
+  if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
+  try {
+    const sent = await pinTyped(b, keyIdHeld(r), r);
+    const a = await wireFor(r, { once: true }).ask('/worker/failed-remove', { name, ...sent });
+    await ownPinTaken(sent, r);
+    log.info('storage', `${name} (set aside after a failed check) deleted from ${pcLog(r)}.`);
+    return { status: 200, body: { said: String(a.said ?? `Deleted from "${cardName(r)}".`).replace(/\bfrom this PC\b/, `from "${cardName(r)}"`) } };
+  } catch (e) {
+    if (unreached(e) && isOff(e)) return { status: 409, body: { error: offRemoveWords(cardName(r)) } };
+    if (unreached(e)) return { status: 409, body: { error: `The answer from "${cardName(r)}" was lost, so whether ${name} was deleted is not known. Press Look again on Model storage in a moment.` } };
+    const { status, said, data } = e as { status?: number; said?: string; data?: Record<string, unknown> };
     if (data?.needPin === true) return { status: 403, body: { error: said || (e as Error).message, needNodePin: true } };
     if (status === 403 && said) return { status: 403, body: { error: said } };
     return { status: status === 400 || status === 404 ? status : 409, body: { error: (e as Error).message } };
@@ -1244,15 +1371,15 @@ export async function permSetOn(b: Record<string, unknown>) {
   try {
     h = await hello(r, 5000);
   } catch (e) {
-    return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
+    return { status: 502, body: { error: `"${cardName(r)}" could not be reached (${(e as Error).message}).` } };
   }
-  if (!Array.isArray(h.can) || !h.can.includes(PERM_CAN)) return { status: 409, body: { error: `"${r.name}" runs a TOMLIN whose permissions cannot be changed from another PC: update it first.` } };
-  if (h.allow?.tune !== true) return { status: 409, body: { error: `"${r.name}" does not let a host change its permissions: its owner ticks "Allow host to test and change model run settings" there (Network, Sharing permissions).` } };
+  if (!Array.isArray(h.can) || !h.can.includes(PERM_CAN)) return { status: 409, body: { error: `"${cardName(r)}" runs a TOMLIN whose permissions cannot be changed from another PC: update it first.` } };
+  if (h.allow?.tune !== true) return { status: 409, body: { error: `"${cardName(r)}" does not let a host change its permissions: its owner ticks "Allow host to test and change model run settings" there (This PC, Sharing and cluster permissions).` } };
   try {
-    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
+    const sent = await pinTyped(b, keyIdHeld(r), r);
     const a = await wireFor(r).ask(PERM_DOOR, { ...sent, set: b.set });
     await ownPinTaken(sent, r);
-    return { status: 200, body: { said: String(a.said ?? `"${r.name}" saved its permissions.`), now: a.now ?? null } };
+    return { status: 200, body: { said: String(a.said ?? `"${cardName(r)}" saved its permissions.`), now: a.now ?? null } };
   } catch (e) {
     const { status, said, data } = e as { status?: number; said?: string; data?: Record<string, unknown> };
     // Its app lock PIN is asked on this page and checked there (a wrong one is counted there, per link).
@@ -1273,17 +1400,19 @@ export async function powerOffOn(b: Record<string, unknown>) {
   const why = carry.powerOffWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   try {
-    const sent = await pinTyped(b, holdsHostPin(r), keyIdHeld(r), r);
-    const a = await wireFor(r).ask('/worker/power-off', b.anyway === true ? { ...sent, anyway: true } : sent);
+    const sent = await pinTyped(b, keyIdHeld(r), r);
+    const a = await wireFor(r).ask('/worker/power-off', { ...sent, [HELD_KNOWN]: true, ...(b.anyway === true ? { anyway: true } : {}), ...(b.anywayInUse === true ? { anywayInUse: true } : {}), ...(b.anywayHeld === true ? { anywayHeld: true } : {}) });
     await ownPinTaken(sent, r);
-    log.info('power', `"${r.name}" was asked from here to turn off${b.anyway === true ? ' (Shut down anyway)' : ''}: it said yes.`);
-    return { status: 200, body: { said: String(a.said ?? `"${r.name}" is turning off.`) } };
+    log.info('power', `${pcLog(r)} was asked from here to turn off${b.anyway === true || b.anywayInUse === true || b.anywayHeld === true ? ' (Shut down anyway)' : ''}: it said yes.`);
+    return { status: 200, body: { said: String(a.said ?? `"${cardName(r)}" is turning off.`) } };
   } catch (e) {
     const { status, said, data } = e as { status?: number; said?: string; data?: Record<string, unknown> };
+    // Said in the log too: two refusals once left no trace on either PC, and the page's words were missed.
+    if (data?.needPin !== true) log.info('power', `${pcLog(r)} was asked from here to turn off: it said no (${String(said || (e as Error).message).slice(0, 300)})`);
     // Its app lock PIN is asked on this page and checked there (a wrong one is counted there, per link).
     if (data?.needPin === true) return { status: 403, body: { error: said || (e as Error).message, needNodePin: true } };
-    // Busy with work for linked PCs: the page offers Shut down anyway.
-    if (said && status) return { status, body: { error: said, ...(data?.busy === true ? { busy: true } : {}) } };
+    // Busy with work for linked PCs, or (a Linux PC with no desktop) a terminal in use there: the page offers Shut down anyway for each.
+    if (said && status) return { status, body: { error: said, ...(data?.busy === true ? { busy: true } : {}), ...(data?.inUse === true ? { inUse: true } : {}), ...(data?.held === true ? { held: true } : {}) } };
     return { status: status === 400 || status === 404 ? status : 409, body: { error: (e as Error).message } };
   }
 }
@@ -1300,7 +1429,7 @@ export async function runnerOff(b: Record<string, unknown>) {
   } catch (e) {
     return { status: 409, body: { error: (e as Error).message } };
   }
-  return { status: 200, body: { said: `${pin.name} was taken away from "${r.name}": its models run on the graphics chip (Vulkan) from their next load.` } };
+  return { status: 200, body: { said: `${pin.name} was taken away from "${cardName(r)}": its models run on the graphics chip (Vulkan) from their next load.` } };
 }
 
 /**
@@ -1311,27 +1440,35 @@ export async function runnerOff(b: Record<string, unknown>) {
 export async function widenFar(ref: string): Promise<{ ctx: number; words: string } | { note: string } | null> {
   const at = brains.parseRef(ref);
   if (at.kind !== 'remote') return null;
-  const r = (await d.store.settings()).remotes.find(x => x.id === at.pc);
+  const remotes = (await d.store.settings()).remotes;
+  const r = remotes.find(x => x.id === at.pc);
   if (!r) return null;
+  // The PC by the name this PC shows it by (its own name may be "Worker PC", the same on several PCs).
+  const name = brains.pcLabels(remotes)[r.id] ?? r.name;
+  const pick = (h: Hello) => (at.model ? h.models.find(m => m.id === at.model && m.kind !== 'image') : h.models.find(m => m.loaded && m.kind !== 'image'));
+  // What it said a moment ago (the chat's own hello, review C9) settles it when its context is already large enough;
+  // anything to change is asked afresh, as before.
+  const recent = freshHello(r.id);
+  if (recent && (pick(recent)?.ctx ?? 0) >= WEB_CTX) return null;
   let h: Hello;
   try {
     h = await hello(r, 5000);
   } catch {
     return null;
   }
-  const sh = at.model ? h.models.find(m => m.id === at.model && m.kind !== 'image') : h.models.find(m => m.loaded && m.kind !== 'image');
+  const sh = pick(h);
   if (!sh || sh.ctx >= WEB_CTX) return null;
-  const why = webCtxFarWhy(r.name, h.allow?.tune === true, h.can.includes('ctx-set'), sh.ctx);
+  const why = webCtxFarWhy(name, h.allow?.tune === true, h.can.includes('ctx-set'), sh.ctx);
   if (why) return { note: why };
   try {
     const a = await wireFor(r).ask('/worker/ctx-set', { model: sh.id, ctx: WEB_CTX });
     const ctx = Number(a.ctx) || sh.ctx;
     // That PC's own words may already say that pages fill it (src/webctx.ts planWebContext): said once, not twice.
     const said = a.said ? String(a.said) : '';
-    if (a.changed !== true || ctx <= sh.ctx) return { note: `"${r.name}" keeps this model at ${sh.ctx.toLocaleString('en-GB')} tokens${said ? `: ${said}` : ''}${/fill it after a page or two/.test(said) ? '' : ' Pages will fill it after a page or two.'}` };
-    return { ctx, words: webCtxFarWords(sh.ctx, ctx, r.name) };
+    if (a.changed !== true || ctx <= sh.ctx) return { note: `"${name}" keeps this model at ${sh.ctx.toLocaleString('en-GB')} tokens${said ? `: ${said}` : ''}${/fill it after a page or two/.test(said) ? '' : ' Pages will fill it after a page or two.'}` };
+    return { ctx, words: webCtxFarWords(sh.ctx, ctx, name) };
   } catch (e) {
-    return { note: `"${r.name}" could not be given a larger context for the web (${(e as { said?: string }).said || (e as Error).message}). Pages will fill ${sh.ctx.toLocaleString('en-GB')} tokens after a page or two.` };
+    return { note: `"${name}" could not be given a larger context for the web (${(e as { said?: string }).said || (e as Error).message}). Pages will fill ${sh.ctx.toLocaleString('en-GB')} tokens after a page or two.` };
   }
 }
 
@@ -1392,7 +1529,7 @@ export async function farSettings(b: Record<string, unknown>) {
   try {
     h = await hello(r, 5000);
   } catch (e) {
-    return { status: 200, body: { pc: r.name, reachable: false, said: `"${r.name}" is off or not answering, so its settings cannot be read now (${(e as Error).message}).` } };
+    return { status: 200, body: { pc: r.name, reachable: false, said: `"${cardName(r)}" is off or not answering, so its settings cannot be read now (${(e as Error).message}).` } };
   }
   const id = typeof b.model === 'string' ? b.model : '';
   const m = h.models.find(x => x.id === id && x.kind !== 'image') ?? null;
@@ -1420,6 +1557,8 @@ export async function farSettings(b: Record<string, unknown>) {
 
 /** A linked PC's context for one of its chat models, set to exactly the size asked (a TOMLIN with 'ctx-exact'); it checks the size against its memory and the model's training, and its owner's tick. */
 export async function ctxSetOn(b: Record<string, unknown>) {
+  // This PC is not a linked PC: said so, not "not linked any more" (an overnight script asked it for 'here', 26 Dec 2026).
+  if (b.pc === 'here') return { status: 400, body: { error: 'That is this PC: set its context in the chat\'s gear beside Connect (Context), not as a linked PC.' } };
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
   const pc = (await netPcs()).find(x => x.id === r.id)!;
@@ -1470,12 +1609,17 @@ export async function tuneOn(b: Record<string, unknown>) {
   if (!['preview', 'start', 'state', 'stop', 'apply', 'undo', 'smaller', 'guesser', 'guesser-drop'].includes(action) && !['runner-check-start', 'runner-check-state', 'runner-check-stop', 'runner-test-start', 'runner-test-state', 'runner-test-stop'].includes(action)) return { status: 400, body: { error: 'No such speed test step.' } };
   const r = (await d.store.settings()).remotes.find(x => x.id === b.pc);
   if (!r) return { status: 404, body: { error: 'That PC is not linked to this one any more. Open Network to link it again.' } };
-  const pc = (await netPcs()).find(x => x.id === r.id)!;
+  // The page reads each linked PC's test every 5 seconds: that read takes the hellos already known (a stale one is asked
+  // again in the background) and answers "no test" at once for a PC that is not answering, never waiting on every linked
+  // PC's hello first (with PCs off, each read took 40-50 s and they piled up past the browser's six connections, W2).
+  const reading = action === 'state';
+  const pc = (await netPcs(reading)).find(x => x.id === r.id)!;
+  if (reading && !pc.ok) return { status: 200, body: { job: null, off: true, pc: r.id, pcName: labelOf(r) } };
   const why = runset.tuneWhy(pc);
   if (why && action !== 'state' && action !== 'stop') return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   const ask = { model: String(b.model ?? ''), size: b.size === 'full' ? 'full' : 'quick', contexts: Array.isArray(b.contexts) ? b.contexts.map(Number).filter(Number.isFinite).slice(0, 6) : [], ...(b.offers === false ? { offers: false } : {}), row: String(b.row ?? ''), ...(action.startsWith('runner-test-') ? { runner: String(b.runner ?? '').slice(0, 40) } : {}), ...(action === 'smaller' || action === 'guesser' ? { yes: b.yes === true, repo: String(b.repo ?? ''), name: String(b.name ?? ''), bytes: Number(b.bytes) || 0 } : {}), ...(action === 'guesser-drop' ? { id: String(b.id ?? '').slice(0, 300), drop: b.drop === true } : {}) };
   try {
-    return { status: 200, body: { ...(await wireFor(r).ask(`/worker/tune-${action}`, ask)), pc: r.id, pcName: r.name } };
+    return { status: 200, body: { ...(await wireFor(r).ask(`/worker/tune-${action}`, ask)), pc: r.id, pcName: labelOf(r) } };
   } catch (e) {
     const { status, said } = e as { status?: number; said?: string };
     if (status === 403 && said) return { status: 403, body: { error: said } };
@@ -1503,14 +1647,14 @@ export async function backupTo(b: Record<string, unknown>) {
   const why = carry.backupWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   const w = wireFor(r);
-  const t = transfers.start({ kind: 'backup', what: 'A restore point of your data', pc: r.id, pcName: r.name }, async (progress, signal) => {
+  const t = transfers.start({ kind: 'backup', what: 'A restore point of your data', pc: r.id, pcName: labelOf(r) }, async (progress, signal) => {
     // Without this PC's keys to its linked PCs, sharing code and PIN (src/keep.ts); what was sent is noted, so what
     // comes back can be checked.
-    const name = await d.carry.makeBackup(`kept on ${r.name}`, { forOtherPc: true });
+    const name = await d.carry.makeBackup(`kept on ${cardName(r)}`, { forOtherPc: true });
     const file = join(d.carry.backupsDir, name);
     await recordSent(d.carry.backupsDir, name, file);
     await carry.pushBackup(w, { file, name, progress, signal });
-    return `Backed up as "${name.replace(/\.zip$/, '')}": one copy in this PC's backups, one on "${r.name}" (it keeps your newest ${carry.KEEP_FOR_PC}).`;
+    return `Backed up as "${name.replace(/\.zip$/, '')}": one copy in this PC's backups, one on "${labelOf(r)}" (it keeps your newest ${carry.KEEP_FOR_PC}).`;
   });
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
 }
@@ -1565,7 +1709,7 @@ export async function busyOn(r: Remote, h: Hello): Promise<string[]> {
 
 const behindWhy = (r: Remote, h: Hello) => update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
 /** That PC asks for something typed on this page before an update (its own PIN, with no key of this PC held there). */
-const asksTyped = async (h: Hello) => h.usb !== true && h.can.includes('update-pin') && !(h.can.includes(hostpin.FREE_CAN) && (await keyUsable())) && !('hostPin' in (await pinTyped({}, false, h.hostKey ?? '')));
+const asksTyped = async (h: Hello) => h.usb !== true && h.can.includes('update-pin') && !(h.can.includes(hostpin.FREE_CAN) && (await keyUsable())) && !('hostPin' in (await pinTyped({}, h.hostKey ?? '')));
 
 /**
  * "Update once it's done": the asks kept on this PC, one per linked PC, in memory only (a restart of TOMLIN here drops
@@ -1641,15 +1785,15 @@ export async function updateLater(b: Record<string, unknown>) {
   try {
     h = await hello(r, 5000);
   } catch (e) {
-    return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
+    return { status: 502, body: { error: `"${labelOf(r)}" could not be reached (${(e as Error).message}).` } };
   }
   const why = behindWhy(r, h);
-  if (why === null) return { status: 409, body: { error: `"${r.name}" already runs this PC's TOMLIN.` } };
+  if (why === null) return { status: 409, body: { error: `"${labelOf(r)}" already runs this PC's TOMLIN.` } };
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
-  if (updatingTo(r.id)) return { status: 409, body: { error: `"${r.name}" is being updated now.` } };
+  if (updatingTo(r.id)) return { status: 409, body: { error: `"${labelOf(r)}" is being updated now.` } };
   // Its PIN would have to be kept until that PC is done, and a PIN is never kept.
-  if (await asksTyped(h)) return { status: 409, body: { error: `"${r.name}" asks its own PIN for an update, and TOMLIN never keeps a PIN to use later. Press Update now anyway and type it, or press Update it again once that PC is done.` } };
-  laters.set(r.id, { pc: r.id, pcName: r.name, since: Date.now(), doing: await busyOn(r, h), ended: '' });
+  if (await asksTyped(h)) return { status: 409, body: { error: `"${labelOf(r)}" asks its own PIN for an update, and TOMLIN never keeps a PIN to use later. Press Update now anyway and type it, or press Update it again once that PC is done.` } };
+  laters.set(r.id, { pc: r.id, pcName: labelOf(r), since: Date.now(), doing: await busyOn(r, h), ended: '' });
   laterTimer ??= setInterval(() => void laterRound().catch(e => log.warn('transfer', `the PCs waiting for an update could not be looked at: ${(e as Error).message}`)), ub.LATER_EVERY_MS);
   laterTimer.unref();
   return { status: 200, body: { waiting: updateWaiting(r.id) } };
@@ -1671,10 +1815,10 @@ export async function updatePc(b: Record<string, unknown>) {
   try {
     h = await hello(r, 5000);
   } catch (e) {
-    return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
+    return { status: 502, body: { error: `"${labelOf(r)}" could not be reached (${(e as Error).message}).` } };
   }
   const why = behindWhy(r, h);
-  if (why === null) return { status: 409, body: { error: `"${r.name}" already runs TOMLIN ${h.version || d.version}${h.build && h.build === d.build() ? `, the same files as this PC (build ${update.shortBuild(h.build)})` : ''}.` } };
+  if (why === null) return { status: 409, body: { error: `"${labelOf(r)}" already runs TOMLIN ${h.version || d.version}${h.build && h.build === d.build() ? `, the same files as this PC (build ${update.shortBuild(h.build)})` : ''}.` } };
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   // The version sent is the one this copy runs, but the files are read from its folder: a folder changed since this
   // copy started (a newer version unzipped or built over it) would send files that say another version, and that PC
@@ -1691,23 +1835,37 @@ export async function updatePc(b: Record<string, unknown>) {
     if (typeof own === 'string') return { status: 409, body: { error: `${own.charAt(0).toUpperCase()}${own.slice(1)}.` } };
     signed = own;
   }
+  // A Windows PC: this copy's release-signed app list goes with the files (security audit L-1), and only the files it
+  // names (and stick-files.json) are sent. A copy that is not one (run from its source, or changed) is sent whole as
+  // before, and a PC that checks the list then asks its own PIN for it, not this PC's admin key.
+  let app: { list: stickupdate.AppList; files: update.AppFile[] } | null = null;
+  let unsignedWhy = '';
+  if (!stick) {
+    const own = await stickupdate.ownAppList(d.update.root, d.version, () => update.appFiles(d.update.root, ownHashes));
+    if (typeof own === 'string') unsignedWhy = own;
+    else if (d.build() && update.buildIdOf(own.files) !== d.build()) unsignedWhy = 'this PC holds code files its release does not';
+    else app = own;
+  }
+  const checksSigned = !stick && Array.isArray(h.can) && h.can.includes(stickupdate.SIGNED_PUSH);
   // That PC asks its own app lock PIN for an update (audit X2): typed on this page, checked there at once, so a wrong
   // one is said before anything starts. An older PC asks none.
   const asksPin = !stick && Array.isArray(h.can) && h.can.includes('update-pin');
   // Or this PC's admin key (src/hostpin.ts HostKey) in its place, with nothing typed, to a PC that holds it from this one.
-  const typed = stick ? { appPin: '' } : await pinTyped(b, h.can.includes(hostpin.CAN) && h.hostPin === true && !h.hostKey, h.hostKey ?? '', r);
+  const typed = stick ? { appPin: '' } : await pinTyped(b, h.hostKey ?? '', r);
   const pin = 'appPin' in typed ? typed.appPin : '';
   const hostPin = 'hostPin' in typed ? typed.hostPin : '';
   // (Given just now when that PC takes the key with nothing typed, so its hello above does not say it holds one yet.)
-  if (hostPin && !h.can.includes(hostpin.CAN)) return { status: 409, body: { error: `"${r.name}" holds no host PIN from this PC: type its own app lock PIN to update it.`, needNodePin: true } };
+  if (hostPin && !h.can.includes(hostpin.CAN)) return { status: 409, body: { error: `"${labelOf(r)}" holds no host PIN from this PC: type its own app lock PIN to update it.`, needNodePin: true } };
+  // Not a signed release here: the admin key is not enough there (security audit L-1), so its own PIN is asked now.
+  if (checksSigned && !app && hostPin) return { status: 409, body: { error: `This PC's TOMLIN is not a signed release as it stands (${unsignedWhy}), so "${labelOf(r)}" takes it only with its own app lock PIN typed for it, not this PC's admin key. Type that PIN to update it.`, needNodePin: true } };
   // Work in progress there that the update would end: said before any PIN is asked or anything is sent, with what it
   // is. The page then offers Update now anyway (this again with `anyway`) and Update once it's done (updateLater).
   if (b.anyway !== true) {
     const items = await busyOn(r, h);
-    if (items.length) return { status: 409, body: { error: ub.busyWords(r.name, items), busy: items, pcName: r.name, canWait: !(await asksTyped(h)) } };
+    if (items.length) return { status: 409, body: { error: ub.busyWords(labelOf(r), items), busy: items, pcName: labelOf(r), canWait: !(await asksTyped(h)) } };
   }
   if (asksPin) {
-    if (!pin && !hostPin) return { status: 409, body: { error: `Type the app lock PIN of "${r.name}" (the one that opens TOMLIN there) to update it.`, needNodePin: true } };
+    if (!pin && !hostPin) return { status: 409, body: { error: `Type the app lock PIN of "${labelOf(r)}" (the one that opens TOMLIN there) to update it.`, needNodePin: true } };
     try {
       await w.ask('/worker/update-pin', hostPin ? { hostPin } : { appPin: pin });
       await ownPinTaken(typed, r);
@@ -1716,15 +1874,15 @@ export async function updatePc(b: Record<string, unknown>) {
       return { status: 403, body: { error: (e as { said?: string }).said || (e as Error).message, needNodePin: true } };
     }
   }
-  const t = transfers.start({ kind: 'update', what: `TOMLIN ${d.version}`, pc: r.id, pcName: r.name }, async (progress, signal) => {
-    const files = signed ? signed.files : await update.appFiles(d.update.root, ownHashes);
+  const t = transfers.start({ kind: 'update', what: `TOMLIN ${d.version}`, pc: r.id, pcName: labelOf(r) }, async (progress, signal) => {
+    const files = signed ? signed.files : app ? app.files : await update.appFiles(d.update.root, ownHashes);
     // What is sent is what this copy runs: its build id, read at start, must still be its folder's (else the PC there
     // would run other files than this one, and still look different from it afterwards).
     const sent = update.buildIdOf(files);
     const mine = d.build();
     if (mine && sent !== mine) throw new Error(`this PC's folder changed after TOMLIN started here (its files are no longer build ${update.shortBuild(mine)}, the one that runs), so nothing was sent. Close TOMLIN on this PC and start it again, then press Update it.`);
     const before = h.up?.since ?? null;
-    const push = (list: update.AppFile[]) => update.pushUpdate(w, { version: d.version, root: d.update.root, files: list, ...(asksPin ? (hostPin ? { hostPin } : { pin }) : {}), ...(signed ? { signed } : {}), progress, signal, waiting: busy => progress({ wait: busy }), ...(b.anyway === true ? { anyway: true } : {}) });
+    const push = (list: update.AppFile[]) => update.pushUpdate(w, { version: d.version, root: d.update.root, files: list, ...(asksPin ? (hostPin ? { hostPin } : { pin }) : {}), ...(signed ? { signed } : {}), ...(app ? { app: app.list } : {}), progress, signal, waiting: busy => progress({ wait: busy }), ...(b.anyway === true ? { anyway: true } : {}) });
     // An older PC refuses a copy that names a file it does not know (nothing is kept there yet): a PC from before
     // 2.0.50 the welcome page. The same copy again without it (update.retryFor), until it is taken or refused for
     // another reason.
@@ -1749,9 +1907,9 @@ export async function updatePc(b: Record<string, unknown>) {
       if (now?.version !== d.version) continue;
       // One short line (the window puts "Sent: <size>." before it); the folder and the backup are as every update does.
       if (!now.build || now.build === sent) return '';
-      if (now.up?.since && now.up.since !== before) throw new Error(`"${r.name}" started again with TOMLIN ${now.version}, but its files are build ${update.shortBuild(now.build)}, not ${update.shortBuild(sent)} as sent. Look in "${folder}" on that PC, then press Update it again.`);
+      if (now.up?.since && now.up.since !== before) throw new Error(`"${labelOf(r)}" started again with TOMLIN ${now.version}, but its files are build ${update.shortBuild(now.build)}, not ${update.shortBuild(sent)} as sent. Look in "${folder}" on that PC, then press Update it again.`);
     }
-    throw new Error(`the new version is in "${folder}" on "${r.name}", but it has not answered for 3 minutes. Look at that PC: its TOMLIN window says what happened.`);
+    throw new Error(`the new version is in "${folder}" on "${labelOf(r)}", but it has not answered for 3 minutes. Look at that PC: its TOMLIN window says what happened.`);
   });
   // Started by hand while an ask waited for that PC: the ask is done.
   if (!('error' in t)) laters.delete(r.id);
@@ -1770,21 +1928,54 @@ export async function pullFrom(b: Record<string, unknown>) {
   try {
     h = await hello(r, 5000);
   } catch (e) {
-    return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}).` } };
+    return { status: 502, body: { error: `"${labelOf(r)}" could not be reached (${(e as Error).message}).` } };
   }
-  const why = update.pullWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, allowGive: h.allow?.give === true }, d.version, d.build(), d.update.restarts);
-  if (why === null) return { status: 409, body: { error: `"${r.name}" runs TOMLIN ${h.version || 'older than this PC'}${h.build && h.build === d.build() ? `, the same files as this PC (build ${update.shortBuild(h.build)})` : ''}: there is nothing newer to take from there.` } };
+  const why = update.pullWhy({ name: labelOf(r), ok: true, version: h.version, build: h.build, away: h.away, can: h.can, allowGive: h.allow?.give === true }, d.version, d.build(), d.update.restarts);
+  if (why === null) return { status: 409, body: { error: `"${labelOf(r)}" runs TOMLIN ${h.version || 'older than this PC'}${h.build && h.build === d.build() ? `, the same files as this PC (build ${update.shortBuild(h.build)})` : ''}: there is nothing newer to take from there.` } };
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
   // A network this PC is a guest on: only a newer TOMLIN, and over its own (admin) PCs only when chosen here.
+  const guest = !!h.guest || r.role === 'guest';
   const guestWhy = guestpass.guestPullWhy({ id: r.id, role: h.guest || r.role === 'guest' ? 'guest' : r.role }, (await d.store.settings()).remotes, h.version, d.version, b.guestOk === true);
   if (guestWhy) return { status: 409, body: { error: `${guestWhy.charAt(0).toUpperCase()}${guestWhy.slice(1)}.`, needGuestOk: /^this PC is also linked/.test(guestWhy) } };
+  // From this owner's own PCs too (security audit U-1): a PC that carries the release's signed list is taken by it, as
+  // a guest network is. One with none is said first, as a hand-picked zip that is not signed is: Install anyway, and
+  // with an app lock here only with its PIN typed (a program on this PC, or a linked PC turned hostile, cannot).
+  // One that carries a list but whose files differ from it is offered the same way, with the reason (P3-6).
   const w = wireFor(r);
-  const t = transfers.start({ kind: 'pull', what: `TOMLIN ${h.version}`, pc: r.id, pcName: r.name }, async (progress, signal) => {
-    // The busy words are this PC's own here ("someone at that PC…" is how a pushing PC hears them).
-    const got = await update.pullUpdate(w, pullHere(r.name), { progress, signal, waiting: busy => progress({ wait: busy.replace(/\bthat PC\b/g, 'this PC') }) });
-    return `TOMLIN ${got.version} (build ${update.shortBuild(got.build)}) from "${r.name}" is in "${got.folder}" beside this copy, and this PC starts it now. This page opens again by itself; the old version stays in its folder.`;
+  let bySigned = guest || h.can.includes(stickupdate.GIVE_SIGNED);
+  if (!guest && bySigned && b.anyway !== true) {
+    let why: string;
+    try {
+      why = await update.signedPullWhy(w, (raw, version) => stickupdate.checkAppList(raw, version));
+    } catch (e) {
+      return { status: 502, body: { error: `"${labelOf(r)}" could not be asked for its files (${(e as Error).message}).` } };
+    }
+    if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}. Take it only if you trust that PC and where its TOMLIN came from: else update from GitHub.`, needAnyway: true } };
+  }
+  if (!guest && (!bySigned || b.anyway === true)) {
+    const refused = await unsignedPullRefusal(labelOf(r), h.version, b);
+    if (refused) return refused;
+    bySigned = false;
+  }
+  const t = transfers.start({ kind: 'pull', what: `TOMLIN ${h.version}`, pc: r.id, pcName: labelOf(r) }, async (progress, signal) => {
+    // The busy words are this PC's own here ("someone at that PC…" is how a pushing PC hears them). Only what the release
+    // key signed (deep audit SEC-01, security audit U-1), unless this PC's owner chose Install anyway for one with none.
+    const got = await update.pullUpdate(w, pullHere(r.name), { progress, signal, waiting: busy => progress({ wait: busy.replace(/\bthat PC\b/g, 'this PC') }), ...(bySigned ? { signed: (raw: unknown, version: string) => stickupdate.checkAppList(raw, version), ...(guest ? {} : { from: 'that PC' }) } : {}) });
+    return `TOMLIN ${got.version} (build ${update.shortBuild(got.build)}) from "${labelOf(r)}" is in "${got.folder}" beside this copy, and this PC starts it now. This page opens again by itself; the old version stays in its folder.`;
   });
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
+}
+
+/**
+ * Why a TOMLIN with no signed list is not pulled from linked PC `name` yet (security audit U-1), or null when its owner
+ * chose it: Install anyway (`b.anyway`), and with an app lock on this PC its PIN (`b.appPin`), as for a hand-picked zip.
+ */
+export async function unsignedPullRefusal(name: string, version: string, b: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  if (b.anyway !== true) return { status: 409, body: { error: `${version ? `TOMLIN ${version}` : 'The TOMLIN'} on "${name}" is not a signed release (a copy run from its source, or a release from before signed lists), so its files cannot be checked against what TOMLIN's maker released. Take it only if you trust that PC and where its TOMLIN came from: else update from GitHub.`, needAnyway: true } };
+  if (!d.appLockOn()) return null;
+  const ok = await d.appPinCheck(b.appPin);
+  if ('ok' in ok) return null;
+  return { status: ok.status, body: { error: ok.status === 403 ? `A TOMLIN that is not signed by TOMLIN's maker is taken from another PC only with this PC's app lock PIN (or password) typed with Install anyway. Nothing was changed.` : ok.error, needPin: true } };
 }
 
 /** Brings a restore point kept on a linked PC back into this PC's backups (Your data then puts it back as any other). */
@@ -1795,11 +1986,15 @@ export async function bringBack(b: Record<string, unknown>) {
   const bytes = Number(b.bytes);
   if (!name || !Number.isSafeInteger(bytes) || bytes <= 0) return { status: 400, body: { error: 'That is not one of the restore points kept there. Close this window and open it again.' } };
   const dest = join(d.carry.backupsDir, name);
-  if ((await carry.sizeOf(dest)) === bytes) return { status: 409, body: { error: 'That one is in this PC\'s backups already: Settings, Your data and updates, then Put back.' } };
+  const here = await carry.sizeOf(dest);
+  if (here === bytes) return { status: 409, body: { error: 'That one is in this PC\'s backups already: Settings, Your data and updates, then Put back.' } };
+  // Another file of that name here is never written over (J2-12), checked or not.
+  const other = 'Another backup of that name is in this PC\'s backups already, and it was not written over. Move it out of the backups folder first, then bring this one back.';
+  if (here > 0) return { status: 409, body: { error: other } };
   const room = carry.roomWhy(bytes, await carry.freeBytes(d.carry.backupsDir), 'this PC');
   if (room) return { status: 507, body: { error: `${room.charAt(0).toUpperCase()}${room.slice(1)}` } };
   const w = wireFor(r);
-  const t = transfers.start({ kind: 'bring', what: name.replace(/\.zip$/, ''), pc: r.id, pcName: r.name }, async (progress, signal) => {
+  const t = transfers.start({ kind: 'bring', what: name.replace(/\.zip$/, ''), pc: r.id, pcName: labelOf(r) }, async (progress, signal) => {
     // Into a file beside it first (not listed: no .zip ending), checked against what was sent, then moved in: one
     // changed on that PC is never kept, and never takes the place of a copy here.
     const coming = `${dest}.coming`;
@@ -1814,10 +2009,14 @@ export async function bringBack(b: Record<string, unknown>) {
       await rm(coming, { force: true });
       throw new Error(why);
     }
+    if ((await carry.sizeOf(dest)) > 0) {
+      await rm(coming, { force: true });
+      throw new Error(other);
+    }
     await rename(coming, dest);
     // Noted here, not trusted from inside the zip: putting it back then keeps this PC's PIN, sharing and link keys.
     await recordBrought(d.carry.backupsDir, name);
-    return `It is in this PC's backups now: Settings, Your data and updates, then Put back beside it.${why === 'unchecked' ? ' It could not be checked against what was sent (it was sent before this check, or this PC\'s record of it is gone); putting it back still checks it is a plain backup.' : ''}`;
+    return `It is in this PC's backups now: Settings, Your data and updates, then Put back beside it.${why === 'unchecked' ? ' It could not be checked against what was sent (it was sent before this check, or this PC\'s record of it is gone); Put back asks first, checks it is a plain backup, and keeps this PC\'s chat permissions, linked helpers and job approvals as they are.' : ''}`;
   });
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
 }
@@ -1863,7 +2062,7 @@ export async function ownerSetOn(b: Record<string, unknown>) {
   }
   const sent = await ownersSent();
   await d.store.writeJson(OWNER_SENT, { ...sent, [r.id]: { name, at: new Date().toISOString() } });
-  return { status: 200, body: { ok: true, name, said: `Your backup name on "${r.name}" is "${name}". On a new PC, link it to "${r.name}", then use Get my backups with this name and your backup PIN (or a recovery code).` } };
+  return { status: 200, body: { ok: true, name, said: `Your backup name on "${cardName(r)}" is "${name}". On a new PC, link it to "${cardName(r)}", then use Get my backups with this name and your backup PIN (or a recovery code).` } };
 }
 
 /** A new set of recovery codes, or one used: sent (as hashes) to each linked PC that keeps this PC's backup name. */
@@ -1872,7 +2071,7 @@ export async function resendCodes(): Promise<void> {
   const remotes = (await d.store.settings()).remotes;
   for (const id of Object.keys(await ownersSent())) {
     const r = remotes.find(x => x.id === id);
-    if (r) await wireFor(r).ask('/worker/owner-set', { codesOnly: true, codes }).catch(e => console.log(`The recovery codes could not be sent to "${r.name}" now (${(e as Error).message}); they go with the next change.`));
+    if (r) await wireFor(r).ask('/worker/owner-set', { codesOnly: true, codes }).catch(e => console.log(`The recovery codes could not be sent to ${pcLog(r)} now (${(e as Error).message}); they go with the next change.`));
   }
 }
 
@@ -1916,8 +2115,10 @@ export interface ProjectsDone {
   /** The workspace as it was then (paths, sizes, times): the same now = nothing to back up. */
   sig: string;
   /** Each Bridge project in that backup, by its folder (lower case): its own signature then, and its size. */
-  parts?: Record<string, { name: string; sig: string; files: number; bytes: number }>;
+  parts?: Record<string, DonePart>;
 }
+/** carried: its folder was not there, so its files are those of the backup made then (when), kept unchanged. */
+export interface DonePart { name: string; sig: string; files: number; bytes: number; carried?: number }
 const DONE_FILE = 'project-backups.json';
 /** Each file's git id by path, kept while its size and time stay the same (hashing every file each time is slow). */
 const HASH_FILE = 'project-hashes.json';
@@ -1934,14 +2135,15 @@ const projectsDone = () => d.store.readJson<Record<string, ProjectsDone>>(DONE_F
 interface BackupSet {
   files: git.WorkFile[];
   more: boolean;
-  /** Ticked projects whose folder is not there now: no backup is made while any is (it would record them as emptied). */
+  /** Ticked projects whose folder is not there now: each backup carries its last copy on unchanged (carryMissing), so
+   * none records it as emptied, and the other projects are still backed up. */
   missing: string[];
   /** Workspace folders that are there but could not be listed: no backup is made while any is (their files would be
    * recorded as deleted, and drop out of the PC's copy once its older backups are trimmed; outside audit C4, 17 Dec 2026). */
   unread: string[];
   /** The whole set: the same now as at the last backup = nothing to send. */
   sig: string;
-  parts: Record<string, { name: string; dir: string; sig: string; files: number; bytes: number; left: { path: string; bytes: number }[]; how: 'git' | 'folder'; note?: string }>;
+  parts: Record<string, { name: string; dir: string; sig: string; files: number; bytes: number; left: { path: string; bytes: number }[]; how: 'git' | 'folder'; note?: string; missing?: true }>;
 }
 const chosen = async () => pb.cleanChosen(await d.store.readJson(pb.CHOSEN_FILE, {}));
 /** A whole backup's size: what a PC's disk needs room for the first time (later ones send only what changed). */
@@ -1962,7 +2164,7 @@ async function backupSet(): Promise<BackupSet> {
     for (const rel of got.unread ?? []) unread.push(rel ? `${name}/${rel}` : name);
     more ||= got.more;
     for (const f of got.files) files.push({ ...f, path: `${pb.PREFIX}/${name}/${f.path}` });
-    parts[pb.keyOf(dir)] = { name, dir, sig: pb.signatureOf(got.files), files: got.files.length, bytes: got.files.reduce((n, f) => n + f.bytes, 0), left: got.left, how: got.how, note: got.note };
+    parts[pb.keyOf(dir)] = { name, dir, sig: pb.signatureOf(got.files), files: got.files.length, bytes: got.files.reduce((n, f) => n + f.bytes, 0), left: got.left, how: got.how, note: got.note, ...(got.missing ? { missing: true as const } : {}) };
   }
   return { files, more, missing, unread, sig: git.signature(files), parts };
 }
@@ -1992,7 +2194,7 @@ export function changedWords(changed: string[]): string {
  * size that was hashed, so a file growing meanwhile never sends more than it said. A file that keeps changing (twice)
  * is left out (`changed`), so the backup still finishes. `files`: those to commit, with their ids as sent.
  */
-export async function sendBackupFiles(w: carry.Wire, o: { files: IdFile[]; missing: Set<string>; pcName: string; signal: AbortSignal; progress: (p: { done: number; bytes: number }) => void; idOf?: (file: string) => Promise<{ id: string; bytes: number }> }): Promise<{ files: IdFile[]; changed: string[]; bytes: number; sent: number }> {
+export async function sendBackupFiles(w: carry.Wire, o: { files: IdFile[]; missing: Set<string>; pcName: string; logName?: string; signal: AbortSignal; progress: (p: { done: number; bytes: number }) => void; idOf?: (file: string) => Promise<{ id: string; bytes: number }> }): Promise<{ files: IdFile[]; changed: string[]; bytes: number; sent: number }> {
   const idOf = o.idOf ?? git.blobIdOfFile;
   const files = o.files.map(f => ({ ...f }));
   const firsts = new Map<string, IdFile>();
@@ -2052,7 +2254,7 @@ export async function sendBackupFiles(w: carry.Wire, o: { files: IdFile[]; missi
     }
     if (!ok) {
       changed.push(f.path);
-      log.warn('projects', `${f.path} kept changing while it was backed up to "${o.pcName}": left out of this backup, tried again at the next.`);
+      log.warn('projects', `${f.path} kept changing while it was backed up to ${o.logName ?? `"${o.pcName}"`}: left out of this backup, tried again at the next.`);
       continue;
     }
     have.add(f.id);
@@ -2063,35 +2265,87 @@ export async function sendBackupFiles(w: carry.Wire, o: { files: IdFile[]; missi
   return { files: out, changed, bytes, sent: have.size };
 }
 
+/** A carried project's files as that PC keeps them. */
+export interface CarriedFile { path: string; id: string; bytes: number }
+/**
+ * The ticked projects whose folder is not there now (`gone`), carried on in this backup from the PC's last one, unchanged:
+ * their files are taken from that backup by the name the done record gave them there (names can gain a mark,
+ * pb.namesOf), so the new backup does not record them as emptied and the other projects are still backed up (J2-11).
+ * One the PC has no earlier copy of is left out and said. One its last backup holds but the PC no longer keeps, or
+ * could not list, stops the backup to that PC: it would drop out of the copies there.
+ */
+export async function carryMissing(ask: (p: string, b: Record<string, unknown>) => Promise<Record<string, unknown>>, o: { gone: { key: string; name: string }[]; prev: ProjectsDone | undefined; taken: Set<string>; pcName: string }): Promise<{ files: CarriedFile[]; parts: Record<string, DonePart>; lines: string[] }> {
+  const files: CarriedFile[] = [];
+  const parts: Record<string, DonePart> = {};
+  const lines: string[] = [];
+  if (!o.gone.length) return { files, parts, lines };
+  const day = (at: number) => new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+  const stop = (name: string, why: string) => new Error(`Not backed up: the folder of "${name}" is not there now, and its last backup on "${o.pcName}" ${why}, so it cannot be carried on unchanged. Plug it in, then back up again.`);
+  let last: { at: number; files: CarriedFile[] } | null = null;
+  try {
+    const v = await ask('/worker/git-files', o.prev && git.isId(o.prev.commit) ? { commit: o.prev.commit } : {});
+    const listed = (Array.isArray(v.files) ? v.files : []).map(f => f as Record<string, unknown>).filter(f => git.safePath(f.path) && git.isId(f.id));
+    last = { at: Number(v.at) || 0, files: listed.map(f => ({ path: String(f.path), id: String(f.id), bytes: Number(f.bytes) || 0 })) };
+  } catch (e) {
+    // No backup there at all is no earlier copy; one the done record names but that cannot be read is a stop.
+    const was = o.gone.find(g => o.prev?.parts?.[g.key]);
+    if (was) throw stop(was.name, `could not be read (${(e as Error).message})`);
+  }
+  for (const g of o.gone) {
+    const was = o.prev?.parts?.[g.key];
+    const from = `${pb.PREFIX}/${was?.name ?? g.name}/`;
+    const got = (last?.files ?? []).filter(f => f.path.startsWith(from));
+    if (!got.length) {
+      if (was && was.files > 0) throw stop(g.name, 'is not kept there any more');
+      lines.push(`"${g.name}" is not in this backup: its folder is not there now, and "${o.pcName}" has no earlier copy of it.`);
+      continue;
+    }
+    if (got.some(f => o.taken.has(f.path.toLowerCase()))) throw stop(g.name, 'has files at the same place as another project now');
+    // Dated from the backup its files came from, however many backups have carried it since.
+    const at = was?.carried ?? (was ? o.prev!.at : last!.at);
+    files.push(...got);
+    parts[g.key] = { name: was?.name ?? g.name, sig: was?.sig ?? '', files: got.length, bytes: got.reduce((n, f) => n + f.bytes, 0), carried: at };
+    lines.push(`"${g.name}" carried from ${day(at)}, folder not there.`);
+  }
+  return { files, parts, lines };
+}
+
 /** Backs up the workspace and the ticked Bridge projects to one linked PC: only the files it does not have cross, then one commit there. */
 async function sendProjects(r: Remote, progress: (p: Partial<Pick<carry.Transfer, 'done' | 'bytes'>>) => void, signal: AbortSignal): Promise<string> {
   const w = wireFor(r);
   const set = await backupSet();
-  if (set.missing.length) throw new Error(`Not backed up: the folder of ${set.missing.map(n => `"${n}"`).join(', ')} is not there now (a drive unplugged, or it was moved). Plug it in, or untick it under Project backups, then back up again.`);
   if (set.unread.length) throw new Error(`Not backed up: TOMLIN could not read ${set.unread.length === 1 ? 'the folder' : 'the folders'} ${set.unread.slice(0, 3).map(n => `"${n}"`).join(', ')}${set.unread.length > 3 ? ` and ${set.unread.length - 3} more` : ''} (access refused, or the drive did not answer), so a backup now would leave ${set.unread.length === 1 ? 'its' : 'their'} files out. Check the folder can be opened, then back up again.`);
   const { more } = set;
+  // A ticked project whose folder is not there: carried on from this PC's last backup there, unchanged.
+  const gone = Object.entries(set.parts).filter(([, v]) => v.missing).map(([key, v]) => ({ key, name: v.name }));
+  const carried = await carryMissing((p, b) => w.ask(p, b), { gone, prev: (await projectsDone())[r.id], taken: new Set(set.files.map(f => f.path.toLowerCase())), pcName: labelOf(r) });
   const { out, unread } = await hashed(set, signal);
-  const ids = [...new Set(out.map(f => f.id))];
+  const ids = [...new Set([...out, ...carried.files].map(f => f.id))];
   const missing = new Set<string>();
   for (let k = 0; k < ids.length; k += carry.MAX_IDS) {
     if (signal.aborted) throw new Error('Stopped.');
     const v = await w.ask('/worker/git-have', { ids: ids.slice(k, k + carry.MAX_IDS) });
     for (const id of Array.isArray(v.missing) ? v.missing : []) if (git.isId(id)) missing.add(id);
   }
+  // Carried files come from that PC's own backup, never from here: one it no longer has stops the backup.
+  const lost = carried.files.find(f => missing.has(f.id));
+  if (lost) throw new Error(`Not backed up: "${labelOf(r)}" no longer has ${lost.path} of the last backup there, so a project whose folder is not there now cannot be carried on unchanged. Plug its folder in, then back up again.`);
   // A file that cannot be read now and whose last good copy this PC does not have: it cannot go in this backup.
   // A file that changes while it is backed up is hashed again and sent as it is then, or left for the next backup.
-  const sent = await sendBackupFiles(w, { files: out.filter(f => !(unread.includes(f.path) && missing.has(f.id))), missing, pcName: labelOf(r), signal, progress });
-  const { files, changed, bytes } = sent;
+  const sent = await sendBackupFiles(w, { files: out.filter(f => !(unread.includes(f.path) && missing.has(f.id))), missing, pcName: labelOf(r), logName: pcLog(r), signal, progress });
+  const { changed, bytes } = sent;
+  const files: CarriedFile[] = [...sent.files, ...carried.files];
   const skipped = [...unread, ...changed];
   const when = new Date().toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   const c = await w.ask('/worker/git-commit', { files: files.map(f => ({ path: f.path, id: f.id })), message: `Projects backed up ${when}: ${files.length} file${files.length === 1 ? '' : 's'}` });
-  if (!git.isId(c.id)) throw new Error(`"${r.name}" did not say it kept the backup`);
-  const finished = pb.doneSignatures({ sig: set.sig, parts: Object.fromEntries(Object.entries(set.parts).map(([k, v]) => [k, { name: v.name, sig: v.sig, files: v.files, bytes: v.bytes }])) }, skipped);
-  await d.store.updateJson<Record<string, ProjectsDone>>(DONE_FILE, {}, all => ({ ...all, [r.id]: { at: Date.now(), commit: c.id as string, files: files.length, bytes: files.reduce((n, f) => n + f.bytes, 0), sig: finished.sig, parts: finished.parts } }));
+  if (!git.isId(c.id)) throw new Error(`"${labelOf(r)}" did not say it kept the backup`);
+  const finished = pb.doneSignatures({ sig: set.sig, parts: Object.fromEntries(Object.entries(set.parts).filter(([, v]) => !v.missing).map(([k, v]) => [k, { name: v.name, sig: v.sig, files: v.files, bytes: v.bytes }])) }, skipped);
+  const parts: Record<string, DonePart> = { ...finished.parts, ...carried.parts };
+  await d.store.updateJson<Record<string, ProjectsDone>>(DONE_FILE, {}, all => ({ ...all, [r.id]: { at: Date.now(), commit: c.id as string, files: files.length, bytes: files.reduce((n, f) => n + f.bytes, 0), sig: finished.sig, parts } }));
   bridgeCache = null;
-  const left = `${more ? ` Only the first ${files.length.toLocaleString('en')} files were taken (a backup holds at most that many).` : ''}${pb.unreadWords(unread)}${changedWords(changed)}`;
-  if (c.same === true) return `Nothing changed since the last backup on "${r.name}".${left}`;
-  return `Backed up ${files.length} file${files.length === 1 ? '' : 's'} to "${r.name}" (${sent.sent ? `${bytes >= 2 ** 20 ? GBs(bytes) : `${Math.max(1, Math.round(bytes / 1024))} KB`} sent` : 'nothing new to send'}).${left}`;
+  const left = `${more ? ` Only the first ${files.length.toLocaleString('en')} files were taken (a backup holds at most that many).` : ''}${carried.lines.map(l => ` ${l}`).join('')}${pb.unreadWords(unread)}${changedWords(changed)}`;
+  if (c.same === true) return `Nothing changed since the last backup on "${labelOf(r)}".${left}`;
+  return `Backed up ${files.length} file${files.length === 1 ? '' : 's'} to "${labelOf(r)}" (${sent.sent ? `${bytes >= 2 ** 20 ? GBs(bytes) : `${Math.max(1, Math.round(bytes / 1024))} KB`} sent` : 'nothing new to send'}).${left}`;
 }
 
 /** "Back up projects now" in Models on my other PCs. */
@@ -2101,7 +2355,7 @@ export async function projectsTo(b: Record<string, unknown>) {
   const pc = (await netPcs()).find(x => x.id === r.id)!;
   const why = carry.projectsWhy(pc);
   if (why) return { status: 409, body: { error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.` } };
-  const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: r.name }, (progress, signal) => sendProjects(r, progress, signal));
+  const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: labelOf(r) }, (progress, signal) => sendProjects(r, progress, signal));
   return 'error' in t ? { status: 409, body: t } : { status: 200, body: { transfer: t } };
 }
 
@@ -2115,6 +2369,17 @@ export async function projectsOn(pcId: string | null) {
   } catch (e) {
     return { status: 502, body: { error: (e as Error).message } };
   }
+}
+
+/** A project file brought back made whole at its place once its git id is the one the backup lists, or why not. */
+export async function restoredWhy(part: string, file: string, bytes: number, id: string): Promise<string | null> {
+  if ((await carry.sizeOf(part)) !== bytes) return 'came in at the wrong size';
+  if ((await git.blobIdOfFile(part)).id !== id) {
+    await rm(part, { force: true });
+    return 'differs from the copy in the backup';
+  }
+  if (!(await carry.finish(part, file, bytes))) return 'came in at the wrong size';
+  return null;
 }
 
 /**
@@ -2132,11 +2397,11 @@ export async function projectsBack(b: Record<string, unknown>) {
   const pcLabel = r.name.replace(/[^\w .()-]+/g, '-');
   const label = only ? `${String(b.only).slice(0, 40)} from ${pcLabel.slice(0, 30)}` : pcLabel.slice(0, 40);
   const dest = join(dirname(d.carry.backupsDir), 'restored projects', `${label} ${t0.getFullYear()}-${two(t0.getMonth() + 1)}-${two(t0.getDate())} ${two(t0.getHours())}${two(t0.getMinutes())}`);
-  const t = transfers.start({ kind: 'restore', what: only ? String(b.only) : 'Your projects', pc: r.id, pcName: r.name }, async (progress, signal) => {
+  const t = transfers.start({ kind: 'restore', what: only ? String(b.only) : 'Your projects', pc: r.id, pcName: labelOf(r) }, async (progress, signal) => {
     const v = await w.ask('/worker/git-files', git.isId(b.commit) ? { commit: b.commit } : {});
     const all = (Array.isArray(v.files) ? v.files : []).map(f => f as Record<string, unknown>).filter(f => git.safePath(f.path) && git.isId(f.id));
     const files: Record<string, unknown>[] = only ? all.filter(f => String(f.path).startsWith(only)).map(f => ({ ...f, path: String(f.path).slice(only.length) })) : all;
-    if (only && !files.length) throw new Error(`The newest backup on "${r.name}" has no copy of ${String(b.only)} yet: back it up first (Back up now).`);
+    if (only && !files.length) throw new Error(`The newest backup on "${cardName(r)}" has no copy of ${String(b.only)} yet: back it up first (Back up now).`);
     const bytes = files.reduce((n, f) => n + (Number(f.bytes) || 0), 0);
     const room = carry.roomWhy(bytes, await carry.freeBytes(dirname(dest)), 'this PC');
     if (room) throw new Error(room);
@@ -2152,12 +2417,13 @@ export async function projectsBack(b: Record<string, unknown>) {
         if (signal.aborted) throw new Error('Stopped.');
         progress({ done: done + at, bytes });
         const piece = await w.getPiece('/worker/git-get', { id: f.id, from: at });
-        if (!piece.length) throw new Error(`"${r.name}" sent an empty piece of ${String(f.path)}`);
+        if (!piece.length) throw new Error(`"${cardName(r)}" sent an empty piece of ${String(f.path)}`);
         const a = await carry.addPiece(part, at, piece);
         if ('error' in a) throw new Error(`${String(f.path)} changed here while it came in: bring them back again`);
         at = a.at;
       }
-      if (!(await carry.finish(part, file, size))) throw new Error(`${String(f.path)} came in at the wrong size: bring them back again`);
+      const why = await restoredWhy(part, file, size, String(f.id));
+      if (why) throw new Error(`${String(f.path)} ${why}: bring them back again`);
       done += size;
     }
     progress({ done: bytes, bytes });
@@ -2167,10 +2433,41 @@ export async function projectsBack(b: Record<string, unknown>) {
 }
 
 /** Every 10 minutes, an hour or a day (Settings, Data and lock): the projects go to each linked PC that keeps backups, when something changed since the last one. */
+/**
+ * Why the automatic project backups wait now ('' when they do not): a folder that is there but could not be listed.
+ * Said in the log once when it starts (and when it ends), not every round, and given with the Project backups view. The
+ * other projects are not backed up without it meanwhile: a backup is one whole set, and one that left its files out
+ * would record them as deleted, and they would drop out of the linked PC's copy once its older backups are trimmed.
+ * A ticked project whose folder is not there holds nothing (J2-11): each backup carries its last copy on unchanged
+ * (carryMissing) and says so.
+ */
+let autoHeld = '';
+/** What unticking a project does, said beside the hold when unticking it is a way on. */
+const UNTICK = 'To back up the others without it, untick "Copy this project to my other PCs" in its git window: the next backup leaves it out. The copies of it already made stay in the older backups on your other PCs until they are let go (each keeps the newest 30), but Bring back takes only the newest backup.';
+export function autoHeldWhy(set: Pick<BackupSet, 'unread'> & { missing?: string[]; parts?: Record<string, { name: string }> }): string {
+  const list = (names: string[]) => `${names.slice(0, 3).map(n => `"${n}"`).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
+  if (set.unread.length) {
+    // A folder of a ticked project (not of the workspace): unticking that project is a way on.
+    const names = Object.values(set.parts ?? {}).map(p => p.name);
+    const inProject = set.unread.some(u => names.some(n => u === n || u.startsWith(`${n}/`)));
+    return `TOMLIN could not read ${list(set.unread)} (access refused, or the drive did not answer). The automatic backups of every project wait until it can, so its files are not left out.${inProject ? ` ${UNTICK}` : ''}`;
+  }
+  return '';
+}
+function noteAutoHeld(why: string): void {
+  if (why && why !== autoHeld) log.warn('projects', `Automatic project backups are waiting: ${why}`);
+  else if (!why && autoHeld) log.info('projects', 'Automatic project backups go on again.');
+  autoHeld = why;
+}
+
 export function startProjectBackups(): void {
   let running = false;
   const round = async () => {
     if (running) return;
+    // Off unless the person picked how often under Settings, Data and lock (it starts off). An install that had them on
+    // before has them turned off once, here at the latest, until Home's question is answered (src/backupask.ts).
+    if (!ROUND_TEST_MS) await backupAsk(d.store as Store).catch(() => undefined);
+    if (!ROUND_TEST_MS && !(await d.store.settings()).projectBackupMinutes) return;
     running = true;
     try {
       // The PCs as they said in their last hello (asked once a minute, src/jobrun/links.ts startLinks), not asked again
@@ -2180,9 +2477,9 @@ export function startProjectBackups(): void {
       // This PC busy with an app's compute job: no backup this round (it would slow that job); the next round tries again.
       if (carry.backupBusyWhy({ computing: computeNow(), gpuComputing: gpuNow() }, 'this PC')) return;
       const set = await backupSet();
-      // A ticked project whose folder is not there: no backup this round (it would be recorded as emptied); tried again next time.
-      if (set.missing.length) return;
-      // A workspace folder that could not be listed: no backup this round either (its files would be left out).
+      // A folder that could not be listed: no backup this round (its files would be left out). Tried again next time, and
+      // said. A ticked project whose folder is not there does not stop it: sendProjects carries its last copy on.
+      noteAutoHeld(autoHeldWhy(set));
       if (set.unread.length) return;
       const pcs = carry.backupOrder(keeping.filter(pc => !roomOn(pc, setBytes(set))));
       if (!pcs.length) return;
@@ -2198,7 +2495,7 @@ export function startProjectBackups(): void {
         if (carry.backupBusyWhy(lastHello(pc.id) as Parameters<typeof carry.backupBusyWhy>[0], pc.name)) continue;
         const r = (await d.store.settings()).remotes.find(x => x.id === pc.id);
         if (!r) continue;
-        const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: r.name }, (progress, signal) => sendProjects(r, progress, signal));
+        const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: labelOf(r) }, (progress, signal) => sendProjects(r, progress, signal));
         if ('error' in t) continue; // that PC is busy with another copy: the next round
         while (transfers.view().find(x => x.id === t.id)?.state === 'working') await sleep(2000);
       }
@@ -2215,7 +2512,7 @@ export function startProjectBackups(): void {
 // ---- The Bridge's view of these backups (its project rows and each project's git window, src/server/bridge.ts) ----
 
 /** where: the PC's address on the home network (two PCs can have the same name). */
-export interface BridgeCopy { pc: string; pcName: string; where: string; at: number; current: boolean }
+export interface BridgeCopy { pc: string; pcName: string; where: string; at: number; current: boolean; carried?: number }
 export interface BridgeProject {
   name: string;
   /** What a backup would take now. */
@@ -2226,12 +2523,16 @@ export interface BridgeProject {
   note?: string;
   /** The newest copy on each linked PC; current = nothing in the project changed since. */
   copies: BridgeCopy[];
+  /** Its folder is not there now: each backup carries its last copy on unchanged. */
+  missing?: true;
 }
 export interface BridgeBackups {
   /** Linked PCs, and why each cannot take a backup now ('' when it can). */
   pcs: { id: string; name: string; where: string; why: string; backupsOnly: boolean; ram: number | null; gpu: string | null; vram: number | null; disk: { total: number; free: number } | null }[];
   /** The ticked projects, by folder (lower case). */
   projects: Record<string, BridgeProject>;
+  /** Why the automatic backups wait now ('' when they do not): autoHeldWhy. */
+  held: string;
   at: number;
 }
 let bridgeCache: { at: number; view: BridgeBackups } | null = null;
@@ -2248,12 +2549,12 @@ export function bridgeBackups(): Promise<BridgeBackups> {
       const copies: BridgeCopy[] = [];
       for (const [pcId, dn] of Object.entries(done)) {
         const was = dn.parts?.[k];
-        if (was) copies.push({ pc: pcId, pcName: nameOf(pcId), where: whereOf(pcId), at: dn.at, current: was.sig === v.sig });
+        if (was) copies.push({ pc: pcId, pcName: nameOf(pcId), where: whereOf(pcId), at: dn.at, current: was.sig === v.sig, ...(was.carried ? { carried: was.carried } : {}) });
       }
       copies.sort((a, b) => b.at - a.at);
-      projects[k] = { name: v.name, files: v.files, bytes: v.bytes, left: v.left, how: v.how, note: v.note, copies };
+      projects[k] = { name: v.name, files: v.files, bytes: v.bytes, left: v.left, how: v.how, note: v.note, copies, ...(v.missing ? { missing: true as const } : {}) };
     }
-    const view: BridgeBackups = { pcs: carry.backupOrder(pcs.map(pc => ({ id: pc.id, name: pc.name, where: whereOf(pc.id), why: carry.projectsWhy(pc) || roomOn(pc, setBytes(set)), backupsOnly: pc.backupsOnly === true, ...specsOf(pc.memory), disk: pc.disk ?? null }))), projects, at: Date.now() };
+    const view: BridgeBackups = { pcs: carry.backupOrder(pcs.map(pc => ({ id: pc.id, name: pc.name, where: whereOf(pc.id), why: carry.projectsWhy(pc) || roomOn(pc, setBytes(set)), backupsOnly: pc.backupsOnly === true, ...specsOf(pc.memory), disk: pc.disk ?? null }))), projects, held: autoHeldWhy(set), at: Date.now() };
     bridgeCache = { at: view.at, view };
     return view;
   })().finally(() => { bridgeBusy = null; });
@@ -2297,7 +2598,7 @@ export async function bridgeBackupNow(only?: string[]): Promise<{ ok: boolean; s
   for (const pc of can) {
     const r = settings.remotes.find(x => x.id === pc.id);
     if (!r) continue;
-    const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: r.name }, (progress, signal) => sendProjects(r, progress, signal));
+    const t = transfers.start({ kind: 'projects', what: 'Your projects', pc: r.id, pcName: labelOf(r) }, (progress, signal) => sendProjects(r, progress, signal));
     if (!('error' in t)) { started.push(r.name); ids.push(t.id); }
     else {
       // already backing up to that PC (the 10-minute round, or a press a moment ago): follow that copy instead

@@ -10,6 +10,7 @@ import { access, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { CURRENT, cscArgs, exeIn, mayFollow, places, sideExe } from './installer.ts';
+import { notSaved } from './log.ts';
 
 /** Beside the program: the SHA-256 of the tools/tray.cs it was built from. */
 export const STAMP = 'tray.sha256';
@@ -81,7 +82,7 @@ export async function refreshTray(appRoot: string, build: Build = cscBuild()): P
   try {
     await renameSoon(fresh, exe);
   } catch (error) {
-    await rename(old, exe).catch(() => undefined);
+    await rename(old, exe).catch(notSaved('tray', exe));
     throw error;
   }
   await writeFile(join(dir, STAMP), sum);

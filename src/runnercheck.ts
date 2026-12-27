@@ -5,6 +5,9 @@
 import { readData, updateData } from './atomic.ts';
 import { READ_PROMPT, request } from './finderrun.ts';
 import type { Device, GpuFacts } from './runtimes.ts';
+import { freeName, nickname } from './nicknames.ts';
+import { paramsB, roleOf } from './staff.ts';
+import { starterRank } from './helpoffer.ts';
 
 export interface CheckResult {
   state: 'passed' | 'failed';
@@ -61,15 +64,19 @@ export function checkWord(o: { due: boolean; rec: CheckRecord | null }): 'none' 
   return o.due ? 'due' : o.rec ? (Object.values(o.rec.results).some(r => r.state === 'passed') ? 'passed' : 'none') : 'none';
 }
 
+/** A chat model file fits the card for the test: the file and a fifth more, and 1.5 GB for its context, in the card's memory. */
+export const fitsCard = (bytes: number, cardBytes: number): boolean => bytes * 1.2 + 1.5 * 2 ** 30 <= cardBytes;
+
 /**
- * The smallest chat model that fits the card with room for its context, never a model Ollama runs, and never one with a
- * part missing: its size then counts only the parts there, so it looked the smallest, and its load failed for the file
- * (a new 3060 on 14 Dec 2026: every card runner was marked "must not use" for a Qwen 4 download missing part 2 of 3).
+ * The model the test loads: Help's own file when one fits the card (Qwen3.5-4B, its larger file first, then Gemma 4 E2B),
+ * so one download serves the test, Help and a first chat (src/helpoffer.ts starterRank); else the smallest chat model
+ * that fits. Never a model Ollama runs, and never one with a part missing: its size then counts only the parts there, so
+ * it looked the smallest, and its load failed for the file (a new 3060 on 14 Dec 2026: every card runner was marked
+ * "must not use" for a Qwen 4 download missing part 2 of 3).
  */
 export function pickModel(models: { id: string; bytes: number; where?: string; incomplete?: boolean }[], cardBytes: number): { id: string; bytes: number } | null {
-  const GB = 2 ** 30;
-  const fits = models.filter(m => m.where !== 'ollama' && !m.incomplete && m.bytes > 50 * 2 ** 20 && m.bytes * 1.2 + 1.5 * GB <= cardBytes);
-  return [...fits].sort((a, b) => a.bytes - b.bytes)[0] ?? null;
+  const fits = models.filter(m => m.where !== 'ollama' && !m.incomplete && m.bytes > 50 * 2 ** 20 && fitsCard(m.bytes, cardBytes));
+  return [...fits].sort((a, b) => starterRank(a.id) - starterRank(b.id) || (starterRank(a.id) < 2 ? b.bytes - a.bytes : a.bytes - b.bytes))[0] ?? null;
 }
 
 /**
@@ -104,7 +111,7 @@ export interface Answer {
  * `error`: the runner's own plain reason, when it did not load.
  */
 export function judge(o: { want: Device; state: string; device: string | null; error: string | null; answers: Answer[]; asked: number; alive: boolean }): { ok: boolean; why: string } {
-  const named = { cuda: 'the NVIDIA card (CUDA)', vulkan: 'the graphics chip (Vulkan)', cpu: 'the CPU' }[o.want];
+  const named = { cuda: 'the NVIDIA card (CUDA)', vulkan: 'the graphics chip (Vulkan)', rocm: 'the AMD card (ROCm)', cpu: 'the CPU' }[o.want];
   if (o.state !== 'connected') return { ok: false, why: o.error ? o.error.replace(/\s+/g, ' ').slice(0, 300) : 'it did not load the model.' };
   if (o.device !== o.want) return { ok: false, why: `it ran on ${o.device === 'cpu' ? 'the CPU' : o.device ?? 'something else'} instead of ${named}.` };
   if (o.answers.length < o.asked) return { ok: false, why: `it stopped before it had answered all ${o.asked} questions.` };
@@ -118,13 +125,35 @@ export function judge(o: { want: Device; state: string; device: string | null; e
 export const SKIP_WARNING = 'If you skip, TOMLIN uses the runner it expects to suit your card without trying it. A runner that does not suit your card can be slower, or can crash while you are in the middle of a chat. You can run this test any time: Models, Model runners, Test the runners on this PC.';
 
 export const EXPLAIN = (model: string, runners: number) =>
-  `TOMLIN will load "${model}" ${runners === 1 ? 'once' : `up to ${runners} times, once for each graphics runner on this PC`}, and ask it three short questions, one of them long. It checks that the runner starts on your card and not the CPU, answers, and does not crash. It keeps the first runner that passes. About 2 to 6 minutes; chats wait while it runs, and the model you had loaded is loaded again afterwards. Nothing else changes.`;
+  `To test your PC, TOMLIN will load "${model}" ${runners === 1 ? '' : `once for each of the ${runners} graphics runners on this PC `}and run a short 2 to 6 minute test. This helps identify the runners needed to run on your PC.`;
+
+/** Under the list of runners it will try. */
+export const WHY = 'Finding the best runner for your system gives the best token speeds, and keeps it stable.';
 
 /** The line under the finished test. */
 export function summary(rows: { name: string; state: string; why: string }[], kept: string | null): string {
   if (kept) return `Kept: ${kept}. TOMLIN starts models on it first from now on.`;
   if (rows.length && rows.every(r => r.state === 'failed')) return 'No graphics runner passed on this PC, so chats run on the CPU (slower). The reasons are above. A newer NVIDIA driver, or another runner under Models, Model runners, may help; then run the test again.';
   return 'The test stopped before a runner passed. Nothing was changed.';
+}
+
+// ---- Start chat, once a runner passed ----
+
+/** The name a hire for the test model gets: its family and its size, "Qwen3.5-0.8B-Q4_K_M" -> "Qwen 0.8B"; no size: the family alone. */
+export function chatName(model: string): string {
+  const nick = nickname(model);
+  const b = nick ? paramsB(model.replace(/\.gguf$/i, '')) : null;
+  return nick && b ? `${nick} ${b}B` : nick;
+}
+
+/**
+ * Who Start chat talks to: someone on the team already on exactly this model with the Default role, or the hire to make
+ * (with the Default role, named by chatName, made free of the names on the team as Hire staff's name box does).
+ */
+export function chatWith(model: { id: string; name: string }, team: { id: string; name: string; role: string; model?: string | null }[]): { who: string; name: string } | { hire: { name: string; role: 'default'; model: string } } {
+  const had = team.find(m => m.model === model.id && roleOf(m.role).id === 'default');
+  if (had) return { who: `staff:${had.id}`, name: had.name };
+  return { hire: { name: freeName(chatName(model.name) || 'Chat', team.map(m => m.name)), role: 'default', model: model.id } };
 }
 
 /** Why a runner is out, from its failed test, for the Models page and the hello. */

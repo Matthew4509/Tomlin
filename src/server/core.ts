@@ -2,6 +2,8 @@
 // Every other part of the server (src/server/*.ts) builds on these; this module imports none of them.
 import { ByModel, ByStaff, Ledger, Meter, Uptime } from '../meter.ts';
 import { plainFault } from '../plainfault.ts';
+import { saidError } from '../saiderror.ts';
+import { LAST_CHANCE_NOTICE, LastChance } from '../lastchance.ts';
 import { parseBody } from '../safejson.ts';
 import { TooLarge, readBody } from '../bodyread.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -14,6 +16,7 @@ import { pcLine } from '../pcline.ts';
 import { pcFacts, readCpuFlags } from '../pcfacts.ts';
 import { endBecause, startLastWords } from '../lastwords.ts';
 import { overlaps, setOnSaved, systemFolderWhy } from '../workspace.ts';
+import { setWorkspaceOf } from '../savepoints.ts';
 import { setKeptFolders } from '../externalfolder.ts';
 import * as externals from '../externalstore.ts';
 import * as chatFolders from '../chatfolders.ts';
@@ -22,11 +25,12 @@ import { crashedHere, cudaOrder, Runtimes } from '../runtimes.ts';
 import { latestFirst, mergeLatest, readLatest, type LatestFile } from '../runnerlatest.ts';
 import { hardwareKey, RunnerChecks } from '../runnercheck.ts';
 import { Models } from '../models.ts';
-import { memoryDir } from '../memmodels.ts';
+import { CopyProof } from '../copyproof.ts';
+import { dropFailedCopies, memoryDir } from '../memmodels.ts';
 import { ModelsHome, driveRank, drivesKnown } from '../modelhome.ts';
 import { torrentDirOf, torrentDrivesKept } from '../torrentdirs.ts';
 import * as driveJobs from '../drivejobs.ts';
-import { Store, type ChatLine, type Settings } from '../store.ts';
+import { Store, type ChatLine } from '../store.ts';
 import * as leftovers from '../leftovers.ts';
 import { Staff } from '../staff.ts';
 import { Faces } from '../faces.ts';
@@ -196,10 +200,17 @@ export const chatModels = new Models(join(modelsHome.dir(), 'chat'), HOME.models
 chatModels.cacheMs = 2000;
 // The same model file on several drives is loaded from the fastest one (its kind, then its measured load speed).
 chatModels.speedOf = driveRank;
+// A faster copy is loaded only once proved byte for byte the listed one; each file's SHA-256 is kept by path, size and time.
+chatModels.proof = new CopyProof(join(HOME.data, 'model-copies-proved.json'));
 // A walk the caller waited on that was slow (the models disk busy, or asleep) is said, with how long TOMLIN was held up.
 chatModels.slow = ms => log.warn('models', `Listing the models folders took ${(ms / 1000).toFixed(1)} s, and TOMLIN answered nobody meanwhile (the disk was slow to answer).`);
 // Models streamed here from a linked PC are held in RAM (a Linux node; src/memmodels.ts): listed with the rest.
 chatModels.memory = memoryDir();
+// A stream that failed its check, kept in that memory as .failed by an older TOMLIN, is let go (src/memmodels.ts).
+{
+  const freed = dropFailedCopies(chatModels.memory);
+  if (freed) log.info('models', `Let go of ${(freed / 2 ** 30).toFixed(1)} GB of memory held by a model stream that failed its check.`);
+}
 // Models still in this app folder (versions before the home kept them here) and in the copies beside it are lent in place.
 const besideCopies = cachedOtherModelDirs(ROOT);
 export const cachedCopies = () => [join(ROOT, 'models'), ...besideCopies()];
@@ -222,6 +233,8 @@ export const lastUsed = await LastUsed.load(HOME.data);
 export const faces = new Faces(join(store.dir, 'faces'));
 // Each PC's name, make and model and photo as you know it (src/pcprofile.ts), kept in data/pc-profiles.
 export const pcProfiles = new PcProfileStore(join(store.dir, 'pc-profiles'));
+// Read once at start, so the names given to linked PCs are used in every line from the first (src/pcprofile.ts givenNames).
+void pcProfiles.all().catch(() => undefined);
 export const hardware = await readHardware();
 // Which CUDA build this PC tries first comes from its NVIDIA cards and the code each build carries.
 // The first-run runner test (src/runnercheck.ts): which runners passed or failed on this card and driver. A failed one is
@@ -273,6 +286,8 @@ openLog(join(HOME.data, 'logs'));
 // next allows a command in that folder (src/modelsaved.ts): a model cannot save a script one answer and run it the next.
 export const modelSaved = ModelSaved.load(join(HOME.data, 'model-saved.json'));
 setOnSaved(full => modelSaved.mark(full));
+// Save points are never kept at the top of the workspace or in a folder that holds it (src/savepoints.ts placeWhy).
+setWorkspaceOf(workspaceDir);
 logConsole();
 // Every end of this run leaves a line saying why; a run before this one that ended without one is placed now.
 startLastWords(join(HOME.data, 'logs'), VERSION);
@@ -293,9 +308,23 @@ void readCpuFlags().then(f => {
 process.report.reportOnFatalError = true;
 process.report.directory = join(HOME.data, 'logs');
 if ('excludeEnv' in process.report) (process.report as { excludeEnv: boolean }).excludeEnv = true;
-process.on('unhandledRejection', e => console.error('Something failed in the background:', e));
-// The same for a fault outside any request (an 'error' nobody listened for): logged, and the models keep running.
-process.on('uncaughtException', e => console.error('Something failed and was caught at the last moment:', e));
+// A fault nobody caught (a promise's, or an 'error' nobody listened for) does not end TOMLIN: the models, downloads and
+// linked PCs' jobs keep running. A dropped connection is one short line; anything else is logged in full and, the first
+// time, told on the page so the owner restarts TOMLIN when it is idle (T1, src/lastchance.ts).
+const lastChance = new LastChance();
+const lastFault = (said: string) => (e: unknown) => {
+  const what = lastChance.take(e);
+  if (what === 'noise') return void log.warn('net', `${said} a connection was dropped (${(e as { code: string }).code}).`);
+  console.error(said, e);
+  if (what !== 'tell') return;
+  try {
+    void notifier.tell('stuck', LAST_CHANCE_NOTICE, 'nodes:').catch(() => undefined);
+  } catch {
+    // A fault before the notifier is made (at start): it is in the log.
+  }
+};
+process.on('unhandledRejection', lastFault('Something failed in the background:'));
+process.on('uncaughtException', lastFault('Something failed and was caught at the last moment:'));
 // Model runners left running by a copy that was ended hard last time are ended now (only this copy's own, checked).
 const leftOver = await leftovers.cleanUp(store.dir).catch(() => 0);
 if (leftOver) console.log(`Ended ${leftOver} model runner${leftOver === 1 ? '' : 's'} left running from last time.`);
@@ -328,6 +357,8 @@ export const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cache-control': 'no-store',
+  // Another site's <img>, <script> or <video> is not given what TOMLIN answers (S1).
+  'cross-origin-resource-policy': 'same-origin',
 };
 
 export function json(res: ServerResponse, status: number, value: unknown): void {
@@ -335,25 +366,13 @@ export function json(res: ServerResponse, status: number, value: unknown): void 
   res.end(JSON.stringify(value));
 }
 
-/** OpenAI-style error body, for the /v1 endpoints. */
-/**
- * A fault's words for the page. A message written for people (thrown on purpose) is shown as it is; a system error
- * (a file held, a disk full: it has a code, and often a full path) becomes one plain sentence, its detail in the log.
- */
-export function saidError(error: unknown): string {
-  const e = error as NodeJS.ErrnoException;
-  // A full disk: said as one (the log may not take the details either), with the drive and what to do.
-  if (e && (e.code === 'ENOSPC' || e.code === 'EDQUOT')) {
-    const drive = typeof e.path === 'string' ? /^([A-Za-z]:)[\\/]/.exec(e.path)?.[1]?.toUpperCase() : undefined;
-    return `The disk${drive ? ` (drive ${drive})` : ''} is full, so TOMLIN could not save that. Free some space on it (empty the Recycle Bin, or delete big files you do not need), then try again. Nothing saved before was changed.`;
-  }
-  if (e && typeof e.code === 'string' && /^E[A-Z]+$/.test(e.code)) return `Something went wrong in TOMLIN: a file or folder could not be used (${e.code}). The details are in the log (Settings, Your data, Open log).`;
-  return `Something went wrong in TOMLIN: ${e?.message ?? String(error)}`;
-}
+/** A fault's words for the page (src/saiderror.ts): a message written for people as it is, a system error or a bug in plain words. */
+export { saidError };
 
 /** A caught fault for the page: a message TOMLIN wrote on purpose as it is, a system error (it has a code) in plain words. */
 export const faultWords = (error: unknown): string => (typeof (error as NodeJS.ErrnoException)?.code === 'string' && /^E[A-Z]+$/.test((error as NodeJS.ErrnoException).code!) ? saidError(error) : plainFault(error));
 
+/** OpenAI-style error body, for the /v1 endpoints. */
 export function apiError(res: ServerResponse, status: number, message: string, code = 'tomlin_error'): void {
   json(res, status, { error: { message, type: code, code } });
 }
@@ -376,7 +395,8 @@ export function decoded(s: string): string | null {
   }
 }
 
-export async function body(req: IncomingMessage, limit = 30 << 20): Promise<Record<string, unknown>> {
+/** The body as JSON, any value; undefined when there is none. */
+async function jsonBody(req: IncomingMessage, limit: number): Promise<unknown> {
   let raw: Buffer;
   try {
     raw = await readBody(req, limit);
@@ -384,13 +404,26 @@ export async function body(req: IncomingMessage, limit = 30 << 20): Promise<Reco
     if (e instanceof TooLarge) throw new AskError(413, 'The request is too large.');
     throw e;
   }
-  if (!raw.length) return {};
+  if (!raw.length) return undefined;
   try {
-    const v = parseBody(raw.toString('utf8'));
-    return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+    return parseBody(raw.toString('utf8'));
   } catch {
     throw new AskError(400, 'The request was not valid JSON.');
   }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+export async function body(req: IncomingMessage, limit = 30 << 20): Promise<Record<string, unknown>> {
+  const v = await jsonBody(req, limit);
+  return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+}
+
+/** A body that must be one JSON object (a /v1 ask): a list, null, a number or no body is refused, not read as {}. */
+export async function objectBody(req: IncomingMessage, limit = 30 << 20): Promise<Record<string, unknown>> {
+  const v = await jsonBody(req, limit);
+  if (!isObject(v)) throw new AskError(400, 'The request must be one JSON object, such as {"messages": [...]}.');
+  return v;
 }
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
@@ -402,7 +435,8 @@ export async function staticFile(res: ServerResponse, path: string): Promise<voi
   // helper scripts are in public/lib/.
   if (path === '/help') return void res.writeHead(302, { location: '/help/', ...SECURITY_HEADERS }).end();
   const name = path === '/' || path === '' ? 'index.html' : path === '/help/' ? 'help/index.html' : path.replace(/^\/+/, '');
-  if (!/^((help|lib)\/)?[\w.-]+$/.test(name)) return json(res, 404, { error: 'Not found.' });
+  // Top level, Help's pages, the page's helper scripts and the guide's pictures (public/img/guide): no other folder.
+  if (!/^((help|lib|img\/guide)\/)?[\w.-]+$/.test(name)) return json(res, 404, { error: 'Not found.' });
   try {
     const data = await readFile(join(ROOT, 'public', name));
     // The app shows Help in a frame of its own page, so Help's pages (and only they) may be framed by the same origin.
@@ -418,12 +452,8 @@ export const GB = 2 ** 30;
 
 export { gbText } from '../bytes.ts';
 
-/** Settings as the page may see them: the worker PCs' keys stay on the server. */
-export function publicSettings(s: Settings) {
-  // A Brave Search key stays on this PC: the page is told only that one is saved.
-  const { key, ...web } = s.webSearch ?? { provider: 'duckduckgo' as const };
-  return { ...s, remotes: s.remotes.map(({ id, name, url }) => ({ id, name, url })), webSearch: { ...web, hasKey: !!key } };
-}
+/** Settings as the page may see them, by an allow-list (src/publicsettings.ts): the worker PCs' keys stay on the server. */
+export { publicSettings, type PublicSettings } from '../publicsettings.ts';
 
 /** "Qwen3.5-0.8B-Q4_K_M" -> "Qwen3.5-0.8B": the name a person knows, without the file's packing. */
 // A split model's "-00001-of-00004" goes first (an older PC names its models by their first part's file).

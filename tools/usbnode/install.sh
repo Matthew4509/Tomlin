@@ -8,7 +8,7 @@
 # stick's voucher (tools/installnode.ts: the stick's install key never leaves the stick), and adds a service that runs
 # the same start script a stick runs (start.sh setup, then run), pointed at the drive. After it, the PC needs no stick:
 # it starts the node at every boot, keeps its models on its drive, and waits on the admin PC for its owner's approval
-# (Network, Find PCs on my network: Approve, then Add). Run again, it keeps this PC's identity and brings the stick's
+# (Settings, Add another PC, Find PCs on my network: Approve, then Add). Run again, it keeps this PC's identity and brings the stick's
 # newer files.
 # Its drive mode, "sh install.sh drive", is run by tools/usbnode/driveinstall.sh (Install onto a drive) inside a drive it has
 # just wiped and copied the stick's Debian onto, by chroot: no Debian of the owner's is there, the node config is the one
@@ -60,15 +60,21 @@ for part in app stick downloads; do
   mv "$MEDIUM/$part.new" "$MEDIUM/$part"
 done
 
-# Node.js, unpacked once from what the stick carries, for the identity step (start.sh unpacks the rest at every start).
-# Not in drive mode: the drive's identity was made on the stick.
+# Node.js, unpacked from what the stick carries, for the identity step (start.sh unpacks the rest at every start).
+# Not in drive mode: the drive's identity was made on the stick. Unpacked again when the one there came from another
+# tarball (an older Node) or was never finished: .tomlin-from names the tarball, written only after tar succeeded.
 NODE_DIR=$MEDIUM/node
-if [ "$MODE" != drive ] && [ ! -x "$NODE_DIR/bin/node" ]; then
+if [ "$MODE" != drive ]; then
   tarball=$(ls "$MEDIUM"/downloads/node-v*-linux-x64.tar.xz 2>/dev/null | head -n1)
-  [ -n "$tarball" ] || { say "Node.js is not on this stick: on the admin PC, press Mint again."; exit 1; }
-  command -v xz >/dev/null 2>&1 || { say "Node.js on the stick is packed with xz, which this Debian lacks: apt install xz-utils, then run this again."; exit 1; }
-  mkdir -p "$NODE_DIR"
-  tar --strip-components=1 -xJf "$tarball" -C "$NODE_DIR"
+  node_from=$(cat "$NODE_DIR/.tomlin-from" 2>/dev/null || true)
+  if [ ! -x "$NODE_DIR/bin/node" ] || { [ -n "$tarball" ] && [ "$node_from" != "$(basename "$tarball")" ]; }; then
+    [ -n "$tarball" ] || { say "Node.js is not on this stick: on the admin PC, press Mint again."; exit 1; }
+    command -v xz >/dev/null 2>&1 || { say "Node.js on the stick is packed with xz, which this Debian lacks: apt install xz-utils, then run this again."; exit 1; }
+    rm -rf "$NODE_DIR"
+    mkdir -p "$NODE_DIR"
+    tar --strip-components=1 -xJf "$tarball" -C "$NODE_DIR"
+    basename "$tarball" > "$NODE_DIR/.tomlin-from"
+  fi
 fi
 
 # This PC's own identity, once (kept when run again): made here, vouched for by the stick. In drive mode, the one the
@@ -151,5 +157,5 @@ systemctl is-active --quiet tomlin-node-installed.service || not_started
 
 say ""
 say "TOMLIN is installed on this PC as a node. It starts at every boot; the stick can be taken out."
-say "On the admin PC: Network, Find PCs on my network. This PC is listed as waiting: press Approve, then Add."
+say "On the admin PC: Settings, Add another PC, Find PCs on my network. This PC is listed as waiting: press Approve, then Add."
 say "Its setup log: /var/log/tomlin-node-setup.log"

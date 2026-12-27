@@ -8,7 +8,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { access, open, readFile, rm, stat, truncate, type FileHandle } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { writeAtomic } from './atomic.ts';
-import { log } from './log.ts';
+import { log, notSaved } from './log.ts';
 
 /** How a download in ranges is tuned; every one has a default (tests make them small). */
 export interface RangeTune {
@@ -220,7 +220,7 @@ export async function fetchRanges(job: RangeJob): Promise<'whole' | 'single'> {
     }
     // The notes are there before the first byte is written out of order, so a .part with gaps is never left without them.
     await save();
-    notes = setInterval(() => void save().catch(() => undefined), 2000);
+    notes = setInterval(() => void save().catch(notSaved('download', side)), 2000);
     notes.unref?.();
 
     /** One request for what is missing of `p`, written as it comes. Ends normally only when `p` is whole. */

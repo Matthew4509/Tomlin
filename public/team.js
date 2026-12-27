@@ -28,6 +28,17 @@ const ROLE_ICONS = {
 const notChat = m => m?.kind === 'image' || m?.kind === 'video';
 const PERSON = 'M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Zm0 2c-4.4 0-8 2.3-8 5.2V21h16v-1.8c0-2.9-3.6-5.2-8-5.2Z';
 const PENCIL = 'M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25Zm17.7-10.2a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z';
+
+/**
+ * What a staff member is called in a sentence ("Talk to Rosa"): the first word of a person's name, the whole name for
+ * any other (a name with a digit or a part in capitals, such as "Blender Qwen4", "Dur HP800": "Talk to Blender" was wrong).
+ */
+function callName(name) {
+  const words = String(name ?? '').trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2) return words[0] ?? '';
+  return words.every(w => /^\p{Lu}[\p{L}'’.-]*$/u.test(w) && !(w.length > 1 && w === w.toUpperCase())) ? words[0] : words.join(' ');
+}
+
 function svgIcon(d, size = 20) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   s.setAttribute('viewBox', '0 0 24 24');
@@ -67,13 +78,26 @@ function pick(items, value, onChange) {
  * The Role list on Edit staff: like a select, with each role's icon on the right of its row and a line between the
  * chat roles and the picture roles (a select cannot show pictures). `value` reads and sets the role shown.
  */
+/**
+ * After Edit staff is drawn again: the keyboard goes to the new copy of control `had` (gone with the old page), by its
+ * data-key, else by its aria-label with the same tag.
+ * @param {HTMLElement} body
+ * @param {HTMLElement} had
+ */
+function staffEditRefocus(body, had) {
+  const key = had.dataset?.key ?? '';
+  const label = had.getAttribute('aria-label') ?? '';
+  const back = /** @type {HTMLElement | undefined} */ ([...body.querySelectorAll(had.tagName)].find(x => (key ? /** @type {HTMLElement} */ (x).dataset.key === key : !!label && x.getAttribute('aria-label') === label)));
+  back?.focus();
+}
+
 function rolePicker(roles, value, onChange) {
   let current = value;
   let marked = value;
   const iconOf = id => svgIcon(ROLE_ICONS[id] ?? PERSON, 16);
   const name = el('span', { class: 'rp-name' });
   const icon = el('span', { class: 'rp-icon', 'aria-hidden': 'true' });
-  const button = el('button', { class: 'rp-button', type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' }, name, icon);
+  const button = el('button', { class: 'rp-button', type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'data-key': 'role-pick' }, name, icon);
   const list = el('ul', { class: 'rp-list', role: 'listbox', tabindex: '-1', 'aria-label': 'Role', hidden: true });
   const options = [];
   roles.forEach((r, i) => {
@@ -167,6 +191,9 @@ async function teamAct(body) {
     if (dlg.open) drawEdit();
     if (profileDlg.open) drawProfile();
   } catch (e) {
+    // Drawn again from what was last read, so a list or switch changed and refused shows what it really is.
+    teamDraw();
+    if (dlg.open) drawEdit();
     teamFault(e.message);
   }
 }
@@ -230,7 +257,7 @@ let savedPick = null;
 /** Beside Select model when they cannot answer on it as it is (m.use.pick): what is wrong, in one line. */
 function modelWarning(m) {
   if (!m.use?.pick) return null;
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   // What they cannot do without a model: an artist draws, a Videographer makes clips, everyone else answers.
   const verb = m.kind === 'video' ? 'make clips' : m.kind === 'image' ? 'draw' : 'answer';
   const text = m.use.state === 'none'
@@ -350,12 +377,18 @@ function staffCard(m) {
       await app.openArtist(`staff:${m.id}`).catch(e => app.chatNote?.(e.message));
       return;
     }
-    const r = await app.talkTo(`staff:${m.id}`);
-    await loadModels();
-    showChat(r);
-    await useModelOf(m);
-    dlg.close();
-    app.showPanes?.();
+    // Refused (they were let go meanwhile, TOMLIN busy): said in the chat's note line, as the other two branches do.
+    try {
+      const r = await app.talkTo(`staff:${m.id}`);
+      await loadModels();
+      showChat(r);
+      await useModelOf(m);
+      dlg.close();
+      app.showPanes?.();
+    } catch (e) {
+      dlg.close();
+      app.chatNote?.(e.message);
+    }
   });
   const edit = el('button', { class: 'btn quiet', type: 'button', title: `See and manage ${m.name}: role, models${SHOW_AUDITION ? ', audition' : ''}` });
   edit.append(pencil(), ' Edit');
@@ -453,7 +486,7 @@ $('#team-get-models').addEventListener('click', () => {
  */
 function askStartChat(hired, offerAsk) {
   const box = $('#hired-dlg');
-  const first = hired.name.split(/\s+/)[0];
+  const first = callName(hired.name);
   return new Promise(done => {
     // Answered once: a button, or Escape (cancel, which fires at once; a close event can come late, after the next ask).
     let answered = false;
@@ -468,8 +501,9 @@ function askStartChat(hired, offerAsk) {
     const note = el('p', { class: 'hint', role: 'status' });
     const optimize = el('button', { class: 'btn', type: 'button', text: 'Optimize', onclick: () => end('test') });
     optimize.hidden = true;
+    // The X at the top right, as every window has (lib/closex.js): the same as Not now.
     box.replaceChildren(el('div', { class: 'help-body' },
-      el('h2', { id: 'hired-title', text: `${hired.name} is hired.` }),
+      el('div', { class: 'dlg-top' }, el('h2', { id: 'hired-title', text: `${hired.name} is hired.` }), closeX(() => end('no'))),
       el('p', { text: `Start a chat with ${first} now?` }),
       note,
       el('div', { class: 'team-actions' },
@@ -504,7 +538,7 @@ app.offerTest = async id => {
   const offer = await app.finderOffer(m.model).catch(() => null);
   if (!offer) return;
   const box = $('#hired-dlg');
-  const name = m.use?.name || `${m.name.split(/\s+/)[0]}'s model`;
+  const name = m.use?.name || `${callName(m.name)}'s model`;
   const mins = offer.minutes ? ` (Quick: about ${offer.minutes} minute${offer.minutes === 1 ? '' : 's'})` : '';
   const pick = await new Promise(done => {
     let answered = false;
@@ -515,7 +549,7 @@ app.offerTest = async id => {
       done(v);
     };
     box.replaceChildren(el('div', { class: 'help-body' },
-      el('h2', { id: 'hired-title', text: `${m.name} now works on ${name}.` }),
+      el('div', { class: 'dlg-top' }, el('h2', { id: 'hired-title', text: `${m.name} now works on ${name}.` }), closeX(() => end(false))),
       el('p', { text: `${name} has not been speed tested yet${m.use?.state === 'pc' && m.use.pc ? ` on ${m.use.pc}` : ''}.` }),
       el('p', { class: 'hint', text: `Optimize starts the model a few ways, times each and recommends one${mins}. It starts only when you press Start the test, and nothing changes until you choose. You can also run it later from Edit staff.` }),
       el('div', { class: 'team-actions' },
@@ -596,18 +630,24 @@ function profileFault(message) {
 
 /** Rename: their chats, notebook and photo stay theirs (they are kept by id, not by name). */
 function renameForm(m) {
-  const box = el('input', { type: 'text', maxlength: '30', value: m.name, autocomplete: 'off', required: true });
+  const box = el('input', { type: 'text', maxlength: '30', value: m.name, autocomplete: 'off', required: true, 'data-key': 'rename-box' });
   const form = el('form', { class: 'team-hire profile-rename' },
     el('label', { class: 'field' }, el('span', { text: 'Name' }), box),
-    el('button', { class: 'btn', type: 'submit', text: 'Rename' }));
-  form.addEventListener('submit', e => {
-    e.preventDefault();
+    el('button', { class: 'btn', type: 'submit', text: 'Rename', 'data-key': 'rename-go' }));
+  /** The name typed sent, when it is new: its save (null when there is nothing to send). */
+  const send = () => {
     const name = box.value.trim().replace(/\s+/g, ' ');
-    if (!name || name === m.name) return;
+    if (!name || name === m.name) return null;
     // Home's cards and the left panel read the staff list on their own (home.js refresh): read again too, or a card kept
     // the old name after the rename was saved.
-    void teamAct({ action: 'change', id: m.id, name }).then(() => (typeof refresh === 'function' ? refresh() : undefined)).catch(() => undefined);
+    return teamAct({ action: 'change', id: m.id, name }).then(() => (typeof refresh === 'function' ? refresh() : undefined)).catch(() => undefined);
+  };
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    void send();
   });
+  // Save at the foot of their page sends a name typed and not sent yet (the name box is kept by Rename or Enter only).
+  /** @type {any} */ (form).sendTyped = send;
   return form;
 }
 
@@ -794,11 +834,43 @@ function filesLine(m) {
   const size = sizeB(m.model);
   const small = size !== null && size < FILES_MIN_B;
   if (!small && !m.files) return null;
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   const sw = app.setSwitch(!!m.files, `Allow files for ${first}`, on => teamAct({ action: 'change', id: m.id, files: on }));
   return el('div', { class: 'files-line' },
     el('label', { class: 'tone-line' }, el('span', { text: 'Allow files' }), sw),
     el('p', { class: 'hint', text: `Models under ${FILES_MIN_B}B are not given files: they often make up file and folder names. Turn this on to give ${first} files anyway, and check what ${first} says about them.` }));
+}
+
+/**
+ * MCP servers (Edit staff, Who): the servers in Settings, MCP servers, on this PC and offered by linked PCs, that this
+ * hire may use in a chat. None at first; Chat permissions, MCP tools still decides each call. Filled in when the lists
+ * come (a linked PC is asked, which can take a few seconds).
+ */
+function mcpLine(m) {
+  if (notChat(m)) return null;
+  const first = callName(m.name);
+  const list = el('div', { class: 'mcp-staff' }, el('span', { class: 'hint', text: 'Reading the MCP servers...' }));
+  const box = el('div', { class: 'files-line' }, el('span', { class: 'tone-line' }, el('span', { text: 'MCP servers' })), list);
+  const mine = new Set(m.mcp ?? []);
+  const tick = (ref, words) => {
+    const sw = el('input', { type: 'checkbox', checked: mine.has(ref), 'aria-label': `${first} may use ${words}` });
+    sw.addEventListener('change', () => {
+      if (sw.checked) mine.add(ref);
+      else mine.delete(ref);
+      void teamAct({ action: 'change', id: m.id, mcp: [...mine] });
+    });
+    return el('label', { class: 'check' }, sw, ` ${words}`);
+  };
+  void Promise.all([api('/api/mcp').catch(() => ({ servers: [] })), api('/api/mcp/linked').catch(() => ({ servers: [] }))]).then(([here, far]) => {
+    const rows = [
+      ...here.servers.map(s => tick(s.id, `${s.name} (this PC${s.on ? '' : ', Off'})`)),
+      // Its PC as every page names it (app.pcLabel), by the id /api/mcp/linked sends; else the server's label.
+      ...far.servers.map(s => tick(s.ref, `${s.name} (on ${s.pc && app.pcLabel ? app.pcLabel(s.pc) : s.pcName})`)),
+    ];
+    list.replaceChildren(...(rows.length ? rows : [el('span', { class: 'hint', text: 'None set up: Settings, MCP servers.' })]),
+      el('p', { class: 'hint', text: `Ticked servers' tools are offered to ${first} in a chat, once Settings, Chat permissions, MCP tools is not Never.` }));
+  });
+  return box;
 }
 
 /**
@@ -818,7 +890,7 @@ function stickLine(m) {
 function toneLine(m) {
   const tones = app.models?.tones ?? [];
   if (!tones.length || notChat(m) || m.role === 'default') return null;
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   return el('label', { class: 'tone-line', title: `Used when you ask ${first} for a letter, article, post or message in a chat.` },
     el('span', { text: 'Tone for writing' }),
     pick(tones, m.tone ?? app.models.settings?.tone ?? tones[0].id, v => teamAct({ action: 'change', id: m.id, tone: v })));
@@ -833,7 +905,7 @@ let lookSaving = Promise.resolve();
 function lookSection(m, section) {
   if (!app.look?.ready()) return null;
   const who = `staff:${m.id}`;
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   const note = el('p', { class: 'hint' });
   const fault = el('p', { class: 'fault', hidden: true });
   // "Show initials instead" chosen (kept on the hire): the round picture shows the initials, not the made-up look.
@@ -895,7 +967,7 @@ function usageSection(m, section) {
   if (!u) return null;
   const t = u.tally;
   const n = x => (x >= 1e6 ? `${(x / 1e6).toLocaleString('en-GB', { maximumFractionDigits: 2 })} M` : x.toLocaleString('en-GB'));
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   if (!t.answers) return section('Tokens', el('p', { class: 'hint', text: `Nothing counted for ${first} yet. Each answer ${first} writes from now on is counted here, in chats and job steps, on this PC or a linked one.` }));
   const money = app.money ?? (x => `US$${x.toFixed(2)}`);
   return section('Tokens',
@@ -911,7 +983,7 @@ function drawPerson(m) {
   const d = team.data;
   const role = d.roles.find(r => r.id === m.role);
   const image = m.kind === 'image';
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   const lent = String(m.model ?? '').startsWith('remote:');
   const now = m.active && m.active !== m.model ? m.models.find(x => x.id === m.active)?.name.split(' · ')[0] : brainName(m, m.model);
   const use = m.kind === 'video' && !app.openVideographer ? null : el('button', { class: 'btn primary', type: 'button', text: m.kind === 'video' ? `Make a clip with ${first}` : image ? `Draw with ${first}` : `Talk to ${first}` });
@@ -945,16 +1017,15 @@ function personFigures(m) {
 
 /**
  * Their Look in a pop-up (2.0.65; it was a tab): the two drawings, the parts and colours, Shuffle, Show initials and Save
- * look, as lookSection draws them. Closed by Close or Esc; their picture is drawn again when it closes.
+ * look, as lookSection draws them. Closed by its X or Esc; their picture is drawn again when it closes.
  */
 function lookPopup(m) {
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   const section = (title, ...kids) => el('div', { class: 'look-pop-body' }, ...kids);
-  const close = el('button', { class: 'btn', type: 'button', text: 'Close' });
+  const close = closeX(() => box.close());
   const box = el('dialog', { class: 'look-pop', 'aria-labelledby': 'look-pop-title' },
     el('div', { class: 'dlg-top' }, el('h2', { id: 'look-pop-title', text: `${first}'s look` }), close),
     lookSection(m, section) ?? el('p', { class: 'hint', text: 'The looks are still loading. Close this and press the pencil again in a moment.' }));
-  close.addEventListener('click', () => box.close());
   box.addEventListener('close', () => {
     box.remove();
     const fresh = team.data?.staff.find(s => s.id === m.id);
@@ -971,8 +1042,9 @@ function askPopup(title, text, yes, no) {
     let answer = false;
     const go = el('button', { class: 'btn danger', type: 'button', text: yes });
     const keep = el('button', { class: 'btn', type: 'button', text: no });
+    // Its X says no, as Esc and `no` do.
     const box = el('dialog', { class: 'small-dlg ask-pop', 'aria-label': title },
-      el('h2', { text: title }), el('p', { text }), el('div', { class: 'team-actions' }, go, keep));
+      el('div', { class: 'dlg-top' }, el('h2', { text: title }), closeX(() => box.close())), el('p', { text }), el('div', { class: 'team-actions' }, go, keep));
     go.addEventListener('click', () => {
       answer = true;
       box.close();
@@ -1050,7 +1122,7 @@ function pcCard(m, now) {
  * hiring, and a model on another PC or a Backups only PC is installed first.
  */
 function workPart(m, theirModels) {
-  const first = m.name.split(/\s+/)[0];
+  const first = callName(m.name);
   if (hirePcGone(m)) return lostPcPart(m, first);
   const at = hirePcOf(m);
   const x = pcChoices().find(p => p.id === at);
@@ -1067,7 +1139,7 @@ function workPart(m, theirModels) {
     el('h4', { text: 'Move to another PC' }),
     el('p', { class: 'hint', text: `${quick.length ? `${quick.map(p => p.name).join(' and ')} ${quick.length === 1 ? 'has' : 'have'} ${first}'s model already. ` : ''}Or pick a PC, then a model on it, as when hiring: a model kept on another PC, or on a Backups only PC, can be installed there first. ${first}'s chats and memory stay as they are.` }),
     el('div', { class: 'team-actions' },
-      ...quick.map(p => el('button', { class: 'btn primary', type: 'button', text: `Move to ${p.name}`, title: `${first} keeps the same model, on ${p.name}`, onclick: () => deskMove(m, p.id, p.name) })),
+      ...quick.map(p => el('button', { class: 'btn primary', type: 'button', text: `Move to ${p.name}`, title: `${first} keeps the same model, on ${p.name}`, onclick: () => deskMove(homeRowOf(m) ?? m, p.id, p.name) })),
       el('button', { class: 'btn', type: 'button', text: 'Choose a PC and model', onclick: () => app.openMove?.(m, at) })));
   return el('div', { class: 'work-part' }, now, move);
 }
@@ -1121,7 +1193,7 @@ function drawEdit() {
   const run = profileRuns[m.id];
   // A chat hire is auditioned on their own model (it loads if it is not loaded), not on whatever happens to be connected.
   const own = !image && m.model ? brainName(m, m.model) : '';
-  const audition = el('button', { class: 'btn', type: 'button', text: run?.busy ? 'Auditioning…' : image ? 'Audition: draw three test pictures' : own ? `Audition ${m.name.split(/\s+/)[0]} on ${own}` : 'Audition the connected model (no model of their own yet)', title: own ? 'Stops any answer in progress, and loads their model first if it is not loaded' : '', disabled: !!run?.busy });
+  const audition = el('button', { class: 'btn', type: 'button', text: run?.busy ? 'Auditioning…' : image ? 'Audition: draw three test pictures' : own ? `Audition ${callName(m.name)} on ${own}` : 'Audition the connected model (no model of their own yet)', title: own ? 'Stops any answer in progress, and loads their model first if it is not loaded' : '', disabled: !!run?.busy });
   audition.addEventListener('click', async () => {
     profileRuns[m.id] = { busy: true };
     drawEdit();
@@ -1143,7 +1215,7 @@ function drawEdit() {
     const word = { image: 'picture', video: 'video' };
     const toKind = to?.kind ?? 'chat';
     if (to && toKind !== m.kind && had.length) {
-      const first = m.name.split(/\s+/)[0];
+      const first = callName(m.name);
       const doing = { image: 'draw', video: 'make clips' }[toKind] ?? 'chat';
       const ok = await askHere(roleAsk, `${to.name} is a ${word[toKind] ?? 'chat'} role: ${first}'s ${word[m.kind] ?? 'chat'} ${had.length > 1 ? 'models' : 'model'} (${had.join(', ')}) cannot ${doing}, so ${had.length > 1 ? 'they come' : 'it comes'} off ${first}. You then give ${first} a ${word[toKind] ?? 'chat'} model under Models.`, `Make ${first} ${/^[aeiou]/i.test(to.name) ? 'an' : 'a'} ${to.name}`, `Keep ${first} as ${role?.name ?? m.role}`, false);
       if (!ok) {
@@ -1155,7 +1227,9 @@ function drawEdit() {
   });
   // Name and role on one line: the name with Rename, then the Role list (they wrap when narrow). No Level (2.0.75): it
   // follows the size of the model they use.
-  const rolePick = el('label', { class: 'field' }, el('span', { text: 'Role' }), roleSel);
+  // A div, not a <label>: a click on an option was passed on to the label's button, which opened the list again after
+  // it closed. The button names itself ("Role: …").
+  const rolePick = el('div', { class: 'field' }, el('span', { text: 'Role', 'aria-hidden': 'true' }), roleSel);
   rolePick.title = role?.hint ?? '';
   // One page (2.0.65; it was three tabs), in the order it is used: who they are, the PC and software they work on (the
   // speed folded under one line), how they write, what they remember; then the tokens, folded, beside Fire. The Look is
@@ -1170,7 +1244,7 @@ function drawEdit() {
     section('Who', el('div', { class: 'profile-line' }, renameForm(m), rolePick),
       // The role's default text, Preview and their own text (public/roles.js): what their model is given for the role.
       app.roleChoice?.({ key: m.id, role, on: m.roleDefault !== false, text: m.roleText ?? '', save: next => teamAct({ action: 'change', id: m.id, ...next }) }) ?? null,
-      toneLine(m), filesLine(m), roleAsk),
+      toneLine(m), filesLine(m), mcpLine(m), roleAsk),
     section('Works on',
       pcs,
       stickLine(m),
@@ -1180,12 +1254,17 @@ function drawEdit() {
         el('summary', { text: `Speed: ${speed ? app.speedWords(speed, true) : 'not measured yet'}` }),
         el('div', { class: 'profile-speed' }, app.speedBox(`staff:${m.id}`, m.speed, () => api('/api/staff').then(d => { team.data = d; }).catch(() => undefined), { split: true }),
           m.model ? el('div', { class: 'team-actions' }, app.finderButton(m.model, { name: m.name, who: `staff:${m.id}` })) : null))),
-    SHOW_AUDITION && !video ? section('Audition', el('p', { class: 'hint', text: image ? 'Draws three set pictures on the connected picture model for you to judge.' : own ? `Asks ${m.name.split(/\s+/)[0]}'s own model three set jobs for this role and marks the answers.` : 'Asks the connected model three set jobs for this role and marks the answers.' }), el('div', { class: 'team-actions' }, audition),
+    SHOW_AUDITION && !video ? section('Audition', el('p', { class: 'hint', text: image ? 'Draws three set pictures on the connected picture model for you to judge.' : own ? `Asks ${callName(m.name)}'s own model three set jobs for this role and marks the answers.` : 'Asks the connected model three set jobs for this role and marks the answers.' }), el('div', { class: 'team-actions' }, audition),
       run?.error ? el('p', { class: 'fault', text: run.error }) : run?.result ? auditionView(run.result) : null) : null,
   ];
   // Left out parts are skipped (replaceChildren would write a null as the word "null").
   const memory = el('div', { class: 'profile-memory' });
-  $('#staff-edit-body').replaceChildren(...body.filter(Boolean), memory, footer(m));
+  // The keyboard goes back to the control it was on (a list, a switch, the role picker, the name box), found again by
+  // its data-key, else by its name.
+  const editBody = $('#staff-edit-body');
+  const had = /** @type {HTMLElement | null} */ (editBody.contains(document.activeElement) ? document.activeElement : null);
+  editBody.replaceChildren(...body.filter(Boolean), memory, footer(m));
+  if (had && !had.isConnected) staffEditRefocus(editBody, had);
   // The hire's notebook, after How they write (it loads after the rest is drawn). A Default hire reads no notebooks:
   // the lines stay here for when they are given a role.
   const nbHint = `Set a line that you want this staff to remember.${m.role === 'default' ? ` (Read once ${m.name} has a role: the Default role reads no memory.)` : ''}`;
@@ -1195,14 +1274,25 @@ function drawEdit() {
 }
 
 /**
- * The foot of their page: Save (every change here is kept as it is made, so Save says so; pressing it also takes the
- * focus off a name being typed, which keeps it), then a line, then Fire on the left and the tokens their answers used,
- * folded (rarely needed), beside it.
+ * The foot of their page: Save (every change here is kept as it is made, so Save says so; a new name typed in the name
+ * box and not sent yet is sent first), then a line, then Fire on the left and the tokens their answers used, folded
+ * (rarely needed), beside it.
  */
 function footer(m) {
   const usage = notChat(m) ? null : usageSection(m, (_t, ...kids) => el('div', {}, ...kids));
   const said = el('span', { class: 'hint ok', role: 'status' });
-  const save = el('button', { class: 'btn primary', type: 'button', text: 'Save', onclick: () => { said.textContent = '✓ Saved. Changes here are kept as you make them.'; } });
+  const save = el('button', { class: 'btn primary', type: 'button', text: 'Save', onclick: async () => {
+    const sending = /** @type {any} */ ($('#staff-edit-body .profile-rename'))?.sendTyped?.();
+    if (sending) {
+      save.disabled = true;
+      said.textContent = 'Saving the name…';
+      await sending;
+      save.disabled = false;
+    }
+    // The page is drawn again after a rename: the line is said in the foot on screen now. A refused name says why above.
+    const line = $('#staff-edit-body .profile-save [role=status]') ?? said;
+    line.textContent = sending && !$('#team-fault').hidden ? '' : '✓ Saved. Changes here are kept as you make them.';
+  } });
   return el('div', { class: 'profile-end' },
     el('div', { class: 'profile-save' }, save, said),
     el('div', { class: 'profile-foot' },

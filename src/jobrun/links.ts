@@ -1,11 +1,14 @@
 // Talking to linked PCs over the encrypted link: hellos, their models as brains, pictures drawn there, their meters.
+import { cleanMelody } from '../melodyswitch.ts';
 import * as share from '../share.ts';
 import { cleanUse, type ToolUse } from '../webtools.ts';
 import * as link from '../link.ts';
 import * as guestpass from '../guestpass.ts';
 import { cleanReading, type AskOpts, type ToolBox } from '../engine.ts';
-import { GUEST_SIDE_TOOLS, hostHandler, onlyTools, toWire } from './tooltalk.ts';
+import { GUEST_SIDE_TOOLS, hostHandler, hostNotes, onlyTools, postTaken, TOOL_NOTE, toWire } from './tooltalk.ts';
 import { LOOP_DOOR, linkAsks, loopRelay } from './loopask.ts';
+import { givenNames } from '../pcnames.ts';
+import { bootHere, bootOfHello, cardName, cleanBoot, pcLog } from '../pclog.ts';
 import * as brains from '../brains.ts';
 import * as nodestaff from '../nodestaff.ts';
 import * as carry from '../carry.ts';
@@ -26,7 +29,10 @@ import { cardFix } from '../pccards.ts';
 import { cleanSpeed } from '../speedtest.ts';
 import { cleanRounds } from '../speedline.ts';
 import { cleanSent, noteSent } from '../sentlast.ts';
+import { cleanFailed } from '../failedcopies.ts';
 import { d, sleep } from './shared.ts';
+import { deliveryWatch } from '../delivery.ts';
+import { RULES_CAN, rulesNow, rulesToSend } from '../rules.ts';
 import { plainNow } from './plainlinks.ts';
 import { DRAW_REFS_CAN } from '../drawrefs.ts';
 import { cleanBackupDrives } from '../backups.ts';
@@ -62,10 +68,16 @@ const askTold = new Map<string, string>();
 export const lastModel = new Map<string, string>();
 
 /** A linked PC's address given as a name must still point inside the home network (S6): checked before each request. */
-export async function onHomeNetwork(r: Pick<Remote, 'name' | 'url'>): Promise<void> {
+export async function onHomeNetwork(r: Pick<Remote, 'id' | 'name' | 'url'>): Promise<void> {
   const why = await share.homeNetworkWhy(r.url);
-  if (why) throw new Error(`"${r.name}": ${why}`);
+  if (why) throw new Error(`"${cardName(r)}": ${why}`);
 }
+
+/** The standing rules that go with work asked of a linked PC: this PC's own, or (work done here for a linked PC) what it sent. */
+const askingRules = () => rulesToSend(rulesNow(!!scope.getStore()?.forPc));
+
+/** Each opened stream's bytes, as they came sealed and once opened (src/delivery.ts): read as the stream is read. */
+const streamBytes = new WeakMap<Response, link.StreamBytes>();
 
 /**
  * One call to a linked PC over the encrypted link (src/link.ts): the request is sealed, and the answer comes back
@@ -74,10 +86,10 @@ export async function onHomeNetwork(r: Pick<Remote, 'name' | 'url'>): Promise<vo
  */
 async function linkFetch(r: Remote, path: string, payload: unknown, signal?: AbortSignal): Promise<Response> {
   // The last lock for a "Backups only" PC: nothing that is work for it, whatever asked (read now, not from `r`).
-  if (WORK_PATHS.has(path) && backupsOnly(r.id)) throw new Error(backupsOnlyWhy(r.name));
-  if (WORK_PATHS.has(path) && clusterHeld(r.id)) throw new Error(heldWhy(r.name));
+  if (WORK_PATHS.has(path) && backupsOnly(r.id)) throw new Error(backupsOnlyWhy(cardName(r)));
+  if (WORK_PATHS.has(path) && clusterHeld(r.id)) throw new Error(heldWhy(cardName(r)));
   const keys = link.keysOf(r.key);
-  if (!keys) throw Object.assign(new Error(`"${r.name}" was linked before links were encrypted. Link it again: Network, Find PCs on my network, then its setup code.`), { relink: true });
+  if (!keys) throw Object.assign(new Error(`"${cardName(r)}" was linked before links were encrypted. Link it again: Settings, Add another PC, Find PCs on my network, then its setup code.`), { relink: true });
   await onHomeNetwork(r);
   // Stamped in that PC's own time (link.nodeNow); a refusal for the time teaches its clock, and the request goes once more.
   let req = link.sealRequest(keys, path, payload, link.nodeNow(r.url));
@@ -102,7 +114,7 @@ async function linkFetch(r: Remote, path: string, payload: unknown, signal?: Abo
     // That PC did take the first copy, and its answer was lost with the connection. Asking afresh is right only where
     // asking twice does nothing twice: a look, or work asked with a request id (that PC follows the work it already
     // has under that id: src/outbox.ts). Anything else is said, never sent a second time.
-    if (!ASK_TWICE.has(path) && !(RID_PATHS.has(path) && cleanRid((payload as { rid?: unknown } | null)?.rid))) throw Object.assign(new Error(`"${r.name}" took this request, but the connection closed before its answer came, so it is not known here whether it was done. It was not sent a second time: look at that PC, then try again if it is still needed.`), { tookIt: true });
+    if (!ASK_TWICE.has(path) && !(RID_PATHS.has(path) && cleanRid((payload as { rid?: unknown } | null)?.rid))) throw Object.assign(new Error(`"${cardName(r)}" took this request, but the connection closed before its answer came, so it is not known here whether it was done. It was not sent a second time: look at that PC, then try again if it is still needed.`), { tookIt: true });
     req = link.sealRequest(keys, path, payload, link.nodeNow(r.url));
     res = await post();
     link.noteClock(r.url, res.headers.get('date'));
@@ -115,8 +127,11 @@ async function linkFetch(r: Remote, path: string, payload: unknown, signal?: Abo
   }
   const id = link.requestId(req.box);
   if ((res.headers.get('content-type') ?? '').startsWith('text/event-stream')) {
-    if (!res.body) throw new Error(`"${r.name}" sent nothing back.`);
-    return new Response(link.openStream(keys, id, res.body), { status: res.status, headers: { 'content-type': 'text/event-stream' } });
+    if (!res.body) throw new Error(`"${cardName(r)}" sent nothing back.`);
+    const count: link.StreamBytes = { wire: 0, opened: 0 };
+    const opened = new Response(link.openStream(keys, id, res.body, count), { status: res.status, headers: { 'content-type': 'text/event-stream' } });
+    streamBytes.set(opened, count);
+    return opened;
   }
   let cut = false;
   // Read to at most the largest answer there can be, and given up when it goes quiet (U1).
@@ -125,7 +140,7 @@ async function linkFetch(r: Remote, path: string, payload: unknown, signal?: Abo
     text = await link.readCapped(res);
   } catch (e) {
     if (signal?.aborted) throw new Error('Stopped.');
-    if (e instanceof link.AnswerCut && e.why === 'big') throw new Error(`"${r.name}" sent an answer larger than any it could send, so it was refused.`);
+    if (e instanceof link.AnswerCut && e.why === 'big') throw new Error(`"${cardName(r)}" sent an answer larger than any it could send, so it was refused.`);
     cut = true;
   }
   let data: Record<string, unknown> = {};
@@ -137,8 +152,8 @@ async function linkFetch(r: Remote, path: string, payload: unknown, signal?: Abo
   }
   if (typeof data.box === 'string') return Response.json(link.openAnswer(keys, id, 0, data.box), { status: res.status });
   // An answer that stopped part way (the network dropped, the PC went to sleep) is not one without the link.
-  if (res.ok && cut) throw new Error(`"${r.name}" stopped part way through its answer (the connection was cut or went quiet). Try again.`);
-  if (res.ok) throw new Error(`"${r.name}" answered without the encrypted link, so the answer was not used. Update TOMLIN there, then link it again.`);
+  if (res.ok && cut) throw new Error(`"${cardName(r)}" stopped part way through its answer (the connection was cut or went quiet). Try again.`);
+  if (res.ok) throw new Error(`"${cardName(r)}" answered without the encrypted link, so the answer was not used. Update TOMLIN there, then link it again.`);
   return Response.json(data, { status: res.status });
 }
 /**
@@ -182,7 +197,7 @@ function learnMac(r: Remote): void {
 async function wakeUp(r: Remote, stage?: (text: string) => void, signal?: AbortSignal): Promise<boolean> {
   const mac = wake.cleanMac(d.store.peek()?.remotes.find(x => x.id === r.id)?.mac);
   if (!mac) return false;
-  stage?.(`"${r.name}" is not answering. Waking it (wake-on-LAN) and waiting up to ${wake.WAKE_WAIT_MS / 1000} seconds…`);
+  stage?.(`"${cardName(r)}" is not answering. Waking it (wake-on-LAN) and waiting up to ${wake.WAKE_WAIT_MS / 1000} seconds…`);
   const back = await wake.wakeNode({ mac, send: wake.sendMagic, reached: () => hello(r, 3000).then(() => true), waitMs: wake.WAKE_WAIT_MS, stepMs: 5000, sleep: async ms => {
     // Stop is heard between the tries, not only after the whole wait.
     await sleep(ms);
@@ -241,7 +256,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
   try {
     if (stop?.aborted) throw new Error('Stopped.');
     // This PC's time rides along: a node whose clock is out by more than 2 minutes says so in its window and its log (src/clocksync.ts).
-    res = await linkFetch(r, '/worker/hello', { now: Date.now() }, either);
+    // And its time zone, which a stick takes as its own (L5).
+    res = await linkFetch(r, '/worker/hello', { now: Date.now(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone || '', boot: bootHere() }, either);
   } catch (e) {
     // Stop was pressed while it was asked: that says nothing about the PC.
     if (stop?.aborted) throw new Error('Stopped.');
@@ -271,6 +287,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     // An older TOMLIN sends no build id: it is then judged by its version alone (src/update.ts standing).
     build: update.isBuild(data.build) ? data.build : '',
     ...(data.usb === true ? { usb: true } : {}),
+    // How it started (src/pclog.ts): absent from a TOMLIN before 2.4, whose mode is then read from what else it said (remember).
+    ...(cleanBoot(data.boot) ? { boot: cleanBoot(data.boot) } : {}),
     // Its card as TOMLIN would use it: an older TOMLIN named the first card Windows listed (src/pccards.ts).
     memory: data.memory && typeof data.memory === 'object' ? cardFix(data.memory, runnerpush.cleanRunner(data.runner)) : null,
     can: Array.isArray(data.can) ? data.can.map(String) : [],
@@ -289,7 +307,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     away: typeof data.away === 'string' && !Number.isNaN(Date.parse(data.away)) ? data.away : null,
     ask: askOf(data.ask),
     allow: data.allow && typeof data.allow === 'object' ? carry.cleanAllow(data.allow) : null,
-    // Kept, so this PC's card says when that PC allows an unencrypted link (it was dropped here before 2.1.8: always "sealed").
+    // Whether that PC takes an unencrypted Max mode or Cluster stream when this PC asks: every TOMLIN since 26 Nov 2026
+    // says true; an older one says its owner's own tick there. False keeps a cluster's or Max mode's whole load encrypted.
     plainLinks: data.plainLinks === true,
     chatChars: Number.isSafeInteger(data.chatChars) && (data.chatChars as number) > 0 ? (data.chatChars as number) : 0,
     restarts: data.restarts === true,
@@ -302,6 +321,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     modelDrives: cleanModelDrives(data.modelDrives),
     // The other drives holding a copy of a model too: absent from an older TOMLIN (each model is then shown on one drive).
     ...(data.modelCopyDrives && typeof data.modelCopyDrives === 'object' ? { modelCopyDrives: cleanCopyDrives(data.modelCopyDrives) } : {}),
+    // Its files set aside after a send failed its check (src/failedcopies.ts): absent from an older TOMLIN.
+    ...(Array.isArray(data.failed) ? { failed: cleanFailed(data.failed) } : {}),
     driveMove: cleanDriveMove(data.driveMove),
     torrentDrives: Array.isArray(data.torrentDrives) ? (data.torrentDrives as unknown[]).filter((x): x is string => typeof x === 'string' && /^[A-Za-z]:$/.test(x)).map(x => x.toUpperCase()).slice(0, 26) : [],
     seeding: Array.isArray(data.seeding) ? (data.seeding as unknown[]).filter((x): x is string => typeof x === 'string' && /^(chat|image):.{1,300}$/.test(x)).slice(0, 2000) : [],
@@ -311,11 +332,15 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     memModels: carry.cleanDisk(data.memModels),
     // A stick's persistence (src/stickmodel.ts driveWhy), and whom it lends to now: absent from an older TOMLIN.
     ...(data.kept === 'live' || data.kept === 'file' || data.kept === 'none' ? { kept: data.kept } : {}),
+    // A stick's Melody on startup, told to its admin PC only (src/melodyswitch.ts): absent from an older TOMLIN or another PC.
+    ...(cleanMelody(data.melody) ? { melody: cleanMelody(data.melody)! } : {}),
     lentTo: typeof data.lentTo === 'string' && data.lentTo ? data.lentTo.slice(0, 80) : null,
     // A chat model it is loading now (src/loadline.ts): null from an older TOMLIN, which does not say.
     loading: cleanLoading(data.loading),
     // An app's compute job running there (src/compute.ts), as it said last; null from an older TOMLIN or when none runs.
     computing: data.computing && typeof data.computing === 'object' ? { job: String((data.computing as Record<string, unknown>).job ?? '').slice(0, 12), threads: Number((data.computing as Record<string, unknown>).threads) || 0 } : null,
+    // The threads an app's CPU job may use there (its "CPU threads apps may use"): null from an older TOMLIN.
+    computeThreads: Number.isInteger(data.computeThreads) && (data.computeThreads as number) >= 1 && (data.computeThreads as number) <= 4096 ? (data.computeThreads as number) : null,
     // Its graphics card as Dawn saw it (src/gpu.ts): null from an older TOMLIN or before its check ended; and its app GPU job now.
     gpu: cleanProbe(data.gpu),
     gpuComputing: data.gpuComputing && typeof data.gpuComputing === 'object' ? { job: String((data.gpuComputing as Record<string, unknown>).job ?? '').slice(0, 12) } : null,
@@ -342,7 +367,7 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
   if (h.away && awayTold.get(r.id) !== h.away) d.onNodeAway?.(r.name);
   if (h.away) awayTold.set(r.id, h.away);
   else awayTold.delete(r.id);
-  // "I need to use the pc, please log out for N hours": told once for each request sent there.
+  // "I need to use this PC, halt all use for N hours": told once for each request sent there.
   if (h.ask && askTold.get(r.id) !== h.ask.at) d.onNodeAsk?.(h.name, h.ask.hours);
   if (h.ask) askTold.set(r.id, h.ask.at);
   else askTold.delete(r.id);
@@ -360,7 +385,7 @@ function guestOf(v: unknown): Hello['guest'] {
   if (!v || typeof v !== 'object') return null;
   const g = v as Record<string, unknown>;
   const caps = g.caps && typeof g.caps === 'object' ? (g.caps as Record<string, unknown>) : null;
-  return { label: String(g.label ?? '').replace(/[^\w .'-]/g, '').slice(0, 40), expires: typeof g.expires === 'string' && !Number.isNaN(Date.parse(g.expires)) ? g.expires : null, ...(caps ? { caps: { answer: Math.max(0, Math.floor(Number(caps.answer) || 0)), prompt: Math.max(0, Math.floor(Number(caps.prompt) || 0)), web: caps.web !== false, tools: caps.tools !== false } } : {}) };
+  return { label: share.cleanName(g.label), expires: typeof g.expires === 'string' && !Number.isNaN(Date.parse(g.expires)) ? g.expires : null, ...(caps ? { caps: { answer: Math.max(0, Math.floor(Number(caps.answer) || 0)), prompt: Math.max(0, Math.floor(Number(caps.prompt) || 0)), web: caps.web !== false, tools: caps.tools !== false } } : {}) };
 }
 
 /** Requests from guests on passes this PC made, as that node's hello lists them (each cleaned again here). */
@@ -368,7 +393,7 @@ function passAsksOf(v: unknown): NonNullable<Hello['passAsks']> {
   return (Array.isArray(v) ? v.slice(0, 200) : []).flatMap(x => {
     const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
     if (typeof o.id !== 'string' || !/^[0-9a-f]{8}$/.test(o.id) || typeof o.at !== 'string' || typeof o.expired !== 'string') return [];
-    return [{ id: o.id, name: String(o.name ?? '').replace(/[^\w .'-]/g, '').slice(0, 40) || 'A guest PC', expired: o.expired, text: guestpass.cleanAskText(o.text), at: o.at }];
+    return [{ id: o.id, name: share.cleanName(o.name) || 'A guest PC', expired: o.expired, text: guestpass.cleanAskText(o.text), at: o.at }];
   });
 }
 
@@ -403,13 +428,13 @@ export async function sendPassAsk(r: Remote, text: string): Promise<{ status: nu
   } catch {
     r.askOut = { text, at };
     await saveRemote(r.id, { askOut: r.askOut });
-    return { status: 200, body: { state: 'waiting', held: true, said: `"${r.name}" is not answering now: your request is kept here and sent when it is back.` } };
+    return { status: 200, body: { state: 'waiting', held: true, said: `"${cardName(r)}" is not answering now: your request is kept here and sent when it is back.` } };
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   r.askOut = null;
   if (!res.ok) {
     await saveRemote(r.id, { askOut: null });
-    return { status: res.status === 403 || res.status === 409 ? res.status : 400, body: { error: `"${r.name}" said: ${String(data.error ?? `no (${res.status})`)}`, blocked: data.guest === 'blocked' } };
+    return { status: res.status === 403 || res.status === 409 ? res.status : 400, body: { error: `"${cardName(r)}" said: ${String(data.error ?? `no (${res.status})`)}`, blocked: data.guest === 'blocked' } };
   }
   r.passEnd = { state: 'expired', at: r.passEnd?.at ?? at, canAsk: false, ask: { state: 'waiting', at, reason: '' } };
   await saveRemote(r.id, { askOut: null, passEnd: r.passEnd });
@@ -421,7 +446,7 @@ export async function sendPassAsk(r: Remote, text: string): Promise<{ status: nu
  * use, so hires on them keep their model names while it is off. Written only when something changed.
  */
 async function remember(r: Remote, h: Hello): Promise<void> {
-  const name = h.name.replace(/[^\w .'-]/g, '').trim().slice(0, 40) || r.name;
+  const name = share.cleanName(h.name) || r.name;
   // An older PC says nothing about shared models: what was kept stays.
   const models = h.can.includes('models') ? h.models.map(x => ({ ...x, loaded: false, busy: false })) : r.models ?? [];
   // The computer's own name (in its memory part from 2.0.89): kept, so two PCs with one name stay told apart while off.
@@ -434,9 +459,11 @@ async function remember(r: Remote, h: Hello): Promise<void> {
   const sameRole = role === r.role && (expires ?? null) === (r.expires ?? null) && !r.passEnd && !r.askOut;
   // A Bootable USB node says so: kept, so another system on its box (Windows, at the same address) is told apart from it.
   const usb = h.usb === true ? true : undefined;
+  // How it started (the log names it so, src/pclog.ts): its own word, or what an older TOMLIN said; what was kept stays.
+  const boot = bootOfHello(h) ?? r.boot;
   // When it last answered, saved at most once an hour (not at every hello).
   const seenOld = !r.seenAt || Date.now() - Date.parse(r.seenAt) > SEEN_SAVE_MS || Number.isNaN(Date.parse(r.seenAt));
-  if (name === r.name && computer === (r.computer ?? '') && JSON.stringify(models) === JSON.stringify(r.models ?? []) && sameRole && usb === r.usb && !seenOld) return;
+  if (name === r.name && computer === (r.computer ?? '') && JSON.stringify(models) === JSON.stringify(r.models ?? []) && sameRole && usb === r.usb && boot === r.boot && !seenOld) return;
   const seenAt = seenOld ? new Date().toISOString() : r.seenAt;
   r.seenAt = seenAt;
   const s = await d.store.settings();
@@ -448,8 +475,9 @@ async function remember(r: Remote, h: Hello): Promise<void> {
   r.passEnd = null;
   r.askOut = null;
   r.usb = usb;
+  r.boot = boot;
   if (computer) r.computer = computer;
-  await d.store.saveSettings({ remotes: s.remotes.map(x => (x.id === r.id ? { ...x, name, models, ...(computer ? { computer } : {}), role, expires, passEnd: null, askOut: null, usb, seenAt } : x)) });
+  await d.store.saveSettings({ remotes: s.remotes.map(x => (x.id === r.id ? { ...x, name, models, ...(computer ? { computer } : {}), role, expires, passEnd: null, askOut: null, usb, boot, seenAt } : x)) });
 }
 const SEEN_SAVE_MS = 60 * 60_000;
 
@@ -461,6 +489,9 @@ const SEEN_SAVE_MS = 60 * 60_000;
 /** How long an answer cut part-way is asked for again before the chat (or the step) is told and offered Reconnect. */
 /** TOMLIN_RECONNECT_MS shortens it, for tests. */
 export const RECONNECT_MS = Number(process.env.TOMLIN_RECONNECT_MS) > 0 ? Number(process.env.TOMLIN_RECONNECT_MS) : 2 * 60_000;
+
+/** The wait before try `n` (from 0) to reach a linked PC again after the link was lost: soon, then every 5 s. */
+export const retryWaitMs = (n: number) => [500, 1000, 2000][n] ?? 5000;
 
 /** The error when the connection to a linked PC was lost part-way and did not come back: the answer is still owed. */
 export type Lost = Error & { lost: { pc: string; name: string; rid: string } };
@@ -497,6 +528,8 @@ export function lineWaitWords(pc: string, data: Record<string, unknown>): string
 }
 
 export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel, stage?: (text: string) => void): Brain {
+  // The name the person gave this PC on its card, if any (src/pcnames.ts): said the same in every line of the answer.
+  const pcName = givenNames.get(r.id) || r.name;
   /** One ask, waiting while the model there answers someone else (up to 10 minutes, or Stop). */
   // Woken once for each answer (set back at its start): each reconnect try does not wait for another wake-on-LAN round.
   let woken = false;
@@ -517,13 +550,13 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
           if (await wakeUp(r, stage, signal)) continue;
         }
         // Nothing came back for a minute or more before the link closed (undici gives up after 5 minutes with "fetch failed"): said as silence.
-        if (notAnswering(e) && Date.now() - began >= wake.SILENT_WARN_MS) throw Object.assign(new Error(`${wake.silentWords(r.name, Date.now() - began)} The link then closed. Press Send again once it is awake.`), { unreached: true });
-        throw Object.assign(new Error(`The linked PC "${r.name}" could not be reached at ${r.url} (${(e as Error).message}). Is TOMLIN running there with "Use this PC as a node" ticked?`), { unreached: true });
+        if (notAnswering(e) && Date.now() - began >= wake.SILENT_WARN_MS) throw Object.assign(new Error(`${wake.silentWords(pcName, Date.now() - began)} The link then closed. Press Send again once it is awake.`), { unreached: true });
+        throw Object.assign(new Error(`The linked PC "${pcName}" could not be reached at ${r.url} (${(e as Error).message}). Is TOMLIN running there, with Node picked at the top of its This PC page?`), { unreached: true });
       }
       if (res.ok || res.status !== 409 || !shared) return res;
       const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (data.busy !== true || Date.now() > until) throw new Error(`"${r.name}": ${String(data.error ?? 'busy')}`);
-      if (!told) stage?.(`${shared.name} on "${r.name}" is answering something else. This answer starts when it is free (or press Stop).`);
+      if (data.busy !== true || Date.now() > until) throw new Error(`"${pcName}": ${String(data.error ?? 'busy')}`);
+      if (!told) stage?.(data.lent === true ? `"${pcName}": ${String(data.error ?? '')} This answer starts when it ends (or press Stop).` : `${shared.name} on "${pcName}" is answering something else. This answer starts when it is free (or press Stop).`);
       told = true;
       await sleep(3000);
       if (signal.aborted) throw new Error('Stopped.');
@@ -538,6 +571,9 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     const body: Record<string, unknown> = shared ? { ...payload, model: shared.id, line: true } : { ...payload, line: true };
     // This PC's tools for the model there to call (2.0.82 on): the calls come back on the answer and are run here.
     if (tools && h.can.includes('tooltalk')) body.tools = toWire(tools);
+    // The standing rules of the person asking go with it, and a node that says so applies only those, never its owner's
+    // (SEC-02); an older node does not read them. Work this PC does for a linked PC passes on what that PC sent.
+    if (h.can.includes(RULES_CAN)) body.rules = askingRules();
     // The project this is for, so that PC logs its work under it (its log is the final tally: src/meter.ts).
     const project = scope.getStore()?.project;
     if (project) body.project = project;
@@ -550,8 +586,12 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     // Stop here stops it there too (a closed connection alone no longer does).
     const stop = () => void workerPost(r, '/worker/stop', { rid }, AbortSignal.timeout(5000)).catch(() => undefined);
     if (rid) signal.addEventListener('abort', stop, { once: true });
-    // Each call the model there makes is run here once, whichever connection brings it, and its result posted back.
-    const onTool = tools && body.tools && rid ? hostHandler(tools, signal, (id, result) => workerPost(r, '/worker/tool-result', { rid, id, result }, AbortSignal.timeout(60_000))) : null;
+    // Each call the model there makes is run here once, whichever connection brings it, and its result posted back
+    // (again after a lost post or a refusal there that may pass: postTaken; RB3).
+    const onTool = tools && body.tools && rid ? hostHandler(tools, signal, (id, result, pictures) => workerPost(r, '/worker/tool-result', { rid, id, result, ...(pictures?.length ? { pictures } : {}) }, AbortSignal.timeout(60_000)).then(postTaken), undefined, rid) : null;
+    // A call the model there made that its engine answered itself (not readable, or a repeat): said here as for a call
+    // of this PC's own (TOOL_NOTE; an older PC sends none).
+    const onNote = onTool && tools ? hostNotes(tools) : null;
     // Someone watching the chat here (2 Dec 2026): a suspected loop in that PC's working is put to them, and their answer
     // goes back through its door (src/jobrun/loopask.ts). Only a node that says it can, never on a guest's link.
     if (linkAsks(h.can, rid, !!h.guest || r.role === 'guest', loopAsk)) body.loopAsk = true;
@@ -562,16 +602,20 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     let loadingUntil = 0;
     const quiet = () => Date.now() - lastWord;
     // While a load it announced is under way, its silence is that load: not "asleep or off the network".
-    const watch = setInterval(() => quiet() >= wake.SILENT_WARN_MS && stage?.(Date.now() < loadingUntil ? wake.loadingQuietWords(r.name, loadingUntil - Date.now()) : wake.silentWords(r.name, quiet())), 15_000);
-    const cutBy = (e: unknown) => (quiet() >= wake.SILENT_WARN_MS && nodestaff.cutWords(r.name, (e as Error).message) !== (e as Error).message ? new Error(`${wake.silentWords(r.name, quiet())} The link then closed. Press Send again once it is awake.`) : e);
+    const watch = setInterval(() => quiet() >= wake.SILENT_WARN_MS && stage?.(Date.now() < loadingUntil ? wake.loadingQuietWords(pcName, loadingUntil - Date.now()) : wake.silentWords(pcName, quiet())), 15_000);
+    const cutBy = (e: unknown) => (quiet() >= wake.SILENT_WARN_MS && nodestaff.cutWords(pcName, (e as Error).message) !== (e as Error).message ? new Error(`${wake.silentWords(pcName, quiet())} The link then closed. Press Send again once it is awake.`) : e);
     const askEnds = askBegins(r.id);
+    // What reaches this PC, beside what that PC says it wrote (review C4): counted over every reconnect of this answer,
+    // the bytes as they came sealed and once opened, and when that PC's done came.
+    const delivered = deliveryWatch();
+    brain.delivery = null;
     try {
       // A new answer may wake that PC again (once for the answer, its reconnect tries included).
       woken = false;
       let res = await once(body, signal);
       // That PC may be loading the model for this answer now: what it says is asked again at once (F3), not in a minute.
       helloSoon(r);
-      if (!res.ok) throw new Error(`"${r.name}": ${String(((await res.json().catch(() => ({}))) as Record<string, unknown>).error ?? `answered ${res.status}`)}${res.status === 401 ? '. Link it again under Network, Find other PCs.' : ''}`);
+      if (!res.ok) throw new Error(`"${pcName}": ${String(((await res.json().catch(() => ({}))) as Record<string, unknown>).error ?? `answered ${res.status}`)}${res.status === 401 ? '. Link it again under Network, Find other PCs.' : ''}`);
       let lostAt = 0;
       // Whether that PC wrote anything of this answer (its words, or its working): a connection lost before it did, that
       // never came back, is said as an error, not kept as an answer owed with nothing in it.
@@ -587,21 +631,27 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
           lastWord = Date.now();
           // A linked PC's speed comes back on its done line (an older PC sends none), and is kept here for that PC; so
           // does its working when it thought first (Think), which streams while it thinks.
-          const text = await share.readStream(res, t => { lastWord = Date.now(); wrote = true; onText(t); }, (ev, data) => {
+          delivered.bytes(streamBytes.get(res));
+          // A tool call this PC runs for the model there (and its card, which may wait minutes for the person) is not a
+          // stall on the link: the wait before the next words is not counted as a gap (seen 23 Dec 2026: "largest gap 86 s").
+          let afterTool = false;
+          const text = await share.readStream(res, t => { lastWord = Date.now(); wrote = true; delivered.text(undefined, !afterTool); afterTool = false; onText(t); }, (ev, data) => {
             // A heartbeat is not a word from that PC: it would reset the clock the silence warning reads.
             if (ev !== 'quiet') lastWord = Date.now();
+            if (ev === 'tool') afterTool = true;
             if (ev === 'status') {
               // A load's live estimate (a newer PC sends it beside the words): said here as "Loading X on "PC": about
               // N min left, reading at M MB/s", and its silence waited out while that is left. An older PC's words as they are.
               const live = cleanLiveLoad(data.load);
-              stage?.(live ? liveLoadWords(r.name, live) : lineWaitWords(r.name, data));
+              stage?.(live ? liveLoadWords(pcName, live) : lineWaitWords(pcName, data));
               // It said it is loading and for about how long: a connection lost meanwhile is waited out that long.
               const patience = live ? liveLoadPatienceMs(live) : wake.loadingPatienceMs(String(data.text ?? ''));
               loadingUntil = patience ? Date.now() + patience : /\bloaded in [\d.]+ s\.$/.test(String(data.text ?? '')) ? 0 : loadingUntil;
             }
             // Only heartbeats for a minute or more: said plainly, not left as a silent chat.
-            if (ev === 'quiet') stage?.(`"${r.name}" has sent nothing for ${Number(data.seconds) || 60} s: it is loading the model, reading a long prompt, or not answering. Still waiting (or press Stop).`);
+            if (ev === 'quiet') stage?.(`"${pcName}" has sent nothing for ${Number(data.seconds) || 60} s: it is loading the model, reading a long prompt, or not answering. Still waiting (or press Stop).`);
             if (ev === 'tool') onTool?.(data);
+            if (ev === TOOL_NOTE) onNote?.(data);
             if (ev === 'loopask' || ev === 'loopend') loop?.on(ev, data);
             if (ev === 'thinking') {
               wrote = true;
@@ -613,6 +663,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
               if (r) onReading?.(r);
             }
             if (ev === 'done') {
+              delivered.done();
               brain.last = keepRemoteSpeed(r, String(data.model ?? shared?.name ?? h.model ?? ''), data.speed);
               // Stopped at its length limit there (2.0.43 on): Continue is offered here.
               brain.cut = data.cut === true;
@@ -634,6 +685,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
           });
           // It came in whole: that PC need not keep it any longer.
           if (rid) void workerPost(r, '/worker/taken', { rids: [rid] }, AbortSignal.timeout(5000)).catch(() => undefined);
+          brain.delivery = delivered.result();
           return text;
         } catch (cut) {
           // The question goes with the stream: that PC stops the working itself when no answer comes (loopask.ts LOOP_WAIT_MS).
@@ -645,20 +697,21 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
           const said = /^The worker said/.test((e as Error).message);
           if (rid && said) void workerPost(r, '/worker/taken', { rids: [rid] }, AbortSignal.timeout(5000)).catch(() => undefined);
           if (!rid || said) throw e;
-          if (!lostAt && quiet() >= wake.SILENT_WARN_MS) stage?.(wake.silentWords(r.name, quiet()));
+          if (!lostAt && quiet() >= wake.SILENT_WARN_MS) stage?.(wake.silentWords(pcName, quiet()));
           lostAt ||= Date.now();
         }
-        // The connection was lost part-way: that PC carries on. It is asked again with the same id every 5 s, which
-        // follows the answer there (or gets it, once done); after two minutes the chat is told, with Reconnect.
-        for (;;) {
+        // The connection was lost part-way: that PC carries on. It is asked again with the same id (after 0.5, 1 and
+        // 2 s, then every 5 s), which follows the answer there (or gets it, once done); after two minutes the chat is
+        // told, with Reconnect.
+        for (let tries = 0; ; tries++) {
           if (Date.now() - lostAt > RECONNECT_MS && Date.now() > loadingUntil && !wrote) {
             // Nothing will be collected: that PC is told to stop it (it may be frozen; this is not waited for).
             stop();
-            throw new Error(noAnswerWords(r.name));
+            throw new Error(noAnswerWords(pcName));
           }
-          if (Date.now() - lostAt > RECONNECT_MS && Date.now() > loadingUntil) throw Object.assign(new Error(`Lost the connection to "${r.name}" part-way: it is still working on it.`), { lost: { pc: r.id, name: r.name, rid } });
-          stage?.(Date.now() < loadingUntil ? wake.loadingQuietWords(r.name, loadingUntil - Date.now()) : `Lost the connection to "${r.name}": it is still working on it. Reconnecting…`);
-          await sleep(5000);
+          if (Date.now() - lostAt > RECONNECT_MS && Date.now() > loadingUntil) throw Object.assign(new Error(`Lost the connection to "${pcName}" part-way: it is still working on it.`), { lost: { pc: r.id, name: pcName, rid } });
+          stage?.(Date.now() < loadingUntil ? wake.loadingQuietWords(pcName, loadingUntil - Date.now()) : `Lost the connection to "${pcName}": it is still working on it. Reconnecting…`);
+          await sleep(retryWaitMs(tries));
           if (signal.aborted) throw new Error('Stopped.');
           try {
             res = await once(body, signal);
@@ -667,7 +720,7 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
             continue;
           }
           if (res.ok) break;
-          throw new Error(`"${r.name}": ${String(((await res.json().catch(() => ({}))) as Record<string, unknown>).error ?? `answered ${res.status}`)}`);
+          throw new Error(`"${pcName}": ${String(((await res.json().catch(() => ({}))) as Record<string, unknown>).error ?? `answered ${res.status}`)}`);
         }
       }
     } finally {
@@ -680,12 +733,12 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     }
   };
   const brain: Brain = {
-    label: `${shared?.name ?? h.model} on ${r.name}`,
+    label: `${shared?.name ?? h.model} on ${pcName}`,
     ctx: shared?.ctx ?? h.ctx,
     ask: (system, user, maxTokens, onText, signal, opts) => run({ system, user, maxTokens, ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}), ...(opts?.repeatSentences === false ? { repeatSentences: false } : {}) }, onText, signal),
     // An older worker takes one message: the conversation is written into it.
     // `plain` and `think` go with it; an older PC does not read them and asks with its own settings.
-    chat: (turns, maxTokens, onText, signal, opts) => run(h.can.includes('turns') ? { turns, maxTokens, ...(opts?.plain ? { plain: true } : {}), ...(opts?.think ? { think: true } : {}), ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}) } : { ...brains.flatten(turns), maxTokens }, onText, signal, opts?.onThought, opts?.rid, opts?.onReading, opts?.tools, h.can.includes('turns') ? opts?.loopAsk : undefined),
+    chat: (turns, maxTokens, onText, signal, opts) => run(h.can.includes('turns') ? { turns, maxTokens, ...(opts?.plain ? { plain: true } : {}), ...(opts?.noRules ? { noRules: true } : {}), ...(opts?.think ? { think: true } : {}), ...(opts?.web && h.can.includes('web') ? { web: opts.web } : {}) } : { ...brains.flatten(turns), maxTokens }, onText, signal, opts?.onThought, opts?.rid, opts?.onReading, opts?.tools, h.can.includes('turns') ? opts?.loopAsk : undefined),
     last: null,
   };
   return brain;
@@ -703,7 +756,7 @@ export async function owedNow(r: Remote, rid: string): Promise<{ state: 'working
     return null;
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (res.status === 404 && data.gone === true) return { state: 'gone', why: String(data.error ?? `"${r.name}" does not have that answer any more. Send your message again.`) };
+  if (res.status === 404 && data.gone === true) return { state: 'gone', why: String(data.error ?? `"${cardName(r)}" does not have that answer any more. Send your message again.`) };
   if (!res.ok) return null;
   if (data.state === 'working') return { state: 'working', text: String(data.text ?? '') };
   if (data.state === 'done' || data.state === 'error') return { state: data.state, text: String(data.text ?? ''), done: data.done && typeof data.done === 'object' ? (data.done as Record<string, unknown>) : undefined, error: data.error ? String(data.error) : undefined, at: String(data.at ?? '') };
@@ -717,7 +770,7 @@ export const owedTaken = (r: Remote, rids: string[]) => workerPost(r, '/worker/t
 function keepRemoteSpeed(r: Remote, model: string, raw: unknown): Brain['last'] {
   const s = raw && typeof raw === 'object' ? (raw as { write?: unknown; tokens?: unknown; read?: unknown; readTokens?: unknown; rounds?: unknown }) : null;
   const write = Number(s?.write);
-  // What that PC sent its runner (its own rules and tools are added there; a node before 2.2.49 sends none).
+  // What that PC sent its runner (its tools, and the rules this PC sent, are added there; a node before 2.2.49 sends none).
   const sent = cleanSent((raw as { sent?: unknown } | null)?.sent, r.name);
   if (sent) noteSent(sent);
   if (!s || !(write > 0)) return null;
@@ -737,18 +790,18 @@ export async function workerPost(r: Remote, path: string, payload: unknown, sign
   } catch (e) {
     if (signal?.aborted) throw new Error('Stopped.');
     if (relink(e) || tookIt(e)) throw e;
-    throw new Error(`"${r.name}" could not be reached at ${r.url} (${(e as Error).message}). Is TOMLIN running there with sharing on?`);
+    throw new Error(`"${cardName(r)}" could not be reached at ${r.url} (${(e as Error).message}). Is TOMLIN running there with sharing on?`);
   }
 }
 
 /** Why one of a linked PC's shared models cannot answer for this PC now ('' when it can: loaded there or loadable). */
 export function sharedWhy(r: Remote, h: Hello, model: string): string {
   const name = sharedName(r.id, model);
-  if (backupsOnly(r.id)) return backupsOnlyWhy(r.name);
-  if (clusterHeld(r.id)) return heldWhy(r.name);
-  if (h.away) return `"${r.name}" is being used by its owner for now (they pressed "I need to use the pc")`;
-  if (!h.can.includes('models')) return `"${r.name}" runs an older TOMLIN that cannot lend its models by name: update it there`;
-  if (!h.models.some(x => x.id === model && x.kind === 'chat')) return `${name} is no longer on "${r.name}"`;
+  if (backupsOnly(r.id)) return backupsOnlyWhy(cardName(r));
+  if (clusterHeld(r.id)) return heldWhy(cardName(r));
+  if (h.away) return `"${cardName(r)}" is being used by its owner for now (they pressed "I need to use the pc")`;
+  if (!h.can.includes('models')) return `"${cardName(r)}" runs an older TOMLIN that cannot lend its models by name: update it there`;
+  if (!h.models.some(x => x.id === model && x.kind === 'chat')) return `${name} is no longer on "${cardName(r)}"`;
   return '';
 }
 
@@ -776,7 +829,7 @@ export async function pictureDrawer(refs: string[], anyPc: boolean, why: string[
   const named = refs.map(brains.parseRef).flatMap(b => (b.kind === 'remote' ? s.remotes.filter(r => r.id === b.pc).map(r => ({ r, model: b.model })) : []));
   for (const { r, model } of named.length ? named : anyPc ? s.remotes.map(r => ({ r, model: undefined })) : []) {
     if (r.backupsOnly) {
-      if (model || named.length) why.push(backupsOnlyWhy(r.name));
+      if (model || named.length) why.push(backupsOnlyWhy(cardName(r)));
       continue;
     }
     // A PC busy reading a large model from its disk can take longer than 3 s to answer (the Z820 loading a 28 GB model,
@@ -785,13 +838,13 @@ export async function pictureDrawer(refs: string[], anyPc: boolean, why: string[
     let slow = false;
     const h = (await hello(r, 3000).catch(e => ((slow = !!(e as { timedOut?: boolean }).timedOut), null))) ?? (slow ? await hello(r, 20_000).catch(() => null) : null);
     if (!h) {
-      why.push(`"${r.name}" is off or not answering`);
+      why.push(`"${cardName(r)}" is off or not answering`);
       continue;
     }
     if (model) {
-      const no = h.away ? `"${r.name}" is being used by its owner for now`
-        : !h.can.includes('draw-models') ? `"${r.name}" runs an older TOMLIN that cannot lend its picture models: update it there`
-        : !h.models.some(x => x.id === model && x.kind === 'image') ? `${sharedName(r.id, model)} is no longer on "${r.name}"` : '';
+      const no = h.away ? `"${cardName(r)}" is being used by its owner for now`
+        : !h.can.includes('draw-models') ? `"${cardName(r)}" runs an older TOMLIN that cannot lend its picture models: update it there`
+        : !h.models.some(x => x.id === model && x.kind === 'image') ? `${sharedName(r.id, model)} is no longer on "${cardName(r)}"` : '';
       if (!no) return { r, h, model };
       why.push(no);
     } else if (h.can.includes('draw') && h.image?.model) return { r, h };
@@ -826,12 +879,12 @@ export async function drawOn(r: Remote, ask: { prompt: string; style: string | n
       } catch (e) {
         if (signal.aborted) throw new Error('Stopped.');
         if (relink(e)) throw e;
-        throw new Error(`"${r.name}" could not be reached at ${r.url} (${(e as Error).message}).`);
+        throw new Error(`"${cardName(r)}" could not be reached at ${r.url} (${(e as Error).message}).`);
       }
       if (res.ok || res.status !== 409 || !ask.model) return res;
       const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (data.busy !== true || Date.now() > until) throw new Error(`"${r.name}": ${String(data.error ?? 'busy')}`);
-      if (!told) progress({ text: `${sharedName(r.id, ask.model)} is drawing something else there. This picture starts when it is free (or press Stop)` });
+      if (data.busy !== true || Date.now() > until) throw new Error(`"${cardName(r)}": ${String(data.error ?? 'busy')}`);
+      if (!told) progress({ text: data.lent === true ? `"${cardName(r)}": ${String(data.error ?? '').replace(/\.$/, '')}. This picture starts when it ends (or press Stop)` : `${sharedName(r.id, ask.model)} is drawing something else there. This picture starts when it is free (or press Stop)` });
       told = true;
       await sleep(3000);
       if (signal.aborted) throw new Error('Stopped.');
@@ -842,7 +895,7 @@ export async function drawOn(r: Remote, ask: { prompt: string; style: string | n
   if (rid) signal.addEventListener('abort', stop, { once: true });
   const taken = () => (rid ? workerPost(r, '/worker/taken', { rids: [rid] }, AbortSignal.timeout(5000)).then(() => undefined, () => undefined) : Promise.resolve());
   try {
-    const got = await collectPicture({ name: r.name, rid, ask: once, progress, signal, cutWords: m => nodestaff.cutWords(r.name, m), ...(keepMs ? { giveUpMs: keepMs } : {}) });
+    const got = await collectPicture({ name: cardName(r), logName: pcLog(r), rid, ask: once, progress, signal, cutWords: m => nodestaff.cutWords(cardName(r), m), ...(keepMs ? { giveUpMs: keepMs } : {}) });
     const left = refsLeft ? 'drew it without the reference pictures: it runs an older TOMLIN (update it to send them)' : '';
     return { ...got, ...(left ? { note: [got.note, left].filter(Boolean).join('; ') } : {}), taken };
   } catch (e) {
@@ -893,6 +946,8 @@ export const KNOWN_MS = 5 * 60_000;
 const asking = new Map<string, Promise<Hello>>();
 /** When each PC last failed to answer a hello asked here (it is off, or not answering). */
 const missed = new Map<string, number>();
+/** Whether a linked PC missed the last hello asked of it (after the last it answered): it is off, or not answering now. */
+export const missedLast = (id: string) => (missed.get(id) ?? 0) > (seen.get(id)?.at ?? 0);
 /**
  * A linked PC's hello asked again now, in the background (shared with one already on its way, never waited for): after
  * something this PC did there changed what it has loaded or is doing (an answer begun or ended, a model loaded, an app's
@@ -956,49 +1011,82 @@ export async function remoteStatus(o: { known?: boolean } = {}) {
       if (o.known && (!was || Date.now() - was.at > KNOWN_MS)) {
         void helloShared(r).catch(() => undefined);
         const off = (missed.get(r.id) ?? 0) > (was?.at ?? 0);
-        throw Object.assign(new Error(off ? `"${r.name}" did not answer` : `"${r.name}" has not answered yet`), { asking: !off });
+        throw Object.assign(new Error(off ? `"${cardName(r)}" did not answer` : `"${cardName(r)}" has not answered yet`), { asking: !off });
       }
       let h: Hello & { at?: number };
       try {
         h = was ?? await helloShared(r);
       } catch (e) {
         // Out of time but it answered before (and a check with more time is under way): on, as it said last, and slow.
-        // Never answered yet: "asking", not off, until that longer check says.
+        // Never answered yet: "asking", not off, until that longer check says. Once it has said (no answer in 30 s either:
+        // missed), off, as the known read says (W6: Hire staff showed every off PC as "Asking it…" for good).
         const last = seen.get(r.id);
         if (!timedOut(e)) throw e;
-        if (!last) throw Object.assign(new Error(`"${r.name}" is slow to answer: asked again with more time`), { asking: true });
+        if (!last && missed.has(r.id)) throw new Error(`"${cardName(r)}" did not answer`);
+        if (!last) throw Object.assign(new Error(`"${cardName(r)}" is slow to answer: asked again with more time`), { asking: true });
         h = last;
       }
       const slow = isSlow(r.id);
       const behind = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
       // build: the 7 characters shown beside its version ('' from an older TOMLIN); update.other: the same version with
       // different files, and update.build this PC's, for "Runs 2.0.48 but different files from this PC (build x there, y here)".
-      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, can: h.can, image: h.image, away: h.away, models: h.models?.map(m => (m.kind === 'image' ? m : { ...m, write: d.speeds.expect(speedKeys.pcKey(r.id, m.name)) ?? d.speeds.expect(speedKeys.pcKey(r.id, m.id.replace(/\.gguf$/i, ''))) ?? undefined })), allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, modelDrives: h.modelDrives ?? {}, modelsRoom: h.modelsRoom ?? null, cpu: h.cpu ?? null, memModels: h.memModels ?? null, gpu: h.gpu ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading), api: !!h.computing || !!h.gpuComputing, clock: clock.clockCard(r.name, link.clockGapOf(r.url), h.clock ?? null, clock.clockTries.get(r.id)) };
+      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, melody: h.melody ?? null, can: h.can, image: h.image, away: h.away, models: h.models?.map(m => (m.kind === 'image' ? m : { ...m, write: d.speeds.expect(speedKeys.pcKey(r.id, m.name)) ?? d.speeds.expect(speedKeys.pcKey(r.id, m.id.replace(/\.gguf$/i, ''))) ?? undefined })), allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, modelDrives: h.modelDrives ?? {}, modelsRoom: h.modelsRoom ?? null, cpu: h.cpu ?? null, memModels: h.memModels ?? null, gpu: h.gpu ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading), api: !!h.computing || !!h.gpuComputing, clock: clock.clockCard(r.name, link.clockGapOf(r.url), h.clock ?? null, clock.clockTries.get(r.id)) };
     } catch (e) {
-      return { id: r.id, name: r.name, url: r.url, ok: false, role: r.role, expires: r.expires ?? null, passEnd: r.passEnd ?? null, canAsk: r.passEnd?.canAsk === true && !r.askOut, ask: r.askOut ? { state: 'waiting', at: r.askOut.at, reason: '', held: true } : r.passEnd?.ask ?? null, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainLink: r.plainLink === true, inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), seenAt: seen.get(r.id)?.at ?? null, error: (e as Error).message, relink: relink(e), answered: (e as { answered?: boolean }).answered === true, asking: (e as { asking?: boolean }).asking === true };
+      return { id: r.id, name: r.name, url: r.url, ok: false, role: r.role, expires: r.expires ?? null, passEnd: r.passEnd ?? null, canAsk: r.passEnd?.canAsk === true && !r.askOut, ask: r.askOut ? { state: 'waiting', at: r.askOut.at, reason: '', held: true } : r.passEnd?.ask ?? null, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), seenAt: seen.get(r.id)?.at ?? null, error: (e as Error).message, relink: relink(e), answered: (e as { answered?: boolean }).answered === true, asking: (e as { asking?: boolean }).asking === true };
     }
-  })), id => s.remotes.find(r => r.id === id)?.mac);
+  })), id => {
+    const r = s.remotes.find(x => x.id === id);
+    return { mac: r?.mac, computer: brains.cleanComputer((seen.get(id)?.memory as { computer?: unknown } | null | undefined)?.computer) || r?.computer };
+  });
 }
 
 /**
  * One box, two systems (Windows with its own TOMLIN, and a Bootable USB stick) at one address, or with one network card
- * (`macOf`, as saved for each link; L41): while one of them answers, the other is off, as a PC that is switched off is,
- * not refused or "not linked any more". The one that answers names the other (`sameBoxAlso`), so the two read as one PC.
+ * (`markOf`, as saved for each link; L41): while one of them answers, the other is off, as a PC that is switched off is,
+ * not refused or "not linked any more" (`sameBox`: the name that answers there now). Only links of one kind are
+ * compared (a guest link is never one of your own PCs).
+ * It is the same box only by its marks: the same network card, or the same address and the same computer name (an
+ * old link of that PC). Then each carries the other's id (`sameBoxId`, `sameBoxAlsoIds`, the one that answers naming
+ * the others in `sameBoxAlso`), and the pages fold the off one into it (public/lib/pcwords.js foldTwins; UI walk
+ * P1-1). The same address alone is not the same box: the router may have given an HP 800 that is off the address the
+ * Z820 has now, and the HP 800 keeps its own row and name ("its address now answers as "Z820""; UI walk round 2, P2-B).
  */
-export function sameBoxOff<T extends { id: string; name: string; url: string; ok: boolean }>(rows: T[], macOf: (id: string) => string | undefined = () => undefined): (T | (T & { error: string; answered: false; relink: false; asking: false; sameBox: string }) | (T & { sameBoxAlso: string[] }))[] {
-  const card = (id: string) => (macOf(id) ?? '').toLowerCase();
+export function sameBoxOff<T extends { id: string; name: string; url: string; ok: boolean; role?: string }>(rows: T[], markOf: (id: string) => string | { mac?: string; computer?: string } | undefined = () => undefined): (T | (T & { error: string; answered: false; relink: false; asking: false; sameBox: string; sameBoxId?: string }) | (T & { sameBoxAlso: string[]; sameBoxAlsoIds: string[] }))[] {
+  const marks = (id: string) => {
+    const m = markOf(id);
+    return typeof m === 'string' || m === undefined ? { mac: (m ?? '').toLowerCase(), computer: '' } : { mac: (m.mac ?? '').toLowerCase(), computer: (m.computer ?? '').trim().toLowerCase() };
+  };
+  const sameKind = (a: T, b: T) => (a.role ?? '') === (b.role ?? '');
   const sameUrl = (a: T, b: T) => a.url === b.url;
-  const sameCard = (a: T, b: T) => card(a.id) !== '' && card(a.id) === card(b.id);
+  const sameCard = (a: T, b: T) => marks(a.id).mac !== '' && marks(a.id).mac === marks(b.id).mac;
+  const sameName = (a: T, b: T) => marks(a.id).computer !== '' && marks(a.id).computer === marks(b.id).computer;
+  /** Truly one box: its network card, or its address and its computer name. */
+  const oneBox = (a: T, b: T) => sameCard(a, b) || (sameUrl(a, b) && sameName(a, b));
   return rows.map(p => {
-    const on = p.ok ? undefined : rows.find(x => x.ok && x.id !== p.id && (sameUrl(p, x) || sameCard(p, x)));
-    if (on) return { ...p, error: `"${p.name}" is off: "${on.name}" runs on that PC now (another system ${sameUrl(p, on) ? 'at the same address' : 'with the same network card'}).`, answered: false as const, relink: false as const, asking: false as const, sameBox: on.name };
-    const also = p.ok ? rows.filter(x => !x.ok && x.id !== p.id && (sameUrl(p, x) || sameCard(p, x))).map(x => x.name) : [];
-    return also.length ? { ...p, sameBoxAlso: also } : p;
+    const near = (x: T) => x.id !== p.id && sameKind(p, x) && (sameUrl(p, x) || sameCard(p, x));
+    const on = p.ok ? undefined : rows.find(x => x.ok && near(x) && oneBox(p, x)) ?? rows.find(x => x.ok && near(x));
+    if (on && oneBox(p, on)) return { ...p, error: `"${p.name}" is off: "${on.name}" runs on that PC now (another system ${sameCard(p, on) ? 'with the same network card' : 'at the same address'}).`, answered: false as const, relink: false as const, asking: false as const, sameBox: on.name, sameBoxId: on.id };
+    if (on) return { ...p, error: `"${p.name}" is off: its address now answers as "${on.name}" (another PC or system there now).`, answered: false as const, relink: false as const, asking: false as const, sameBox: on.name };
+    const also = p.ok ? rows.filter(x => !x.ok && near(x) && oneBox(p, x)) : [];
+    return also.length ? { ...p, sameBoxAlso: also.map(x => x.name), sameBoxAlsoIds: also.map(x => x.id) } : p;
   });
 }
 
 /** What a paired PC said last, without asking again (null when it has not been asked yet). */
 export const lastHello = (id: string) => seen.get(id) ?? null;
+
+/**
+ * How long what a linked PC said is used again before an answer, in place of asking it afresh (review C9): /worker/run
+ * loads the model or refuses itself, so a hello this new cannot give a wrong answer. Longer, and its busy and away
+ * states would be stale.
+ */
+export const HELLO_FRESH_MS = 5000;
+
+/** What a linked PC said under HELLO_FRESH_MS ago, or null (then it is asked). */
+export function freshHello(id: string, now = Date.now()): (Hello & { at: number }) | null {
+  const h = seen.get(id);
+  return h && now >= h.at && now - h.at < HELLO_FRESH_MS ? h : null;
+}
 
 /**
  * A paired PC's meters now, for the top bar while a chat with someone on it is open: 'on' with the figures, 'old' when
@@ -1014,12 +1102,12 @@ export async function nodeStats(pc: string, chatModel = ''): Promise<{ state: 'o
   const chosen = chatModel ? (h?.models?.find(m => m.id === chatModel)?.name ?? chatModel) : null;
   try {
     const res = await linkFetch(r, '/worker/stats', { model: chatModel }, AbortSignal.timeout(2500));
-    if (res.status === 404) return { state: 'old', name: r.name, loaded: nodestaff.loadedThere(null, h, Date.now()), chosen };
+    if (res.status === 404) return { state: 'old', name: givenNames.get(r.id) || r.name, loaded: nodestaff.loadedThere(null, h, Date.now()), chosen };
     const raw = res.ok ? await res.json().catch(() => null) : null;
     const stats = nodestaff.cleanStats(raw);
-    return stats ? { state: 'on', stats, name: r.name, loaded: nodestaff.loadedThere(raw, h, Date.now()), chosen } : { state: 'off', name: r.name, loaded: null, chosen };
+    return stats ? { state: 'on', stats, name: givenNames.get(r.id) || r.name, loaded: nodestaff.loadedThere(raw, h, Date.now()), chosen } : { state: 'off', name: givenNames.get(r.id) || r.name, loaded: null, chosen };
   } catch {
-    return { state: 'off', name: r.name, loaded: null, chosen };
+    return { state: 'off', name: givenNames.get(r.id) || r.name, loaded: null, chosen };
   }
 }
 

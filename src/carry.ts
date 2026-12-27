@@ -10,13 +10,13 @@
 // asking) and src/jobrun/node.ts (a node answering).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, type Hash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { open, mkdir, readdir, readFile, rename, rm, stat, statfs, truncate, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { createReadStream, existsSync } from 'node:fs';
+import { open, mkdir, readdir, readFile, rename, rm, stat, statfs, truncate, utimes, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, parse, resolve, sep } from 'node:path';
 import type { SharedModel } from './nodestaff.ts';
 import type { RunnerHello } from './runnerpush.ts';
 import * as git from './gitstore.ts';
-import { writeAtomic } from './atomic.ts';
+import { inFileTurn, writeAtomic } from './atomic.ts';
 import { cleanJobList, type Job } from './drivejobs.ts';
 import { drives, theirDriveHint } from './modelhome.ts';
 import { copyDone, copyWrote, writerOf } from './download.ts';
@@ -64,14 +64,14 @@ export interface Allow {
   /**
    * "Run compute for apps" (PLAN-2026-12-11-APP-API-COMPUTE.md): a linked admin PC may run an app's WebAssembly job
    * here, on this PC's CPU and RAM (src/compute.ts). ON unless unticked (a node is set up to work for its admin PC), never
-   * for a guest, and not part of "Allow all". An untick is kept as false.
+   * for a guest; This PC's "Allow all" ticks it too. An untick is kept as false.
    */
   compute?: boolean;
   /**
    * "Run GPU compute for apps" (Phase 2, PLAN-2026-12-11-GPU-COMPUTE-IDLE-DROP.md): a linked admin PC may run an app's
    * WebGPU compute shader here on this PC's graphics card (src/gpu.ts). Its own tick, apart from "Run compute for apps":
-   * a shader is held to its buffers, but graphics drivers have faults. ON unless unticked, never for a guest, not part of
-   * "Allow all". An untick is kept as false. Windows' compiler file is still copied only after its Agree (src/gpucompiler.ts).
+   * a shader is held to its buffers, but graphics drivers have faults. ON unless unticked, never for a guest; This
+   * PC's "Allow all" ticks it too. An untick is kept as false. Windows' compiler file is still copied only after its Agree (src/gpucompiler.ts).
    */
   gpu?: boolean;
 }
@@ -186,6 +186,45 @@ export function partsPresent(first: string, names: string[]): string[] {
   return found.length ? found : [first];
 }
 
+/** A split model's parts in one folder with their sizes, by lower-case name; null when a part is missing or unreadable. */
+async function partSizes(first: string): Promise<Map<string, { path: string; bytes: number }> | null> {
+  let names: string[];
+  try {
+    names = await readdir(dirname(first));
+  } catch {
+    return null;
+  }
+  const parts = partsPresent(basename(first), names);
+  const want = /-00001-of-(\d{5})\.gguf$/i.exec(basename(first));
+  if (want && parts.length !== Number(want[1])) return null;
+  const out = new Map<string, { path: string; bytes: number }>();
+  for (const n of parts) {
+    const p = join(dirname(first), n);
+    try {
+      const s = await stat(p);
+      if (!s.isFile()) return null;
+      out.set(n.toLowerCase(), { path: p, bytes: s.size });
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
+/**
+ * Whether `other` (a model's first file) is another whole copy of the model at `keep`: every part there, of the same
+ * names and sizes, with the copy at `keep` whole too. `files`: the other copy's files, to delete while `keep` stays.
+ * `why`: 'keep' (the copy that stays is not whole), 'gone' (the other is not whole or cannot be read), 'differ'.
+ */
+export async function sameCopy(keep: string, other: string): Promise<{ why: ''; files: string[] } | { why: 'keep' | 'gone' | 'differ' }> {
+  if (resolve(keep).toLowerCase() === resolve(other).toLowerCase()) return { why: 'differ' };
+  const [a, b] = await Promise.all([partSizes(keep), partSizes(other)]);
+  if (!a) return { why: 'keep' };
+  if (!b) return { why: 'gone' };
+  if (a.size !== b.size || [...b].some(([n, f]) => a.get(n)?.bytes !== f.bytes)) return { why: 'differ' };
+  return { why: '', files: [...b.values()].map(f => f.path) };
+}
+
 /** Part numbers in words: "part 2", "parts 2-6", "parts 2, 4 and 7". */
 export function partsWords(nums: number[]): string {
   const runs: string[] = [];
@@ -291,6 +330,8 @@ export interface NetPlace {
   why: string;
   /** Kept on a Backups only PC: copied to this PC first, never straight to another linked PC. */
   backup?: boolean;
+  /** A split model with parts missing on that PC (as its hello said): never copied from there. */
+  incomplete?: true;
 }
 
 export interface NetRow {
@@ -326,8 +367,11 @@ export function networkList(pcs: NetPc[], here: { chatFiles: string[]; pictures:
     for (const m of [...pc.models, ...kept]) {
       const key = modelKey(m.kind, m.id);
       const row = rows.get(key) ?? { key, name: m.name, kind: m.kind, bytes: m.bytes, here: m.kind === 'image' ? here.pictures.includes(m.id) : chatHere.has(key.slice(5)), on: [] };
-      const why = copyWhy(pc, m.id);
-      row.on.push({ pc: pc.id, pcName: pc.name, model: m.id, copy: !why, why, ...(kept.includes(m) ? { backup: true } : {}) });
+      // A split model with parts missing there (a copy cut short left part 1 alone: the 0.0 GB GLM with Install, K7):
+      // never offered to copy, and the row takes its size from a whole copy on another PC when there is one.
+      const why = copyWhy(pc, m.id) || (m.incomplete ? `${m.name} is missing parts on "${pc.name}", so it cannot be copied from there: only a whole model can be copied` : '');
+      if (!m.incomplete && row.on.length && row.on.every(o => o.incomplete)) row.bytes = m.bytes;
+      row.on.push({ pc: pc.id, pcName: pc.name, model: m.id, copy: !why, why, ...(kept.includes(m) ? { backup: true } : {}), ...(m.incomplete ? { incomplete: true as const } : {}) });
       rows.set(key, row);
     }
   }
@@ -359,6 +403,11 @@ export function sendVideoWhy(pc: NetPc): string {
   if (why) return why;
   if (!pc.can.includes(VIDEO_CARRY)) return `"${pc.name}" runs an older TOMLIN that cannot take a video model: update it first (Network, Update)`;
   return '';
+}
+
+/** Every <name>.failed file in `dir` (a folder in memory a model is streamed to) is removed. */
+async function dropFailed(dir: string): Promise<void> {
+  for (const n of await readdir(dir).catch(() => [] as string[])) if (n.endsWith('.failed')) await rm(join(dir, n), { force: true }).catch(() => undefined);
 }
 
 /** A video is written to the drive of the PC that makes it, so a video model is never streamed into memory. */
@@ -654,6 +703,57 @@ export async function sumRange(file: string, from: number, len: number, whole?: 
   return h.digest('hex');
 }
 
+/**
+ * A range that still differs after its second read is cut into pieces of this size to find where (narrowDiff): the
+ * other PC lists a short fingerprint of each (a whole SUM_RANGE is 4096 pieces, about 80 KB of words).
+ */
+export const DIFF_PIECE = 64 * 2 ** 10;
+/** The most pieces one fingerprint answer lists, and the smallest piece asked. */
+export const DIFF_MAX_PIECES = 4096;
+export const DIFF_MIN_PIECE = 4096;
+/** The most bytes of differing pieces fetched from the other PC to compare bit by bit, and the most one answer carries. */
+export const DIFF_FETCH = 2 ** 20;
+export const DIFF_RAW_MAX = DIFF_PIECE;
+
+/** Short fingerprints (the first 16 hex of each SHA-256) of each `piece` bytes of a file from `from` to `from + len`. */
+export async function pieceSums(file: string, from: number, len: number, piece: number): Promise<string[]> {
+  const out: string[] = [];
+  let h = createHash('sha256');
+  let n = 0;
+  for await (const chunk of createReadStream(file, { start: from, end: from + len - 1 })) {
+    let c = chunk as Buffer;
+    while (c.length) {
+      const take = Math.min(piece - n, c.length);
+      h.update(c.subarray(0, take));
+      n += take;
+      c = c.subarray(take);
+      if (n === piece) {
+        out.push(h.digest('hex').slice(0, 16));
+        h = createHash('sha256');
+        n = 0;
+      }
+    }
+  }
+  if (n) out.push(h.digest('hex').slice(0, 16));
+  return out;
+}
+
+/**
+ * What the carry-sum doors answer besides a range's SHA-256, for a range that failed its check (narrowDiff): `pieces`
+ * (a piece size) lists each piece's fingerprint, `raw` gives the bytes of a small range. Null for a plain range sum;
+ * words when the ask is refused. An older TOMLIN knows neither and answers the range's SHA-256 alone.
+ */
+export async function sumDoorExtra(file: string, b: Record<string, unknown>, from: number, len: number): Promise<Record<string, unknown> | string | null> {
+  if (b.raw === true) {
+    if (len > DIFF_RAW_MAX) return 'that piece is too large.';
+    return { raw: (await readPiece(file, from, len)).toString('base64') };
+  }
+  if (b.pieces === undefined) return null;
+  const piece = Number.isSafeInteger(b.pieces) ? (b.pieces as number) : -1;
+  if (piece < DIFF_MIN_PIECE || piece > PIECE || Math.ceil(len / piece) > DIFF_MAX_PIECES) return 'those pieces are too small or too many.';
+  return { pieces: await pieceSums(file, from, len, piece) };
+}
+
 /** A received file that failed its check: cut back to `at` (the start of the first range that differs) and kept as a part. */
 export async function setAside(dest: string, at: number): Promise<void> {
   const part = partOf(dest);
@@ -677,13 +777,43 @@ export async function flushToDisk(file: string): Promise<void> {
 }
 
 /** A received file that reached its size is written out to the drive, then takes its place. False when it is not whole (it stays as a part). */
-export async function finish(part: string, dest: string, bytes: number): Promise<boolean> {
+export async function finish(part: string, dest: string, bytes: number, keepOther = false): Promise<boolean> {
   if ((await sizeOf(part)) !== bytes) return false;
   await flushToDisk(part);
+  // A file there whole at its size already (another finish of it got there first) is never removed to make way.
+  const there = await sizeOf(dest);
+  if (there === bytes) return false;
+  // `keepOther` (a model's file): another model's file of another size there is never removed either (otherModelAt).
+  if (keepOther && there > 0) return false;
   await rm(dest, { force: true });
-  await rename(part, dest);
+  await renameHeld(part, dest);
   return true;
 }
+
+/** The renames this file makes, swapped by tests to play a held file or a failed rename. */
+export const fsHooks = { rename: (from: string, to: string): Promise<void> => rename(from, to) };
+
+/**
+ * A rename tried again while a virus scanner or the indexer holds the file (about 2 s in all), as writeAtomic's swap is.
+ * Only Windows says a held file as EPERM or EACCES; elsewhere those mean the rename is not allowed, so only EBUSY is tried again.
+ */
+export async function renameHeld(from: string, to: string, tries = 12, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const held = platform === 'win32' ? ['EPERM', 'EBUSY', 'EACCES'] : ['EBUSY'];
+  for (let i = 1; ; i++) {
+    try {
+      return await fsHooks.rename(from, to);
+    } catch (e) {
+      if (i >= tries || !held.includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      await new Promise(r => setTimeout(r, 30 * i));
+    }
+  }
+}
+
+/**
+ * One finishing of a model's files at a time, keyed by its first file: two at once (two offers, or an offer and the last
+ * piece) both saw the parts full, and the second removed the file the first had just put in place (jobs round 3).
+ */
+export const finishTurn = <T>(firstFile: string, job: () => Promise<T>): Promise<T> => inFileTurn(`carry:${resolve(firstFile).toLowerCase()}`, job);
 
 // ---- Restore points kept here for linked PCs ----
 
@@ -821,6 +951,55 @@ export function nodeSide(d: NodeDeps) {
   // The files of a streamed model that lie in the memory folder (a file whole on a drive stays there).
   const inMemoryFolder = <T extends { path: string }>(files: T[]) => { const m = d.memDir?.(); return m ? files.filter(f => resolve(f.path).startsWith(resolve(m) + sep)) : []; };
   const allWhole = async (files: { path: string; bytes: number }[]) => (await Promise.all(files.map(f => sizeOf(f.path)))).every((n, k) => n === files[k].bytes);
+  /**
+   * A split chat model sent here: each part that came in whole stays a full .part, never listed, until every part of it
+   * is whole or full. Then they all take their places together, waiting for the sender's check. A send that failed part
+   * way (not only one that was stopped) left its finished parts listed as a model of its own (L4: the 397B fragment).
+   * True when every part is whole now. A part that cannot take its place (a scanner holding it past the tries) puts the
+   * ones already swapped back as full .parts, so the model is never half listed. Each part put on the drive gives back
+   * its copy held in memory ("Stream on demand"), as a single file does.
+   */
+  function splitWhole(files: { name: string; path: string; bytes: number }[], who: string, memory: boolean): Promise<boolean> {
+    // In the model's finishing turn, its sizes read inside it.
+    return finishTurn(files[0].path, async () => {
+      const sizes = await Promise.all(files.map(async f => ({ f, whole: (await sizeOf(f.path)) === f.bytes, full: (await sizeOf(partOf(f.path))) === f.bytes })));
+      if (!sizes.every(x => x.whole || x.full)) return false;
+      const swapped: string[] = [];
+      for (const { f, whole } of sizes) {
+        if (whole) continue;
+        awaitCheck(f.path);
+        if (!(await finish(partOf(f.path), f.path, f.bytes, true).catch(() => false))) {
+          if ((await sizeOf(f.path)) !== f.bytes) endCheck(f.path);
+          for (const p of swapped) {
+            // Put back to wait; one that cannot be stays whole, waiting for its check, so the next offer finishes it.
+            if (await renameHeld(p, partOf(p)).then(() => true, () => false)) {
+              endCheck(p);
+              sentWhole.delete(p);
+            }
+          }
+          return false;
+        }
+        swapped.push(f.path);
+        writing.delete(f.path);
+        sentWhole.set(f.path, who);
+        copyDone(f.path);
+      }
+      const mem = memory ? null : d.memDir?.() ?? null;
+      if (mem) for (const f of files) await rm(join(mem, f.name), { force: true }).catch(() => undefined);
+      return true;
+    });
+  }
+  /**
+   * The parts of a split model waiting full for the others are marked as used now, at each offer and each piece of that
+   * model: the 7-day sweep of unfinished files (src/oldfiles.ts, by last change) then takes them only when nobody has
+   * tried to send that model for 7 days, never while a send of it is carried on now and then.
+   */
+  async function touchHeld(files: { path: string; bytes: number }[]): Promise<void> {
+    const now = new Date();
+    for (const f of files) if ((await sizeOf(partOf(f.path))) === f.bytes) await utimes(partOf(f.path), now, now).catch(() => undefined);
+  }
+  /** A split chat model (more than one file): its parts wait for each other (splitWhole). */
+  const splitChat = (b: Record<string, unknown>, files: unknown[]) => b.kind !== 'image' && b.kind !== 'video' && files.length > 1;
   // `asked`: false for a stopped send's tidy-up, which goes on even once the tick is off.
   // `memory`: a chat model asked for with where: 'memory' ("Stream on demand") goes to the folder in RAM, not the drive.
   async function incoming(b: Record<string, unknown>, asked = true): Promise<{ files: { name: string; path: string; bytes: number; sha256?: string }[]; have: boolean; memory?: boolean } | string> {
@@ -882,8 +1061,9 @@ export function nodeSide(d: NodeDeps) {
           if (got.memory && b.kind === 'image') d.onPictureHeld?.(String(b.model), inMemoryFolder(got.files).map(x => x.name));
           return { status: 200, json: { have: true } };
         }
-        // Another chat model under the same file name: kept, and said (never deleted to make way at the last piece).
-        const other = b.kind === 'image' || b.kind === 'video' ? null : await otherModelAt(got.files);
+        // Another model under the same file name (a chat, picture or video model's file of another size): kept, and said
+        // (never deleted to make way at the last piece).
+        const other = await otherModelAt(got.files);
         if (other) return no(409, otherModelWords(other, `"${d.pcName()}"`));
         // A file of it this PC is downloading now (one another picture model shares): the send waits for that, never
         // writes the same file beside it (both were spoiled, and a piece was refused as "changed on the way").
@@ -891,11 +1071,31 @@ export function nodeSide(d: NodeDeps) {
         if (busy) return no(409, busy);
         // A part a download left with gaps is cut back to its unbroken start first: its size would say more than it holds.
         for (const f of got.files) await oneWriter(f.path);
+        // Every part of a split model already here, whole or waiting full for the others (a send cut at its last
+        // step): they take their places now, so the send has nothing left to put and is not left unfinished (L4).
+        if (splitChat(b, got.files)) {
+          await touchHeld(got.files);
+          await splitWhole(got.files, who.key, !!got.memory);
+        } else if (got.files.length === 1 && b.kind !== 'image' && b.kind !== 'video') {
+          // A chat model's one file that came whole but could not take its place (a held file): it takes it now.
+          const f = got.files[0];
+          await finishTurn(f.path, async () => {
+            if ((await sizeOf(f.path)) === f.bytes || (await sizeOf(partOf(f.path))) !== f.bytes) return;
+            awaitCheck(f.path);
+            if (await finish(partOf(f.path), f.path, f.bytes, true).catch(() => false)) {
+              sentWhole.set(f.path, who.key);
+              copyDone(f.path);
+            } else if ((await sizeOf(f.path)) !== f.bytes) endCheck(f.path);
+          });
+        }
         // A file already whole says so (all its bytes), so the sender skips it instead of sending it again.
         const at = await Promise.all(got.files.map(async f => ((await sizeOf(f.path)) === f.bytes ? f.bytes : sizeOf(partOf(f.path)))));
         const need = got.files.reduce((n, f, k) => n + f.bytes - Math.min(at[k], f.bytes), 0);
         const dir = got.memory ? dirname((inMemoryFolder(got.files)[0] ?? got.files[0]).path) : dirname(got.files[0].path);
         const roomHere = async () => roomWhy(need, await room(dir), got.memory ? `"${d.pcName()}" (the memory it holds models in)` : `"${d.pcName()}"`, got.memory ? SPARE : d.spare ?? SPARE);
+        // A copy streamed into memory before that failed its check (set aside as <name>.failed by TOMLIN 2.3.51 or
+        // earlier) is never used, and memory is not swept as a drive is: it is let go now, so its memory counts as room.
+        if (got.memory && inMemoryFolder(got.files).length) await dropFailed(dir);
         let why = await roomHere();
         // Memory is needed: a picture model streamed here before and not loaded now is let go, and the room is asked again.
         if (why && got.memory && b.kind === 'image' && d.freeMemory?.()) why = await roomHere();
@@ -911,7 +1111,7 @@ export function nodeSide(d: NodeDeps) {
         // A file already whole here is never written over by a copy (only its unfinished part takes pieces).
         // (It answers with all its bytes, so a sender whose last answer was lost carries on with the next file.)
         if ((await sizeOf(f.path)) === f.bytes) return { status: 409, json: { error: `${basename(f.path)} is already whole on "${d.pcName()}".`, at: f.bytes } };
-        const other = b.kind === 'image' || b.kind === 'video' ? null : await otherModelAt([f]);
+        const other = await otherModelAt([f]);
         if (other) return no(409, otherModelWords(other, `"${d.pcName()}"`));
         const busy = downloadingOf([f]);
         if (busy) return no(409, busy);
@@ -919,8 +1119,10 @@ export function nodeSide(d: NodeDeps) {
         // Said before the write: a download of this file asked for meanwhile waits for the copy.
         copyWrote(f.path);
         await oneWriter(f.path);
-        // The files of it already in keep waiting for the sender's check while the rest comes.
+        // The files of it already in keep waiting for the sender's check while the rest comes, and the parts of a split
+        // model waiting full for the rest are marked as used (touchHeld).
         for (const x of got.files) touchCheck(x.path);
+        if (splitChat(b, got.files)) await touchHeld(got.files.filter(x => x.path !== f.path));
         const r = await addPiece(partOf(f.path), int(b.from), piece);
         if ('error' in r) return { status: 409, json: r };
         if (r.at > f.bytes) {
@@ -938,9 +1140,16 @@ export function nodeSide(d: NodeDeps) {
         // its place, so no listing of the folder between the two sees it as installed. A picture or video model's file
         // was held against its registry's SHA-256 just above.
         const waits = r.at === f.bytes && b.kind !== 'image' && b.kind !== 'video';
-        if (waits) awaitCheck(f.path);
-        const done = r.at === f.bytes && (await finish(partOf(f.path), f.path, f.bytes));
-        if (waits && !done) endCheck(f.path);
+        // A part of a split model waits, unfinished and unlisted, until the others are whole too; then all take their
+        // places together, the memory copies given back (L4).
+        if (waits && splitChat(b, got.files)) return { status: 200, json: { at: r.at, done: await splitWhole(got.files, who.key, !!got.memory) } };
+        // In the model's finishing turn, as an offer's finishing is.
+        const done = r.at === f.bytes && (await finishTurn(got.files[0].path, async () => {
+          if (waits) awaitCheck(f.path);
+          const ok = await finish(partOf(f.path), f.path, f.bytes, true);
+          if (waits && !ok && (await sizeOf(f.path)) !== f.bytes) endCheck(f.path);
+          return ok;
+        }));
         if (done) {
           writing.delete(f.path);
           sentWhole.set(f.path, who.key);
@@ -984,6 +1193,10 @@ export function nodeSide(d: NodeDeps) {
           const from = int(b.from);
           const len = int(b.length);
           if (!f || from < 0 || len <= 0 || len > SUM_RANGE || from + len > f.bytes) return no(400, 'that range is not part of the model.');
+          // A range that failed its check, narrowed down (narrowDiff): its pieces' fingerprints, or a small range's bytes.
+          const extra = await sumDoorExtra(f.path, b, from, len);
+          if (typeof extra === 'string') return no(400, extra);
+          if (extra) return { status: 200, json: { ...extra, bytes: f.bytes } };
           return { status: 200, json: { sha256: await sumRange(f.path, from, len), bytes: f.bytes } };
         }
         const got = await incoming(b);
@@ -996,6 +1209,10 @@ export function nodeSide(d: NodeDeps) {
         if (have !== f.bytes) return no(404, `${basename(f.path)} is not whole on "${d.pcName()}" (${have} of ${f.bytes} bytes).`);
         // Its check is under way: it and the other files of the model wait on (unlisted) while ranges are read.
         for (const x of got.files) touchCheck(x.path);
+        // A range that failed the sender's check, narrowed down (narrowDiff): its pieces' fingerprints, or a small range's bytes.
+        const extra = await sumDoorExtra(f.path, b, from, len);
+        if (typeof extra === 'string') return no(400, extra);
+        if (extra) return { status: 200, json: { ...extra, bytes: have } };
         // The copy is read back from its drive, not from the memory kept of it since it was written (src/diskread.ts):
         // `disk` says whether it was, so the sender's words never claim a read of the drive that did not happen.
         if (b.whole !== true) {
@@ -1055,6 +1272,30 @@ export function nodeSide(d: NodeDeps) {
         // Only a file this same PC sent here is set aside (test/modelmoveon.test.ts).
         if (sentWhole.get(f.path) !== who.key) return { status: 200, json: { aside: false } };
         sentWhole.delete(f.path);
+        // In memory ("Stream on demand"): let go, not set aside. This PC sent it whole into memory, nobody had it there
+        // before, memory is not swept as a drive is, and it is gone at the next start anyway: kept as <name>.failed it
+        // held the model's whole size till then, so no other model could be streamed (seen on a USB stick: 16.3 GB of 31).
+        if (got.memory && inMemoryFolder([f]).length) {
+          await rm(f.path, { force: true });
+          endCheck(f.path);
+          writing.delete(f.path);
+          // A split model with one bad part cannot be loaded from the rest: its other parts in this memory are let go
+          // too (L13), not left holding their room till the next stream or start. A part another PC is writing now stays.
+          const also: string[] = [];
+          for (const o of inMemoryFolder(got.files)) {
+            if (o.path === f.path) continue;
+            const w = writing.get(o.path);
+            if (w && w.pc !== who.key && Date.now() - w.at < 120_000) continue;
+            const had = (await sizeOf(o.path)) > 0 || (await sizeOf(partOf(o.path))) > 0;
+            await rm(o.path, { force: true });
+            await rm(partOf(o.path), { force: true });
+            endCheck(o.path);
+            writing.delete(o.path);
+            sentWhole.delete(o.path);
+            if (had) also.push(o.name);
+          }
+          return { status: 200, json: { aside: false, dropped: true, ...(also.length ? { also } : {}) } };
+        }
         const to = `${f.path}.failed`;
         await rm(to, { force: true });
         await rename(f.path, to);
@@ -1074,6 +1315,10 @@ export function nodeSide(d: NodeDeps) {
           // A .part a download here writes is the download's, not the stopped send's: it stays.
           if (writerOf(f.path) === 'download') continue;
           copyDone(f.path);
+          // A whole part of a split model, waiting for the others, is kept as it is (unlisted): sent again, the send
+          // carries on from it instead of sending it all again (L4). The 7-day sweep takes it if it is never finished.
+          // Never in memory: a stopped send to RAM gives all of it back.
+          if (!got.memory && got.files.length > 1 && b.kind !== 'image' && b.kind !== 'video' && (await sizeOf(partOf(f.path))) === f.bytes) continue;
           await rm(partOf(f.path), { force: true });
         }
         return { status: 200, json: { ok: true } };
@@ -1352,13 +1597,23 @@ export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; 
   if (gap) throw new Error(`${gap.name} is missing ${partsWords(gap.missing)} on that PC, so it was not copied: only a whole model can be moved or sent. Download it again there, or find its other parts.`);
   const where = await o.dest(files);
   if (typeof where === 'string') throw new Error(where);
+  // A file of another size already where one goes (another model of that name, any kind): kept, and said, never deleted.
+  const other = await otherModelAt(files.map((f, k) => ({ path: where[k], bytes: f.bytes })));
+  if (other) throw new Error(otherModelWords(other, 'This PC'));
   const bytes = files.reduce((n, f) => n + f.bytes, 0);
   let before = 0;
   // The files this pull wrote (not the ones it found whole already): a copy that fails its check deletes these.
   const wrote: string[] = [];
+  // The parts of a split model that came whole, waiting as full .parts for the rest. Those from an earlier try are marked
+  // as used now, so the 7-day sweep of unfinished files does not take them while the copy is carried on (L4).
+  const held: number[] = [];
+  const now = new Date();
+  for (const [k, f] of files.entries()) if ((await sizeOf(partOf(where[k]))) === f.bytes) await utimes(partOf(where[k]), now, now).catch(() => undefined);
   for (const [k, f] of files.entries()) {
     const part = partOf(where[k]);
     if ((await sizeOf(where[k])) === f.bytes) {
+      // Left whole by a try whose swap could not be put back: this copy's own, so a failed check deletes it too.
+      if (leftWhole.delete(resolve(where[k]).toLowerCase())) wrote.push(where[k]);
       before += f.bytes;
       continue;
     }
@@ -1375,18 +1630,46 @@ export async function pull(w: Wire, o: { kind: 'chat' | 'image'; model: string; 
       for (const x of wrote) touchCheck(x);
       at = r.at;
     }
+    // A part of a split chat model stays a full .part, never listed, until every part has come: a copy that failed
+    // part way left its finished parts listed as a model of its own (L4). Carried on, a full part is not fetched again.
+    if (o.kind === 'chat' && files.length > 1) {
+      if ((await sizeOf(part)) !== f.bytes) throw new Error('the copy came in at the wrong size, so it was not used. Press it again.');
+      held.push(k);
+      before += f.bytes;
+      continue;
+    }
     // A chat model's file is not listed until verifyPulled proves it (src/checking.ts): said before it takes its place.
     if (o.kind === 'chat') awaitCheck(where[k]);
-    if (!(await finish(part, where[k], f.bytes))) {
+    if (!(await finish(part, where[k], f.bytes, true))) {
       endCheck(where[k]);
       throw new Error('the copy came in at the wrong size, so it was not used. Press it again.');
     }
     wrote.push(where[k]);
     before += f.bytes;
   }
+  // Every part has come: they take their places together, each waiting for verifyPulled.
+  // One that cannot take its place puts the ones already swapped back as full parts: never half a model listed.
+  const swapped: string[] = [];
+  for (const k of held) {
+    awaitCheck(where[k]);
+    if (!(await finish(partOf(where[k]), where[k], files[k].bytes, true).catch(() => false))) {
+      if ((await sizeOf(where[k])) !== files[k].bytes) endCheck(where[k]);
+      for (const p of swapped) {
+        // One that cannot be put back stays whole, waiting for its check, and the next copy counts it as its own.
+        if (await renameHeld(p, partOf(p)).then(() => true, () => false)) endCheck(p);
+        else leftWhole.add(resolve(p).toLowerCase());
+      }
+      throw new Error('the copy came in, but its parts could not take their places (another program may hold them). Press it again.');
+    }
+    swapped.push(where[k]);
+  }
+  wrote.push(...swapped);
   o.progress({ done: bytes, bytes });
   return { files: where, wrote };
 }
+
+/** Parts a pull put in place, then could not put back to wait when another part failed (lower-case whole paths). */
+const leftWhole = new Set<string>();
 
 /** A pulled copy that failed its check: deletes the files this pull wrote, so a retry copies them again (it would skip a whole one).
  *  True when every file of the copy went (a file found whole before the pull is left: it was not this copy's). */
@@ -1410,6 +1693,17 @@ export async function push(w: Wire, o: { kind: CarryKind; model: string; name: s
   const at0 = Array.isArray(offer.at) ? offer.at.map(int) : [];
   const bytes = o.files.reduce((n, f) => n + f.bytes, 0);
   let before = 0;
+  try {
+    await sendFiles();
+  } catch (e) {
+    // A send into that PC's memory that failed (not one stopped, which tidies up itself): what came of it is let go
+    // there, as memory is not swept like a drive (jobs round 3). Asked once; a PC that cannot be reached keeps it.
+    if (o.where === 'memory' && !o.signal.aborted) await w.ask('/worker/carry-drop', ask).catch(() => undefined);
+    throw e;
+  }
+  o.progress({ done: bytes, bytes });
+  return true;
+  async function sendFiles() {
   for (const [k, f] of o.files.entries()) {
     let at = Math.max(0, at0[k] ?? 0);
     if (at > f.bytes) at = 0;
@@ -1432,8 +1726,7 @@ export async function push(w: Wire, o: { kind: CarryKind; model: string; name: s
     }
     before += f.bytes;
   }
-  o.progress({ done: bytes, bytes });
-  return true;
+  }
 }
 
 /**
@@ -1461,6 +1754,191 @@ export function whichSide(v: SentVerdict): { side: 'here' | 'there' | 'both' | '
 }
 
 /**
+ * What a range that still differed after its second read showed when looked at closer (narrowDiff, then a read on both
+ * PCs again about a minute later), so the words can say whether a PC's memory or the way there is the likely cause.
+ * - narrowed: false when the other PC could not list the range's pieces (an older TOMLIN, or it did not answer);
+ * - piecesDiffer / pieces: of the range's `piece`-byte pieces, how many have another fingerprint on the two PCs;
+ * - compared, bytesDiffer, bitsDiffer, first: of the differing pieces fetched (at most DIFF_FETCH bytes), how many,
+ *   the bytes and bits that differ, and the file offsets of the first few differing bytes;
+ * - pattern: 'bit-flips' (each wrong byte one bit off: memory likely), 'whole-pieces' (pieces wrong through or zero:
+ *   the network or the write likely), 'mixed', 'none' (every piece matched when read in pieces: the difference came
+ *   and went), 'unknown' (not narrowed, or the bytes could not be fetched);
+ * - there / here: whether the range read on that PC (this PC) gave another fingerprint at any of its reads, the last
+ *   about a minute after the second: 'changed', 'same', 'stopped' (Stop was pressed while it waited), 'failed' (the
+ *   read again could not be made);
+ * - copy: where the copy checked lies ('memory': streamed into the other PC's memory; 'drive'), and `side`: which PC
+ *   holds it ('there' for a send, 'here' for a pull).
+ */
+export interface RangeDiff {
+  file: string;
+  from: number;
+  length: number;
+  narrowed: boolean;
+  piece: number;
+  pieces: number;
+  piecesDiffer: number;
+  compared: number;
+  bytesDiffer: number;
+  bitsDiffer: number;
+  first: number[];
+  pattern: 'bit-flips' | 'whole-pieces' | 'mixed' | 'none' | 'unknown';
+  there: 'changed' | 'same' | 'stopped' | 'failed';
+  here: 'changed' | 'same' | 'stopped' | 'failed';
+  copy: 'memory' | 'drive';
+  side: 'there' | 'here';
+}
+
+/** How long after a range's second read it is read again on both PCs (a copy in faulty memory changes as it sits). */
+export const REREAD_AFTER = 60_000;
+/** The wait verifySent and verifyPulled use when their caller names none (tests set it short). */
+export const diffTiming = { rereadAfter: REREAD_AFTER };
+
+const bitsOf = (x: number) => {
+  let n = 0;
+  for (let v = x; v; v &= v - 1) n++;
+  return n;
+};
+
+/**
+ * Narrows a range that differs down to its pieces: the other PC lists each piece's fingerprint (`askThere` with
+ * `pieces`), this PC reads its own the same way, and the differing pieces' bytes are fetched (`raw`, at most
+ * DIFF_FETCH bytes) and compared bit by bit. Never throws: an older TOMLIN there (no `pieces` in its answer) or a link
+ * that fails gives `narrowed: false`.
+ */
+export async function narrowDiff(askThere: (b: Record<string, unknown>) => Promise<Record<string, unknown>>, path: string, from: number, len: number, piece = DIFF_PIECE): Promise<Pick<RangeDiff, 'narrowed' | 'piece' | 'pieces' | 'piecesDiffer' | 'compared' | 'bytesDiffer' | 'bitsDiffer' | 'first' | 'pattern'>> {
+  piece = Math.max(piece, DIFF_MIN_PIECE, Math.ceil(len / DIFF_MAX_PIECES));
+  const count = Math.ceil(len / piece);
+  const none = { narrowed: false, piece, pieces: count, piecesDiffer: 0, compared: 0, bytesDiffer: 0, bitsDiffer: 0, first: [] as number[], pattern: 'unknown' as const };
+  let theirs: string[];
+  let mine: string[];
+  try {
+    const [a, m] = await Promise.all([askThere({ from, length: len, pieces: piece }), pieceSums(path, from, len, piece)]);
+    if (!Array.isArray(a.pieces) || a.pieces.length !== count || !a.pieces.every(x => typeof x === 'string')) return none;
+    theirs = a.pieces as string[];
+    mine = m;
+  } catch {
+    return none;
+  }
+  const differ = mine.flatMap((s, i) => (s === theirs[i] ? [] : [i]));
+  const out = { ...none, narrowed: true, piecesDiffer: differ.length, pattern: (differ.length ? 'unknown' : 'none') as RangeDiff['pattern'] };
+  const first: number[] = [];
+  let flips = 0;
+  let whole = 0;
+  let fetched = 0;
+  for (const i of differ) {
+    const at = from + i * piece;
+    const n = Math.min(piece, from + len - at);
+    if (fetched + n > DIFF_FETCH) break;
+    let there: Buffer;
+    let here: Buffer;
+    try {
+      const [a, h] = await Promise.all([askThere({ from: at, length: n, raw: true }), readPiece(path, at, n)]);
+      if (typeof a.raw !== 'string') break;
+      there = Buffer.from(a.raw, 'base64');
+      here = h;
+    } catch {
+      break;
+    }
+    if (there.length !== n || here.length !== n) break;
+    fetched += n;
+    out.compared++;
+    let bytes = 0;
+    let bits = 0;
+    let oneBit = true;
+    for (let j = 0; j < n; j++) {
+      const x = there[j] ^ here[j];
+      if (!x) continue;
+      bytes++;
+      const b = bitsOf(x);
+      bits += b;
+      if (b !== 1) oneBit = false;
+      if (first.length < 5) first.push(at + j);
+    }
+    out.bytesDiffer += bytes;
+    out.bitsDiffer += bits;
+    const zero = (b: Buffer) => b.every(v => v === 0);
+    // Wrong through (an eighth or more of its bytes, or one side all zero): a piece lost or written wrong on the way.
+    if ((bytes && (zero(there) || zero(here))) || bytes * 8 >= n) whole++;
+    else if (bytes && oneBit && bytes <= 8) flips++;
+  }
+  out.first = first;
+  if (out.compared) out.pattern = flips === out.compared ? 'bit-flips' : whole === out.compared ? 'whole-pieces' : 'mixed';
+  return out;
+}
+
+/** Waits `ms`, or less when `signal` is aborted: false then. */
+const waitFor = (ms: number, signal: AbortSignal) =>
+  new Promise<boolean>(done => {
+    if (signal.aborted) return done(false);
+    if (ms <= 0) return done(true);
+    const t = setTimeout(() => {
+      signal.removeEventListener('abort', stop);
+      done(true);
+    }, ms);
+    const stop = () => {
+      clearTimeout(t);
+      done(false);
+    };
+    signal.addEventListener('abort', stop, { once: true });
+  });
+
+/**
+ * Reads a failed range again on both PCs once `after` ms have passed since `since` (cancelled by `signal`, the
+ * transfer's Stop), and says for each PC whether any of its reads gave another fingerprint. Never throws.
+ */
+async function rereadLater(o: { readThere: () => Promise<string>; readHere: () => Promise<string>; there: string[]; here: string[]; since: number; after: number; signal: AbortSignal }): Promise<Pick<RangeDiff, 'there' | 'here'>> {
+  if (!(await waitFor(o.since + o.after - Date.now(), o.signal))) return { there: 'stopped', here: 'stopped' };
+  const [t, h] = await Promise.all([o.readThere().catch(() => null), o.readHere().catch(() => null)]);
+  const said = (reads: string[], last: string | null) => (last === null ? 'failed' : new Set([...reads, last]).size > 1 ? 'changed' : 'same');
+  return { there: said(o.there, t), here: said(o.here, h) };
+}
+
+const sizeWords = (n: number) => (n >= 2 ** 20 && n % 2 ** 20 === 0 ? `${n / 2 ** 20} MB` : `${Math.round(n / 1024)} KB`);
+
+/**
+ * The plain words for a RangeDiff, said after a failed check's own words: what the closer look found, and what a read
+ * again a minute later showed. `pc`: the other PC's name.
+ */
+export function diffWords(d: RangeDiff, pc: string): string {
+  const range = `bytes ${d.from} to ${d.from + d.length}`;
+  let found: string;
+  if (!d.narrowed) found = `The difference could not be narrowed down: "${pc}" runs an older TOMLIN that cannot list a range's pieces, or did not answer`;
+  else if (d.pattern === 'none') found = `Cut into ${sizeWords(d.piece)} pieces, every piece of ${range} matched on both PCs: the difference came and went between reads`;
+  else {
+    const n = `${d.piecesDiffer} of the ${d.pieces} pieces of ${sizeWords(d.piece)} in ${range} differ${d.piecesDiffer === 1 ? 's' : ''}`;
+    if (!d.compared) found = `Narrowed down: ${n}; their bytes could not be fetched to compare`;
+    else {
+      const at = d.first.length ? `, first at byte ${d.first.join(', ')}` : '';
+      const looks =
+        d.pattern === 'bit-flips' ? 'single bit flips, so a PC\'s RAM is the likely cause'
+        : d.pattern === 'whole-pieces' ? 'whole pieces wrong or zero, so the network or the write is the likely cause'
+        : 'mixed: some bytes one bit off, others wrong through';
+      const of = d.compared < d.piecesDiffer ? `the first ${d.compared} compared byte by byte` : `compared byte by byte`;
+      found = `Narrowed down: ${n}; ${of}, ${d.bytesDiffer} byte${d.bytesDiffer === 1 ? '' : 's'} (${d.bitsDiffer} bit${d.bitsDiffer === 1 ? '' : 's'}) differ${d.bytesDiffer === 1 ? 's' : ''}${at}: ${looks}`;
+    }
+  }
+  const copyOn = d.side === 'there' ? `"${pc}"` : 'this PC';
+  const inMemory = d.copy === 'memory' && d.side === 'there';
+  let later: string;
+  if (d.there === 'stopped') later = 'it was not read again a minute later, as Stop was pressed';
+  else if (d.there === 'failed' && d.here === 'failed') later = 'it could not be read again a minute later';
+  else {
+    const parts: string[] = [];
+    if (d.there === 'changed') parts.push(inMemory ? 'the copy changed while it sat in memory: that PC\'s RAM is flipping bits' : `read again on "${pc}", it gave another fingerprint: that PC's RAM or drive is giving back changing bytes`);
+    if (d.here === 'changed') parts.push('read again on this PC, it gave another fingerprint: this PC\'s RAM or drive is giving back changing bytes');
+    if (!parts.length) {
+      const same = d.there === 'same' && d.here === 'same' ? 'on both PCs' : d.there === 'same' ? `on "${pc}"` : 'on this PC';
+      parts.push(`read again ${same} a minute later it was unchanged, so the copy on ${copyOn} did not change while it sat ${d.copy === 'memory' && d.side === 'there' ? 'in memory' : 'there'}`);
+    }
+    later = parts.join('; ');
+  }
+  return `${found}; ${later}.`;
+}
+
+/** A failed check's words with what the closer look found (diffWords) said after them; the words as they are without one. */
+export const withDiff = (words: string, d: RangeDiff | null, pc: string): string => (d ? `${words.replace(/\s+$/, '')}${/[.!?]$/.test(words.trim()) ? '' : '.'} ${diffWords(d, pc)}` : words);
+
+/**
  * Checks that a linked PC holds the same bytes as this PC's model files: each file's size, then its SHA-256 in ranges of
  * SUM_RANGE, hashed on both PCs. Null when everything matches, else why not (nothing is changed on either PC, unless
  * `onBad` is given: it is told the file that differs first). A PC that cannot answer, or a dropped link, throws: the copy
@@ -1471,7 +1949,7 @@ export function whichSide(v: SentVerdict): { side: 'here' | 'there' | 'both' | '
  * TOMLIN's list of published files (`onWhich` is told what it says): `onBad` (setting the copy there aside) is not asked
  * when the file there is the published one, as this PC's file is then the damaged one, or another version.
  */
-export async function verifySent(w: Wire, o: { kind: CarryKind; model: string; name: string; files: FileRef[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number; onBad?: (file: number) => Promise<void>; where?: 'memory'; onWhole?: (file: number, sha256: string) => void; onWhich?: (v: SentVerdict) => void; published?: HashIndex; onDisk?: (all: boolean) => void }): Promise<string | null> {
+export async function verifySent(w: Wire, o: { kind: CarryKind; model: string; name: string; files: FileRef[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number; onBad?: (file: number) => Promise<void>; where?: 'memory'; onWhole?: (file: number, sha256: string) => void; onWhich?: (v: SentVerdict) => void; published?: HashIndex; onDisk?: (all: boolean) => void; onDiff?: (d: RangeDiff) => void; rereadAfter?: number }): Promise<string | null> {
   // Whether every range of the copy there was read back from its drive (it says so: an older TOMLIN does not, so false).
   let disk = true;
   const step = Math.min(SUM_RANGE, o.range ?? SUM_RANGE);
@@ -1504,9 +1982,17 @@ export async function verifySent(w: Wire, o: { kind: CarryKind; model: string; n
         disk &&= got2.disk === true;
         continue;
       }
+      // Only a caller that asks (onDiff) has the range looked at closer, before the copy there is set aside or let go.
+      const since = Date.now();
+      const sumThere = (x: Record<string, unknown>) => w.ask('/worker/carry-sum', { ...ask, file: k, ...x });
+      const narrow = o.onDiff ? await narrowDiff(sumThere, f.path, at, len) : null;
       // Only a caller that asks (onWhich) has both whole files read again: a backup's failed copy is dropped anyway.
       const which = o.onWhich ? await readBoth(w, ask, f, k, step, o, before, bytes) : null;
       if (which) o.onWhich?.(which);
+      if (narrow) {
+        const later = await rereadLater({ readThere: async () => String((await sumThere({ from: at, length: len })).sha256), readHere: () => sumRange(f.path, at, len), there: [String(got.sha256), String(got2.sha256)], here: [mine, again], since, after: o.rereadAfter ?? diffTiming.rereadAfter, signal: o.signal });
+        o.onDiff?.({ file: f.name, from: at, length: len, ...narrow, ...later, copy: o.where === 'memory' ? 'memory' : 'drive', side: 'there' });
+      }
       if (which?.there?.kind !== 'match') await o.onBad?.(k);
       return `${f.name} differs from this PC's file (bytes ${at} to ${at + len})`;
     }
@@ -1543,7 +2029,7 @@ async function readBoth(w: Wire, ask: Record<string, unknown>, f: FileRef, k: nu
  * on both PCs at once. Null when everything matches, else why not (nothing is changed on either PC). A PC that cannot
  * answer, or a dropped link, throws: the copy is then not proved.
  */
-export async function verifyPulled(w: Wire, o: { kind: 'chat' | 'image'; model: string; paths: string[]; wrote?: string[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number; onWhole?: (file: number, name: string, sha256: string) => void; onDisk?: (all: boolean) => void }): Promise<string | null> {
+export async function verifyPulled(w: Wire, o: { kind: 'chat' | 'image'; model: string; paths: string[]; wrote?: string[]; progress: (p: Progress) => void; signal: AbortSignal; range?: number; onWhole?: (file: number, name: string, sha256: string) => void; onDisk?: (all: boolean) => void; onDiff?: (d: RangeDiff) => void; rereadAfter?: number }): Promise<string | null> {
   const step = Math.min(SUM_RANGE, o.range ?? SUM_RANGE);
   // Whether every range of the copy here was read back from its drive, not from memory (src/diskread.ts).
   let disk = true;
@@ -1578,6 +2064,15 @@ export async function verifyPulled(w: Wire, o: { kind: 'chat' | 'image'; model: 
           log.info('carry', `${f.name}: bytes ${at} to ${at + len} read differently once, the same when read again: carried on`);
           disk &&= read2.disk;
           continue;
+        }
+        // Only a caller that asks (onDiff) has the range looked at closer, before the file is cut back.
+        if (o.onDiff) {
+          const since = Date.now();
+          const sumThere = (x: Record<string, unknown>) => w.ask('/worker/carry-sum', { kind: o.kind, model: o.model, source: true, file: k, ...x });
+          const narrow = await narrowDiff(sumThere, o.paths[k], at, len);
+          const later = await rereadLater({ readThere: async () => String((await sumThere({ from: at, length: len })).sha256), readHere: async () => (await diskSumRange(o.paths[k], at, len)).sha256, there: [String(theirs.sha256), String(theirs2.sha256)], here: [mine, again], since, after: o.rereadAfter ?? diffTiming.rereadAfter, signal: o.signal });
+          for (const p of o.paths) touchCheck(p);
+          o.onDiff({ file: f.name, from: at, length: len, ...narrow, ...later, copy: 'drive', side: 'here' });
         }
         // A file that was already whole here before this copy (not written by it) is never cut back: it is this PC's own.
         if (o.wrote && !o.wrote.includes(o.paths[k])) return `${f.name} differs from the file there (bytes ${at} to ${at + len}); the one here was already on this PC before this copy and was left as it is`;
@@ -1670,8 +2165,20 @@ export type TransferRun = (progress: (p: Partial<Pick<Transfer, 'done' | 'bytes'
 export function doorFault(e: unknown): string {
   const x = e as NodeJS.ErrnoException;
   if (x?.code === 'ENOSPC' || x?.code === 'EDQUOT') return 'its disk is full, so what was sent could not be kept. Free some space on that PC, then press it again to carry on from where it stopped';
+  // A folder on a drive that is not there now (models kept on D:, and D: is gone): said by its drive letter only.
+  const root = x?.code === 'ENOENT' && typeof x.path === 'string' ? parse(x.path).root : '';
+  if (root && /^[A-Za-z]:[\\/]$/.test(root) && !existsSync(root)) return `it keeps its models on ${root.slice(0, 2).toUpperCase()}, and that drive is not there now. Choose where its new models go (Storage, Keep new models here, for that PC), then press it again`;
   if (typeof x?.code === 'string' && /^E[A-Z]+$/.test(x.code)) return `a file there could not be used (${x.code}). The details are in its log`;
   return x?.message ?? String(e);
+}
+
+/**
+ * How the linked-PC door answers a fault: a mistake in this PC's own code (a TypeError and the like) is this PC's fault,
+ * said in plain words as 500, never as the other PC's mistake and never with its raw message; the rest as before.
+ */
+export function doorFaultAnswer(e: unknown): { status: number; error: string } {
+  if (e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError) return { status: 500, error: 'Something went wrong on this PC; its log says what.' };
+  return { status: 400, error: doorFault(e) };
 }
 
 /**
@@ -1695,9 +2202,9 @@ export class Transfers {
   private running = 0;
   private waiting: { job: Transfer; go: () => void }[] = [];
 
-  /** `label`: a linked PC's name for the log, told apart from another of the same name (the name given by default). */
+  /** `label`: a linked PC as the log names it (src/jobrun/copies.ts: src/pclog.ts pcLogId); its quoted name by default. */
   private label: (pc: string, pcName: string) => string;
-  constructor(label: (pc: string, pcName: string) => string = (_pc, pcName) => pcName) {
+  constructor(label: (pc: string, pcName: string) => string = (_pc, pcName) => `"${pcName}"`) {
     this.label = label;
   }
 
@@ -1765,12 +2272,12 @@ export class Transfers {
       job.state = 'done';
       job.said = said;
       // A projects backup that went is said in the log too, so a gap (none since a given day) can be seen there.
-      if (job.kind === 'projects') log.info('transfer', `projects backed up to "${this.label(job.pc, job.pcName)}": ${said}`);
+      if (job.kind === 'projects') log.info('transfer', `projects backed up to ${this.label(job.pc, job.pcName)}: ${said}`);
     }, e => {
       job.state = ac.signal.aborted ? 'stopped' : 'failed';
       job.said = ac.signal.aborted ? Transfers.stopped(job.kind, job.pcName) : (e as Error).message;
       // Every failed transfer is said in the log (2 Dec 2026: a copy refused on 1 Dec left no line on either PC).
-      if (!ac.signal.aborted) log.warn('transfer', `${job.kind} of "${job.what}" with "${this.label(job.pc, job.pcName)}" failed at ${job.bytes ? Math.floor((job.done / job.bytes) * 100) : 0}%: ${job.said}`);
+      if (!ac.signal.aborted) log.warn('transfer', `${job.kind} of "${job.what}" with ${this.label(job.pc, job.pcName)} failed at ${job.bytes ? Math.floor((job.done / job.bytes) * 100) : 0}%: ${job.said}`);
     }).finally(() => {
       job.ended = Date.now();
       delete job.away;

@@ -1,7 +1,8 @@
 // A Videographer's chat: make a clip from the words typed, follow it, stop it, and the Videos shelf (src/clips.ts,
 // src/gallery.ts ClipShelf). The engine here is set with setVideoRunner (src/server.ts); a hire on a linked PC uses RemoteVideoRunner; TOMLIN_FAKE_VIDEO=1 (a dev switch, never set by the
 // app) uses the pretend runner in test/fakeclip.ts so the flow can be seen without a graphics card.
-import { createReadStream } from 'node:fs';
+import { CAMERAS, cleanCamera, withCamera } from '../shots.ts';
+import { sendRanged } from '../rangesend.ts';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { basename, extname, join, resolve } from 'node:path';
@@ -98,15 +99,16 @@ export async function startChosen(b: Record<string, unknown>): Promise<{ png: Bu
 }
 
 /**
- * This PC's runner, with room made on the card before each clip: chat models loaded here and not answering are unloaded
- * first (src/server/pictures.ts roomForClip; read when used, as pictures.ts loads after this file).
+ * This PC's runner, with the card kept for each clip: a picture model on it and chat models loaded here and not
+ * answering are unloaded first, and no picture goes on the card until the clip ends (src/server/pictures.ts clipOnCard;
+ * read when used, as pictures.ts loads after this file). A linked PC's clip made here keeps the node's own rule
+ * (src/jobrun/node.ts videoNode makeRoom); the picture side's refusal holds for it too (src/video.ts videoBusy).
  */
 const hereWithRoom = (r: VideoRunner | null): VideoRunner | null => r && {
   installed: () => r.installed(),
   make: async (job, onProgress, signal) => {
-    const freed = await import('./pictures.ts').then(m => m.roomForClip()).catch(() => [] as string[]);
-    if (freed.length) console.log(`Unloaded ${freed.join(' and ')} (not answering) to make room on the card for a clip.`);
-    return r.make(job, onProgress, signal);
+    const room = await import('./pictures.ts').catch(() => null);
+    return room ? room.clipOnCard(() => r.make(job, onProgress, signal), signal) : r.make(job, onProgress, signal);
   },
 };
 
@@ -128,7 +130,7 @@ const viewOut = (v: ReturnType<Clips['view']>) => (v ? { ...v, line: progressLin
 
 export const clipsGet: Routes = {
   // What a clip can be: lengths, sizes (`hd`: only for a hire whose model is made for 720p) and qualities, and the low-disk line.
-  '/api/clips/options': async ({ res }) => json(res, 200, { maxSeconds: MAX_CLIP_SECONDS, sizes: CLIP_SIZES, qualities: CLIP_QUALITIES, maxSteps: STEPS_MAX, maxSeed: SEED_MAX, lowDisk: await roomLine() }),
+  '/api/clips/options': async ({ res }) => json(res, 200, { maxSeconds: MAX_CLIP_SECONDS, sizes: CLIP_SIZES, qualities: CLIP_QUALITIES, cameras: CAMERAS.map(({ id, label, words }) => ({ id, label, words })), maxSteps: STEPS_MAX, maxSeed: SEED_MAX, lowDisk: await roomLine() }),
   // ?id=<clip>: one clip on the shelf, with how it was made (the clip viewer).
   '/api/clips/one': async ({ res, url }) => {
     const c = await clipShelf.get(String(url.searchParams.get('id') ?? '').slice(0, 40));
@@ -243,7 +245,7 @@ async function makeClip(res: ServerResponse, b: Record<string, unknown>) {
     // go into the negative prompt, as for a picture; the chat keeps what was typed.
     const e = await expandForChat(ask.prompt, into.id);
     const negative = e.used.length ? withAvoid(ask.negative, e.avoid) : ask.negative;
-    const v = clips.start({ ...ask, prompt: e.used.length ? e.prompt : ask.prompt, ...(negative ? { negative } : {}), model, who: to.who, name: member.name.split(/\s+/)[0], chat: into.id, pc, pcName, ...(startPicture ? { startPicture } : {}), ...(start ? { start } : {}) });
+    const v = clips.start({ ...ask, prompt: withCamera(e.used.length ? e.prompt : ask.prompt, cleanCamera(b.camera)), ...(negative ? { negative } : {}), model, who: to.who, name: member.name.split(/\s+/)[0], chat: into.id, pc, pcName, ...(startPicture ? { startPicture } : {}), ...(start ? { start } : {}) });
     if ('refused' in v) {
       if (startPicture) await rm(startPicture, { force: true }).catch(() => undefined);
       if (start?.fresh) await rm(start.file, { force: true }).catch(() => undefined);
@@ -285,20 +287,7 @@ export async function clipFile(req: IncomingMessage, res: ServerResponse, p: str
   const f = rel === null ? null : await clipShelf.file(rel);
   const size = f ? await stat(f.path).then(s => s.size, () => -1) : -1;
   if (!f || size < 0) return json(res, 404, { error: 'That clip is not on the shelf any more.' }), true;
-  const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
   const head = { 'content-type': f.mime, 'accept-ranges': 'bytes', ...SECURITY_HEADERS, 'cache-control': 'no-store' };
-  if (range && (range[1] || range[2])) {
-    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
-    const end = range[1] && range[2] ? Math.min(size - 1, Number(range[2])) : size - 1;
-    if (start > end || start >= size) {
-      res.writeHead(416, { 'content-range': `bytes */${size}`, ...SECURITY_HEADERS });
-      return res.end(), true;
-    }
-    res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
-    createReadStream(f.path, { start, end }).pipe(res);
-    return true;
-  }
-  res.writeHead(200, { ...head, 'content-length': size });
-  createReadStream(f.path).pipe(res);
+  sendRanged(req, res, f.path, size, head, { ...SECURITY_HEADERS });
   return true;
 }

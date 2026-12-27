@@ -7,6 +7,7 @@
 // test/guestpass.test.ts (and at the real doors in test/guestdoors.test.ts).
 import { randomBytes, randomInt } from 'node:crypto';
 import { pairKey } from './link.ts';
+import { cleanName } from './share.ts';
 import type { GuestFolders } from './externalfolder.ts';
 
 export type PassLength = 'day' | 'week' | 'none';
@@ -94,7 +95,7 @@ export function passLive(p: GuestPass, now = Date.now()): boolean {
 }
 
 /** A label as typed: letters, digits, spaces and . ' - only, 40 at most. */
-const cleanLabel = (v: unknown) => String(v ?? '').replace(/[^\w .'-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+const cleanLabel = (v: unknown) => cleanName(String(v ?? '').replace(/\s+/g, ' '));
 const cleanIds = (v: unknown, most = 200) => [...new Set((Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string' && !!x && x.length <= 300))].slice(0, most);
 
 /** A new pass for this node (`nodeId`): the record to keep, and its code to show once. */
@@ -141,9 +142,9 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/ask-answer', '/worker/back', '/worker/owner-set', '/worker/claim', '/worker/claim-state', '/worker/log', '/worker/switch',
   '/worker/fetch-start', '/worker/fetch-state', '/worker/fetch-stop', '/worker/dl-queue', '/worker/dl-cancel', '/worker/dl-again', '/worker/dl-clear', '/worker/dl-remove',
   '/worker/runner-offer', '/worker/runner-put', '/worker/runner-state', '/worker/runner-drop', '/worker/runner-remove',
-  '/worker/run-set', '/worker/model-remove', '/worker/ctx-set', '/worker/free', '/worker/let-go', '/worker/load',
+  '/worker/run-set', '/worker/model-remove', '/worker/failed-remove', '/worker/ctx-set', '/worker/free', '/worker/let-go', '/worker/load',
   '/worker/update-offer', '/worker/update-put', '/worker/update-finish', '/worker/update-drop', '/worker/update-pin',
-  '/worker/carry-files', '/worker/carry-get', '/worker/carry-offer', '/worker/carry-put', '/worker/carry-drop', '/worker/carry-sum', '/worker/carry-aside', '/worker/carry-checked',
+  '/worker/carry-files', '/worker/carry-get', '/worker/carry-offer', '/worker/carry-put', '/worker/carry-drop', '/worker/carry-sum', '/worker/carry-aside', '/worker/carry-checked', '/worker/stream-said',
   '/worker/backup-list', '/worker/backup-get', '/worker/backup-put',
   '/worker/git-files', '/worker/git-get', '/worker/git-have', '/worker/git-log', '/worker/git-commit', '/worker/git-put',
   '/worker/max-open', '/worker/cluster-test', '/worker/passes-put', '/worker/peer-put', '/worker/cluster-set', '/worker/peer-hello', '/worker/peer-ping', '/worker/peer-copy', '/worker/pass-ask', '/worker/pass-answer', '/worker/power-off', '/worker/perm-set', '/worker/compute', '/worker/compute-stop', '/worker/gpu-compute',
@@ -158,11 +159,17 @@ export const HOST_ONLY_DOORS: readonly string[] = [
   '/worker/linux-state', '/worker/linux-put', '/worker/linux-plan', '/worker/linux-install', '/worker/linux-drop',
   // A Bootable USB stick's drives, and installing TOMLIN onto one, for its admin PC only (src/driveinstall.ts).
   '/worker/drive-list', '/worker/drive-install', '/worker/drive-state',
+  // Melody on startup on a Bootable USB stick, switched by its admin PC (src/melodyswitch.ts).
+  '/worker/melody-set',
   '/worker/nvfix-check', '/worker/nvfix-start',
+  // A Linux node's RAM test and the kernel's memory errors (src/jobrun/doors/ramtest.ts): a host's only.
+  '/worker/ram-test',
   // The answer to "possible loop detected - end now?" in a host's watched chat (src/jobrun/loopask.ts); a guest is never asked.
   '/worker/loop',
   // The admin PC sets this PC's clock to its own time (src/clocksync.ts CLOCK_DOOR); a guest never may.
   '/worker/clock-set',
+  // The MCP servers this PC offers its linked PCs (src/mcp/linked.ts): listed and called by a host only.
+  '/worker/mcp-list', '/worker/mcp-call',
 ];
 
 /**

@@ -273,7 +273,15 @@ export class SdVideoRunner implements VideoRunner {
     }
     const said = tail.join('\n');
     if (end.error) throw new VideoFault('crashed', VIDEO_WORDS.noStart(end.error.message));
-    if (OUT_OF_MEMORY.test(said)) {
+    let bytes = 0;
+    try {
+      bytes = (await stat(out)).size;
+    } catch {
+      // not written
+    }
+    // Out-of-memory words count only when the run failed or made nothing: a run that logged them, recovered and made
+    // its clip keeps it.
+    if (OUT_OF_MEMORY.test(said) && (end.code !== 0 || !bytes)) {
       await rm(out, { force: true });
       throw new VideoFault('out-of-memory', VIDEO_WORDS.outOfMemory);
     }
@@ -282,12 +290,6 @@ export class SdVideoRunner implements VideoRunner {
       if (dllNotFound(end.code)) throw new VideoFault('crashed', VIDEO_WORDS.noStart(dllLine()));
       const how = end.code !== null ? `exit code ${end.code}` : end.signal ? `ended by ${end.signal}` : 'no exit code';
       throw new VideoFault('crashed', VIDEO_WORDS.crashed(how));
-    }
-    let bytes = 0;
-    try {
-      bytes = (await stat(out)).size;
-    } catch {
-      // not written
     }
     if (!bytes) throw new VideoFault('crashed', VIDEO_WORDS.noFile);
     return { file: out, mime: 'video/webm', bytes, seconds: job.seconds, width: job.width, height: job.height, model: job.model, tookMs: took };

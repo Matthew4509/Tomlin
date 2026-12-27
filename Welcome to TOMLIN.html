@@ -214,7 +214,7 @@
       <div class="feature">
         <div class="words">
           <h3>Link the other PCs in your home</h3>
-          <p>On another PC, tick <b>Enable this PC as a node</b>. On yours, <b>Find PCs on my network</b> and type its setup code. The link is encrypted, and the other PC keeps no history of the work beyond token counts and an answer you have not collected yet.</p>
+          <p>On another PC, tick <b>Use this PC as a node</b>. On yours, <b>Find PCs on my network</b> and type its setup code. The link is encrypted, and the other PC keeps no history of the work beyond token counts and an answer you have not collected yet.</p>
           <ul class="facts">
             <li><b>The PC's owner stays in charge</b>: each linked PC has its own app lock, and its owner decides what linked PCs may do there.</li>
             <li><b>Backups only</b>: a PC that keeps backups and takes no other work.</li>
@@ -234,9 +234,9 @@
       <div class="feature">
         <div class="words">
           <h3>Download a model once</h3>
-          <p>Models are big. <b>My local LLMs</b> lists every model your linked PCs share, and copies one across your home network instead of downloading it again. A copy cut short carries on where it stopped.</p>
+          <p>Models are big. <b>Models on my other PCs</b> lists every model your linked PCs share, and copies one across your home network instead of downloading it again. A copy cut short carries on where it stopped.</p>
         </div>
-        <figure class="shot"><img src="public/help-llms.webp" width="860" height="720" loading="lazy" alt="My local LLMs: models shared by linked PCs, some already on this PC and some with Get a copy from Worker PC; restore points on linked PCs below"></figure>
+        <figure class="shot"><img src="public/help-llms.webp" width="860" height="720" loading="lazy" alt="Models on my other PCs: models shared by linked PCs, some already on this PC and some with Get a copy from Worker PC; restore points on linked PCs below"></figure>
       </div>
 
       <div class="feature flip">
@@ -302,7 +302,7 @@
       <div class="panel">
         <table>
           <tr><th scope="row">Your workspace</th><td>The folder TOMLIN keeps its own work in: every project made with Lets create a project, and the files your staff write and save. It is inside TOMLIN's data folder unless you choose another one. The whole workspace is backed up with no tick: everything in it except <code>.git</code> and <code>node_modules</code> folders.</td></tr>
-          <tr><th scope="row">Backed up</th><td>Your workspace, and each project ticked <b>Copy this project to my other PCs</b>, every 10 minutes when something changed; every version is kept. Your chats, staff and settings as a restore point, only when you press <b>Back up to it now</b>; the newest 3 are kept on each PC.</td></tr>
+          <tr><th scope="row">Backed up</th><td>Your workspace, and each project ticked <b>Copy this project to my other PCs</b>, every 10 minutes when something changed; the newest 30 versions are kept on each PC, under 20 GB or a tenth of its drive; older ones are removed. Your chats, staff and settings as a restore point, only when you press <b>Back up to it now</b>; the newest 3 are kept on each PC.</td></tr>
           <tr><th scope="row">Not backed up</th><td>Anything else on your PC (Documents, Desktop, Pictures, email, other folders). Files over 256 MB inside a ticked project. A project's git history: only its files go. Models: they are copied only to the PCs you send them to.</td></tr>
           <tr><th scope="row">Good to know</th><td>Backups go only to your own PCs on your home network, never to the cloud, so a fire, flood or theft at home can take every copy. Backups are not locked on the PC that keeps them: whoever uses that PC can open them.</td></tr>
           <tr><th scope="row">For everything else</th><td>These free tools are made by other people. We don't make, check or support them, so read about each one and choose for yourself. <b>Syncthing</b> keeps a folder the same on several PCs, like Dropbox without the cloud (deleting a file deletes it everywhere unless you turn on its old versions). <b>Kopia</b> or <b>restic</b>: versioned backups of the folders you choose, to another drive, PC or network folder. <b>UrBackup</b> makes one PC a backup server for your others. <b>Windows File History</b> is already in Windows and keeps old versions of your files on another drive or network folder.</td></tr>

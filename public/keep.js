@@ -27,7 +27,7 @@ function waitForRestart(before) {
 function keepSaid(lines, after) {
   const title = el('h2', { id: 'keep-title', text: lines.title });
   // A note to read ("Update Successful!", "Your data"): an X at the top right of its title line closes it, no OK at
-  // the foot (his ask, 5 Dec 2026). One with its own ending (`after`: TOMLIN starting again) keeps that instead.
+  // the foot. One with its own ending (`after`: TOMLIN starting again) keeps that instead.
   const head = after ? title : el('div', { class: 'dlg-top' }, title,
     el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => keepDlg.close() }));
   keepDlg.replaceChildren(el('div', { class: 'help-body' },
@@ -82,7 +82,10 @@ function askBringIn(k) {
       fault.hidden = false;
     }
   } });
+  // Start empty is for good (the offer is not made again): asked first, in the window.
+  const emptyAsk = el('p', { class: 'keep-ask', hidden: true });
   const empty = el('button', { class: 'btn', type: 'button', text: 'Start empty', onclick: async () => {
+    if (!(await askHere(emptyAsk, 'Start empty for good? Importing is not offered again. The older copies keep their own data.', 'Start empty', 'Go back'))) return;
     keepDlg.oncancel = null;
     try {
       await api('/api/keep', { do: 'start-empty' });
@@ -100,6 +103,7 @@ function askBringIn(k) {
     el('p', { class: 'hint', text: 'Chats, staff, pictures, memory, settings and PC links are copied (the old folder keeps its own). Models and the parts that run them on a graphics card are moved, so nothing downloads again. TOMLIN starts again to do it.' }),
     el('p', { class: 'hint', text: 'Start empty is for good: this question is not asked again. Not sure yet? Decide later asks again the next time TOMLIN starts.' }),
     fault,
+    emptyAsk,
     el('div', { class: 'team-actions keep-actions' }, wait,
       el('span', { class: 'keep-go' }, go, el('span', { id: 'keep-moves', class: 'hint', text: 'moves the model files' })),
       empty)));
@@ -172,7 +176,7 @@ app.keepBox = () => {
   const backups = app.setRow({ icon: 'backup', name: 'Backups', about: 'Reading…', side: backNow, inside: [
     listed,
     el('div', { class: 'set-line set-foot' },
-      el('p', { class: 'set-note', text: 'Keeps the newest 5, then daily, weekly and quarterly. Models are not included.' }),
+      el('p', { class: 'set-note', text: 'Keeps the newest 5, then daily, weekly and quarterly, while they fit in a tenth of the drive. Models are not included.' }),
       // A4: a new PC links to the PC that kept the backups, then asks for them there by backup name and PIN.
       app.setButton('Get my backups from a linked PC', () => {
         /** @type {HTMLDialogElement | null} */ (document.querySelector('dialog.mute-dlg[open], #settings[open]'))?.close();
@@ -189,9 +193,11 @@ app.keepBox = () => {
       return el('tr', {}, el('td', { text: when, title: x.name }), el('td', { class: 'set-dim', text: how }), el('td', { class: 'set-dim', text: keepMb(x.bytes) }),
         el('td', { class: 'set-end' }, app.setButton('Put back', async () => {
           backups.open = true;
-          if (!(await askHere(ask, `Put back the backup from ${keepName(x.name)}? Your data as it is now is backed up first, then TOMLIN starts again.`, 'Put it back', 'Not now', false))) return;
+          // One that came back from another PC unchecked says so first (deep audit SEC-04), and is sent as asked about.
+          const asked = `${x.unchecked && k.uncheckedAsk ? `${k.uncheckedAsk} ` : ''}Put back the backup from ${keepName(x.name)}? Your data as it is now is backed up first, then TOMLIN starts again.`;
+          if (!(await askHere(ask, asked, 'Put it back', 'Not now', false))) return;
           try {
-            afterPlanned(await api('/api/keep', { do: 'restore', name: x.name }), 'Putting a backup back', k.startedAt);
+            afterPlanned(await api('/api/keep', { do: 'restore', name: x.name, ...(x.unchecked ? { unchecked: true } : {}) }), 'Putting a backup back', k.startedAt);
           } catch (err) {
             note.textContent = err.message;
           }
@@ -202,19 +208,37 @@ app.keepBox = () => {
   api('/api/keep').then(draw, err => (note.textContent = err.message));
   // How often the projects go to the linked PCs that keep backups (Network): only what changed is sent each time.
   const every = /** @type {HTMLSelectElement} */ (el('select', { id: 'project-backup-every', 'aria-label': 'Back up projects to linked PCs' },
+    el('option', { value: '0', text: 'Off' }),
     el('option', { value: '10', text: 'Every 10 minutes (busy: the network and the linked PCs)' }),
     el('option', { value: '60', text: 'Every hour' }),
     el('option', { value: '1440', text: 'Once a day' })));
   every.addEventListener('change', async () => {
     try {
       await api('/api/settings', { projectBackupMinutes: Number(every.value) });
-      note.textContent = `Projects are backed up to linked PCs ${every.selectedOptions[0].text.toLowerCase()} from now on.`;
+      note.textContent = every.value === '0' ? 'Project backups are off: nothing is sent to other PCs.' : `Projects are backed up to linked PCs ${every.selectedOptions[0].text.toLowerCase()} from now on.`;
+      void drawWhere();
     } catch (err) {
       note.textContent = err.message;
     }
   });
-  api('/api/models').then(m => { every.value = String(m.settings?.projectBackupMinutes ?? 60); }).catch(() => undefined);
-  const projects = app.setRow({ icon: 'backup', name: 'Project backups to linked PCs', about: 'How often your projects go to the linked PCs that keep them. Only what changed is sent.', side: every });
+  // Where they go, once on: the linked PCs that keep backups (their "Enable backups" is on), or that there is none.
+  const where = el('span', { class: 'set-where', role: 'status' });
+  const drawWhere = async () => {
+    if (every.value === '0') return void (where.textContent = '');
+    try {
+      const net = await api('/api/network?known=1');
+      const keepers = (net.pcs ?? []).filter(p => p.projects === '');
+      const when = t => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+      where.textContent = keepers.length
+        ? `Goes to: ${keepers.map(p => `${p.name}${p.projectsDone?.at ? ` (last ${when(p.projectsDone.at)})` : ''}`).join(', ')}. Only what changed is sent.`
+        : 'No backup PC set: on the PC that should keep them, pick Backup as its primary purpose (This PC there).';
+    } catch {
+      where.textContent = '';
+    }
+  };
+  api('/api/models').then(m => { every.value = String(m.settings?.projectBackupMinutes ?? 0); void drawWhere(); }).catch(() => undefined);
+  const projects = app.setRow({ icon: 'backup', name: 'Project backups to linked PCs', about: 'Set how often backups of your projects are run.', side: every });
+  projects.querySelector('.set-txt')?.append(where);
   return app.setPart('Your data', app.setCard(folder, backups, projects), note);
 };
 

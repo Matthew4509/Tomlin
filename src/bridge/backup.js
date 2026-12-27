@@ -15,8 +15,6 @@ const Settings = require('./settings');
 const { writeZip, checkZip } = require('../zip.ts');
 
 const FOLDER_NAME = 'TOMLIN Backups';
-// The demo's made-up backup drive: in temp, outside TOMLIN's folders, so its zips are never shipped or scanned.
-const DEMO_DRIVE = path.join(os.tmpdir(), 'tomlin-demo-backup-drive');
 const INDEX_NAME = 'backups-index.json';
 // The first guess at speed (bytes of project per second, writing and reading back together) until a drive has done a
 // backup. Measured on a 511 MB project, SSD to SSD: about 65 MB/s, deflate being most of it; a USB stick writes slower.
@@ -543,4 +541,4 @@ function create({ dataDir, listDrives, keyOf, host = os.hostname(), version = ''
   return { view, addDrive, forgetDrive, setListed, setKeep, setFull, rowOf, plan, start, cancel, stopNow, status: jobView, needs, history, revOf, folderOf: id => (st.drives.find(d => d.id === id) || null), where, mins, gb };
 }
 
-module.exports = { create, walk, leftOut, FOLDER_NAME, DEMO_DRIVE, INDEX_NAME, LEAVE_OUT_TEXT, FIRST_GUESS, FAT32_MAX };
+module.exports = { create, walk, leftOut, FOLDER_NAME, INDEX_NAME, LEAVE_OUT_TEXT, FIRST_GUESS, FAT32_MAX };

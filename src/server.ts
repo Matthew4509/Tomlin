@@ -5,29 +5,31 @@
 // request and sends it to the area that answers it.
 import './timernames.ts';
 import { cutSlowClients, keepSocketsOpen } from './sockettimeouts.ts';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { log } from './log.ts';
+import { log, notSaved } from './log.ts';
+import { dataStarted } from './keep.ts';
 import { keepReasoned, REASONED_FILE } from './engine.ts';
 import { watchLoop } from './loopwatch.ts';
 import { takeWaitDoor } from './waitdoor.ts';
 import { followStarted } from './installer.ts';
 import { roleOf } from './staff.ts';
-import { gateOf } from './applock.ts';
+import { gateOf, otherSiteAsks } from './applock.ts';
 import { followAppsEntry, refreshTray } from './trayfresh.ts';
 import { moveStartup } from './autostart.ts';
-import { ALREADY_RUNNING, AskError, HOME, PORT, ROOT, type Route, type Routes, VERSION, apiError, body, decoded, hooks, saidError, json, starting, staff, staticFile, store, modelsHome, backupsHome, runtimes, notifier, mutes } from './server/core.ts';
+import { ALREADY_RUNNING, AskError, HOME, PORT, ROOT, type Route, type Routes, VERSION, apiError, body, decoded, hooks, saidError, json, starting, staff, staticFile, store, modelsHome, backupsHome, runtimes, notifier, mutes, chatModels } from './server/core.ts';
 import { startDiskCare } from './diskcare.ts';
 import { readStick } from './usbnode.ts';
 import { settingsGet, settingsPost } from './server/settings.ts';
-import { appLock, appLockAction, appLockOn, appLockView, appOk } from './server/locks.ts';
+import { appLock, appLockAction, appLockOn, appLockView, appOk, takeSeat, withSeat } from './server/locks.ts';
 import { images, loadModel, openAiChat, panesGet, panesPost, unloadPane } from './server/panes.ts';
 import './server/preload.ts';
 import { answeringGet, answeringPost, askOnce } from './server/answering.ts';
 import { faceFile, offHost, peopleGet, peoplePost } from './server/people.ts';
 import { addDoc, chatGet, chatPost } from './server/chat.ts';
+import { subagentsGet } from './server/subagents.ts';
 import { helpGet, helpPost } from './server/help.ts';
 import { picturesGet, picturesPost } from './server/pictures.ts';
 import { clipFile, clipHooks, clipsGet, clipsPost } from './server/clips.ts';
@@ -74,6 +76,7 @@ import { setVideoRunner } from './server/clips.ts';
 import { videoRunner } from './video.ts';
 import { videoNode } from './jobrun/node.ts';
 import { appApi, appHooks, appsGet, appsPost, carriesAppKey } from './server/apps.ts';
+import { mcpGet, mcpPost } from './server/mcp.ts';
 
 /** Microsoft Edge, which opens TOMLIN in a window of its own (app mode); null when it is not on this PC. */
 function appWindowBrowser(): string | null {
@@ -159,11 +162,107 @@ function routesOf(...tables: Routes[]): Map<string, Route> {
   }
   return all;
 }
-const GET = routesOf(helpGet, usbGet, remoteGet, backupHomeGet, toolsGet, panesGet, teamGet, hfGet, torrentsGet, noticesGet, settingsGet, thispcGet, workGet, chatGet, peopleGet, answeringGet, placesGet, cardsGet, picturesGet, clipsGet, voiceGet, shotsGet, costsGet, queueGet, queueSplitGet, recommendGet, boardGet, styleSamplesGet, pairingGet, agentsGet, installGet, selfUpdateGet, runtimesGet, finderGet, runnerCheckGet, toolTestGet, faultsGet, videoGet, todoGet, sitecheckGet, videoModelsGet, modelHomeGet, backupsGet, appsGet, jobRoutes.getRoutes, images.getRoutes);
-const POST = routesOf(helpPost, usbPost, remotePost, backupHomePost, toolsPost, settingsPost, teamPost, workPost, chatPost, noticesPost, panesPost, thispcPost, hfPost, torrentsPost, answeringPost, peoplePost, picturesPost, clipsPost, voicePost, shotsPost, owedPost, placesPost, cardsPost, costsPost, queuePost, queueSplitPost, boardPost, pairingPost, agentsPost, installPost, selfUpdatePost, runtimesPost, finderPost, runnerCheckPost, toolTestPost, faultsPost, videoPost, todoPost, sitecheckPost, videoModelsPost, modelHomePost, backupsPost, appsPost, jobRoutes.postRoutes, images.postRoutes);
+const GET = routesOf(
+  helpGet,
+  usbGet,
+  remoteGet,
+  backupHomeGet,
+  toolsGet,
+  panesGet,
+  teamGet,
+  hfGet,
+  torrentsGet,
+  noticesGet,
+  settingsGet,
+  thispcGet,
+  workGet,
+  chatGet,
+  subagentsGet,
+  peopleGet,
+  answeringGet,
+  placesGet,
+  cardsGet,
+  picturesGet,
+  clipsGet,
+  voiceGet,
+  shotsGet,
+  costsGet,
+  queueGet,
+  queueSplitGet,
+  recommendGet,
+  boardGet,
+  styleSamplesGet,
+  pairingGet,
+  agentsGet,
+  installGet,
+  selfUpdateGet,
+  runtimesGet,
+  finderGet,
+  runnerCheckGet,
+  toolTestGet,
+  faultsGet,
+  videoGet,
+  todoGet,
+  sitecheckGet,
+  videoModelsGet,
+  modelHomeGet,
+  backupsGet,
+  appsGet,
+  mcpGet,
+  jobRoutes.getRoutes,
+  images.getRoutes,
+);
+const POST = routesOf(
+  helpPost,
+  usbPost,
+  remotePost,
+  backupHomePost,
+  toolsPost,
+  settingsPost,
+  teamPost,
+  workPost,
+  chatPost,
+  noticesPost,
+  panesPost,
+  thispcPost,
+  hfPost,
+  torrentsPost,
+  answeringPost,
+  peoplePost,
+  picturesPost,
+  clipsPost,
+  voicePost,
+  shotsPost,
+  owedPost,
+  placesPost,
+  cardsPost,
+  costsPost,
+  queuePost,
+  queueSplitPost,
+  boardPost,
+  pairingPost,
+  agentsPost,
+  installPost,
+  selfUpdatePost,
+  runtimesPost,
+  finderPost,
+  runnerCheckPost,
+  toolTestPost,
+  faultsPost,
+  videoPost,
+  todoPost,
+  sitecheckPost,
+  videoModelsPost,
+  modelHomePost,
+  backupsPost,
+  appsPost,
+  mcpPost,
+  jobRoutes.postRoutes,
+  images.postRoutes,
+);
 // The app API (/app/v1, src/server/apps.ts) does nothing of its own: each of its routes goes through these.
 appHooks.route = (method, path) => (method === 'GET' ? GET : POST).get(path);
-appHooks.load = (id, what, req, res) => loadModel(Object.assign(['', encodeURIComponent(id), what], { index: 0, input: '' }) as RegExpExecArray, req, res);
+appHooks.load = loadModel;
 
 // The holding page's socket (src/waitdoor.ts) when it is listening, so the port never goes quiet; else a new one.
 // Runner faults and whole answers go to the run history (the crash notice reads it).
@@ -175,7 +274,11 @@ if (!process.env.TOMLIN_FAKE_VIDEO) {
   videoNode.setRunner(localVideo);
 }
 const server = takeWaitDoor() ?? createServer();
-server.on('request', async (req, res) => {
+/** A /v1 path: its refusals are in the OpenAI shape ({error: {message, type, code}}), which OpenAI's clients read. */
+const isV1 = (path: string) => path === '/v1' || path.startsWith('/v1/');
+/** Each answer has its own seat (src/server/locks.ts takeSeat): the page's own /api calls fill it once they pass the lock. */
+server.on('request', (req, res) => withSeat(() => answer(req, res)));
+async function answer(req: IncomingMessage, res: ServerResponse) {
   try {
     // Only this PC, by its own address (a web page cannot reach in by another name), and a browser page from
     // another site cannot post here. Programs on this PC (no Origin header) can use the API.
@@ -186,6 +289,12 @@ server.on('request', async (req, res) => {
     const url = URL.parse(req.url ?? '/', `http://${req.headers.host}`);
     if (!url) return json(res, 400, { error: 'That address cannot be read.' });
     const p = url.pathname;
+    // A browser page of another site or another port on this PC (an <img>, a link, a GET that sends no Origin) is not
+    // answered on the API, nor sent the unlock cookie's answers (S1, T9). Programs send no Sec-Fetch-Site and pass.
+    if (otherSiteAsks(p, req.headers['sec-fetch-site'], `${BRIDGE_PATH}api/`)) {
+      const said = 'Only TOMLIN\'s own page or a program on this PC can use this.';
+      return isV1(p) ? apiError(res, 403, said, 'forbidden') : json(res, 403, { error: said });
+    }
     // An app's key opens only the app API: a call carrying one is never the page, so no page route (keys, the lock,
     // permissions, anything else) answers it. While locked, the lock's 423 comes first, as for any program.
     const appKeyed = carriesAppKey(req) && (p === '/api' || p.startsWith('/api/') || p.startsWith(`${BRIDGE_PATH}api/`));
@@ -204,6 +313,8 @@ server.on('request', async (req, res) => {
       if (gate === 'shut' && !appOk(req)) return json(res, 423, { error: 'TOMLIN is locked. Type the PIN to open it.', locked: true });
     }
     if (appKeyed) return notForApps();
+    // The page's own call, past the lock: its open browser is this PC's admin, so the app lock PIN is not asked again.
+    if (p === '/api' || p.startsWith('/api/')) takeSeat(req, res);
     if (req.method === 'GET' && p.startsWith('/preview/')) return void (await previewFile(res, p));
     // The app API for other programs on this PC: its own key on every call, its own small list of routes.
     if (p === '/app' || p.startsWith('/app/')) return void (await appApi(req, res, p));
@@ -223,15 +334,20 @@ server.on('request', async (req, res) => {
       // A gallery picture's file (src/images.ts); the image area's exact paths are in GET above.
       if (await images.get(req, res, url)) return;
       if (!p.startsWith('/api/') && !p.startsWith('/v1/')) return void (await staticFile(res, p));
-      return json(res, 404, { error: 'Not found.' });
+      return isV1(p) ? apiError(res, 404, 'Not found.', 'not_found') : json(res, 404, { error: 'Not found.' });
     }
-    if (req.method !== 'POST') return json(res, 405, { error: 'Not allowed.' });
+    if (req.method !== 'POST') return isV1(p) ? apiError(res, 405, 'Not allowed.', 'method_not_allowed') : json(res, 405, { error: 'Not allowed.' });
 
     if (p === '/v1/chat/completions') return void (await openAiChat(req, res));
     if (p === '/v1/images/generations') return void (await images.openAi(req, res, await body(req)));
 
     const load = /^\/api\/models\/([^/]+)\/(load|unload)$/.exec(p);
-    if (load) return await loadModel(load, req, res);
+    if (load) {
+      // A broken %-escape names no model (said as it was sent).
+      const id = decoded(load[1]);
+      if (id === null) return json(res, 404, { error: `There is no model ${load[1]}.` });
+      return await loadModel(id, load[2] as 'load' | 'unload', req, res);
+    }
     const paneOff = /^\/api\/panes\/(chat|image)\/unload$/.exec(p);
     if (paneOff) return await unloadPane(paneOff, res);
 
@@ -242,15 +358,18 @@ server.on('request', async (req, res) => {
     const route = POST.get(p);
     if (route) return void (await route({ req, res, url, p, b }));
     if (await projectPost(p, b, res)) return;
-    return json(res, 404, { error: 'Not found.' });
+    return isV1(p) ? apiError(res, 404, 'Not found.', 'not_found') : json(res, 404, { error: 'Not found.' });
   } catch (error) {
     // A request the asker got wrong (not JSON, too large) is answered with its own status and words, not logged as a fault.
-    if (error instanceof AskError && !res.headersSent) return json(res, error.status, { error: error.message });
+    if (error instanceof AskError && !res.headersSent) {
+      if (!isV1((req.url ?? '').split('?')[0])) return json(res, error.status, { error: error.message });
+      return apiError(res, error.status, error.message, error.status === 413 ? 'request_too_large' : 'invalid_request_error');
+    }
     log.error(`${req.method} ${(req.url ?? '').split('?')[0]}`, error);
     if (!res.headersSent) json(res, 500, { error: saidError(error) });
     else res.end();
   }
-});
+}
 
 server.on('error', (error: NodeJS.ErrnoException) => {
   console.error(error.code === 'EADDRINUSE'
@@ -267,12 +386,15 @@ const started = () => {
   console.log(`TOMLIN ${VERSION} is running at http://127.0.0.1:${PORT}  (nothing is loaded until you press Connect; ${process.env.TOMLIN_TRAY === '1' ? 'quit it from its icon by the clock' : 'close this window to stop'})`);
   console.log(`Your chats, staff, pictures and downloaded models are kept in ${HOME.home}`);
   if (TEST_START) return;
+  // Started whole: the data is marked as this copy's from now on (an older copy then refuses it, src/keep.ts U4). Not in
+  // a test start, which never writes the data's version (round 2 F10).
+  void dataStarted(HOME).catch(e => log.warn('app', `The data's version could not be marked: ${(e as Error).message}`));
   // An install's current.txt follows the copy that started, so the installed program starts this one next time.
   followStarted(ROOT, process.env, line => log.info('app', line));
   // A new copy started by Start TOMLIN.cmd after an update from a linked PC: it answered, so it is kept (no going back).
   // "Start TOMLIN when this PC starts" moves to it only now that it has answered (the copy before it left it as it was).
   const prev = process.env.TOMLIN_PREV;
-  if (prev) void writeFile(join(ROOT, '.started-ok'), '').catch(() => undefined);
+  if (prev) void writeFile(join(ROOT, '.started-ok'), '').catch(notSaved('app', '.started-ok'));
   if (prev) void moveStartup(prev, ROOT).catch(() => undefined);
   // Started again after a new copy failed to start: "Start TOMLIN when this PC starts", if it points at that copy (an
   // older copy moved it before the new one started), points here again.
@@ -294,7 +416,7 @@ const started = () => {
   // What could fill a drive is kept within bounds, and a nearly full drive is said (src/diskcare.ts lists each cleanup).
   // The downloads list carries on where it was (src/dlqueue.ts): the one that was running starts again from its .part.
   resumeDownloads();
-  startDiskCare({ data: HOME.data, models: () => [modelsHome.dir(), HOME.models], get keptRoot() { return backupsHome.dir(); }, runtimes, notifier, mutes, stick: readStick() !== null });
+  startDiskCare({ data: HOME.data, models: () => [modelsHome.dir(), HOME.models], get keptRoot() { return backupsHome.dir(); }, runtimes, notifier, mutes, stick: readStick() !== null, memory: () => chatModels.memory });
   // The link to TOMLIN OS (Settings, Allow remote connections) carries on if it was switched on and linked; off otherwise.
   void startRemote().catch(error => console.error(`The link to TOMLIN OS could not start: ${(error as Error).message}`));
   // Sharing this PC as a worker is off unless its owner turned it on in Jobs.

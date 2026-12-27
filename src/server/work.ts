@@ -1,7 +1,7 @@
 // The workspace: its files, the live preview, the blog writer and Start project.
 import type { ServerResponse } from 'node:http';
-import { readFile, stat, copyFile, mkdir } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { readFile, stat, mkdir } from 'node:fs/promises';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
 import { externalWhy } from '../externalfolder.ts';
 import * as externals from '../externalstore.ts';
@@ -10,7 +10,8 @@ import { cleanPrompt } from '../chatpic.ts';
 import { toneOf } from '../persona.ts';
 import { nowModel, sizeB, roleOf, drawsFor, drawsPictures, type StaffMember } from '../staff.ts';
 import * as ws from '../workspace.ts';
-import { blogAsk, blogSystem, splitPost, blogSlug, blogFile, withoutFrontMatter, BLOG_PICTURE_SYSTEM } from '../blog.ts';
+import { blogAsk, blogSystem, splitPost, blogSlug, blogFile, isBlogPath, withoutFrontMatter, BLOG_PICTURE_SYSTEM } from '../blog.ts';
+import { saveProjectFiles } from '../projectsave.ts';
 import * as project from '../project.ts';
 import { jobId, validId, cleanProjectFolder, cleanTeam, datedFolder, folderStamp, projectFolderFrom, type Team } from '../jobs.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
@@ -26,7 +27,13 @@ import { appLock, appLockOn } from './locks.ts';
 // behind the app lock), so the frame's own requests need no cookie. Every answer carries a CSP sandbox: the page runs
 // its own scripts but has no origin of its own, cannot call TOMLIN or any other address (connect-src 'none'),
 // cannot load anything from outside this PC, and cannot send a form.
-const PREVIEW_KEY = randomBytes(16).toString('hex');
+// The key is made again each time the app locks (T20), so a key given out before it locked opens nothing after.
+let PREVIEW_KEY = randomBytes(16).toString('hex');
+let keyLocks = 0;
+function previewKey(): string {
+  if (appLock.locks !== keyLocks) [PREVIEW_KEY, keyLocks] = [randomBytes(16).toString('hex'), appLock.locks];
+  return PREVIEW_KEY;
+}
 const PREVIEW_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.xml': 'text/plain; charset=utf-8',
@@ -40,13 +47,20 @@ const PREVIEW_HEADERS = {
   'cache-control': 'no-store',
 };
 
+/** The key a preview frame named is this start's key, compared in constant time. */
+export function samePreviewKey(given: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(previewKey());
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export async function previewFile(res: ServerResponse, path: string): Promise<void> {
   const m = /^\/preview\/([a-f0-9]{32})\/(.+)$/.exec(path);
   const notHere = (why: string) => {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...PREVIEW_HEADERS });
     res.end(why);
   };
-  if (!m || m[1] !== PREVIEW_KEY) return notHere('This preview is out of date: press Reload in the job window.');
+  if (!m || !samePreviewKey(m[1])) return notHere('This preview is out of date: press Reload in the job window.');
   // The frame's own requests carry no cookie, so the key opens it; while the app lock is shut, it opens nothing.
   if (appLockOn() && !appLock.isOpen()) return notHere('TOMLIN is locked. Open it with its PIN, then press Reload.');
   let rel: string;
@@ -65,9 +79,9 @@ export async function previewFile(res: ServerResponse, path: string): Promise<vo
 
 /** The pages the preview can show (newest first), the key, and a stamp that changes whenever a workspace file does. */
 async function previewView() {
-  const files = await ws.list(await workspaceDir());
+  const files = await ws.listEvery(await workspaceDir());
   return {
-    key: PREVIEW_KEY,
+    key: previewKey(),
     pages: files.filter(f => /\.html?$/i.test(f.path) && !f.path.startsWith('jobs/')).map(f => f.path),
     stamp: files.reduce((t, f) => (f.at > t ? f.at : t), '') + `:${files.length}`,
   };
@@ -119,11 +133,10 @@ async function blogSave(b: Record<string, unknown>) {
   const text = String(b.body ?? '').trim();
   if (!title || !text) return { status: 400, body: { error: 'The post needs a title and some text.' } };
   // Saving the same post again writes over its own file (the old version is kept as .bak); a new post gets a new name.
-  const again = typeof b.path === 'string' && /^blog\/[\w.-]+\.md$/.test(b.path) && (await ws.read(root, b.path).then(r => !('error' in r))) ? b.path : '';
-  const slug = blogSlug(title);
-  let rel = again || `blog/${slug}.md`;
-  if (!again) for (let n = 2; await ws.read(root, rel).then(r => !('error' in r)); n++) rel = `blog/${slug}-${n}.md`;
-  const r = await ws.save(root, rel, blogFile(title, text));
+  const again = isBlogPath(b.path) && (await ws.read(root, b.path).then(r => !('error' in r))) ? b.path : '';
+  // A new post claims its name by making the file only if it is not there ('wx'): two saves at once never share one,
+  // and a file there that cannot be read is passed by, not written over (as Save note does: L11, after audit W-F02).
+  const r = again ? await ws.save(root, again, blogFile(title, text)) : await ws.saveNew(root, `blog/${blogSlug(title)}.md`, blogFile(title, text));
   return 'error' in r ? { status: 400, body: r } : { status: 200, body: { path: r.path } };
 }
 
@@ -133,9 +146,24 @@ async function blogOpening(path: unknown) {
   const file = await ws.read(root, path);
   if ('error' in file) return { error: file.error, root, file: null, name: '', opening: '' };
   const title = /^title:\s*(".*")\s*$/m.exec(file.text)?.[1];
-  const name = title ? (JSON.parse(title) as string) : file.path;
+  // A title edited by hand with quotes inside is not JSON: the file's name stands in for it (S1-19), never a fault.
+  const name = (() => { try { const t: unknown = title ? JSON.parse(title) : ''; return typeof t === 'string' && t ? t : file.path; } catch { return file.path; } })();
   const opening = withoutFrontMatter(file.text).replace(/^#.*\n/, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim().slice(0, 900);
   return { error: '', root, file, name, opening };
+}
+
+/** Said when the chat model is answering already: the picture prompt waits its turn as a post does (S1-17). */
+const PROMPT_BUSY = 'The chat model is answering in a chat now. Wait for it to finish (or press Stop in that chat), then try again.';
+/** The picture prompt from the chat model, taking the runner as the blog writer does (null: it is answering now). */
+async function promptOnce(name: string, opening: string): Promise<string | null> {
+  if (answeringBusy(main())) return null;
+  const ac = new AbortController();
+  takeChat(ac, main(), '', '', 'The blog writer');
+  try {
+    return cleanPrompt(await askOnce(BLOG_PICTURE_SYSTEM, `Title: ${name}\n\n${opening}`, 120, ac.signal));
+  } finally {
+    endAnswer(ac);
+  }
 }
 
 /**
@@ -147,7 +175,8 @@ async function blogPrompt(b: Record<string, unknown>) {
   if (chat.view.state !== 'connected') return { status: 409, body: { error: 'Connect a chat model first: it writes the picture prompt from the post.' } };
   const post = await blogOpening(b.path);
   if (!post.file) return { status: 404, body: { error: post.error } };
-  const prompt = cleanPrompt(await askOnce(BLOG_PICTURE_SYSTEM, `Title: ${post.name}\n\n${post.opening}`, 120));
+  const prompt = await promptOnce(post.name, post.opening);
+  if (prompt === null) return { status: 409, body: { error: PROMPT_BUSY } };
   if (!prompt) return { status: 500, body: { error: 'The chat model could not think of a picture. Try again.' } };
   const chosen = await imageSpecialist();
   return { status: 200, body: { prompt, as: chosen && drawsFor(chosen.role, 'blog') ? `staff:${chosen.id}` : '' } };
@@ -168,8 +197,11 @@ async function blogPicture(b: Record<string, unknown>) {
   if (images.pane.view.state !== 'connected') return { status: 409, body: { error: 'Connect a picture model in the Images window first. Nothing loads by itself.' } };
   const post = await blogOpening(b.path);
   if (!post.file) return { status: 404, body: { error: post.error } };
+  // Only a blog post is rewritten with its picture: any other file named here would lose its first heading (F15).
+  if (!isBlogPath(post.file.path)) return { status: 400, body: { error: 'A picture is added to a blog post only (a file in the blog folder). Nothing was drawn.' } };
   const { root, file, name } = post;
-  const prompt = given || cleanPrompt(await askOnce(BLOG_PICTURE_SYSTEM, `Title: ${name}\n\n${post.opening}`, 120));
+  const prompt = given || (await promptOnce(name, post.opening));
+  if (prompt === null) return { status: 409, body: { error: PROMPT_BUSY } };
   if (!prompt) return { status: 500, body: { error: 'The chat model could not think of a picture. Try again.' } };
   // Picked in the card ("staff:<id>", or '' for nobody).
   const who = staffId(b.as) ? staff.get(b.as.slice(6)) ?? null : null;
@@ -184,10 +216,9 @@ async function blogPicture(b: Record<string, unknown>) {
   const from = await images.gallery.file(pic.output);
   if (!from) return { status: 500, body: { error: 'The picture file is missing.' } };
   const ext = pic.output.slice(pic.output.lastIndexOf('.'));
-  const picRel = file.path.replace(/\.md$/i, '') + ext;
-  const dest = await ws.inside(root, picRel, false);
-  if (!dest) return { status: 400, body: { error: 'Could not place the picture next to the post.' } };
-  await copyFile(from, dest);
+  // Beside the post, never over a file of that name there (files audit F15).
+  const picRel = await ws.copyInNew(root, file.path.replace(/\.md$/i, '') + ext, from);
+  if (!picRel) return { status: 400, body: { error: 'Could not place the picture next to the post.' } };
   const base = picRel.split('/').pop()!;
   // Read again: the post may have been changed in Files while the picture was drawn (minutes), and that change stays.
   const again = await blogOpening(b.path);
@@ -231,7 +262,8 @@ async function projectCandidates(): Promise<project.Candidate[]> {
 /** Projects saved from Start project that have no plan yet (newest first). */
 async function savedProjects() {
   const root = await workspaceDir();
-  const files = new Set((await ws.list(root)).map(f => f.path));
+  // Only the jobs folder, every file in it: the newest 500 of the whole workspace left older projects out.
+  const files = new Set((await ws.listEvery(root, 'jobs')).map(f => f.path));
   const out: { id: string; statement: string; created: string }[] = [];
   for (const f of files) {
     const m = /^jobs\/([^/]+)\/project\.json$/.exec(f);
@@ -336,7 +368,10 @@ async function projectCreate(b: Record<string, unknown>): Promise<{ status: numb
   const existing = typeof b.existingFolder === 'string' ? b.existingFolder.trim() : '';
   const outside = existing ? externalWhy(existing) : null;
   if (outside && 'error' in outside) return { status: 400, body: { error: `${outside.error} Nothing was made.` } };
-  const place = outside ? { folder: '', team: newTeam(b) } : await projectPlace(b);
+  // A project in an existing folder gets its own folder in the workspace too (made from its name, never one typed): if
+  // that outside folder is cleared or its entry lost, it works there, never in the workspace's top with every other
+  // project's files (planner audit PR1).
+  const place = await projectPlace(outside ? { ...b, folder: '', dated: false, name: String(b.name ?? '').trim() || `Project ${'folder' in outside ? basename(outside.folder) : ''}` } : b);
   if ('error' in place) return { status: 400, body: place };
   const q = project.cleanQuick(b, place.folder, nameOnly);
   if ('error' in q) return { status: 400, body: q };
@@ -352,12 +387,11 @@ async function projectCreate(b: Record<string, unknown>): Promise<{ status: numb
   const root = await workspaceDir();
   // The chat the prompt goes into: made first, so the project file names it (Recent projects opens it).
   const made = hire ? await chats.create(`staff:${hire.id}`) : null;
-  for (const [file, text] of [['project.json', JSON.stringify({ id, created: now.toISOString(), ...q, team: place.team, wish, ...(made && hire ? { chat: made.id, hire: hire.id } : {}) }, null, 2)], ['scope.md', scope], ['design.md', brief]] as const) {
-    const r = await ws.save(root, project.projectPath(id, file), text);
-    if ('error' in r) {
-      if (made) await chats.remove(made.id);
-      return { status: 500, body: { error: `The project could not be saved in the workspace folder (${r.error}).` } };
-    }
+  // project.json last, and the folder taken away on a failure: a failed one is never listed, nor shown twice after a retry (third audit CR09).
+  const saved = await saveProjectFiles(root, id, { 'project.json': JSON.stringify({ id, created: now.toISOString(), ...q, team: place.team, wish, ...(made && hire ? { chat: made.id, hire: hire.id } : {}) }, null, 2), 'scope.md': scope, 'design.md': brief });
+  if ('error' in saved) {
+    if (made) await chats.remove(made.id);
+    return { status: 500, body: { error: `The project could not be saved in the workspace folder (${saved.error}).` } };
   }
   // The folder is kept in TOMLIN's own data folder, not in the project's files (src/externalstore.ts).
   if (outside && 'folder' in outside) await externals.set(id, outside.folder);
@@ -443,10 +477,8 @@ export async function projectPost(p: string, b: Record<string, unknown>, res: Se
   const brief = project.designBrief(design);
   const root = await workspaceDir();
   const name = String(home.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || `Project ${place.folder}`;
-  for (const [file, text] of [['project.json', JSON.stringify({ id, created: now.toISOString(), name, folder: place.folder, team: place.team, answers: a, design, wish }, null, 2)], ['scope.md', scope], ['design.md', brief]] as const) {
-    const r = await ws.save(root, project.projectPath(id, file), text);
-    if ('error' in r) return json(res, 500, { error: `The project could not be saved in the workspace folder (${r.error}).` }), true;
-  }
+  const saved = await saveProjectFiles(root, id, { 'project.json': JSON.stringify({ id, created: now.toISOString(), name, folder: place.folder, team: place.team, answers: a, design, wish }, null, 2), 'scope.md': scope, 'design.md': brief });
+  if ('error' in saved) return json(res, 500, { error: `The project could not be saved in the workspace folder (${saved.error}).` }), true;
   return json(res, 200, { id, scope, design: brief, chars: scope.length + brief.length, folder: `jobs/${id}` }), true;
 }
 
@@ -552,6 +584,13 @@ export const workPost: Routes = {
     if (!validId(id) || !(await jobRoutes.loadJob(id)) && !(await jobRoutes.projectInfo(id))) return json(res, 404, { error: 'That project is not in this workspace any more.' });
     const typed = String(b.folder ?? '').trim();
     if (!typed) {
+      // A project made in an existing folder before it had a folder of its own in the workspace: cleared, it would work in
+      // the workspace's top, over every other project's files (planner audit PR1). It keeps its outside folder.
+      if (externals.get(id)) {
+        const job = await jobRoutes.loadJob(id);
+        const own = job ? cleanProjectFolder(job.folder ?? '') : cleanProjectFolder((await jobRoutes.projectInfo(id))?.folder ?? '');
+        if (!own) return json(res, 409, { error: 'This project has no folder of its own in the workspace, so it keeps working in its existing folder: going back would put it in the top of the workspace, beside every other project\'s files. Nothing was changed. Make a new project for the workspace instead.' });
+      }
       await externals.set(id, '');
       return json(res, 200, { project: id, folder: '' });
     }

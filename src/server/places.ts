@@ -11,12 +11,13 @@ import * as ws from '../workspace.ts';
 import { cleanProjectFolder } from '../jobs.ts';
 import * as externals from '../externalstore.ts';
 import * as chatFolders from '../chatfolders.ts';
-import { type WorkFile, playPage, sortWork } from '../projectwork.ts';
+import { type WorkFile, everyFile, playPage, sortWork } from '../projectwork.ts';
 import type { ChatInfo } from '../chats.ts';
 import type { Picture } from '../gallery.ts';
 import { type Routes, chats, json, staff, staffId, workspaceDir } from './core.ts';
 import { jobRoutes } from './jobs.ts';
 import { images } from './panes.ts';
+import { notSaved } from '../log.ts';
 
 /** A project's folder in the workspace ('' when it is kept at the top), or null when there is no such project. */
 export async function projectFolder(id: string | undefined): Promise<string | null> {
@@ -40,7 +41,9 @@ export async function projectFolder(id: string | undefined): Promise<string | nu
 export async function projectWhere(id: string | undefined): Promise<{ root: string; folder: string; external: boolean } | null> {
   if (!id) return null;
   const ext = externals.get(id);
-  if (ext) return { root: externals.use(ext), folder: '', external: true };
+  // Only while the project is still there: a deleted one's chats never work in its old folder (planner audit PR2).
+  if (ext && ((await jobRoutes.loadJob(id)) || (await jobRoutes.projectInfo(id)))) return { root: externals.use(ext), folder: '', external: true };
+  if (ext) return null;
   const folder = await projectFolder(id);
   return folder === null ? null : { root: await workspaceDir(), folder, external: false };
 }
@@ -153,7 +156,7 @@ export function pictureToProject(project: string, p: Picture): Promise<PictureSa
     if ('error' in r) return { project, name, error: r.error };
     if (p.icoFiles?.length) await handInIconSizes(p.icoFiles, r.path, project);
     const was = (await images.gallery.get(p.id))?.savedTo ?? [];
-    await images.gallery.update(p.id, { savedTo: [...was.filter(s => s.project !== project), { project, name, path: r.path }] }).catch(() => undefined);
+    await images.gallery.update(p.id, { savedTo: [...was.filter(s => s.project !== project), { project, name, path: r.path }] }).catch(notSaved('pictures', 'the picture record'));
     return { project, name, path: r.path };
   });
   savingTurn = run.catch(() => undefined);
@@ -175,7 +178,7 @@ async function handInIconSizes(icoFiles: string[], copy: string, project: string
     const dest = size ? `${stem}-${size}.png` : /\.ico$/i.test(rel) ? `${stem}.ico` : null;
     const from = dest ? await images.gallery.file(rel) : null;
     if (!dest || !from) continue;
-    await copyFile(from, dest, constants.COPYFILE_EXCL).catch(() => undefined);
+    await copyFile(from, dest, constants.COPYFILE_EXCL).catch(notSaved('pictures', dest, 'EEXIST'));
   }
 }
 
@@ -190,7 +193,15 @@ export async function replaceCopy(picId: string, got: { project: string; name: s
   const to = await ws.inside(root, old, false);
   if (!from || !to || from === to || !(await exists(to))) return got;
   try {
-    await copyFile(from, to);
+    // Copied under a passing name beside it, then renamed over (S1-20): a copy cut short never leaves `old` half written.
+    const part = join(dirname(to), `.${basename(to)}.${process.pid}-${Date.now()}.part`);
+    try {
+      await copyFile(from, part);
+      await rename(part, to);
+    } catch (error) {
+      await rm(part, { force: true }).catch(() => undefined);
+      throw error;
+    }
     // The image source goes with the new picture, under the old copy's name: else the old one's prompt and seed would
     // stay beside the new picture. With no source for the new one, the old one's goes (outside audit I24, 17 Dec 2026).
     let s = null;
@@ -207,7 +218,7 @@ export async function replaceCopy(picId: string, got: { project: string; name: s
     return got;
   }
   const was = (await images.gallery.get(picId))?.savedTo ?? [];
-  await images.gallery.update(picId, { savedTo: [...was.filter(s => s.project !== got.project), { ...got, path: old }] }).catch(() => undefined);
+  await images.gallery.update(picId, { savedTo: [...was.filter(s => s.project !== got.project), { ...got, path: old }] }).catch(notSaved('pictures', 'the picture record'));
   return { ...got, path: old };
 }
 
@@ -346,10 +357,8 @@ async function saveAnswer(c: ChatInfo, prompt: string, text: string): Promise<{ 
     const to = await saveToOf(c);
     if (!to) return { error: 'that project is not in this workspace any more' };
     const root = to.external ?? (await workspaceDir());
-    const first = folders.answerPath(to.dir, prompt);
-    let rel = first;
-    for (let n = 2; await ws.read(root, rel).then(r => !('error' in r)); n++) rel = first.replace(/\.md$/, ` ${n}.md`);
-    const r = await ws.save(root, rel, `${text.trim()}\n`);
+    // A new file, never over another (" 2" when the name is there).
+    const r = await ws.saveNew(root, folders.answerPath(to.dir, prompt), `${text.trim()}\n`);
     return 'error' in r ? { error: r.error } : { path: r.path };
   } catch (e) {
     return { error: (e as Error).message };
@@ -370,7 +379,7 @@ export const placesGet: Routes = {
     const name = await projectName(id);
     // An existing folder outside the workspace: its files by kind, with paths from that folder (the Files window reads the workspace only).
     if (there.external) {
-      const found = (await ws.list(there.root)).slice(0, 2000).map(f => ({ path: f.path, bytes: f.bytes, at: f.at }));
+      const found = await everyFile(there.root);
       const work = sortWork(found);
       return json(res, 200, { id, name, folder: there.root, external: there.root, top: false, play: null, work: { code: work.code, pictures: work.pictures, writing: work.writing, videos: work.videos, chats: work.chats, more: work.more } });
     }
@@ -398,7 +407,8 @@ export const placesGet: Routes = {
     if (!there) return json(res, 404, { error: 'That project is not in this workspace any more.' });
     const folder = there.folder;
     const root = there.root;
-    const all = await ws.list(root);
+    // Every file of the project's folder, not the newest 500 of the whole workspace.
+    const all = await ws.listEvery(root, folder);
     const inIt = all.filter(f => !folder || f.path.startsWith(`${folder}/`)).map(f => ({ ...f, path: folder ? f.path.slice(folder.length + 1) : f.path }));
     return json(res, 200, { folder, handed: folders.handedIn(inIt) });
   },
@@ -469,8 +479,8 @@ export const placesPost: Routes = {
     const project = String(b.project ?? '');
     const there = project ? await projectWhere(project) : null;
     if (project && !there) return json(res, 404, { error: 'That project is not in this workspace any more. Pick another, or Notes.' });
-    const path = folders.notePath(text, there ? there.folder : null);
-    const r = await ws.save(there ? there.root : await workspaceDir(), path, `${text}\n`);
+    // A new file, never over another note of the same minute and first words (" 2").
+    const r = await ws.saveNew(there ? there.root : await workspaceDir(), folders.notePath(text, there ? there.folder : null), `${text}\n`);
     if ('error' in r) return json(res, 400, { error: `The note was not saved: ${r.error}` });
     return json(res, 200, { path: r.path, where: r.path.slice(0, r.path.lastIndexOf('/')).replace(/\//g, '\\') });
   },
@@ -487,10 +497,7 @@ export const placesPost: Routes = {
     const own = folder === null ? await chats.folderOf(c.id) : '';
     if (own === null) return json(res, 404, { error: 'That chat is not here any more.' });
     const root = there ? there.root : await workspaceDir();
-    const first = folders.wholeChatPath({ chatFolder: own, projectFolder: folder, title: c.title });
-    let rel = first;
-    for (let n = 2; n < 1000 && (await ws.read(root, rel).then(r => !('error' in r))); n++) rel = first.replace(/\.txt$/, ` ${n}.txt`);
-    const r = await ws.save(root, rel, `${text}\n`);
+    const r = await ws.saveNew(root, folders.wholeChatPath({ chatFolder: own, projectFolder: folder, title: c.title }), `${text}\n`);
     if ('error' in r) return json(res, 400, { error: `The chat was not saved: ${r.error}` });
     return json(res, 200, { path: r.path, where: r.path.slice(0, r.path.lastIndexOf('/')).replace(/\//g, '\\') });
   },

@@ -85,27 +85,40 @@ export function cleanAddress(typed: unknown): { address: string } | { error: str
 
 /**
  * Cuts a stream of text into whole lines: a piece can end part way through a line, and the rest comes in the next
- * piece. Blank lines are skipped. A line that grows past LINE_MOST with no end is dropped.
+ * piece. Blank lines are skipped. A line longer than LINE_MOST is dropped whole, however the stream is cut: one that
+ * came in one piece, and one that grew past it with no end, whose rest up to its newline is skipped (third audit UI12).
  */
 export class LineSplitter {
   private buf = '';
+  /** Part of a line already dropped as too long: the rest of it, up to its newline, is skipped too. */
+  private skipping = false;
   /** Takes the next piece; gives the lines it finished. */
   push(piece: string): string[] {
     this.buf += piece;
     const out: string[] = [];
     let cut: number;
     while ((cut = this.buf.indexOf('\n')) >= 0) {
-      const line = this.buf.slice(0, cut).replace(/\r$/, '').trim();
+      const raw = this.buf.slice(0, cut);
       this.buf = this.buf.slice(cut + 1);
+      if (this.skipping) {
+        this.skipping = false;
+        continue;
+      }
+      if (raw.length > LINE_MOST) continue;
+      const line = raw.replace(/\r$/, '').trim();
       if (line) out.push(line);
     }
-    if (this.buf.length > LINE_MOST) this.buf = '';
+    if (this.buf.length > LINE_MOST) {
+      this.buf = '';
+      this.skipping = true;
+    }
     return out;
   }
   /** The stream ended: gives the last line when it had no newline after it. */
   end(): string[] {
-    const line = this.buf.trim();
+    const line = this.skipping ? '' : this.buf.trim();
     this.buf = '';
+    this.skipping = false;
     return line ? [line] : [];
   }
 }
@@ -344,6 +357,9 @@ export class DoorClient {
     // The stream was cut before its end line: the home PC went, or the network dropped.
     if (!ended) {
       if (signal?.aborted) end.stopped = true;
+      // A new chat whose start never came: its id is not known here, so sending again would make a second chat. The
+      // home PC may have it (it keeps the message before it answers): it is in Recent chats if so (third audit UI11).
+      else if (!ask.chat && !end.chat) end.error = 'The reply could not be read: the connection dropped as it began. Your message may be in a new chat on the home PC: look in Recent chats before sending it again.';
       else end.error = 'The answer was cut off part way. What came is kept in the chat on the home PC.';
     }
     return end;

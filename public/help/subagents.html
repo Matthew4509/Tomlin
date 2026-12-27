@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subagents: staff who take a task for a chat - TOMLIN Help</title>
+<script src="../theme.js"></script>
+<link rel="stylesheet" href="help.css">
+<script src="topics.js" defer></script>
+<script src="help.js" defer></script>
+</head>
+<body data-topic="subagents">
+<header class="top">
+  <a class="brand" href="index.html">TOMLIN Help</a>
+  <form class="search" role="search" action="index.html"><input type="search" id="q" name="q" placeholder="Search Help" aria-label="Search Help" autocomplete="off"><div class="results" id="results" hidden></div></form>
+</header>
+<main>
+<!--nav-top--><nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Help</a></li><li><a href="index.html#group-staff">Staff and chats</a></li><li aria-current="page">Subagents: staff who take a task for a chat</li></ol></nav><!--/nav-top-->
+<article>
+<h1 id="help-subagents">Subagents: staff who take a task for a chat</h1>
+<p class="lead">How the model writing an answer hands tasks to other staff on your PCs (also called helpers), and what to give them.</p>
+<p>The model writing a chat's answer (the lead) can give a task in words to another hire, whose model works on it on its own PC: a second model loaded on this PC, or a linked PC. The lead gets back only the subagent's answer, so pages a subagent reads and summarises do not fill the lead's context. You can ask for it in your message ("give the research to your subagents"), and a lead may also choose to on its own.</p>
+<h2 id="help-subagents-who">Who can help</h2>
+<p>Any hire on a chat model except the chat's own, whose PC answers now. On this PC, only a hire whose model is already loaded in another runner beside the lead's. A PC that is lending to Max mode, or that keeps only backups, is not offered. A subagent whose model is not loaded is loaded first, and the run's row says how long that should take.</p>
+<p>A subagent does just its task and does not see the chat, so the lead has to put everything it needs into the task. It answers in plain words, in under about 600 words, and the lead reads up to 6,000 characters of it.</p>
+<p><b>Test its tools</b>, under a chat model on the Models page, also hands the model one task as a lead hands one to a subagent, and marks it <b>Good helper</b> or <b>Not a helper</b>.</p>
+<h2 id="help-subagents-limits">Limits</h2>
+<p>At most 3 subagents work for one chat at a time, and one on each PC: the next task for a busy PC waits its turn. A task stops after 15 minutes, and its line says so.</p>
+<p>A subagent has no tools, except the web's search and page reading when the lead asks for them and <b>Web: on</b> is set in the chat (<a href="web.html">Web: searching and reading pages</a>). Each page then takes room in the subagent's own context. A subagent on a linked PC is first given a context of 32,768 tokens for web work, as a chat with a model there is, if that PC has ticked <b>Allow host to test and change model run settings</b> (on that PC, This PC, Sharing and cluster permissions). Without that it reads pages at whatever context its model was left at; at 8,192 tokens, pages fill it after a page or two.</p>
+<h2 id="help-subagents-ask">Asked first, or not</h2>
+<p><b>Settings, Chat permissions, Subagent</b> decides: <b>Never</b> (no subagents), <b>Look only</b> (one card for the tasks asked together, where you can also pick another subagent), <b>Ask each time</b> (a card for each task) or <b>Allowed</b> (no card). A subagent's web reading has its own card, as the chat's own web reading does.</p>
+<h2 id="help-subagents-alone">Working on alone</h2>
+<p>The lead does not have to wait. A subagent goes on after the answer is written, and its answer comes into the chat as a line of its own when it is done. If you are in that chat as it comes, the lead answers once more by itself, short, with what it found; if not, the chat waits in Urgent until you press <b>Reply and answer</b>. Meanwhile the lead can look at how its subagents stand, or wait up to 2 minutes for them, and say plainly which part did not come.</p>
+<p><b>Settings, Chat permissions, Wait for a quick helper</b>: when a subagent's model is loaded and its PC is free, the answer waits up to 1 minute for it first.</p>
+<p>Once a chat has given tasks, <b>Subagents (n)</b> in its top bar opens a panel with one row a task: who, which PC and model, its state, speed and time taken; a row opens to show its task and its words as they come, and <b>Stop</b> on it stops that task. <b>Sub agents</b>, in the Tools tab, lists who works for the open chat now (Active), who could help now (Available) and every hire who could ever help (All), with what each is doing. A task that was running when TOMLIN closed is marked lost, and its chat says so.</p>
+<h2 id="help-subagents-pick">Which PCs make good subagents</h2>
+<p>A subagent's speed is its own PC's. Measured on 27 Dec 2026, with a large lead model on one PC and two subagents doing web research:</p>
+<ul>
+<li>A 20B model on a 12 GB graphics card wrote at about 46 tokens a second, and read its pages in seconds.</li>
+<li>A 4B model on a PC with no graphics card wrote at about 6 tokens a second, but took 1 to 2 minutes to read each page before writing a word, and ran out of its 15 minutes. A PC without a graphics card is better kept for short tasks with no web.</li>
+<li>The lead kept writing its own part while both worked, and said plainly which parts had not come back.</li>
+</ul>
+<p>The tools a subagent is given, and a lead's own tools, take room at the start of the model's context: see <a href="speed.html#help-speed-tools">what tools cost</a>.</p>
+</article>
+<!--nav-bottom--><nav class="pager" aria-label="Previous and next topic"><a class="prev" href="web.html" rel="prev"><span>&larr; Previous</span><b>Web: searching and reading pages</b></a><a class="next" href="memory.html" rel="next"><span>Next &rarr;</span><b>Memory</b></a></nav><!--/nav-bottom-->
+</main>
+</body>
+</html>

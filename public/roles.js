@@ -46,7 +46,8 @@
     try {
       ui.view = await api('/api/roles', body);
       ui.said = said;
-      ui.editing = '';
+      // A Reset of another role leaves the form open on this one (its typing kept by draw).
+      if (body.id === ui.editing) ui.editing = '';
       ui.resetting = '';
     } catch (e) {
       ui.fault = e.message;
@@ -93,19 +94,58 @@
           el('button', { class: 'btn', type: 'button', disabled: ui.busy, text: 'Reset', onclick: () => send({ id: r.id, reset: true }, `${r.name}: TOMLIN's own text is back.`) }),
           el('button', { class: 'btn quiet', type: 'button', text: 'Keep my text', onclick: () => { ui.resetting = ''; draw(); } }))
         : el('div', { class: 'tile-acts' },
-          el('button', { class: 'btn', type: 'button', text: 'Edit', onclick: () => { ui.editing = r.id; ui.resetting = ''; ui.said = ''; ui.fault = ''; draw(); document.getElementById(`roles-prompt-${r.id}`)?.focus(); } }),
+          el('button', { class: 'btn', type: 'button', text: 'Edit', onclick: async () => {
+            // Another role's form open with changes: asked first, as Edit here puts this one in its place.
+            if (!(await leaveForm())) return;
+            ui.editing = r.id; ui.resetting = ''; ui.said = ''; ui.fault = ''; draw(); document.getElementById(`roles-prompt-${r.id}`)?.focus();
+          } }),
           el('button', { class: 'btn quiet', type: 'button', text: 'Reset', disabled: !r.edited, title: r.edited ? '' : 'This is TOMLIN\'s own text already.', onclick: () => { ui.resetting = r.id; ui.said = ''; draw(); } })));
+  }
+
+  /** The words in the boxes of the role being edited, by box id (empty when none is open). */
+  function typedNow() {
+    const out = new Map();
+    if (!ui.editing) return out;
+    for (const part of ['prompt', 'examples', 'fprompt', 'fexamples']) {
+      const id = `roles-${part}-${ui.editing}`;
+      const box = /** @type {HTMLTextAreaElement | null} */ (document.getElementById(id));
+      if (box) out.set(id, box.value);
+    }
+    return out;
+  }
+
+  /** The role open in the form has words typed that differ from its saved text. */
+  function formChanged() {
+    const r = ui.view?.roles?.find(x => x.id === ui.editing);
+    if (!r) return false;
+    const saved = { prompt: r.text.prompt ?? '', examples: examplesText(r.text.examples), fprompt: r.text.filesPrompt ?? '', fexamples: examplesText(r.text.filesExamples) };
+    // A box gives its line breaks as \n, whatever the text saved had.
+    const same = (a, b) => String(a).replace(/\r\n?/g, '\n') === String(b).replace(/\r\n?/g, '\n');
+    return [...typedNow()].some(([id, value]) => !same(value, saved[id.slice('roles-'.length, -(ui.editing.length + 1))]));
+  }
+  /** True when the open form can go: nothing changed in it, or Leave them pressed. */
+  async function leaveForm() {
+    if (!formChanged()) return true;
+    const r = ui.view.roles.find(x => x.id === ui.editing);
+    return askHere(/** @type {HTMLElement} */ (document.getElementById('roles-ask')), `Your changes to ${r.name} are not saved. Leave them?`, 'Leave them', 'Keep editing');
   }
 
   function draw() {
     const body = $('#roles-body');
     if (!ui.view) return void body.replaceChildren(ui.fault ? el('p', { class: 'fault', text: ui.fault }) : el('p', { class: 'hint', text: 'Reading the roles…' }));
+    // A form still open over a redraw (a Save refused, the fault shown) keeps what was typed, not the text saved before.
+    const typed = typedNow();
     body.replaceChildren(
       el('p', { class: 'set-lead', text: 'Each tile shows global defaults that can be changed here, additionally you can customise it per staff from their profile page' }),
       ui.fault ? el('p', { class: 'fault', text: ui.fault }) : '',
       el('p', { class: 'set-said', role: 'status', text: ui.said }),
+      el('div', { id: 'roles-ask', hidden: true }),
       el('div', { class: `storage-tiles roles-tiles${ui.editing ? ' roles-editing' : ''}` }, ...ui.view.roles.map(roleTile)),
       el('p', { class: 'set-about roles-note', text: 'The Default role is the model by itself: no role text is sent, only today\'s date. Hires who draw or make video are given your words, not a role text.' }));
+    for (const [id, value] of typed) {
+      const box = /** @type {HTMLTextAreaElement | null} */ (document.getElementById(id));
+      if (box) box.value = value;
+    }
   }
 
   app.openRoles = () => {

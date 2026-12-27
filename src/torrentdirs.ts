@@ -118,24 +118,34 @@ export function heldRefresh(now = false): Promise<void> {
 }
 
 /** From qBittorrent's Web UI: each torrent's files (null when it does not answer). */
-async function heldFromQb(): Promise<{ files: Set<string>; roots: string[] } | null> {
+export async function heldFromQb(): Promise<{ files: Set<string>; roots: string[] } | null> {
   const get = async <T>(path: string) => {
     const r = await fetch(`${QB_URL}/api/v2/${path}`, { signal: AbortSignal.timeout(3000) });
     if (!r.ok) throw new Error(String(r.status));
     return (await r.json()) as T;
   };
-  let list: { hash: string; save_path: string }[];
+  let list: { hash: string; save_path: string; content_path?: string; name?: string }[];
   try {
     list = await get('torrents/info');
   } catch {
     return null;
   }
   const files = new Set<string>();
+  const roots: string[] = [];
   for (const t of list.slice(0, 500)) {
-    const fs = await get<{ name: string }[]>(`torrents/files?hash=${encodeURIComponent(t.hash)}`).catch(() => []);
-    for (const f of fs) files.add(resolve(t.save_path, f.name).toLowerCase());
+    const fs = await get<{ name: string }[]>(`torrents/files?hash=${encodeURIComponent(t.hash)}`).catch(() => null);
+    if (fs) {
+      for (const f of fs) files.add(resolve(t.save_path, f.name).toLowerCase());
+      continue;
+    }
+    // Its file list did not answer: what it holds is held whole (its content path, a single file or its own folder),
+    // never its save folder itself (a torrent with no subfolder has that as its content path).
+    const save = resolve(t.save_path).toLowerCase();
+    const content = typeof t.content_path === 'string' && t.content_path ? resolve(t.content_path).toLowerCase() : '';
+    if (content && content !== save) roots.push(content);
+    else if (!content && typeof t.name === 'string' && t.name && !/[\\/]|^\.\.?$/.test(t.name)) roots.push(resolve(t.save_path, t.name).toLowerCase());
   }
-  return { files, roots: [] };
+  return { files, roots };
 }
 
 /**

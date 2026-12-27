@@ -4,7 +4,7 @@
 // which shows only runs that were really measured (public/cluster-examples.json).
 
 (() => {
-  const GB = n => (n ? `${(n / 1e9).toFixed(1)} GB` : '');
+  const GB = n => (n ? gbText(n) : '');
   const keyOf = id => (String(id).replace(/\\/g, '/').split('/').pop() ?? '').toLowerCase();
   const flat = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -64,8 +64,18 @@
 
   /** Follows a copy that is running until it ends, saying how far it is. */
   async function followCopy(id, who) {
+    // One look that fails (TOMLIN busy for a moment) is asked again; only a list that answers without the copy, or five
+    // failed looks in a row, ends the follow.
+    let missed = 0;
     for (;;) {
-      const t = (await api('/api/network/transfers').catch(() => null))?.transfers?.find(x => x.id === id);
+      const list = await api('/api/network/transfers').catch(() => null);
+      if (!list) {
+        if (++missed >= 5) throw new Error('TOMLIN did not answer about the copy: look in Models on my other PCs (Network)');
+        await wait(2000);
+        continue;
+      }
+      missed = 0;
+      const t = list.transfers?.find(x => x.id === id);
       if (!t) throw new Error('the copy is no longer listed: look in Models on my other PCs (Network)');
       if (t.state === 'done') return;
       if (t.state !== 'working') throw new Error(t.said || 'it stopped');

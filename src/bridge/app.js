@@ -42,7 +42,8 @@ function embed() {
   if (embedded) return { handle };
   embedded = true;
   cfg.ensureDataDirs();
-  try { require('./hosting/connections').sweepTemps(); } catch {}
+  const switches = require('./switches').switchesWarning();
+  if (switches) console.warn('The Bridge part: ' + switches);
   require('../exithook.ts').onExit(stopEverything);
   warmUp().catch(e => logFault('starting', e));
   return { handle };

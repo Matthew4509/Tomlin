@@ -9,9 +9,12 @@ import { request } from 'node:http';
 import { createServer, type Server, type Socket } from 'node:net';
 import * as share from '../share.ts';
 import * as link from '../link.ts';
-import { joinWhenOpen, newNonce, streamKeys } from '../linkstream.ts';
+import { performance } from 'node:perf_hooks';
+import { joinWhenOpen, newNonce, spellWords, streamKeys, TripTimes } from '../linkstream.ts';
+import { loopLag } from '../loopwatch.ts';
 import type { Remote } from '../store.ts';
 import { log } from '../log.ts';
+import { pcLog } from '../pclog.ts';
 import { backupsOnly, backupsOnlyWhy, hello as askHello, lastHello, onHomeNetwork } from './links.ts';
 import { pickBuild, type Member, type Need, type Option } from '../runnermatch.ts';
 import type { RunnerHello } from '../runnerpush.ts';
@@ -38,9 +41,10 @@ const runnerOf = (id: string): RunnerHello | undefined => (lastHello(id)?.runner
 
 /**
  * The lenders of a cluster this PC hosts as a node (src/jobrun/peercluster.ts), set by src/jobrun/node.ts: `on` while
- * the PC it works for has one switched on here. Then those PCs, reached directly, are the ones borrowed from.
+ * the PC it works for has one switched on here. Then those PCs, reached directly, are the ones borrowed from. `plain`:
+ * that PC chose Not encrypted for its cluster (its Cluster page), so this node asks its lenders for unencrypted streams.
  */
-let nodeLenders: () => { on: boolean; lenders: Remote[]; read?: () => Promise<void> } = () => ({ on: false, lenders: [] });
+let nodeLenders: () => { on: boolean; lenders: Remote[]; read?: () => Promise<void>; plain?: boolean } = () => ({ on: false, lenders: [] });
 export const setNodeLenders = (f: typeof nodeLenders): void => void (nodeLenders = f);
 /** The PCs Max mode may borrow from by default: a node cluster's members while it is on, else the linked PCs. */
 function lendRemotes(): Remote[] {
@@ -123,14 +127,39 @@ export const labelOf = (r: Remote): string => {
   return pcLabels(linked.some(x => x.id === r.id) ? linked : [r])[r.id] ?? r.name;
 };
 
-/** `remotes` with linked PC `id`'s "Unencrypted cluster link" ticked (on) or not; null when no such PC is linked. */
-export function setPlainLink(remotes: Remote[], id: string, on: boolean): Remote[] | null {
-  if (!remotes.some(r => r.id === id)) return null;
-  return remotes.map(r => {
-    if (r.id !== id) return r;
-    const { plainLink: _was, ...rest } = r;
-    return on ? { ...rest, plainLink: true } : rest;
-  });
+/**
+ * Whether the next Max mode or Cluster load asks its lenders for unencrypted streams: the host's one choice, never a
+ * permission on the lending PCs. With a cluster saved here, its "Encrypted links" switch (Network, Cluster); on a node
+ * running a cluster for the PC it works for, that PC's choice; else the choice made when Max mode was switched on (the
+ * card in the chat box). `by` says which, for the page.
+ */
+export function plainWanted(cluster: ClusterSet | undefined = d?.store?.peek()?.cluster, maxPlain: boolean = d?.store?.peek()?.maxPlain === true): { plain: boolean; by: 'cluster' | 'node' | 'max' } {
+  if (hasCluster(cluster)) return { plain: cluster.plain === true, by: 'cluster' };
+  const n = nodeLenders();
+  if (n.on) return { plain: n.plain === true, by: 'node' };
+  return { plain: maxPlain, by: 'max' };
+}
+
+/** By lender id: whether its streams for the load running now are unencrypted (rpcFor sets it, all the same way). */
+const loadPlain = new Map<string, boolean>();
+
+/**
+ * The last load that asked for unencrypted streams but ran encrypted: the PCs that kept it encrypted (names) and when.
+ * Null after a load that ran as asked. Said on the Max switch's padlock and the Cluster page.
+ */
+let keptLast: { at: string; names: string[] } | null = null;
+export const keptView = () => keptLast;
+
+/** The words for a load kept encrypted by `names` (the PCs whose answer was sealed). */
+export const keptWords = (names: string[]): string => `this load runs encrypted on every PC: ${names.map(n => `"${n}"`).join(' and ')} kept it encrypted (an older TOMLIN that needs its own permission for an unencrypted link, or it answered sealed). Update ${names.length === 1 ? 'it' : 'them'} to run unencrypted`;
+
+/**
+ * For the page (the Max switch's padlock, the Cluster page): the choice for the next load and who made it, how the
+ * streams open now run ('plain', 'sealed', or null with none open), and the words when the last load was kept encrypted.
+ */
+export function plainStatus(): { plain: boolean; by: 'cluster' | 'node' | 'max'; now: 'plain' | 'sealed' | null; kept: string } {
+  const now = plainNow.size ? 'plain' : lendersInUse().length ? 'sealed' : null;
+  return { ...plainWanted(), now, kept: keptLast && now !== 'plain' ? keptWords(keptLast.names) : '' };
 }
 
 /** `remotes` with linked PC `id` borrowed from again (on) or set to "Don't borrow from it" (off); null when no such PC is linked. */
@@ -221,23 +250,33 @@ function plainOpened(id: string): () => void {
 /** One opened stream: its socket, its keys, any bytes read past the answer, whether it is unencrypted, and `ended` to call once it is closed (closing the socket calls it too). */
 export type Wire = { socket: Socket; keys: { send: Buffer; read: Buffer }; head: Buffer; plain: boolean; ended: () => void };
 
-/** Opens one sealed stream to `r`: its socket, this stream's keys, and any bytes read past the answer. Throws in plain words. */
-export async function openWire(r: Remote, ms = OPEN_MS, build = d.rpcProgram?.()?.build ?? ''): Promise<Wire> {
+/** By linked PC id: the most the load asked for last may put on it (bytes), sent as each stream to it opens. */
+const lendBytes = new Map<string, number>();
+
+/**
+ * Opens one stream to `r`: its socket, this stream's keys, and any bytes read past the answer. Throws in plain words.
+ * `plain`: ask for it unencrypted after the sealed opening (the host's choice for this load); it is unencrypted only when
+ * that PC agrees in its sealed answer, else sealed.
+ */
+export async function openWire(r: Remote, ms = OPEN_MS, build = d.rpcProgram?.()?.build ?? '', plain = false): Promise<Wire> {
   // A PC whose clock is wrong refuses the first try; its answer taught this PC its clock, so once more in its time.
-  return openWireOnce(r, ms, build).catch(async e => {
+  return openWireOnce(r, ms, build, plain).catch(async e => {
     if (!link.clockRefused((e as Error).message)) throw e;
     await link.learnClock(r.url);
-    return openWireOnce(r, ms, build);
+    return openWireOnce(r, ms, build, plain);
   });
 }
 
-async function openWireOnce(r: Remote, ms: number, build: string): Promise<Wire> {
+async function openWireOnce(r: Remote, ms: number, build: string, askPlain: boolean): Promise<Wire> {
   if (backupsOnly(r.id)) throw new Error(backupsOnlyWhy(labelOf(r)));
   const linkKeys = link.keysOf(r.key);
   if (!linkKeys) throw new Error(`"${labelOf(r)}" was linked before links were encrypted. Link it again.`);
   await onHomeNetwork(r);
   const hostNonce = newNonce();
-  const sealed = link.sealRequest(linkKeys, MAX_DOOR, { nonce: hostNonce.toString('base64url'), build, ...(shareAll() ? { share: 'all' } : {}), ...(r.plainLink === true ? { plain: true } : {}) }, link.nodeNow(r.url));
+  // `lend`: the most this load may put on it (the model's bytes), so its weight cache is used only with room for that
+  // (outside audit MAX-06). An older lender ignores it.
+  const lend = lendBytes.get(r.id);
+  const sealed = link.sealRequest(linkKeys, MAX_DOOR, { nonce: hostNonce.toString('base64url'), build, ...(shareAll() ? { share: 'all' } : {}), ...(askPlain ? { plain: true } : {}), ...(lend ? { lend } : {}) }, link.nodeNow(r.url));
   const id = link.requestId(sealed.box);
   const u = new URL(r.url);
   return new Promise((resolve, reject) => {
@@ -263,7 +302,7 @@ async function openWireOnce(r: Remote, ms: number, build: string): Promise<Wire>
         const said = link.openAnswer(linkKeys, id, 0, res.headers['x-link']) as { nonce?: unknown; plain?: unknown };
         const nodeNonce = Buffer.from(String(said.nonce ?? ''), 'base64url');
         // Unsealed only when this PC asked AND that PC agreed in its sealed answer; anything else stays sealed.
-        const plain = r.plainLink === true && said.plain === true;
+        const plain = askPlain && said.plain === true;
         // The PC list says "unencrypted" only while an unencrypted stream to that PC is open.
         const ended = plain ? plainOpened(r.id) : () => undefined;
         socket.once('close', ended);
@@ -305,6 +344,54 @@ export function optionsOf(runner: RunnerHello | null | undefined, builds: (pin: 
 /** The last choice of build for a Max mode load, for the page: what is needed before the other PCs can lend. */
 let lastMatch: { at: string; build: string | null; needs: Need[]; line: string } | null = null;
 export const matchView = () => lastMatch;
+
+// ---- The relay's round trips and the thread's wait, one log line per spell of work (review C5; logging only) ----
+
+/** A spell of work is over once no round trip ended for this long (an answer's words come many a second). */
+export const SPELL_QUIET_MS = 3000;
+/** Each lender's round trips since the last line, by its name. */
+const trips = new Map<string, TripTimes>();
+const tripsOf = (who: string): TripTimes => {
+  let t = trips.get(who);
+  if (!t) trips.set(who, (t = new TripTimes()));
+  return t;
+};
+let relays = 0;
+let spellTimer: ReturnType<typeof setInterval> | null = null;
+let lagOff: (() => void) | null = null;
+
+/** The line for the spell just over ('' while it runs, or with no round trips: the thread's samples then start again). */
+export function spellOver(now: number, done: boolean, lag: Pick<typeof loopLag, 'take'> = loopLag): string {
+  const all = [...trips.entries()];
+  if (!all.some(([, t]) => t.n > 0)) {
+    lag.take();
+    return '';
+  }
+  if (!done && now - Math.max(...all.map(([, t]) => t.lastAt)) < SPELL_QUIET_MS) return '';
+  return spellWords(all.map(([name, t]) => [name, t.take()]), lag.take());
+}
+
+/** A relay stream opened: the thread's wait is sampled, and each spell told, until the last one closes. */
+function relayOpened(): () => void {
+  relays++;
+  lagOff ??= loopLag.on();
+  spellTimer ??= setInterval(() => {
+    const line = spellOver(performance.now(), false);
+    if (line) log.info('max', line);
+  }, 1000).unref();
+  let closed = false;
+  return () => {
+    if (closed) return;
+    closed = true;
+    if (--relays > 0) return;
+    const line = spellOver(performance.now(), true);
+    if (line) log.info('max', line);
+    if (spellTimer) clearInterval(spellTimer);
+    spellTimer = null;
+    lagOff?.();
+    lagOff = null;
+  };
+}
 
 /** One port here for each lending PC; llama-server may open several connections to it. */
 const ports = new Map<string, { server: Server; port: number; last: string }>();
@@ -349,25 +436,37 @@ async function portFor(r: Remote): Promise<number> {
       local.destroy();
       if (ports.get(r.id) === entry) closePort(r.id);
       else entry.server.close();
-      log.info('max', `A connection for "${labelOf(r)}" was refused: it is no longer a PC to borrow from here.`);
+      log.info('max', `A connection for ${pcLog(r)} was refused: it is no longer a PC to borrow from here.`);
       return;
     }
     const now = (d.store.peek()?.remotes ?? []).find(x => x.id === r.id) ?? r;
     const who = labelOf(now);
+    // In the log: its card's name and mode (src/pclog.ts); `who` stays the name the page's words use.
+    const logged = pcLog(now);
     streamOpened(who);
-    local.once('close', () => streamClosed(who));
-    joinWhenOpen(local, () => openWire(now)).then(why => {
+    const relayDone = relayOpened();
+    local.once('close', () => {
+      streamClosed(who);
+      relayDone();
+    });
+    // Each stream of the load the same way: unencrypted only when rpcFor found every lender could run it so.
+    const plain = loadPlain.get(r.id) === true;
+    joinWhenOpen(local, () => openWire(now, OPEN_MS, undefined, plain).then(w => {
+      // Asked unencrypted and answered sealed (that PC changed since the load started): sealed, which is safe, and said.
+      if (plain && !w.plain) log.warn('max', `A stream to ${logged} for this load is encrypted although the load runs unencrypted: ${logged} answered sealed.`);
+      return w;
+    }), 'host', tripsOf(logged)).then(why => {
       if (why) {
         entry.last = why;
-        log.warn('max', `The stream to "${who}" ended: ${why}. If a model was loaded on it, it stops; load it again to use the PCs that lend now.`);
+        log.warn('max', `The stream to ${logged} ended: ${why}. If a model was loaded on it, it stops; load it again to use the PCs that lend now.`);
         // A lender that stopped answering while it held layers in its RAM is given less from now on; one that ended the
         // loan itself (its disk floor, its owner back, its tick taken off) is not, as its RAM did not fail it.
         const at = Date.now();
-        void lendersSay([now.id]).then(said => (lenderChoseEnd(said, at) ? log.info('max', `"${who}" ended the loan itself (${theirWords(said[0].ended!.why)}), so what it is given in RAM stays as it was.`) : lenderLost(now.id, who, why)));
+        void lendersSay([now.id]).then(said => (lenderChoseEnd(said, at) ? log.info('max', `${logged} ended the loan itself (${theirWords(said[0].ended!.why)}), so what it is given in RAM stays as it was.`) : lenderLost(now.id, logged, why)));
       }
     }, (e: Error) => {
       entry.last = e.message;
-      log.warn('max', `"${who}" did not lend: ${e.message}`);
+      log.warn('max', `${logged} did not lend: ${e.message}`);
     });
   });
   await new Promise<void>((resolve, reject) => {
@@ -462,6 +561,8 @@ export interface MaxLoad {
   lent: string[];
   /** The linked PC ids of `lent`, same order: later steps find a lender by id, not by a name another PC may share or the cluster may no longer list. */
   ids?: string[];
+  /** Whether each of `endpoints` (same order) is an unencrypted stream for this load; unset: all sealed. */
+  plain?: boolean[];
   notes: string[];
   /** The llama.cpp build every PC in the set runs (this PC's runner must be that one); unset: nothing borrowed. */
   build?: string;
@@ -471,11 +572,20 @@ export interface MaxLoad {
   refuse?: string;
 }
 
-export async function rpcFor(pcs = maxPcs(), host: Option[] = d.runner?.options?.() ?? []): Promise<MaxLoad> {
+/**
+ * `lend`: the model's bytes, the most the load may put on any one lender (sent as each stream opens; unset: none sent).
+ * `wanted`: whether this load asks for unencrypted streams (the host's choice, plainWanted).
+ */
+export async function rpcFor(pcs = maxPcs(), host: Option[] = d.runner?.options?.() ?? [], lend?: number, wanted: { plain: boolean } = plainWanted()): Promise<MaxLoad> {
   closeStalePorts();
   const endpoints: string[] = [];
   const lent: string[] = [];
   const ids: string[] = [];
+  const plains: boolean[] = [];
+  for (const r of pcs) {
+    if (lend && lend > 0) lendBytes.set(r.id, Math.round(lend));
+    else lendBytes.delete(r.id);
+  }
   const notes: string[] = [];
   // One build for the whole set (src/runnermatch.ts): what each PC says it can run safely, this PC's own list too.
   const buildOfPin = (pin: string) => d.runner?.runtimes.buildOfPin(pin) ?? '';
@@ -485,6 +595,9 @@ export async function rpcFor(pcs = maxPcs(), host: Option[] = d.runner?.options?
   if (chosen.line) notes.push(`Max mode: ${chosen.line}`);
   if (chosen.needs.length) return { endpoints, lent, notes, ...(chosen.build ? { build: chosen.build } : {}), needs: chosen.needs };
   const mine = chosen.build ?? '';
+  // The host's one choice for every lender of this load (plainWanted): each is asked that way first.
+  const want = wanted.plain;
+  const asked: { r: Remote; plain: boolean }[] = [];
   for (const r of pcs.filter(x => chosen.lenderIds.includes(x.id))) {
     const clash = buildClash(mine, labelOf(r), runnerOf(r.id)?.rpc);
     if (clash) {
@@ -492,22 +605,34 @@ export async function rpcFor(pcs = maxPcs(), host: Option[] = d.runner?.options?
       continue;
     }
     try {
-      const { socket, plain, ended } = await openWire(r, OPEN_MS, mine);
+      const { socket, plain, ended } = await openWire(r, OPEN_MS, mine, want);
       socket.destroy();
       ended();
-      // Said with the load, so a speed read from it is never taken for a sealed one.
-      if (plain) notes.push(`Max mode: the link to "${labelOf(r)}" is NOT encrypted (both PCs chose an unencrypted cluster link): faster on the network, readable on the home network.`);
-      else if (r.plainLink === true) notes.push(`Max mode: "${labelOf(r)}" did not allow an unencrypted cluster link, so its link is sealed as usual.`);
-      // In this PC's log too, every load: before, only the lender's log said which way a stream went.
-      log.info('max', plain ? `The link to "${labelOf(r)}" for this load is NOT encrypted (both PCs chose an unencrypted cluster link).` : `The link to "${labelOf(r)}" for this load is encrypted (sealed)${r.plainLink === true ? ': it did not allow an unencrypted cluster link' : ''}.`);
-      endpoints.push(`127.0.0.1:${await portFor(r)}`);
-      lent.push(labelOf(r));
-      ids.push(r.id);
+      asked.push({ r, plain });
     } catch (e) {
       notes.push(`Max mode: ${(e as Error).message}`);
     }
   }
-  return { endpoints, lent, ids, notes, ...(chosen.build && endpoints.length ? { build: chosen.build } : {}) };
+  // All or nothing: unencrypted only when every lender that answered agreed; one that answered sealed (an older TOMLIN
+  // that still needs its own permission, or any other reason) keeps the whole load encrypted, and is named.
+  const kept = want ? asked.filter(x => !x.plain).map(x => labelOf(x.r)) : [];
+  const plain = want && asked.length > 0 && !kept.length;
+  keptLast = kept.length ? { at: new Date().toISOString(), names: kept } : null;
+  // Said with the load, so a speed read from it is never taken for a sealed one; in this PC's log too, every load.
+  const all = asked.map(x => `"${labelOf(x.r)}"`).join(' and ');
+  if (plain) notes.push(`Max mode: the links to ${all} are NOT encrypted for this load (this PC chose Not encrypted): faster on the network, readable on the home network.`);
+  else if (kept.length) notes.push(`Max mode: ${keptWords(kept)}.`);
+  const allLog = asked.map(x => pcLog(x.r)).join(' and ');
+  const keptLog = want ? asked.filter(x => !x.plain).map(x => pcLog(x.r)) : [];
+  if (asked.length) log.info('max', plain ? `The links to ${allLog} for this load are NOT encrypted (this PC chose Not encrypted).` : `The links to ${allLog} for this load are encrypted (sealed)${kept.length ? `: ${keptWords(keptLog)}` : ''}.`);
+  for (const { r } of asked) {
+    loadPlain.set(r.id, plain);
+    endpoints.push(`127.0.0.1:${await portFor(r)}`);
+    lent.push(labelOf(r));
+    ids.push(r.id);
+    plains.push(plain);
+  }
+  return { endpoints, lent, ids, ...(plain ? { plain: plains } : {}), notes, ...(chosen.build && endpoints.length ? { build: chosen.build } : {}) };
 }
 
 /** Whether any of `pcs` lends a graphics card (its hello says it has one): a dense model too big for this PC's card gains from one. */
@@ -531,7 +656,7 @@ export const LEND_CARD_ROOM = 2 * 2 ** 30;
  * borrowRule: a split of a model that fits one PC was slower, 3 and 14 Nov 2026); the log says which way it went and why.
  * TOMLIN_MAX naming PCs skips that rule (the speed tests force a split with it).
  */
-export async function maxLoad(model: string, said = process.env.TOMLIN_MAX ?? '', pcs = maxPcs(said), ask: (pcs: Remote[], host?: Option[]) => Promise<MaxLoad> = rpcFor, host?: Option[], o: { alone?: AloneFacts; hello?: (id: string) => HelloLook; maxOff?: boolean; cluster?: ClusterSet } = {}): Promise<MaxLoad | null> {
+export async function maxLoad(model: string, said = process.env.TOMLIN_MAX ?? '', pcs = maxPcs(said), ask: (pcs: Remote[], host?: Option[], lend?: number) => Promise<MaxLoad> = rpcFor, host?: Option[], o: { alone?: AloneFacts; hello?: (id: string) => HelloLook; maxOff?: boolean; cluster?: ClusterSet; lend?: number } = {}): Promise<MaxLoad | null> {
   // Max off borrows nothing (L34: Mistral split over two linked PCs with the chat's Max switch off). Only a saved
   // Cluster, its own switch, or TOMLIN_MAX naming PCs borrows for a load the Max switch did not ask for.
   // A cluster the PC this node works for switched on here (src/jobrun/peercluster.ts) borrows like a saved Cluster: the
@@ -551,7 +676,8 @@ export async function maxLoad(model: string, said = process.env.TOMLIN_MAX ?? ''
     return { endpoints: [], lent: [], notes: gaps };
   }
   const named = said.split(',').map(x => x.trim()).filter(Boolean).map(x => `"${x}"`).join(' or ');
-  const who = pcs.map(r => `"${labelOf(r)}"`).join(' and ');
+  // The PCs as the log names them (src/pclog.ts).
+  const who = pcs.map(r => pcLog(r)).join(' and ');
   let why = '';
   if (pcs.length && namesNone(said) && o.alone) {
     const rule = borrowRule(o.alone, lendsCard(pcs, o.hello));
@@ -566,7 +692,7 @@ export async function maxLoad(model: string, said = process.env.TOMLIN_MAX ?? ''
     log.info('max', `${model}: load refused before it started: ${busy}`);
     return { endpoints: [], lent: [], notes: [], refuse: busy };
   }
-  const asked: MaxLoad = pcs.length ? await ask(pcs, host) : { endpoints: [], lent: [], notes: [`Max mode: no linked PC here is called ${named} (TOMLIN_MAX names linked PCs by their name or id, with commas between).`] };
+  const asked: MaxLoad = pcs.length ? await ask(pcs, host, o.lend) : { endpoints: [], lent: [], notes: [`Max mode: no linked PC here is called ${named} (TOMLIN_MAX names linked PCs by their name or id, with commas between).`] };
   const max: MaxLoad = gaps.length ? { ...asked, notes: [...gaps, ...asked.notes] } : asked;
   const got = max.lent.length ? `borrowing ${max.lent.map(n => `"${n}"`).join(' and ')} (--rpc ${max.endpoints.join(',')})` : 'nothing borrowed';
   log.info('max', `${model}: ${got}.${why}${max.notes.length ? ` ${max.notes.join(' ')}` : ''}`);

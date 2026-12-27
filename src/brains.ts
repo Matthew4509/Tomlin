@@ -6,6 +6,7 @@
 // model is made for, from the registry), so a manager PC asks a node for a style and the node picks its own model for
 // it. The plain parts, tested in test/brains.test.ts.
 import { paramsB } from './staff.ts';
+import { givenModels, givenNames } from './pcnames.ts';
 
 export type BrainRef = { kind: 'none' } | { kind: 'here'; id: string } | { kind: 'remote'; pc: string; model?: string };
 
@@ -134,6 +135,10 @@ export function pcLabels(remotes: { id: string; name: string; url: string; compu
     }
   };
   return Object.fromEntries(remotes.map(r => {
+    // The name the person gave it on its card wins: it is theirs, and it tells it apart. With none, the make and model
+    // typed there, which the card shows as its name (public/home.js pcName).
+    const given = givenNames.get(r.id) || givenModels.get(r.id);
+    if (given) return [r.id, given];
     if ((count.get(key(r.name)) ?? 0) < 2) return [r.id, r.name];
     const own = cleanComputer(r.computer);
     const twins = remotes.filter(x => x.id !== r.id && key(x.name) === key(r.name));
@@ -142,6 +147,18 @@ export function pcLabels(remotes: { id: string; name: string; url: string; compu
     const shared = twins.some(x => host(x.url) === host(r.url));
     return [r.id, `${r.name} (${tells ? own : host(r.url, shared)})`];
   }));
+}
+
+type LinkedPc = { id: string; name: string; url: string; computer?: string };
+
+/**
+ * One linked PC's name as this PC shows it, as its card does: the name given there, else the make and model typed
+ * there, else its own name (told apart from a twin). Every text said to the person about a linked PC uses this, never
+ * the stored `name`, which is the name the PC gave itself ("Worker PC" when it has none). `remotes`: the linked PCs
+ * it is told apart among (the settings' remotes).
+ */
+export function pcShown(r: LinkedPc, remotes: LinkedPc[]): string {
+  return pcLabels(remotes.some(x => x.id === r.id) ? remotes : [r])[r.id] || r.name || 'A linked PC';
 }
 
 /** Same model first, then the ones that answer at once, then bigger before smaller. */

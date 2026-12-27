@@ -9,8 +9,9 @@
 import { randomBytes, createHash } from 'node:crypto';
 import { readdir, readFile, rm, stat, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
-import { writeAtomic } from './atomic.ts';
+import { inFileTurn, writeAtomic } from './atomic.ts';
 import * as clock from './clockguard.ts';
+import { log, notSaved } from './log.ts';
 import type { ChatLine } from './store.ts';
 
 /** How long a finished answer waits on the node for its PC to collect it. */
@@ -66,8 +67,20 @@ export interface Lock {
 /** The events a late follower is given first: the newest of each (each holds all of it so far). */
 const LATEST = new Set(['text', 'status', 'thinking']);
 
+/**
+ * A tool call's end, said by the model's box (src/jobrun/tooltalk.ts nodeBox) once its wait is over: kept here only, never
+ * sent on, so the call is no longer given to a PC that comes back.
+ */
+export const TOOL_END = 'toolend';
+
 interface Running {
   said: Map<string, unknown>;
+  /**
+   * The tool calls sent and not yet answered, by their id: a PC whose connection was lost as one was sent is given it
+   * again when it comes back (stable review RB3), and it runs it (or posts the result it already got) so the answer
+   * goes on, where before it waited 15 minutes and was then told the tool gave no result.
+   */
+  calls: Map<string, unknown>;
   followers: Set<Follower>;
   ac: AbortController;
   text: string;
@@ -122,12 +135,15 @@ export class Outbox {
   /**
    * Starts an answer (or a drawing) that runs to its end even when everyone following it leaves. `work` writes through
    * `send`; a done, picture or error event ends it, and what it came to is kept (sealed) until taken. Stop (`stop`) ends it and keeps
-   * nothing.
+   * nothing. False when the same request is running here already (stable review N3: a PC that asked again after a
+   * half-open drop, while its first copy still waited in the line): `first` follows that one and `work` is not run, so
+   * the answer is never written twice and the first is not left running unseen.
    */
-  start(owner: string, rid: string, lock: Lock, first: Follower, work: (send: (event: string, data: unknown) => void, signal: AbortSignal) => Promise<void>): void {
+  start(owner: string, rid: string, lock: Lock, first: Follower, work: (send: (event: string, data: unknown) => void, signal: AbortSignal) => Promise<void>): boolean {
     if (!OWNER.test(owner) || !RID.test(rid)) throw new Error('not a request this PC can keep.');
     const k = this.key(owner, rid);
-    const r: Running = { said: new Map(), followers: new Set([first]), ac: new AbortController(), text: '', stopped: false };
+    if (this.running.has(k)) return this.join(owner, rid, first), false;
+    const r: Running = { said: new Map(), calls: new Map(), followers: new Set([first]), ac: new AbortController(), text: '', stopped: false };
     this.running.set(k, r);
     let kept = null as Kept | null;
     /** The done (or error) line: sent only once the answer is on the disk, so "taken" can never come before it. */
@@ -149,11 +165,21 @@ export class Outbox {
       // connection was lost is asked it again (2 Dec 2026); its end is not kept (nothing to show).
       if (event === 'loopask') r.said.set(event, data);
       if (event === 'loopend') r.said.delete('loopask');
+      if (event === 'tool' && typeof d.id === 'string') r.calls.set(d.id, data);
+      if (event === TOOL_END) {
+        r.calls.delete(String(d.id ?? ''));
+        return;
+      }
       if (event === 'text') r.text = String(d.text ?? '');
       if (event === 'done') kept = { state: 'done', text: r.text, done: d, at: new Date().toISOString() };
       if (event === 'picture') kept = { state: 'done', text: '', done: d, event: 'picture', at: new Date().toISOString() };
       if (event === 'error') kept = { state: 'error', text: r.text, error: String(d.text ?? 'it stopped part-way'), ...(d.fault && typeof d.fault === 'object' ? { fault: d.fault } : {}), at: new Date().toISOString() };
-      if (FINAL.has(event)) last = { event, data };
+      if (FINAL.has(event)) {
+        last = { event, data };
+        // Ended: no call waits for a result any more (a TOOL_END after this is not heard), so a PC that comes to follow it
+        // while it is kept is never handed calls to run (round 2 F9).
+        r.calls.clear();
+      }
       else tell(event, data);
     };
     void (async () => {
@@ -167,14 +193,16 @@ export class Outbox {
         if (!r.stopped) await this.keep(owner, rid, lock, kept!);
         // Stop came while it was being written: nothing of it is kept.
         if (r.stopped) await this.take(owner, rid);
-      } catch {
-        // The disk refused: the answer is still sent to whoever follows it.
+      } catch (e) {
+        // The disk refused: the answer is still sent to whoever follows it, and the log says why it was not kept.
+        log.warn('outbox', `An answer (${rid}) could not be kept for a PC that comes back later: ${(e as Error).message}`);
       } finally {
         tell(last!.event, last!.data);
         this.running.delete(k);
         for (const f of r.followers) f.end();
       }
     })();
+    return true;
   }
 
   /** Follows an answer still running: what it said so far, then the rest. False when none is running by that id. */
@@ -183,6 +211,8 @@ export class Outbox {
     if (!r) return false;
     // A status from before the words began ("loaded in 5 s") is old news once they have.
     for (const [event, data] of r.said) if (event !== 'loopask' && !(event === 'status' && r.said.has('text'))) f.send(event, data);
+    // The tool calls still waiting for their results, in the order they were sent (the PC that asked runs each once).
+    for (const data of r.calls.values()) f.send('tool', data);
     // The open question last, after the working it is about.
     if (r.said.has('loopask')) f.send('loopask', r.said.get('loopask'));
     r.followers.add(f);
@@ -233,26 +263,64 @@ export class Outbox {
     }
   }
 
+  /** The answers being kept now (written, their trim not yet done), by file name: no trim removes one of them. */
+  private readonly keeping = new Set<string>();
+  /** The trims not yet done (for idle()). */
+  private readonly trims = new Set<Promise<void>>();
+
+  /**
+   * Writes the kept answer, then trims the link's kept answers in the background: the answer's done (or error) line is
+   * told once its file is written, never after a trim (its own, or another answer's of the same link ahead of it).
+   */
   private async keep(owner: string, rid: string, lock: Lock, k: Kept): Promise<void> {
-    await writeAtomic(this.file(owner, rid), lock.seal(Buffer.from(JSON.stringify(k)), `outbox|${rid}`));
-    await this.trim(owner, `${owner}-${rid}.box`).catch(() => undefined);
+    const name = `${owner}-${rid}.box`;
+    this.keeping.add(name);
+    try {
+      await writeAtomic(this.file(owner, rid), lock.seal(Buffer.from(JSON.stringify(k)), `outbox|${rid}`));
+    } catch (e) {
+      this.keeping.delete(name);
+      throw e;
+    }
+    const t: Promise<void> = this.trim(owner, name).catch(() => undefined).finally(() => this.trims.delete(t));
+    this.trims.add(t);
   }
 
-  /** One link's kept answers over its cap (count or bytes): its oldest are removed first; the one just kept stays. */
-  private async trim(owner: string, newest: string): Promise<void> {
+  /** Every trim started so far has ended (tests, and a clean stop). */
+  async idle(): Promise<void> {
+    while (this.trims.size) await Promise.all([...this.trims]);
+  }
+
+  /**
+   * One link's kept answers over its cap (count or bytes): its oldest are removed first; the one just kept stays, and so
+   * does every other still being kept. One trim of a link at a time: two answers ending together each spared only its
+   * own, so each removed the other's and neither was left to collect (third audit R07). Started once the answer's file
+   * is written and run in the background, so neither its done line nor any text or token waits for it.
+   */
+  private trim(owner: string, newest: string): Promise<void> {
+    return inFileTurn(`outbox:${this.dir}:${owner}`, async () => {
+      try {
+        await this.trimNow(owner, newest);
+      } finally {
+        // Let go inside the turn, so the next trim of this link counts it.
+        this.keeping.delete(newest);
+      }
+    });
+  }
+
+  private async trimNow(owner: string, newest: string): Promise<void> {
     const cap = this.capOf(owner);
     const mine: { name: string; at: number; bytes: number }[] = [];
     for (const name of await readdir(this.dir).catch(() => [] as string[])) {
       if (!name.startsWith(`${owner}-`) || !name.endsWith('.box') || !RID.test(name.slice(owner.length + 1, -4))) continue;
       const s = await stat(join(this.dir, name)).catch(() => null);
-      if (s) mine.push({ name, at: name === newest ? Infinity : s.mtimeMs, bytes: s.size });
+      if (s) mine.push({ name, at: name === newest || this.keeping.has(name) ? Infinity : s.mtimeMs, bytes: s.size });
     }
     mine.sort((a, b) => a.at - b.at);
     let count = mine.length;
     let bytes = mine.reduce((n, x) => n + x.bytes, 0);
     for (const x of mine) {
       if (count <= cap.count && bytes <= cap.bytes) break;
-      if (x.name === newest) break;
+      if (x.name === newest || this.keeping.has(x.name)) break;
       await rm(join(this.dir, x.name), { force: true }).catch(() => undefined);
       count--;
       bytes -= x.bytes;
@@ -295,8 +363,9 @@ export class Outbox {
         await writeAtomic(file, to.seal(plain, `outbox|${rid}`));
         await utimes(file, s.atime, s.mtime).catch(() => undefined);
         done++;
-      } catch {
+      } catch (e) {
         // Left sealed with the old keys: that answer is lost to the new link, the others still move.
+        notSaved('outbox', file)(e);
       }
     }
     return done;
@@ -385,9 +454,25 @@ export function owedLine(o: Owed, text = ''): ChatLine {
   return { role: 'assistant', content: text, at: o.at || new Date().toISOString(), ran: o.ran, waiting: { rid: o.rid, pc: o.pc, name: o.name } };
 }
 
-/** The chat with a stand-in line for `o`: added at the end when the host stopped before it could write one. */
+/**
+ * Whether the owed answer `rid` was put into this chat already (settle marks the line it fills): owed.json could not
+ * be cleared after it went in, or TOMLIN stopped in between, so the same answer is collected again (third audit CR01).
+ */
+export const inAlready = (lines: ChatLine[], rid: string): boolean => lines.some(l => l.collected === rid);
+
+/**
+ * The chat with an answer that came in live from a linked PC (src/server/chat.ts) put at its end, marked with its owed
+ * request id: its stand-in line goes, and so does a copy a collection round put in meanwhile (owed.json could not be
+ * cleared), so it is in once; a later round finds it in already and puts in no second copy (CR01, for the live path).
+ */
+export function withLiveAnswer(lines: ChatLine[], line: ChatLine, rid?: string): ChatLine[] {
+  if (!rid) return [...lines, line];
+  return [...lines.filter(l => l.waiting?.rid !== rid && l.collected !== rid), { ...line, collected: rid }];
+}
+
+/** The chat with a stand-in line for `o`: added at the end when the host stopped before it could write one (never for one in already). */
 export function withOwedLine(lines: ChatLine[], o: Owed): ChatLine[] | undefined {
-  return lines.some(l => l.waiting?.rid === o.rid) ? undefined : [...lines, owedLine(o)];
+  return lines.some(l => l.waiting?.rid === o.rid) || inAlready(lines, o.rid) ? undefined : [...lines, owedLine(o)];
 }
 
 /**
@@ -407,11 +492,34 @@ export function settle(lines: ChatLine[], rid: string, said: { state: 'working';
     const speed = d.speed as { write?: unknown } | null | undefined;
     const t = d.thought as { text?: unknown; seconds?: unknown } | null | undefined;
     const { waiting: _w, note: _n, ...rest } = was;
-    line = { ...rest, content: said.text, at: new Date().toISOString(), ...(Number(speed?.write) > 0 ? { perSecond: Number(speed!.write) } : {}), ...(t && typeof t.text === 'string' && t.text ? { thought: { text: t.text.slice(-40_000), seconds: Math.max(0, Math.round(Number(t.seconds) || 0)) } } : {}), ...(d.cut === true ? { cut: true } : {}), note: `Collected from ${was.waiting!.name} after the connection was lost.` };
+    line = { ...rest, collected: rid, content: said.text, at: new Date().toISOString(), ...(Number(speed?.write) > 0 ? { perSecond: Number(speed!.write) } : {}), ...(t && typeof t.text === 'string' && t.text ? { thought: { text: t.text.slice(-40_000), seconds: Math.max(0, Math.round(Number(t.seconds) || 0)) } } : {}), ...(d.cut === true ? { cut: true } : {}), note: `Collected from ${was.waiting!.name} after the connection was lost.` };
   } else {
     const { waiting: _w, ...rest } = was;
     const text = (said.state === 'error' ? said.text : '') || was.content;
-    line = { ...rest, content: text ? `${text.trimEnd()} …` : '', note: said.state === 'gone' ? said.why : `${was.waiting!.name} stopped part-way: ${said.error}. Send your message again.` };
+    line = { ...rest, collected: rid, content: text ? `${text.trimEnd()} …` : '', note: said.state === 'gone' ? said.why : `${was.waiting!.name} stopped part-way: ${said.error}. Send your message again.` };
   }
   return [...lines.slice(0, i), line, ...lines.slice(i + 1)];
+}
+
+/** What a round of collecting owed answers came to (src/server/owed.ts collect). */
+export interface Collected {
+  got: number;
+  working: number;
+  off: string[];
+  gone: number;
+  /** Answers that stopped part-way on their PC (third audit CR02): in, with the note under them, but not "came in". */
+  failed: number;
+}
+
+/** Reconnect's words: what came in, what stopped part-way, what is still being written, and who did not answer. */
+export function reconnectSaid(r: Collected): string {
+  const parts: string[] = [];
+  if (r.got) parts.push(r.got === 1 ? 'The answer came in.' : `${r.got} answers came in.`);
+  // An answer that stopped part-way there is not one that came in: the note under it says so (CR02).
+  if (r.failed) parts.push(r.failed === 1 ? 'It stopped part-way: see the note under it.' : `${r.failed} stopped part-way: see the notes under them.`);
+  if (r.working) parts.push(`${r.working === 1 ? 'It is' : `${r.working} are`} still being written: press Reconnect again in a while (it is also collected by itself once a minute).`);
+  if (r.off.length) parts.push(`${r.off.map(n => `"${n}"`).join(' and ')} did not answer: check that PC is on and TOMLIN is open there, then press Reconnect again.`);
+  if (r.gone && !r.got && !r.failed) parts.push('It could not be collected: see the note under it.');
+  // Nothing left to collect (the answer is in already): nothing said.
+  return parts.join(' ');
 }

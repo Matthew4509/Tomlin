@@ -307,8 +307,10 @@ export class Chats {
     return typeof id === 'string' ? (await this.index()).find(c => c.id === id && shown(c)) ?? null : null;
   }
 
-  async create(who: string, at = new Date().toISOString()): Promise<ChatInfo> {
-    const c: ChatInfo = { id: randomBytes(6).toString('hex'), who, title: NEW_TITLE, created: at, updated: at, messages: 0 };
+  /** `id`: one the caller made (a fresh one by default), so it knows the chat even when the list could not be written. */
+  async create(who: string, at = new Date().toISOString(), id = randomBytes(6).toString('hex')): Promise<ChatInfo> {
+    const c: ChatInfo = { id, who, title: NEW_TITLE, created: at, updated: at, messages: 0 };
+    this.store.chatMade(this.file(id));
     (await this.index()).push(c);
     await this.write();
     return c;
@@ -379,8 +381,9 @@ export class Chats {
     const c = await this.create(from.who, at);
     const base = from.title.replace(/ \(carried on(?: \d+)?\)$/, '');
     const n = (await this.index()).filter(x => x.title.startsWith(`${base} (carried on`)).length;
-    // It stays where the old chat was: in its project (Save and picture hand-ins go there), with its Think and Web.
-    Object.assign(c, { title: `${base} (carried on${n ? ` ${n + 1}` : ''})`, named: true, opening, from: from.id, ...(from.project ? { project: from.project } : {}), ...(from.think ? { think: true } : {}), ...(from.web ? { web: true } : {}), ...(from.max ? { max: true } : {}) });
+    // It stays where the old chat was: in its project (Save and picture hand-ins go there), with its Think and Web, and
+    // its "Sum up what a fold lets go" tick (without it the fold summaries copied with the log are never sent, D1).
+    Object.assign(c, { title: `${base} (carried on${n ? ` ${n + 1}` : ''})`, named: true, opening, from: from.id, ...(from.project ? { project: from.project } : {}), ...(from.think ? { think: true } : {}), ...(from.web ? { web: true } : {}), ...(from.max ? { max: true } : {}), ...(from.foldSums ? { foldSums: true } : {}) });
     await this.write();
     return c;
   }
@@ -411,11 +414,14 @@ export class Chats {
   /** Puts a chat in a project (its job id), or back in Default (''). */
   /** The chat's own workspace folder (chats/<when it was started>), named the first time it is asked for, then kept. */
   async folderOf(id: string): Promise<string | null> {
+    // Read first, then looked at and named with no wait in between (outside audit W-F01): two chats started in the same
+    // minute asking at once get two folders, and one chat asked twice at once keeps the one it was given first.
+    const used = await this.usedFolders();
     const list = await this.index();
     const c = list.find(x => x.id === id);
     if (!c) return null;
     if (!c.folder || !/^chats\/\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$/.test(c.folder)) {
-      c.folder = chatFolder(c.created, [...list.map(x => x.folder ?? ''), ...(await this.usedFolders())]);
+      c.folder = chatFolder(c.created, [...list.map(x => x.folder ?? ''), ...used]);
       await this.write();
     }
     return c.folder;
@@ -448,12 +454,21 @@ export class Chats {
   }
 
   async remove(id: string): Promise<boolean> {
+    const was = (await this.index()).find(c => c.id === id);
+    if (!was) return false;
+    // Its folder is kept from new chats first: a failed save of that stops the delete, so the folder is never freed.
+    const kept = was.folder;
+    if (kept) await this.keepFolder(kept);
     const list = await this.index();
     const i = list.findIndex(c => c.id === id);
     if (i < 0) return false;
     const [gone] = list.splice(i, 1);
     await this.write();
-    if (gone.folder) await this.keepFolder(gone.folder);
+    // Marked deleted once the list says so: an answer still running saves nothing, and a change with no mark (a
+    // cleanup after a failed start) never writes the file back after it goes.
+    this.store.chatEmptied(this.file(id), true);
+    // A folder given to it while it was being deleted (folderOf at the same moment) is kept from new chats too.
+    if (gone.folder && gone.folder !== kept) await this.keepFolder(gone.folder);
     // In the file's turn: a save of it still being written finishes first, then the file goes (it never comes back).
     await removeAtomic(join(this.store.dir, this.file(id)));
     return true;

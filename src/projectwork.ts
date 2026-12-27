@@ -4,6 +4,8 @@
 // test/projectpage.test.ts.
 import { ADMIN_NOTES, CHATS, SPECIALISTS } from './folders.ts';
 import { SOURCE_END } from './sources.ts';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 
 export interface WorkFile { path: string; bytes: number; at: string }
 export interface Work { code: WorkFile[]; pictures: WorkFile[]; writing: WorkFile[]; videos: WorkFile[]; chats: WorkFile[]; more: Record<Part, number> }
@@ -55,4 +57,28 @@ export function sortWork(files: WorkFile[]): Work {
 export function playPage(code: WorkFile[]): string | null {
   const top = code.filter(f => !f.path.includes('/') && /\.html?$/i.test(f.path));
   return top.find(f => /^index\.html?$/i.test(f.path))?.path ?? (top.length === 1 ? top[0].path : null);
+}
+
+/**
+ * Every file in an existing project folder outside the workspace, pictures and videos too (ws.list keeps text files only,
+ * planner audit PR5), with paths from that folder: at most `most`, links and the folders tools fill (.git, node_modules)
+ * left out, so a large folder is never walked whole.
+ */
+export async function everyFile(root: string, most = 2000): Promise<WorkFile[]> {
+  const out: WorkFile[] = [];
+  const walk = async (dir: string, rel: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (out.length >= most) return;
+      const path = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory() && !e.isSymbolicLink()) {
+        if (e.name !== '.git' && e.name !== 'node_modules') await walk(join(dir, e.name), path);
+      } else if (e.isFile()) {
+        const s = await stat(join(dir, e.name)).catch(() => null);
+        if (s) out.push({ path, bytes: s.size, at: s.mtime.toISOString() });
+      }
+    }
+  };
+  await walk(root, '');
+  return out;
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Size } from './sizes.ts';
 import type { Mode } from './modes.ts';
 import { sourceName, sourceOf, writeSource } from './sources.ts';
+import { notSaved } from './log.ts';
 
 export interface Picture {
   id: string;
@@ -48,6 +49,11 @@ export interface Picture {
   transparent?: boolean;
   /** In the gallery (true), or still a draft to choose from (false). Pictures from before this flag count as kept. */
   kept?: boolean;
+  /**
+   * When a kept picture was moved back to the drafts: the drafts sweep counts from then, not from when it was made, so
+   * one moved back today is not cleared at once for its old date (outside audit D10).
+   */
+  draftSince?: string;
   /** Cleared away (an old draft): its files are gone and it is no longer listed. */
   removed?: boolean;
   /** Drawn in the private chat, which was taken out of the app: never listed or served again. */
@@ -113,14 +119,18 @@ async function leadFor(index: string): Promise<string> {
   }
 }
 
-/** A line added to a shelf's list: the first in a run checks for a half line left by a crash (leadFor), as the gallery does. */
+/**
+ * A line added to a shelf's list: the first in a run checks for a half line left by a crash (leadFor), as the gallery
+ * does, and a list another program holds for a moment (a virus scanner, OneDrive, a backup) is tried again, as the
+ * picture list is (Gallery.line).
+ */
 async function shelfLine(index: string, mark: { endChecked: boolean }, text: string): Promise<void> {
   let lead = '';
   if (!mark.endChecked) {
     mark.endChecked = true;
     lead = await leadFor(index);
   }
-  await appendFile(index, lead + text);
+  await heldWait(() => appendFile(index, lead + text));
 }
 
 export class Gallery {
@@ -234,12 +244,13 @@ export class Gallery {
   }
 
   /**
-   * Drafts (never kept) older than `days`: their files deleted and the picture marked removed. 0 days = keep forever.
-   * Only pictures made as drafts are touched; anything in the gallery, or from before drafts existed, never is.
+   * Drafts older than `days` (counted from when one was moved back from the gallery, else from when it was made): their
+   * files deleted and the picture marked removed. 0 days = keep forever.
+   * Only drafts are touched; anything in the gallery, or from before drafts existed, never is.
    */
   async clearDrafts(days: number, now = Date.now()): Promise<number> {
     if (!(days > 0)) return 0;
-    const old = (await this.all()).filter(p => p.kept === false && !p.removed && now - Date.parse(p.at) > days * 86_400_000);
+    const old = (await this.all()).filter(p => p.kept === false && !p.removed && now - Date.parse(p.draftSince ?? p.at) > days * 86_400_000);
     let cleared = 0;
     for (const p of old) {
       // Looked at again in its turn: one added to the gallery since the sweep began is kept.
@@ -312,7 +323,7 @@ export class Gallery {
    */
   async saveSource(p: Picture, o: Parameters<typeof sourceOf>[1] = {}): Promise<void> {
     if (!/^\d{4}-\d{2}\/[\w.-]+$/.test(p.output)) return;
-    await writeSource(join(this.dir, p.output.slice(0, 7)), sourceOf(p, o)).catch(() => undefined);
+    await writeSource(join(this.dir, p.output.slice(0, 7)), sourceOf(p, o)).catch(notSaved('pictures', `${p.output} source`));
   }
 
   /** How many pictures each chat has (not removed). */
@@ -372,7 +383,8 @@ export class Gallery {
       const p = (await this.all()).find(x => x.id === id);
       if (!p || p.removed) return undefined;
       const fromDraft = kept && p.kept === false;
-      await this.write(p, { kept });
+      // Back to the drafts from the gallery: the drafts sweep counts from now (outside audit D10).
+      await this.write(p, !kept && p.kept !== false ? { kept, draftSince: new Date().toISOString() } : { kept });
       return { picture: p, fromDraft };
     });
   }

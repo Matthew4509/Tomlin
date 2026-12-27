@@ -11,7 +11,7 @@ import { log } from '../log.ts';
 import { onExit } from '../exithook.ts';
 import { Pane, type PaneFault } from '../pane.ts';
 import { crashedHere, pinOfRunner, pinWhy, type Device, type HeldRunner } from '../runtimes.ts';
-import { runnerSetAsk } from '../runset.ts';
+import { asSaved, runnerSetAsk } from '../runset.ts';
 import { learnTooNew } from '../runnerneed.ts';
 import { fileDamaged, tooNewForRunner } from '../llama.ts';
 import { HOME, chatModels, hardware, json, runtimes, store, type Routes } from './core.ts';
@@ -72,7 +72,7 @@ async function fallBack(f: FaultRecord): Promise<Pick<FaultRecord, 'fallbackSaid
   if (f.runner) shaky.add(f.runner);
   const next = fallbackPick(tryOptions({ runner: f.runner, device: f.device }, pinsHere(), shaky), shaky);
   if (!next) return { fallbackSaid: `Automatic fallback is on for ${f.modelName}, but no other runner that has not crashed with it lately can run it on "${f.pc}", so it was left as it was.` };
-  await store.saveSettings({ run: { [f.model]: { ...run, runner: next.pin as HeldRunner } } });
+  await store.saveSettings({ run: { [f.model]: asSaved(s, f.model, { ...run, runner: next.pin as HeldRunner }) } });
   log.info('runner', `${f.modelName}: fell back to ${next.name} after a crash on ${f.runnerName || 'its runner'} (automatic fallback, agreed in the crash notice).`);
   return { fellBack: next.pin, fallbackSaid: `As you agreed, TOMLIN moved ${f.modelName} on "${f.pc}" to ${next.name}: its next answer starts there. Choose "Use this runner" on another to change it, or set Runner to Auto in its gear.` };
 }
@@ -182,7 +182,7 @@ export async function runnerSetHere(b: Record<string, unknown>): Promise<{ statu
   const { runner: was, fallback: wasFallback, ...rest } = runOf(s, ask.model.id);
   const runner = ask.runner === null ? was : ask.runner || undefined;
   const fallback = ask.fallback ?? wasFallback;
-  await store.saveSettings({ run: { [ask.model.id]: { ...rest, ...(runner ? { runner } : {}), ...(fallback ? { fallback: true } : {}) } } });
+  await store.saveSettings({ run: { [ask.model.id]: asSaved(s, ask.model.id, { ...rest, ...(runner ? { runner } : {}), ...(fallback ? { fallback: true } : {}) }) } });
   if (ask.runner === null) {
     log.info('runner', `${ask.model.name}: automatic runner fallback ${fallback ? 'on' : 'off'}.`);
     return { status: 200, body: { said: `${ask.model.name}: ${fallback ? 'after a crash it moves to the next runner on its own, and says so' : 'after a crash the notice asks again'}.` } };
@@ -239,10 +239,11 @@ export async function testStart(b: Record<string, unknown>, by: string): Promise
   // Its own failed test is no reason not to test it again; no code for the card, or a known crash here, is.
   const why = pinWhy(p, hardware.gpus, hardware.nvidiaDriver ?? null, thisPc(), Object.values(runtimes.pins)) || crashedHere(p, hardware.gpus, hardware.nvidiaDriver ?? null);
   if (why) return { status: 409, body: { error: why } };
-  const s = await store.settings();
   const name = entry.file.split('/').pop()!.replace(/\.gguf$/i, '');
   const me: TestJob = { model: entry.id, name, pin, runnerName: p.name, by, started: new Date().toISOString(), state: 'running', now: 'Starting…', why: '', write: null, seconds: null, said: '', stop: false };
+  // Claimed before the first wait (S1-49), so a second Test now in that gap is refused.
   test = me;
+  const s = await store.settings().catch(e => { if (test === me) test = null; throw e; });
   const before = runners.filter(x => x.view.model && x.view.state === 'connected').map(x => ({ model: x.view.model!, main: x === main() }));
   void (async () => {
     const t0 = Date.now();

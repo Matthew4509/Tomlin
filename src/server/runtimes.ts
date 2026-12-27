@@ -18,8 +18,11 @@ const whyHere = (id: string) => pinWhy(runtimes.pins[id], hardware.gpus, hardwar
 /** A model running (or loading) on that device holds its runner's files open. */
 const inUse = (device: string) => [...runners, images.pane].some(p => p.view.device === device && (p.view.state === 'connected' || p.view.state === 'loading'));
 
+/** The ROCm runner's row only on a PC with an AMD card of its own (or once it is here): no other PC can use it. */
+const shown = (id: string, device: string) => device !== 'rocm' || runtimes.installedPin(id) || hardware.gpus.some(g => g.vendor === 'amd' && !g.integrated);
+
 function list() {
-  return Object.entries(runtimes.pins).filter(([id]) => !isLatestId(id)).map(([id, p]) => {
+  return Object.entries(runtimes.pins).filter(([id, p]) => !isLatestId(id) && shown(id, p.device)).map(([id, p]) => {
     const g = getting.get(id);
     return {
       id,
@@ -44,11 +47,11 @@ function list() {
   });
 }
 
-/** The CUDA runner named in a request: only those are downloaded or taken away from here. */
+/** The downloaded runner named in a request (CUDA or ROCm): only those are taken away from here (Vulkan may have come with TOMLIN). */
 function cudaPin(b: Record<string, unknown>) {
   const id = String(b.id ?? '');
   const pin = runtimes.pins[id];
-  return pin && pin.device === 'cuda' && !isLatestId(id) ? { id, pin } : null;
+  return pin && (pin.device === 'cuda' || pin.device === 'rocm') && !isLatestId(id) ? { id, pin } : null;
 }
 
 export const runtimesGet: Routes = {
@@ -61,7 +64,7 @@ export const runtimesPost: Routes = {
   '/api/runtimes/get': ({ res, b }) => {
     const id = String(b.id ?? '');
     const c = pageDownloads(runtimes.pins[id]) && !isLatestId(id) ? { id, pin: runtimes.pins[id] } : null;
-    if (!c) return json(res, 400, { error: 'Only the card runners (CUDA, Vulkan) are downloaded from here; the CPU ones come with TOMLIN.' });
+    if (!c) return json(res, 400, { error: 'Only the card runners (CUDA, Vulkan, ROCm) are downloaded from here; the CPU ones come with TOMLIN.' });
     // The pinned downloads are Windows builds: on Linux the runners come with the Bootable USB stick (tools/usbnode/pins.json).
     if (process.platform !== 'win32') return json(res, 409, { error: 'On Linux the runners come with the Bootable USB stick: mint the stick again on your admin PC (Bootable USB) to get a newer one.' });
     const why = whyHere(c.id);
@@ -85,7 +88,7 @@ export const runtimesPost: Routes = {
   },
   '/api/runtimes/remove': async ({ res, b }) => {
     const c = cudaPin(b);
-    if (!c) return json(res, 400, { error: 'Only a downloaded runner (the NVIDIA one) is taken away from here.' });
+    if (!c) return json(res, 400, { error: 'Only a downloaded runner (an NVIDIA or AMD one) is taken away from here.' });
     if (inUse(c.pin.device)) return json(res, 409, { error: 'A model runs on it now: drop that model first, then remove the runner.' });
     try {
       await runtimes.removePin(c.id);

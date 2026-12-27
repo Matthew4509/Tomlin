@@ -8,6 +8,30 @@
 
 const BELL = 'M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z';
 /** A bell; struck through when muted (a shape, not colour alone). */
+/**
+ * The top bar's Mute all: a speaker, with sound waves when sound is on and a cross when everything is muted (a bell
+ * read as notifications only, and Mute all is TOMLIN's sounds too).
+ */
+function speakerIcon(off, size = 18) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true', focusable: 'false', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) s.setAttribute(k, String(v));
+  const add = d => {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    s.append(p);
+  };
+  add('M4 9h4l5-4v14l-5-4H4z');
+  if (off) {
+    add('M16 9l5 6');
+    add('M21 9l-5 6');
+  } else {
+    add('M16 9.5a3.5 3.5 0 0 1 0 5');
+    add('M18.5 7a7 7 0 0 1 0 10');
+  }
+  return s;
+}
+
 function bellIcon(off, size = 16) {
   const ns = 'http://www.w3.org/2000/svg';
   const s = document.createElementNS(ns, 'svg');
@@ -134,7 +158,7 @@ $('#mute-all').addEventListener('click', async () => {
 /** The top bar's bell (drawRail calls this on every refresh: a mute ends by itself). */
 function drawMuteBar() {
   const all = muteNow().all;
-  $('#mute-all').replaceChildren(bellIcon(!!all, 18));
+  $('#mute-all').replaceChildren(speakerIcon(!!all, 18));
   $('#mute-all').title = all ? `Everything is muted ${all.text}. Press to unmute` : 'Mute all: for 1 hour, until tomorrow morning or until you unmute';
   $('#mute-all').setAttribute('aria-label', all ? `All muted ${all.text}: press to unmute` : 'Mute all');
   $('#mute-all').setAttribute('aria-pressed', String(!!all));
@@ -152,6 +176,7 @@ function showSettingsPage(view, page) {
 
 /** The tile screen (homeview.js makes the tiles from the left panel's submenu). */
 function openSettings() {
+  app.clearSettingsFind?.();
   showSettingsPage('settings', '#settings');
 }
 

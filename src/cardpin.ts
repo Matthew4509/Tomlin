@@ -73,7 +73,7 @@ export const PIN_RETRY_STEP = 4;
  * out, lenders, or the speed finder's own try (it tries the biggest card itself). The caller asks once per start.
  */
 export function cardRetry(o: { model: string; device: string; tail: string; chosen?: string[]; pinned: Card | null; cards: Card[]; lent?: boolean; trying?: boolean; moeCpu?: number }): CardRetry | null {
-  const prefix = o.device === 'cuda' ? 'CUDA' : o.device === 'vulkan' ? 'Vulkan' : '';
+  const prefix = o.device === 'cuda' ? 'CUDA' : o.device === 'vulkan' ? 'Vulkan' : o.device === 'rocm' ? 'ROCm' : '';
   // Only the cards this runner can name: a card it cannot name would leave the start on every card again.
   const cards = prefix ? o.cards.filter(c => c.ids.some(id => id.startsWith(prefix))) : [];
   if (o.lent || o.trying || o.chosen?.length || cards.length < 2) return null;

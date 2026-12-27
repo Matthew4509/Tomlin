@@ -10,13 +10,13 @@
 // backup (`forget`), and the lock between a Move
 // and a backup of the same model (src/backuphooks.ts).
 // Backups are never deleted to make room for a model: a full drive is said, and the person decides what goes.
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { assignedTo } from '../assigned.ts';
 import { hooks, lockWhy, setBackingUp } from '../backuphooks.ts';
-import { type AutoModel, autoPlan, backupDeleteText, backupMoveText, noBackupLine, onceKey, onlyCopyText } from '../backups.ts';
-import { type BackupDrive, type BackupEntry, type BackupFile, type BackupModel, BackupStore, type HelloBackupDrive, backupModel, backupWire, backupsDirOf, backupsText, chatNameOf, countOnce, fitOf, groupQuants, helloEntry, keepList, linkedBackupWhy, locate, mergeModels, missingOn, modelOf, newDriveId, pickSource, readDriveList, readKeptLists, roomOf, safeRel, type SeenDrive, sourceText, volumeSerials, withEntry, writeBackupsText, writeDriveList } from '../backups.ts';
+import { type AutoModel, autoLeft, autoPlan, backupDeleteText, backupMoveText, noBackupLine, onceKey, onlyCopyText } from '../backups.ts';
+import { type BackupDrive, type BackupEntry, type DriveList, type BackupFile, type BackupModel, BackupStore, type HelloBackupDrive, backupModel, backupWire, backupsDirOf, backupsText, chatNameOf, countOnce, fitOf, groupQuants, clashWhy, helloEntry, keepList, linkedBackupWhy, occupiedWhy, listDamaged, listToWrite, listTurn, locate, mendList, mendsLists, dropFound, driveSig, foundOf, Refusals, stuckWhy, recordEntry, takenFilesOf, takenOf, useFiles, fileInUse, mergeModels, missingOn, modelOf, newDriveId, pickSource, readDriveList, readKeptLists, roomOf, safeRel, type SeenDrive, sourceText, volumeSerials, writeBackupsText, writeDriveList } from '../backups.ts';
 import * as carry from '../carry.ts';
 import { gbText } from '../bytes.ts';
 import { missingParts, modelParts, partsWords } from '../carry.ts';
@@ -32,8 +32,12 @@ import { images } from './panes.ts';
 import { jobRoutes } from './jobs.ts';
 import { chooseModelsDrive, moveNow } from './modelhome.ts';
 import { diskSumRange } from '../diskread.ts';
+import { notSaved } from '../log.ts';
+import { int, oneOf, text } from '../bodyfields.ts';
 
 const store = new BackupStore(join(HOME.data, 'backup-drives.json'));
+/** Backups refused for what is on a drive, passed over by Auto backups until the drive changes. */
+const refusals = new Refusals();
 const LISTS = join(HOME.data, 'backup-lists.json');
 const pcName = (): string => {
   try {
@@ -141,7 +145,9 @@ async function drivesView(fresh = false) {
   const keptLists = await readKeptLists(LISTS);
   for (const { k, at, drive } of out) {
     const l = at ? await readDriveList(at) : null;
-    if (l && drive) await keepList(LISTS, k.id, { list: l.list, total: drive.total, free: drive.free }).catch(() => undefined);
+    const foundHere = foundOf(l ?? (at ? null : keptLists[k.id] ? { id: k.id, name: k.name, list: [], other: keptLists[k.id].other } : null));
+    // Kept only from a list read whole (a damaged one reads as none), with the lines this TOMLIN cannot read.
+    if (l && drive) await keepList(LISTS, k.id, { list: l.list, ...(l.other ? { other: l.other } : {}), total: drive.total, free: drive.free }).catch(() => undefined);
     // Not plugged in: what it held when last seen.
     const was = at ? undefined : keptLists[k.id];
     const list = l?.list ?? was?.list ?? [];
@@ -157,12 +163,16 @@ async function drivesView(fresh = false) {
       total: drive?.total ?? was?.total ?? null,
       free: drive?.free ?? was?.free ?? null,
       room: drive ? roomOf(drive.free) : null,
-      used: list.reduce((n, e) => n + e.bytes, 0),
+      // Found files take room too.
+      used: list.reduce((n, e) => n + e.bytes, 0) + foundHere.reduce((n, f) => n + f.bytes, 0),
       count: list.length,
       list,
       // Files its list names that are not there whole now (checked by size when it is read).
       missing: at && l ? await missingOn(at, l) : [],
       said: at ? '' : `not plugged in, last seen ${k.lastSeen.slice(0, 10) || 'never'}`,
+      // Its list there but not read: the page offers "Mend the list".
+      damaged: !!at && !l && (await listDamaged(at)),
+      found: foundHere,
     });
   }
   // A drive with Auto on that has come back (or was just switched on): a round soon.
@@ -188,7 +198,7 @@ function copyFor(driveId: string): HelloBackupDrive['copy'] | undefined {
 
 async function readHello(): Promise<void> {
   const { drivesOut } = await drivesView();
-  helloDrivesNow = drivesOut.map(x => ({ id: x.id, name: x.name, serial: x.serial, letter: x.letter, plugged: x.plugged, lastSeen: x.lastSeen, total: x.total, free: x.free, auto: x.auto, cap: x.cap, list: x.list.map(helloEntry), missing: x.missing, ...(copyFor(x.id) ? { copy: copyFor(x.id) } : {}) }));
+  helloDrivesNow = drivesOut.map(x => ({ id: x.id, name: x.name, serial: x.serial, letter: x.letter, plugged: x.plugged, lastSeen: x.lastSeen, total: x.total, free: x.free, auto: x.auto, cap: x.cap, list: x.list.map(helloEntry), missing: x.missing, ...(x.damaged ? { damaged: true } : {}), ...(x.found.length ? { found: x.found } : {}), ...(copyFor(x.id) ? { copy: copyFor(x.id) } : {}) }));
   helloAt = Date.now();
 }
 
@@ -232,12 +242,14 @@ async function linkedView() {
     const drives = fresh && Date.now() - fresh.at < 60_000 ? fresh.drives : said ?? [];
     const why = linkedBackupWhy({ name: labels.find(x => x.id === r.id)?.name ?? r.name, ok, can: h?.can, backupDrives: said, allow: h?.allow });
     const letters = new Set(drives.filter(x => x.plugged).map(x => x.letter));
+    // An older TOMLIN there answers "Mend the list" with 400: the page does not offer it on its drives.
+    const mends = mendsLists(h?.version);
     return {
       id: r.id,
       name: r.name,
       ok,
       why,
-      drives: drives.map(x => ({ ...x, room: x.plugged && x.free !== null ? roomOf(x.free) : null, used: x.list.reduce((n, e) => n + e.bytes, 0), count: x.list.length, said: x.plugged ? '' : `not plugged in, last seen ${x.lastSeen.slice(0, 10) || 'never'}`, pc: r.id })),
+      drives: drives.map(x => ({ ...x, room: x.plugged && x.free !== null ? roomOf(x.free) : null, used: x.list.reduce((n, e) => n + e.bytes, 0) + (x.found ?? []).reduce((n, f) => n + f.bytes, 0), count: x.list.length, said: x.plugged ? '' : `not plugged in, last seen ${x.lastSeen.slice(0, 10) || 'never'}`, pc: r.id, mend: mends })),
       canAdd: (h?.drives ?? []).filter(x => !letters.has(x.drive)).map(x => ({ drive: x.drive, label: x.label, total: x.total, free: x.free, room: roomOf(x.free) })),
       models: (h?.models ?? []).filter(m => (m.kind === 'chat' && /\.gguf$/i.test(m.id) && !m.id.startsWith('ollama:')) || m.kind === 'image').map(m => ({ kind: m.kind, id: m.id, name: m.kind === 'chat' ? chatNameOf(m.id) : m.name.replace(/\s*\(.*\)$/, ''), bytes: m.bytes ?? 0, staff: (m.assigned ?? []).map(a => a.name), usedAt: typeof (m as { usedAt?: unknown }).usedAt === 'number' ? (m as { usedAt: number }).usedAt : null })),
       allow: h?.allow ?? null,
@@ -325,6 +337,8 @@ interface Waiting {
   restore?: { to: string; move: boolean };
   /** Put on the queue by Auto backups. */
   auto?: boolean;
+  /** What the drive it goes to is now (its list and the files at the model's places): a refusal holds while it stays so. */
+  check?: () => Promise<string>;
 }
 const job: { state: MoveState; queue: Waiting[]; ac: AbortController | null; running: boolean; now: Waiting | null; lastDrive: string; done: { name: string; drive: string; why: string }[] } = { state: idleMove(), queue: [], ac: null, running: false, now: null, lastDrive: '', done: [] };
 
@@ -339,7 +353,10 @@ async function pump(): Promise<void> {
       job.lastDrive = w.to ? '' : w.driveId;
       const s = job.state;
       Object.assign(s, { state: 'moving', to: '', got: 0, bytes: 0, moved: 0, now: w.name, skipped: [], said: '' });
-      const why = await (w.restore ? restoreOne(w, s, job.ac.signal) : w.to ? pushOne(w, s, job.ac.signal) : w.from ? pullOne(w, s, job.ac.signal) : backupOne(w, s, job.ac.signal)).catch(e => `it stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}`).finally(() => setBackingUp(null));
+      const why = await (w.restore ? restoreOne(w, s, job.ac.signal) : w.to ? pushOne(w, s, job.ac.signal) : w.from ? heldPull(w, s, job.ac.signal) : backupOne(w, s, job.ac.signal)).catch(e => `it stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}`).finally(() => setBackingUp(null));
+      // A refusal trying again cannot help is remembered until the drive changes (Auto passes it over); one done is forgotten.
+      if (!w.restore && why && stuckWhy(why) && w.check) await refusals.remember(w.driveId, w, why, w.check);
+      else if (!w.restore && !why) refusals.forget(w.driveId, w);
       if (why) s.skipped.push({ name: w.name, why });
       else s.moved = 1;
       job.done = [...job.done.slice(-19), { name: w.name, drive: s.to, why }];
@@ -367,13 +384,14 @@ async function driveNow(driveId: string): Promise<{ at: string; k: BackupDrive }
   return { at: p.at, k: p.k };
 }
 
-/** A backup made: written in the drive's list and its text file. */
-async function record(at: string, k: BackupDrive, entry: BackupEntry): Promise<void> {
-  const l = (await readDriveList(at)) ?? { id: k.id, name: k.name, list: [] as BackupEntry[] };
-  const next = withEntry({ ...l, id: k.id, name: k.name }, entry);
-  await writeDriveList(at, next);
-  await writeBackupsText(at, backupsText({ name: k.name, pc: pcName(), drive: at, list: next.list, at: new Date() }));
-  forgetDrives();
+/**
+ * A backup made: written in the drive's list and its text file. Returns why not ('' when written): a list not read is
+ * never written, and the line of a different model of this name is never taken (`clash`: the copy is not this drive's).
+ */
+async function record(at: string, k: BackupDrive, entry: BackupEntry): Promise<{ why: string; clash: boolean }> {
+  const r = await recordEntry(at, k, entry, pcName());
+  if (!r.why) forgetDrives();
+  return r;
 }
 
 /** One backup of this PC's own model to this PC's drive. Returns why not, or ''. */
@@ -388,10 +406,16 @@ async function backupOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise
   s.to = `${p.k.name} (${p.at})`;
   setBackingUp({ kind: w.kind, id: w.id, name: w.name, to: s.to });
   s.bytes = m.files.reduce((n, f) => n + f.bytes, 0);
-  const r = await backupModel(m, p.at, { pc: pcName(), state: s, signal });
-  if (!r.entry) return r.why;
-  await record(p.at, p.k, r.entry);
-  return '';
+  w.check = () => driveSig(p.at, m.files.map(f => f.rel));
+  // Its files are held until it is listed: a delete of another backup that shares one leaves it (B5).
+  const done = useFiles(p.at, m.files.map(f => f.rel));
+  try {
+    const r = await backupModel(m, p.at, { pc: pcName(), state: s, signal });
+    if (!r.entry) return r.why;
+    return (await record(p.at, p.k, r.entry)).why;
+  } finally {
+    done();
+  }
 }
 
 /** Where each file of a model copied from another PC goes inside a backups folder (rel), or why it cannot. */
@@ -413,8 +437,12 @@ function relsFor(kind: 'chat' | 'image', id: string, name: string, files: { name
   return out;
 }
 
-/** Hashes each file of a copy and checks it against Hugging Face's SHA-256 when known: the files' records, or why not. */
-async function hashed(files: { rel: string; path: string; bytes: number }[], sums: Record<string, string>, s: MoveState, signal?: AbortSignal): Promise<{ files: BackupFile[]; hf: boolean } | string> {
+/**
+ * Hashes each file of a copy and checks it against Hugging Face's SHA-256 when known: the files' records, or why not.
+ * `from`: the PC the copy came from, in words (the copy was checked part by part against its file, so a file that does
+ * not match is damaged there too).
+ */
+async function hashed(files: { rel: string; path: string; bytes: number }[], sums: Record<string, string>, s: MoveState, signal: AbortSignal | undefined, from: string): Promise<{ files: BackupFile[]; hf: boolean } | string> {
   const out: BackupFile[] = [];
   let hf = files.length > 0;
   for (const f of files) {
@@ -422,7 +450,7 @@ async function hashed(files: { rel: string; path: string; bytes: number }[], sum
     s.now = `${name} (checking the copy)`;
     const sha = await hashFile(f.path, signal);
     const want = String(sums[name.toLowerCase()] ?? '').toLowerCase();
-    if (/^[0-9a-f]{64}$/.test(want) && want !== sha) return `${name} does not match its SHA-256 from Hugging Face: the copy it came from is damaged. Delete it there and download it again`;
+    if (/^[0-9a-f]{64}$/.test(want) && want !== sha) return `${name} does not match its SHA-256 from Hugging Face. It is the same as the file on ${from} it was copied from (checked part by part), so that file is damaged: delete it there and download it again`;
     if (!/^[0-9a-f]{64}$/.test(want)) hf = false;
     out.push({ rel: f.rel, bytes: f.bytes, sha256: sha });
   }
@@ -452,7 +480,20 @@ export async function recordedHere(kind: 'chat' | 'image', name: string, id: str
  * file until it is whole, carried on from there next time), then checked against the file it came from (both PCs hash
  * the same ranges), then its SHA-256 against Hugging Face's when known. A copy that fails is deleted. Returns why not, or ''.
  */
-async function pullOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise<string> {
+/** pullOne with its files held from when their places are known until it is listed (B5). */
+async function heldPull(w: Waiting, s: MoveState, signal: AbortSignal): Promise<string> {
+  const hold = { end: () => {} };
+  try {
+    return await pullOne(w, s, signal, hold);
+  } finally {
+    hold.end();
+  }
+}
+
+/** What a failed backup check's closer look found (carry.diffWords), said after its words (which end without a full stop). */
+const diffTail = (d: carry.RangeDiff | null, pc: string) => (d ? `. ${carry.diffWords(d, pc).replace(/\.$/, '')}` : '');
+
+async function pullOne(w: Waiting, s: MoveState, signal: AbortSignal, hold: { end: () => void }): Promise<string> {
   const from = w.from!;
   const p = await driveNow(w.driveId);
   if (typeof p === 'string') return p;
@@ -469,11 +510,21 @@ async function pullOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise<s
   }
   const dir = backupsDirOf(p.at);
   let rels: string[] = [];
+  const sums = { ...(await sumsHere(w.kind, w.name, w.id)), ...(w.sums ?? {}) };
+  // Refused before anything is written: the drive's list not read, or a different model of this name on the drive.
+  let refused = '';
   const dest = async (files: { name: string; bytes: number }[]): Promise<string[] | string> => {
     const r = relsFor(w.kind, w.id, w.name, files);
     if (typeof r === 'string') return r;
     rels = r;
+    hold.end();
+    hold.end = useFiles(p.at, r);
+    w.check = () => driveSig(p.at, r);
     const paths = r.map(rel => join(dir, ...rel.split('/')));
+    const l = await listToWrite(p.at);
+    s.now = `${w.name} (checking what the drive holds)`;
+    refused = l.why || (await clashWhy(p.at, l.list?.list ?? [], { kind: w.kind, name: w.name, files: files.map((f, k) => ({ rel: r[k], bytes: f.bytes, sha256: sums[f.name.toLowerCase()] })) }, { hash: x => hashFile(x, signal), taken: takenFilesOf(l.list), pre: true }));
+    if (refused) return refused;
     const need = (await Promise.all(files.map(async (f, k) => ((await carry.sizeOf(paths[k])) === f.bytes ? 0 : f.bytes - Math.max(0, await carry.sizeOf(carry.partOf(paths[k]))))))).reduce((n, x) => n + x, 0);
     const room = roomOf(await freeOn(dir).catch(() => 0));
     if (need > room) return `there is not enough room on ${p.k.name} (it needs ${gbText(need)}, and there is room for ${gbText(room)}: 5 GB is kept free for the system)`;
@@ -484,26 +535,45 @@ async function pullOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise<s
     s.got = g.done;
     s.bytes = g.bytes;
   };
-  const got = await carry.pull(wire, { kind: w.kind, model: w.id, dest, progress, signal });
+  const got = await carry.pull(wire, { kind: w.kind, model: w.id, dest, progress, signal }).catch(e => {
+    if (refused) return null;
+    throw e;
+  });
+  if (!got) return refused;
   s.now = `${w.name} (checking the copy against ${from.name})`;
-  const why = await carry.verifyPulled(wire, { kind: w.kind, model: w.id, paths: got.files, wrote: got.wrote, progress, signal });
+  // A range that still differs is looked at closer (carry.narrowDiff): what it shows is said last.
+  let diff: carry.RangeDiff | null = null;
+  const why = await carry.verifyPulled(wire, { kind: w.kind, model: w.id, paths: got.files, wrote: got.wrote, progress, signal, onDiff: x => void (diff = x) });
   if (why) {
-    await carry.dropPulled(got);
-    return `the copy from "${from.name}" did not check out (${why}); it was deleted, so back it up again`;
+    // Files that were on the drive before this copy are never deleted nor written over: trying again cannot help.
+    const before = got.files.filter(f => !got.wrote.includes(f)).map(f => relative(dir, f).split(String.fromCharCode(92)).join('/'));
+    const found = diffTail(diff, from.name);
+    const all = await carry.dropPulled(got);
+    if (all) return `the copy from "${from.name}" did not check out (${why}); it was deleted, so back it up again${found}`;
+    return `the copy from "${from.name}" did not check out (${why})${got.wrote.length ? '; what this copy wrote was deleted' : ''}: ${occupiedWhy(before, `"${from.name}"`)}${found}`;
   }
   const files = got.files.map((path, k) => ({ rel: rels[k], path, bytes: 0 }));
   for (const f of files) f.bytes = await carry.sizeOf(f.path);
-  const sums = { ...(await sumsHere(w.kind, w.name, w.id)), ...(w.sums ?? {}) };
-  const h = await hashed(files, sums, s, signal);
+  const h = await hashed(files, sums, s, signal, `"${from.name}"`);
   if (typeof h === 'string') {
-    for (const f of files) await rm(f.path, { force: true }).catch(() => undefined);
-    return h;
+    // Deleted: what this copy wrote, and what no backup on the drive lists (a file another backup lists is never deleted).
+    const l = await listToWrite(p.at);
+    const listed = l.why ? null : listedBy(l.list?.list ?? [], p.at, undefined, takenOf(l.list));
+    let left = false;
+    for (const f of files) {
+      if (got.wrote.includes(f.path) || (listed && !listed.has(f.path.toLowerCase()))) await rm(f.path, { force: true }).catch(() => undefined);
+      else left = true;
+    }
+    return left ? `${h}. The file already on this drive was left as it is (a backup lists it)` : h;
   }
-  await record(p.at, p.k, {
+  // Not written in the list (held or damaged): the copy stays on the drive, and the next try carries on from it. The
+  // line of a different model of this name: what this copy wrote is deleted, that model's backup left as it is.
+  const done = await record(p.at, p.k, {
     name: w.name, kind: w.kind, quant: quantOf(w.name), bytes: files.reduce((n, f) => n + f.bytes, 0), files: h.files, hf: h.hf,
     source: w.source || 'none (only copy)', rel: rels[0]?.split('/').slice(0, -1).join('/') || w.kind, from: from.name, at: new Date().toISOString(), ...(w.kind === 'image' ? { model: w.id } : {}),
   });
-  return '';
+  if (done.clash) await carry.dropPulled(got);
+  return done.why;
 }
 
 /**
@@ -523,21 +593,33 @@ async function pushOne(w: Waiting, s: MoveState, signal: AbortSignal): Promise<s
   if (typeof m === 'string') return m;
   setBackingUp({ kind: w.kind, id: w.id, name: w.name, to: s.to });
   const base = wireFor(r);
-  const wire = backupWire(base, { drive: w.driveId, rels: m.files.map(f => f.rel) });
+  // That drive as its PC last said it (its list and found files): a refusal holds while it stays so.
+  w.check = async () => JSON.stringify((({ list, found }) => [list, found])((lastHello(r.id)?.backupDrives ?? []).find(x => x.id === w.driveId) ?? { list: null, found: null }));
+  const sums = Object.fromEntries(m.files.filter(f => f.sha256).map(f => [f.rel.split('/').pop()!.toLowerCase(), String(f.sha256).toLowerCase()]));
+  const wire = backupWire(base, { drive: w.driveId, rels: m.files.map(f => f.rel), sums });
   const files = m.files.map(f => ({ name: f.rel.split('/').pop()!, path: f.path, bytes: f.bytes }));
   const progress = (g: carry.Progress) => {
     s.got = g.done;
     s.bytes = g.bytes;
   };
   s.bytes = files.reduce((n, f) => n + f.bytes, 0);
-  await carry.push(wire, { kind: w.kind, model: w.id, name: m.name, files, progress, signal });
+  // Refused there before anything was written (its list not read, or a different model of this name on its drive): said as it is.
+  let sent = true;
+  const refused = await carry.push(wire, { kind: w.kind, model: w.id, name: m.name, files, progress, signal }).then(x => ((sent = x), ''), (e: { data?: { clash?: unknown }; said?: string }) => {
+    if (e?.data?.clash === true && e.said) return `"${r.name}" says: ${e.said.replace(/\.$/, '')}`;
+    throw e;
+  });
+  if (refused) return refused;
   s.now = `${m.name} (checking the copy on "${r.name}")`;
-  const why = await carry.verifySent(wire, { kind: w.kind, model: w.id, name: m.name, files, progress, signal });
+  let diff: carry.RangeDiff | null = null;
+  const why = await carry.verifySent(wire, { kind: w.kind, model: w.id, name: m.name, files, progress, signal, onDiff: x => void (diff = x) });
   if (why) {
     await base.ask('/worker/backups-push', { op: 'drop', drive: w.driveId, rels: m.files.map(f => f.rel), files: files.map(f => ({ name: f.name, bytes: f.bytes })), whole: true }).catch(() => undefined);
-    return `the copy on "${r.name}" did not check out (${why}); it was deleted there, so back it up again`;
+    const found = diffTail(diff, r.name);
+    // Nothing sent (every file was there whole already): those files are not this model's, and are left as they are.
+    if (!sent) return `the copy on "${r.name}" did not check out (${why}): ${occupiedWhy(m.files.map(f => f.rel), 'this PC')}${found}`;
+    return `the copy on "${r.name}" did not check out (${why}); what this send wrote there was deleted, and any file that was there before it was left as it is${found}`;
   }
-  const sums = Object.fromEntries(m.files.filter(f => f.sha256).map(f => [f.rel.split('/').pop()!.toLowerCase(), String(f.sha256).toLowerCase()]));
   const ask = { op: 'done', drive: w.driveId, rels: m.files.map(f => f.rel), files: files.map(f => ({ name: f.name, bytes: f.bytes })), entry: { name: m.name, kind: m.kind, source: m.source, from: pcName(), model: m.id }, sums };
   // Hashing a large model there takes minutes: it is asked to start, then followed.
   let a = await base.ask('/worker/backups-push', ask);
@@ -570,9 +652,14 @@ function within(dir: string, rel: unknown): string | null {
 }
 
 /** The files the backups on drive `at` list (paths in lower case), leaving out backup `but` (its kind and name). */
-function listedBy(list: BackupEntry[], at: string, but?: { kind: string; name: string }): Set<string> {
+function listedBy(list: BackupEntry[], at: string, but?: { kind: string; name: string }, taken: string[] = []): Set<string> {
   const dir = backupsDirOf(at);
   const out = new Set<string>();
+  // The files of lines this TOMLIN cannot read count as listed.
+  for (const rel of taken) {
+    const path = within(dir, rel);
+    if (path) out.add(path.toLowerCase());
+  }
   for (const x of list) {
     if (but && x.kind === but.kind && x.name.toLowerCase() === but.name.toLowerCase()) continue;
     for (const f of x.files ?? []) {
@@ -585,20 +672,33 @@ function listedBy(list: BackupEntry[], at: string, but?: { kind: string; name: s
 
 /**
  * A backup taken off its drive: its files deleted there (never one another backup on the drive lists too, never one
- * outside the drive's backups folder), its line out of the drive's list and text file.
+ * outside the drive's backups folder), its line out of the drive's list and text file. Returns why not ('' when done):
+ * a list not read deletes nothing, as the files other backups share could not be told.
  */
-async function dropEntry(at: string, k: BackupDrive, e: BackupEntry): Promise<void> {
-  const l = (await readDriveList(at)) ?? { id: k.id, name: k.name, list: [] as BackupEntry[] };
-  const others = listedBy(l.list, at, e);
+function dropEntry(at: string, k: BackupDrive, e: BackupEntry): Promise<string> {
+  return listTurn(at, () => dropNow(at, k, e));
+}
+
+async function dropNow(at: string, k: BackupDrive, e: BackupEntry): Promise<string> {
+  const r = await listToWrite(at);
+  if (r.why) return r.why;
+  const l = r.list ?? { id: k.id, name: k.name, list: [] as BackupEntry[] };
+  const others = listedBy(l.list, at, e, takenOf(l));
+  // A file another backup shares or one being made uses stays, as that backup lists it. One that could not be deleted
+  // (held open by another program) keeps the line (S1-37), so the backup is still listed and can be deleted again,
+  // never a line gone with its file left on the drive unnamed.
+  const stayed: string[] = [];
   for (const f of e.files ?? []) {
     const path = within(backupsDirOf(at), f.rel);
-    if (path && !others.has(path.toLowerCase())) await rm(path, { force: true }).catch(() => undefined);
+    if (path && !others.has(path.toLowerCase()) && !fileInUse(path) && !(await rm(path, { force: true }).then(() => true, () => false))) stayed.push(f.rel.split('/').pop()!);
   }
+  if (stayed.length) return `${stayed.length === 1 ? `${stayed[0]} is` : `${stayed.length} of its files (${stayed.slice(0, 3).join(', ')}${stayed.length > 3 ? ', ...' : ''}) are`} held open by another program, so the backup is still listed: close it, then delete the backup again`;
   const next = { ...l, id: k.id, name: k.name, list: l.list.filter(x => !(x.kind === e.kind && x.name.toLowerCase() === e.name.toLowerCase())) };
   await writeDriveList(at, next);
   await writeBackupsText(at, backupsText({ name: k.name, pc: pcName(), drive: at, list: next.list, at: new Date() }));
   forgetDrives();
   helloAt = 0;
+  return '';
 }
 
 /**
@@ -645,7 +745,10 @@ async function restoreOne(w: Waiting, s: MoveState, signal: AbortSignal): Promis
   }
   chatModels.forget();
   forgetDrives();
-  if (r.move) await dropEntry(p.at, p.k, e);
+  if (r.move) {
+    const why = await dropEntry(p.at, p.k, e);
+    if (why) return `the copy on ${r.to} is made and checked, but the backup was left on the drive: ${why}`;
+  }
   return '';
 }
 
@@ -703,14 +806,24 @@ async function autoRound(): Promise<void> {
       if (!x.plugged || x.room === null) continue;
       const c = (x as { copy?: HelloBackupDrive['copy'] }).copy;
       if (pc !== 'here' && c && (c.state === 'moving' || c.waiting.length)) continue;
-      const can = am.filter(m => pickSource(m.copiesAt, pc, q => copyFromWhy(linked, q)));
+      // A model refused on this drive for what is on it is passed over, with the reason, until the drive changes.
+      const can: typeof am = [];
+      const held: string[] = [];
+      for (const m of am) {
+        if (!pickSource(m.copiesAt, pc, q => copyFromWhy(linked, q))) continue;
+        const why = await refusals.still(x.id, m);
+        if (why) held.push(`${m.name} (${why})`);
+        else can.push(m);
+      }
+      if (held.length) said.push(`${x.name}: not tried again until the drive changes: ${held.join('; ')}.`);
       const plan = autoPlan({ models: can, backedUp: taken, room: x.room, cap: x.cap, used: x.used });
       if (!plan.pick.length) continue;
       for (const m of plan.pick) taken.add(onceKey(m));
-      const r = await copyAsk({ drive: x.id, ...(pc === 'here' ? {} : { pc }), models: plan.pick.map(m => ({ kind: m.kind, id: m.id })) });
+      const r = await copyAsk({ drive: x.id, ...(pc === 'here' ? {} : { pc }), auto: true, models: plan.pick.map(m => ({ kind: m.kind, id: m.id })) });
       if (r.status !== 200) said.push(`${x.name}: ${String(r.body.error ?? 'it was refused')}`);
     }
-    auto.left = countOnce(am.filter(m => !taken.has(onceKey(m)))).items;
+    // A model refused on a drive is said with its reason, and still counted as left unless it went to another drive.
+    auto.left = autoLeft(am, taken);
     auto.said = said.join(' ');
   } finally {
     auto.running = false;
@@ -763,16 +876,24 @@ async function driveChange(b: Record<string, unknown>, full = true): Promise<{ s
     if (!x) return { status: 404, body: { error: `${letter} is not plugged in.` } };
     if (/^fat(32|16|12)?$/i.test(x.fs)) return { status: 400, body: { error: `${letter} is formatted as ${x.fs}, which cannot hold a file bigger than 4 GB, and most models are bigger. Use a drive formatted as exFAT or NTFS.` } };
     if (out.some(o => o.at === letter)) return { status: 409, body: { error: `${letter} is a backup drive already.` } };
-    // A drive made a backup drive on this or another PC before keeps its id and what it holds.
-    const onDisk = await readDriveList(letter);
-    const k: BackupDrive = { id: onDisk?.id ?? newDriveId(), name: name || onDisk?.name || x.label || `Backup ${letter}`, serial: seen.find(v => v.drive === letter)?.serial ?? '', letter, lastSeen: new Date().toISOString(), added: new Date().toISOString(), auto: false, cap: 0 };
-    try {
-      await writeDriveList(letter, { id: k.id, name: k.name, list: onDisk?.list ?? [] });
-      await writeBackupsText(letter, backupsText({ name: k.name, pc: pcName(), drive: letter, list: onDisk?.list ?? [], at: new Date() }));
-    } catch (e) {
-      return { status: 400, body: { error: `TOMLIN cannot write on ${letter} (${((e as Error).message || '').split('\n')[0].slice(0, 160)}). Check it is plugged in and not read-only, then try again.` } };
-    }
-    await store.write([...kept.filter(v => v.id !== k.id), k]);
+    // A drive made a backup drive on this or another PC before keeps its id and what it holds (its list not read: not added).
+    const added = await listTurn(letter, async (): Promise<{ status: number; body: Record<string, unknown> } | { k: BackupDrive; onDisk: DriveList | null }> => {
+      const r = await listToWrite(letter);
+      if (r.why) return { status: 409, body: { error: `${letter} was not made a backup drive: ${r.why}.` } };
+      const onDisk = r.list;
+      const k: BackupDrive = { id: onDisk?.id ?? newDriveId(), name: name || onDisk?.name || x.label || `Backup ${letter}`, serial: seen.find(v => v.drive === letter)?.serial ?? '', letter, lastSeen: new Date().toISOString(), added: new Date().toISOString(), auto: false, cap: 0 };
+      try {
+        await writeDriveList(letter, { id: k.id, name: k.name, list: onDisk?.list ?? [], ...(onDisk?.other ? { other: onDisk.other } : {}) });
+        await writeBackupsText(letter, backupsText({ name: k.name, pc: pcName(), drive: letter, list: onDisk?.list ?? [], at: new Date() }));
+      } catch (e) {
+        return { status: 400, body: { error: `TOMLIN cannot write on ${letter} (${((e as Error).message || '').split('\n')[0].slice(0, 160)}). Check it is plugged in and not read-only, then try again.` } };
+      }
+      return { k, onDisk };
+    });
+    if ('status' in added) return added;
+    const { k, onDisk } = added;
+    // Read again after the drive's own list was written (S1-34): a drive added or changed meanwhile is kept.
+    await store.write([...(await store.read()).filter(v => v.id !== k.id), k]);
     return { status: 200, body: { ...(await viewIf()), said: `${letter} is a backup drive now, named ${k.name}.${onDisk?.list.length ? ` It holds ${onDisk.list.length} backup${onDisk.list.length === 1 ? '' : 's'} already.` : ''}` } };
   }
   const k = kept.find(v => v.id === String(b.id ?? ''));
@@ -783,9 +904,16 @@ async function driveChange(b: Record<string, unknown>, full = true): Promise<{ s
     await store.write(kept);
     const at = locate(k, (await seenNow()).seen);
     if (at) {
-      const l = (await readDriveList(at)) ?? { id: k.id, name, list: [] };
-      await writeDriveList(at, { ...l, name }).catch(() => undefined);
-      await writeBackupsText(at, backupsText({ name, pc: pcName(), drive: at, list: l.list, at: new Date() })).catch(() => undefined);
+      // Its list not read: named here only, the drive left as it is.
+      const why = await listTurn(at, async () => {
+        const r = await listToWrite(at);
+        if (r.why) return r.why;
+        const l = r.list ?? { id: k.id, name, list: [] };
+        await writeDriveList(at, { ...l, name }).catch(notSaved('backups', 'the drive\'s backup list'));
+        await writeBackupsText(at, backupsText({ name, pc: pcName(), drive: at, list: l.list, at: new Date() })).catch(notSaved('backups', 'the backups text'));
+        return '';
+      });
+      if (why) return { status: 200, body: { ...(await viewIf()), said: `Named ${name} here. The name written on the drive was not changed: ${why}.` } };
     }
     return { status: 200, body: { ...(await viewIf()), said: `Named ${name}.` } };
   }
@@ -802,6 +930,22 @@ async function driveChange(b: Record<string, unknown>, full = true): Promise<{ s
     // The backups on it stay there (and its backups.json): made a backup drive again, it is known with what it holds.
     return { status: 200, body: { ...(await viewIf()), said: `${k.name} is no longer a backup drive here. The backups on it were left there.` } };
   }
+  if (act === 'forget-found') {
+    const p = await driveNow(k.id);
+    if (typeof p === 'string') return { status: 409, body: { error: `${p.charAt(0).toUpperCase()}${p.slice(1)}.` } };
+    const r = await dropFound(p.at, p.k, String(b.rel ?? '').slice(0, 600), pcName());
+    forgetDrives();
+    helloAt = 0;
+    return r.ok ? { status: 200, body: { ...(await viewIf()), said: r.said } } : { status: 409, body: { error: r.said } };
+  }
+  if (act === 'mend') {
+    const p = await driveNow(k.id);
+    if (typeof p === 'string') return { status: 409, body: { error: `${p.charAt(0).toUpperCase()}${p.slice(1)}.` } };
+    const r = await mendList(p.at, p.k, (await readKeptLists(LISTS))[k.id], pcName());
+    forgetDrives();
+    helloAt = 0;
+    return r.ok ? { status: 200, body: { ...(await viewIf()), said: r.said } } : { status: 409, body: { error: r.said } };
+  }
   if (act === 'forget' || act === 'restore') {
     const p = await driveNow(k.id);
     if (typeof p === 'string') return { status: 409, body: { error: `${p.charAt(0).toUpperCase()}${p.slice(1)}.` } };
@@ -812,7 +956,8 @@ async function driveChange(b: Record<string, unknown>, full = true): Promise<{ s
     const busy = [job.now, ...job.queue].some(q => q && q.driveId === k.id && !q.to && q.name.toLowerCase() === want);
     if (busy) return { status: 409, body: { error: `${e.name} is being backed up to ${k.name} now (or waits to be). Wait for that, or stop it, then try again.` } };
     if (act === 'forget') {
-      await dropEntry(p.at, p.k, e);
+      const why = await dropEntry(p.at, p.k, e);
+      if (why) return { status: 409, body: { error: `The backup of ${e.name} was not deleted: ${why}.` } };
       return { status: 200, body: { ...(await viewIf()), said: `The backup of ${e.name} was deleted from ${k.name} (${p.at}).` } };
     }
     const to = String(b.to ?? '').toUpperCase();
@@ -826,7 +971,7 @@ async function driveChange(b: Record<string, unknown>, full = true): Promise<{ s
     helloAt = 0;
     return { status: 200, body: { ...(await viewIf()), said: `${e.name} is being ${move ? 'moved' : 'copied'} from ${k.name} (${p.at}) to ${to}, as an ordinary copy. Follow it on the Backups tab.` } };
   }
-  return { status: 400, body: { error: 'Say add, name, auto, remove, forget or restore.' } };
+  return { status: 400, body: { error: 'Say add, name, auto, remove, mend, forget-found, forget or restore.' } };
 }
 
 /** The text of one backup drive's file, or all of them one after another. */
@@ -850,18 +995,28 @@ async function textOf(id: string): Promise<{ status: number; text: string; file:
 }
 
 /** Puts this PC's own models on the queue for its drive `driveId`; refused with the fit words when they do not fit. */
-async function queueOwn(driveId: string, models: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+async function queueOwn(driveId: string, models: unknown, auto = false): Promise<{ status: number; body: Record<string, unknown> }> {
   const k = (await store.read()).find(v => v.id === driveId);
   if (!k) return { status: 404, body: { error: 'That backup drive is not known here.' } };
   const want = Array.isArray(models) ? models.filter((m: unknown): m is Record<string, unknown> => !!m && typeof m === 'object').slice(0, 500) : [];
   const here = modelsHere();
   const picked = want.map(m => here.find(h => h.kind === (m.kind === 'image' ? 'image' : 'chat') && h.id === String(m.id ?? ''))).filter((m): m is (typeof here)[number] => !!m);
   if (!picked.length) return { status: 400, body: { error: 'Tick the models to back up first.' } };
-  return queueFor(k, picked.map(m => ({ driveId: k.id, kind: m.kind, id: m.id, name: m.name, bytes: m.bytes })));
+  return queueFor(k, picked.map(m => ({ driveId: k.id, kind: m.kind, id: m.id, name: m.name, bytes: m.bytes })), auto);
 }
 
 /** Puts backups to this PC's drive `k` on the queue, when they fit (counting what waits for it already). */
-async function queueFor(k: BackupDrive, items: Waiting[]): Promise<{ status: number; body: Record<string, unknown> }> {
+async function queueFor(k: BackupDrive, all: Waiting[], auto = false): Promise<{ status: number; body: Record<string, unknown> }> {
+  // Asked by Auto backups: one refused for what is on the drive is passed over until it changes. Asked by hand: tried again.
+  const held: string[] = [];
+  const items: Waiting[] = [];
+  for (const m of all) {
+    const why = auto ? await refusals.still(k.id, m) : '';
+    if (!auto) refusals.forget(k.id, m);
+    if (why) held.push(`${m.name} (${why})`);
+    else items.push(m);
+  }
+  if (!items.length && held.length) return { status: 409, body: { error: `Not tried again until ${k.name} changes: ${held.join('; ')}.` } };
   const { out } = await placed(true);
   const o = out.find(x => x.k.id === k.id);
   if (!o?.at || !o.drive) return { status: 409, body: { error: `${k.name} is not plugged in.` } };
@@ -909,6 +1064,7 @@ async function askLinked(id: string, door: string, body: Record<string, unknown>
 async function copyAsk(b: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const to = typeof b.pc === 'string' && b.pc && b.pc !== 'here' ? b.pc : 'here';
   const driveId = String(b.drive ?? '');
+  const auto = b.auto === true;
   const linked = await linkedView();
   const models = await allModels(linked);
   const want = (Array.isArray(b.models) ? b.models.slice(0, 500) : []) as Record<string, unknown>[];
@@ -927,7 +1083,7 @@ async function copyAsk(b: Record<string, unknown>): Promise<{ status: number; bo
     const items: Waiting[] = plan.map(({ m, src }) => (src!.pc === 'here'
       ? { driveId, kind: m.kind, id: src!.id, name: m.name, bytes: m.bytes }
       : { driveId, kind: m.kind, id: src!.id, name: m.name, bytes: m.bytes, from: { how: 'link' as const, pc: src!.pc, name: nameOf(src!.pc) }, source: m.source.startsWith('not known') ? '' : m.source }));
-    const r = await queueFor(k, items);
+    const r = await queueFor(k, items, auto);
     return r.status === 200 ? { status: 200, body: { ...(await view()), said: r.body.said } } : r;
   }
   // A drive on a linked PC: room as its hello says it, less what waits for it here and there.
@@ -943,12 +1099,17 @@ async function copyAsk(b: Record<string, unknown>): Promise<{ status: number; bo
   // Its own copies: that PC backs them up itself, in one ask.
   const own = plan.filter(x => x.src!.pc === to);
   if (own.length) {
-    const a = await askLinked(to, '/worker/backups-copy', { drive: driveId, models: own.map(x => ({ kind: x.m.kind, id: x.src!.id })) });
+    const a = await askLinked(to, '/worker/backups-copy', { drive: driveId, ...(auto ? { auto } : {}), models: own.map(x => ({ kind: x.m.kind, id: x.src!.id })) });
     if (a.status !== 200) return a;
     said.push(String(a.body.said ?? ''));
   }
   // This PC's copies: sent from here, one at a time on this PC's queue.
-  const mine = plan.filter(x => x.src!.pc === 'here' && !job.queue.some(q => q.to === to && q.driveId === driveId && q.id === x.src!.id));
+  const mine: typeof plan = [];
+  for (const x of plan.filter(v => v.src!.pc === 'here' && !job.queue.some(q => q.to === to && q.driveId === driveId && q.id === v.src!.id))) {
+    if (!auto) refusals.forget(driveId, x.m);
+    else if (await refusals.still(driveId, x.m)) continue;
+    mine.push(x);
+  }
   if (mine.length) {
     job.queue.push(...mine.map(x => ({ driveId, kind: x.m.kind, id: x.src!.id, name: x.m.name, bytes: x.m.bytes, to })));
     void pump();
@@ -959,7 +1120,7 @@ async function copyAsk(b: Record<string, unknown>): Promise<{ status: number; bo
     const made = await copyLink(to, x.src!.pc);
     if (made) return made;
     const sums = await sumsHere(x.m.kind, x.m.name, x.src!.id);
-    const a = await askLinked(to, '/worker/backups-copy', { drive: driveId, from: x.src!.pc, fromName: nameOf(x.src!.pc), kind: x.m.kind, model: x.src!.id, name: x.m.name, bytes: x.m.bytes, sums, source: x.m.source.startsWith('not known') ? '' : x.m.source });
+    const a = await askLinked(to, '/worker/backups-copy', { drive: driveId, ...(auto ? { auto } : {}), from: x.src!.pc, fromName: nameOf(x.src!.pc), kind: x.m.kind, model: x.src!.id, name: x.m.name, bytes: x.m.bytes, sums, source: x.m.source.startsWith('not known') ? '' : x.m.source });
     if (a.status !== 200) return a;
     said.push(String(a.body.said ?? ''));
   }
@@ -970,7 +1131,7 @@ async function copyAsk(b: Record<string, unknown>): Promise<{ status: number; bo
 
 /** A model sent here into a backup drive's folder: its files there, checked; or why it cannot come. */
 async function pushFiles(b: Record<string, unknown>): Promise<{ at: string; k: BackupDrive; files: { rel: string; name: string; path: string; bytes: number }[] } | string> {
-  const p = await driveNow(String(b.drive ?? ''));
+  const p = await driveNow(text(b.drive, 200));
   if (typeof p === 'string') return p.replace(/^that backup drive was removed$/, 'that drive is not a backup drive here');
   const raw = Array.isArray(b.files) ? b.files.slice(0, 64) : [];
   const rels = Array.isArray(b.rels) ? b.rels.slice(0, 64) : [];
@@ -978,8 +1139,8 @@ async function pushFiles(b: Record<string, unknown>): Promise<{ at: string; k: B
   const files: { rel: string; name: string; path: string; bytes: number }[] = [];
   for (const [k, f] of (raw as Record<string, unknown>[]).entries()) {
     const rel = safeRel(rels[k]);
-    const name = String(f?.name ?? '');
-    const bytes = Number(f?.bytes);
+    const name = text(f?.name, 1000);
+    const bytes = int(f?.bytes);
     if (!rel || rel.split('/').pop() !== name || !Number.isSafeInteger(bytes) || bytes <= 0 || (b.kind !== 'image' && !carry.safeModelFile(name))) return 'a file of that model was not named as a model file, so it was refused';
     files.push({ rel, name, path: join(backupsDirOf(p.at), ...rel.split('/')), bytes });
   }
@@ -991,16 +1152,21 @@ const checks = new Map<string, { checking: boolean; got: number; why: string; at
 /** Files being written by a send now, by whom, so two PCs never write one file together. */
 const writing = new Map<string, { by: string; at: number }>();
 /**
- * Files a send made whole here (by path, when): the only files a send that fails or is stopped may delete. A file
- * already whole on the drive before the send is never written by it, so never in here.
+ * Files a send made whole here (by path: which PC, when): the only files a send that fails or is stopped may delete,
+ * and only that PC's send. A file already whole on the drive before the send is never written by it, so never in here.
  */
-const madeWhole = new Map<string, number>();
+const madeWhole = new Map<string, { by: string; at: number }>();
 
-/** Deletes the files of a send that failed: only those the send made whole, and never one a backup on the drive lists. */
-async function dropSent(got: { at: string; k: BackupDrive; files: { path: string }[] }, but?: { kind: string; name: string }): Promise<void> {
-  const listed = listedBy((await readDriveList(got.at))?.list ?? [], got.at, but);
+/**
+ * Deletes the files of a send that failed: only those the send made whole, and never one a backup on the drive lists
+ * (the drive's list not read: none, as what it lists could not be told).
+ */
+async function dropSent(got: { at: string; k: BackupDrive; files: { path: string }[] }, by: string, but?: { kind: string; name: string }): Promise<void> {
+  const r = await listToWrite(got.at);
+  if (r.why) return;
+  const listed = listedBy(r.list?.list ?? [], got.at, but, takenOf(r.list));
   for (const x of got.files) {
-    if (!madeWhole.has(x.path) || listed.has(x.path.toLowerCase())) continue;
+    if (madeWhole.get(x.path)?.by !== by || listed.has(x.path.toLowerCase())) continue;
     madeWhole.delete(x.path);
     await rm(x.path, { force: true }).catch(() => undefined);
   }
@@ -1010,8 +1176,15 @@ async function pushDoor(b: Record<string, unknown>, who: { key: string; name: st
   const op = String(b.op ?? (piece ? 'put' : ''));
   const got = await pushFiles(b);
   if (typeof got === 'string') return { status: 403, body: { error: `${got}.` } };
-  const f = got.files[Number(b.file)];
+  const f = got.files[int(b.file)];
   if (op === 'offer') {
+    // Refused before anything is written: the drive's list not read, or a different model of this name on the drive.
+    const l = await listToWrite(got.at);
+    const name = String(b.name ?? '').replace(/[^\w .()+,'[\]-]/g, '').slice(0, 200);
+    // The sender's SHA-256s, when it sends them (an older TOMLIN does not): a same-size file of another model is refused now, not after it all came.
+    const sums = Object.fromEntries(Object.entries((b.sums && typeof b.sums === 'object' ? b.sums : {}) as Record<string, unknown>).filter(([n, v]) => typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v) && n.length < 300).map(([n, v]) => [n.toLowerCase(), String(v).toLowerCase()]));
+    const clash = l.why || (await clashWhy(got.at, l.list?.list ?? [], { kind: b.kind === 'image' ? 'image' : 'chat', name, files: got.files.map(x => ({ rel: x.rel, bytes: x.bytes, sha256: sums[x.name.toLowerCase()] })) }, { taken: takenFilesOf(l.list), pre: true }));
+    if (clash) return { status: 409, body: { error: `${clash}.`, clash: true } };
     const at = await Promise.all(got.files.map(async x => ((await carry.sizeOf(x.path)) === x.bytes ? x.bytes : Math.max(0, await carry.sizeOf(carry.partOf(x.path))))));
     const need = got.files.reduce((n, x, k) => n + x.bytes - Math.min(at[k], x.bytes), 0);
     const room = roomOf(await freeOn(backupsDirOf(got.at)).catch(() => 0));
@@ -1022,10 +1195,13 @@ async function pushDoor(b: Record<string, unknown>, who: { key: string; name: st
   if (op === 'put') {
     if (!f || !piece) return { status: 400, body: { error: 'that piece is not part of the model.' } };
     if ((await carry.sizeOf(f.path)) === f.bytes) return { status: 409, body: { error: `${f.name} is already whole on ${got.k.name}.`, at: f.bytes } };
+    // Another file at its place (another backup's, made since the offer, or a put with no offer): never written over,
+    // as the offer would have refused it. Only a place with no file there yet takes pieces.
+    if (await stat(f.path).then(() => true, () => false)) return { status: 409, body: { error: `${occupiedWhy([f.rel], 'the PC sending it')}.`, clash: true } };
     const w = writing.get(f.path);
     if (w && w.by !== who.key && Date.now() - w.at < 120_000) return { status: 409, body: { error: `another PC is sending that model to ${got.k.name} now.` } };
     writing.set(f.path, { by: who.key, at: Date.now() });
-    const r = await carry.addPiece(carry.partOf(f.path), Number(b.from), piece);
+    const r = await carry.addPiece(carry.partOf(f.path), int(b.from), piece);
     if ('error' in r) return { status: 409, body: r };
     if (r.at > f.bytes) {
       await rm(carry.partOf(f.path), { force: true });
@@ -1034,17 +1210,21 @@ async function pushDoor(b: Record<string, unknown>, who: { key: string; name: st
     const done = r.at === f.bytes && (await carry.finish(carry.partOf(f.path), f.path, f.bytes));
     if (done) {
       writing.delete(f.path);
-      for (const [k, v] of madeWhole) if (Date.now() - v > 86_400_000) madeWhole.delete(k);
-      madeWhole.set(f.path, Date.now());
+      for (const [k, v] of madeWhole) if (Date.now() - v.at > 86_400_000) madeWhole.delete(k);
+      madeWhole.set(f.path, { by: who.key, at: Date.now() });
     }
     return { status: 200, body: { at: r.at, done } };
   }
   if (op === 'sum') {
-    const from = Number(b.from);
-    const len = Number(b.length);
+    const from = int(b.from);
+    const len = int(b.length);
     if (!f || !Number.isSafeInteger(from) || !Number.isSafeInteger(len) || from < 0 || len <= 0 || len > carry.SUM_RANGE || from + len > f.bytes) return { status: 400, body: { error: 'that range is not part of the model.' } };
     const have = await carry.sizeOf(f.path);
     if (have !== f.bytes) return { status: 404, body: { error: `${f.name} is not whole on ${got.k.name} (${have} of ${f.bytes} bytes).` } };
+    // A range that failed the sender's check, narrowed down (carry.narrowDiff): its pieces' fingerprints, or a small range's bytes.
+    const extra = await carry.sumDoorExtra(f.path, b, from, len);
+    if (typeof extra === 'string') return { status: 400, body: { error: extra } };
+    if (extra) return { status: 200, body: { ...extra, bytes: have } };
     // Read back from the drive itself where this system allows, not from the memory kept of a file just written.
     const s = await diskSumRange(f.path, from, len);
     return { status: 200, body: { sha256: s.sha256, bytes: have, disk: s.disk } };
@@ -1060,7 +1240,7 @@ async function pushDoor(b: Record<string, unknown>, who: { key: string; name: st
       writing.delete(x.path);
       await rm(carry.partOf(x.path), { force: true }).catch(() => undefined);
     }
-    if (b.whole === true) await dropSent({ ...got, files: mine });
+    if (b.whole === true) await dropSent({ ...got, files: mine }, who.key);
     return { status: 200, body: { ok: true } };
   }
   if (op === 'done' || op === 'state') {
@@ -1074,21 +1254,28 @@ async function pushDoor(b: Record<string, unknown>, who: { key: string; name: st
     const now = { checking: true, got: 0, why: '', at: Date.now() };
     checks.set(key, now);
     const s = idleMove();
+    const held = useFiles(got.at, got.files.map(x => x.rel));
     void (async () => {
-      const h = await hashed(got.files, sums, s);
+      const h = await hashed(got.files, sums, s, undefined, `"${who.name}"`);
       if (typeof h === 'string') {
-        await dropSent(got, { kind: b.kind === 'image' ? 'image' : 'chat', name });
+        await dropSent(got, who.key, { kind: b.kind === 'image' ? 'image' : 'chat', name });
         now.why = h;
         return;
       }
-      for (const x of got.files) madeWhole.delete(x.path);
-      await record(got.at, got.k, {
+      // Not written in the list (held or damaged): the copy stays, and the next send carries on from it. The line of a
+      // different model of this name: what this send made whole is deleted, that model's backup left as it is.
+      const done = await record(got.at, got.k, {
         name, kind: b.kind === 'image' ? 'image' : 'chat', quant: quantOf(name), bytes: got.files.reduce((n, x) => n + x.bytes, 0), files: h.files, hf: h.hf,
         source: String(e.source ?? '').slice(0, 300) || 'none (only copy)', rel: got.files[0].rel.split('/').slice(0, -1).join('/'), from: String(e.from ?? who.name).slice(0, 60), at: new Date().toISOString(),
         ...(/^[\w./:@+-]{1,200}$/.test(String(e.model ?? '')) ? { model: String(e.model) } : {}),
       });
+      // The files this send made whole go, even when that line names them: they are not its model's.
+      if (done.clash) await dropSent(got, who.key, { kind: b.kind === 'image' ? 'image' : 'chat', name });
+      for (const x of got.files) if (madeWhole.get(x.path)?.by === who.key) madeWhole.delete(x.path);
+      now.why = done.why;
       helloAt = 0;
     })().catch(x => { now.why = `it could not be checked here (${((x as Error).message || '').split('\n')[0].slice(0, 160)})`; }).finally(() => {
+      held();
       now.checking = false;
       for (const [k, v] of checks) if (!v.checking && Date.now() - v.at > 3600_000) checks.delete(k);
     });
@@ -1100,7 +1287,7 @@ async function pushDoor(b: Record<string, unknown>, who: { key: string; name: st
 /** A linked admin PC at a backup door of this PC (src/jobrun/doors/backups.ts: its tick and role checked there). */
 export async function backupsDoor(p: string, b: Record<string, unknown>, who: { key: string; name: string }, o: { piece?: Buffer; peer?: () => carry.Wire | string }): Promise<{ status: number; body: Record<string, unknown> }> {
   if (p === '/worker/backups-text') {
-    const t = await textOf(String(b.drive ?? 'all'));
+    const t = await textOf(text(b.drive ?? 'all', 200));
     return t.status === 200 ? { status: 200, body: { text: t.text, file: t.file } } : { status: t.status, body: { error: t.text } };
   }
   if (p === '/worker/backups-push' || p === '/worker/backups-put') return pushDoor(b, who, o.piece);
@@ -1115,20 +1302,20 @@ export async function backupsDoor(p: string, b: Record<string, unknown>, who: { 
     return { status: 200, body: { said: String(r.body.said ?? ''), drives: await helloFresh(), ...(r.body.said ? { noted: `changed a backup drive here: ${String(r.body.said)}` } : {}) } };
   }
   if (p === '/worker/backups-copy') {
-    const driveId = String(b.drive ?? '');
+    const driveId = text(b.drive, 200);
     let r: { status: number; body: Record<string, unknown> };
     if (o.peer) {
       const k = (await store.read()).find(v => v.id === driveId);
       if (!k) return { status: 404, body: { error: 'That backup drive is not known here.' } };
-      const kind = b.kind === 'image' ? 'image' as const : 'chat' as const;
+      const kind = oneOf(b.kind, ['chat', 'image'] as const, 'chat');
       const model = typeof b.model === 'string' ? b.model.slice(0, 300) : '';
       const name = String(b.name ?? '').replace(/[^\w .()+,'[\]-]/g, '').slice(0, 200);
-      const bytes = Number(b.bytes);
+      const bytes = int(b.bytes);
       if (!model || !name || !Number.isSafeInteger(bytes) || bytes <= 0) return { status: 400, body: { error: 'no model was named.' } };
       const sums = Object.fromEntries(Object.entries((b.sums && typeof b.sums === 'object' ? b.sums : {}) as Record<string, unknown>).filter(([, v]) => typeof v === 'string' && /^[0-9a-f]{64}$/i.test(v)).map(([n, v]) => [n.toLowerCase(), String(v).toLowerCase()]));
-      const fromName = String(b.fromName ?? 'another PC').slice(0, 60);
-      r = await queueFor(k, [{ driveId, kind, id: model, name, bytes, from: { how: 'peer', pc: String(b.from), name: fromName, wire: o.peer }, sums, source: String(b.source ?? '').slice(0, 300) }]);
-    } else r = await queueOwn(driveId, b.models);
+      const fromName = text(b.fromName ?? 'another PC', 60);
+      r = await queueFor(k, [{ driveId, kind, id: model, name, bytes, from: { how: 'peer', pc: text(b.from, 100), name: fromName, wire: o.peer }, sums, source: text(b.source, 300) }], b.auto === true);
+    } else r = await queueOwn(driveId, b.models, b.auto === true);
     if (r.status !== 200) return r;
     return { status: 200, body: { said: String(r.body.said ?? ''), drives: await helloFresh(), noted: `asked for a backup here: ${String(r.body.said ?? '')}` } };
   }

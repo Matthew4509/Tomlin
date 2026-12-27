@@ -11,7 +11,7 @@
 // TOMLIN itself, so a stick PC is an ordinary linked PC.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, readFileSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { chmodSync, createReadStream, createWriteStream, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { access, copyFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -120,11 +120,24 @@ async function copyWhole(from: string, to: string, onBytes?: (n: number) => void
   await rename(part, to);
 }
 
-/** Writes a whole file under a .part name and renames it: a stick pulled mid-write never leaves a menu cut short. */
+/** Clears the read-only mark of a file that is there, so a rename may go over it (Windows refuses one over a read-only file). */
+function writableSync(file: string): void {
+  try {
+    const s = lstatSync(file);
+    if (s.isFile() && !(s.mode & 0o200)) chmodSync(file, s.mode | 0o200);
+  } catch {
+    // not there: nothing to clear
+  }
+}
+
+/**
+ * Writes a whole file under a .part name and renames it over the old one: a stick pulled mid-write never leaves a menu
+ * cut short, and the old file is never deleted first (pulled between the two, the stick had no menu to boot from).
+ */
 function writeWhole(to: string, text: string): void {
   const part = `${to}.part`;
   writeFileSync(part, text);
-  rmSync(to, { force: true });
+  writableSync(to);
   renameSync(part, to);
 }
 
@@ -132,7 +145,7 @@ function writeWhole(to: string, text: string): void {
 async function writeWholeSoon(to: string, text: string): Promise<void> {
   const part = `${to}.part`;
   await writeFile(part, text);
-  await rm(to, { force: true });
+  writableSync(to);
   await rename(part, to);
 }
 
@@ -281,7 +294,7 @@ export const INSTALL_WORDS = [
   ...INSTALL_LINES.map(l => `     ${l}`),
   '5. Wait for "TOMLIN is installed on this PC as a node" (a few minutes). If it says TOMLIN did not start, it shows',
   '   why: send that text to whoever looks after your TOMLIN.',
-  '6. On the admin PC: Network, Find PCs on my network. The PC is listed as waiting: press Approve, then Add.',
+  '6. On the admin PC: Settings, Add another PC, Find PCs on my network. The PC is listed as waiting: press Approve, then Add.',
   '',
   'Or from the stick itself: start the PC from this stick and pick "Install TOMLIN onto this PC\'s Debian" in its boot menu.',
   'It warns first (type INSTALL), looks at the drives read-only, lists the Debian 12 or 13 ones it can use, and adds',
@@ -305,7 +318,6 @@ export interface MintOptions {
   admin: string;
   name?: string;
   allow?: Allow;
-  plainLinks?: boolean;
   port?: number;
   /** "Melody on startup": a short tune from the PC speaker when TOMLIN is up, a low "uh oh" when it could not start (tools/usbnode/tune.sh). Off unless asked. */
   melody?: boolean;
@@ -338,7 +350,7 @@ async function stickGone(root: string, e: unknown): Promise<unknown> {
 
 /** The config written on the stick. */
 export function stickConfig(o: MintOptions, now = new Date()): StickConfig {
-  const c = cleanStick({ v: 2, adminPub: o.adminPub, stick: o.stick, admin: o.admin, name: o.name ?? 'USB node', allow: o.allow ?? STICK_ALLOW, plainLinks: o.plainLinks === true, port: o.port ?? 8741, melody: o.melody === true, minted: now.toISOString(), version: o.version });
+  const c = cleanStick({ v: 2, adminPub: o.adminPub, stick: o.stick, admin: o.admin, name: o.name ?? 'USB node', allow: o.allow ?? STICK_ALLOW, port: o.port ?? 8741, melody: o.melody === true, minted: now.toISOString(), version: o.version });
   if (!c) throw new Error('This PC has no admin key yet: make one first.');
   return c;
 }
@@ -371,6 +383,10 @@ async function appFiles(app: string, dir: string): Promise<Map<string, number>> 
 
 /** Mint: writes TOMLIN, the admin's public key and this stick's own identity onto the stick at `root` (a drive letter such as E:\). Returns the lines shown. */
 export async function mintStick(root: string, o: MintOptions): Promise<string[]> {
+  // Mint puts its models side by side in tomlin/models: two files with one name (vision files often share one, such as
+  // mmproj-F16.gguf) would land on one another.
+  const sameName = (o.models ?? []).find((m, i, all) => all.findIndex(x => basename(x).toLowerCase() === basename(m).toLowerCase()) !== i);
+  if (sameName) throw new Error(`Two of the models are called ${basename(sameName)}: on the stick one would go over the other. Mint without one of them.`);
   const lines: string[] = [];
   const say = (l: string) => {
     lines.push(l);
@@ -427,7 +443,11 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     step(names[1]!);
     say('Copying TOMLIN onto the stick (a few minutes on a slow stick)...');
     const appPart = join(t, 'app.part');
+    const appOld = join(t, 'app.old');
+    // A stick pulled between the two renames below the last time: its TOMLIN is put back first.
+    if (!(await there(join(t, 'app'))) && (await there(appOld))) await rename(appOld, join(t, 'app'));
     await rm(appPart, { recursive: true, force: true });
+    await rm(appOld, { recursive: true, force: true });
     // Sized first, so the bar moves as each file is copied (counted as cp reaches it).
     const sizes = new Map<string, number>();
     for (const p of APP_PARTS) for (const [f, n] of await appFiles(app, join(app, p))) sizes.set(f, n);
@@ -447,8 +467,11 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
     }
     // sharp's Linux build (the picture tools: without it TOMLIN stops at its start on Linux).
     for (const p of parts.filter(x => x.npm)) await (o.unpack ?? unpackNpm)(join(o.cache, p.file), join(appPart, 'node_modules', ...p.npm!.split('/')));
-    await rm(join(t, 'app'), { recursive: true, force: true });
+    // Set aside by a rename and removed after the new one is in: deleting the old one first (slow on FAT32, node_modules)
+    // left a stick pulled meanwhile with no TOMLIN on it at all.
+    if (await there(join(t, 'app'))) await rename(join(t, 'app'), appOld);
     await rename(appPart, join(t, 'app'));
+    await rm(appOld, { recursive: true, force: true });
     step(names[2]!);
     await mkdir(join(t, 'stick'), { recursive: true });
     // The scripts in Linux line ends (a Windows checkout may hold them with CRLF, which sh cannot run).
@@ -489,6 +512,9 @@ export async function mintStick(root: string, o: MintOptions): Promise<string[]>
         say(`Copying model ${basename(m.from)}...`);
         await copyWhole(m.from, m.dest, modelSent);
       }
+      // A file Mint wrote is no longer the model Copy model to USB noted under that name.
+      const from = await readFrom(root);
+      if (o.models.some(m => from.delete(basename(m).toLowerCase()))) await writeWholeSoon(fromFile(root), JSON.stringify(Object.fromEntries(from), null, 1));
     }
     step(names.at(-1)!);
     for (const f of patchMenus(root, undefined, !!o.install)) say(`Boot menu: ${f.slice(root.length).replace(/^[\\/]/, '')} has the TOMLIN node entry (the default)${o.install ? ` and "${INSTALL_LABEL}"` : ''}.`);
@@ -536,6 +562,8 @@ export interface StickModelIn {
   id: string;
   name: string;
   files: { path: string; bytes: number }[];
+  /** A vision (mmproj) file is beside it on this PC. The copy leaves it out, and the row says so. */
+  vision?: boolean;
 }
 
 /** One row of the window: whether it can go on the stick now, and why not. */
@@ -543,40 +571,85 @@ export interface StickModelRow {
   id: string;
   name: string;
   bytes: number;
-  /** fits: can be copied; on-stick: there already; too-big: more than the stick's free space; over-4gb: a file FAT32 cannot hold. */
-  state: 'fits' | 'on-stick' | 'too-big' | 'over-4gb';
+  /**
+   * fits: can be copied; on-stick: there already; too-big: more than the stick's free space; over-4gb: a file FAT32
+   * cannot hold; name-taken: a file of it has the name of another model's file on the stick.
+   */
+  state: 'fits' | 'on-stick' | 'too-big' | 'over-4gb' | 'name-taken';
   /** Bytes still to copy (0 when on the stick). */
   need: number;
   why: string;
+  /** Said on the row whatever its state: a vision file here that the copy leaves out (VISION_NOT_COPIED). */
+  note?: string;
 }
+
+/** The row's line for a model with a vision file on this PC: the stick gets the model only. */
+export const VISION_NOT_COPIED = 'Its vision file is not copied: it will not read pictures from the stick.';
 
 const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
 
-/** The models already in the stick's tomlin/models: file name (lower case) to size. */
-export async function stickModelFiles(root: string): Promise<Map<string, number>> {
+/**
+ * The models' files already in the stick's tomlin/models: file name (lower case) to size. `from`: for each file Copy
+ * model to USB put there, the model it came from (its id), so a file of another model with the same name (vision files
+ * often share one, such as mmproj-F16.gguf) is never taken for this model's, nor written over. A file with no such note
+ * (minted, or copied by an older TOMLIN) is judged by its size alone, as before.
+ */
+export type StickFiles = Map<string, number> & { from?: Map<string, string> };
+
+/** The note of which model each file in tomlin/models came from: tomlin/models-from.json, file name (lower case) to id. */
+const fromFile = (root: string) => join(root, 'tomlin', 'models-from.json');
+
+async function readFrom(root: string): Promise<Map<string, string>> {
+  try {
+    const j: unknown = JSON.parse(await readFile(fromFile(root), 'utf8'));
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return new Map();
+    return new Map(Object.entries(j as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string').map(([k, v]) => [k.toLowerCase(), v]));
+  } catch {
+    return new Map();
+  }
+}
+
+export async function stickModelFiles(root: string): Promise<StickFiles> {
   const dir = join(root, 'tomlin', 'models');
-  const out = new Map<string, number>();
+  const out: StickFiles = new Map<string, number>();
   for (const f of await readdir(dir).catch(() => [] as string[])) {
     if (!/\.gguf$/i.test(f)) continue;
     const size = await sizeAt(join(dir, f));
     if (size >= 0) out.set(f.toLowerCase(), size);
   }
+  out.from = await readFrom(root);
   return out;
 }
 
+/** The model a file on the stick came from when it is not this one (null: this one's, or not known). */
+const otherOwner = (onStick: StickFiles, m: StickModelIn, f: { path: string }): string | null => {
+  const n = basename(f.path).toLowerCase();
+  const by = onStick.has(n) ? onStick.from?.get(n) : undefined;
+  return by !== undefined && by !== m.id ? by : null;
+};
+/** A file of the model is on the stick: its name and size, and not noted as another model's. */
+const onStickNow = (onStick: StickFiles, m: StickModelIn, f: { path: string; bytes: number }) => onStick.get(basename(f.path).toLowerCase()) === f.bytes && !otherOwner(onStick, m, f);
+
 /** Each model as a row: on the stick already, over FAT32's 4 GB a file, more than the room left, or one that fits. */
-export function stickModelRows(models: StickModelIn[], onStick: Map<string, number>, free: number | null): StickModelRow[] {
+export function stickModelRows(models: StickModelIn[], onStick: StickFiles, free: number | null): StickModelRow[] {
   const room = free === null ? null : Math.max(0, free - STICK_SPARE);
   return models.map(m => {
     const bytes = m.files.reduce((s, f) => s + f.bytes, 0);
-    const need = m.files.filter(f => onStick.get(basename(f.path).toLowerCase()) !== f.bytes).reduce((s, f) => s + f.bytes, 0);
-    const row = { id: m.id, name: m.name, bytes, need };
+    const need = m.files.filter(f => !onStickNow(onStick, m, f)).reduce((s, f) => s + f.bytes, 0);
+    const row = { id: m.id, name: m.name, bytes, need, ...(m.vision ? { note: VISION_NOT_COPIED } : {}) };
     if (m.files.some(f => f.bytes > FAT32_MAX)) return { ...row, state: 'over-4gb' as const, why: `A file over 4 GB, which the stick's FAT32 part cannot hold. Send it to the node once it is linked instead (Models, Send to a PC).` };
+    const taken = m.files.find(f => otherOwner(onStick, m, f));
+    if (taken) return { ...row, state: 'name-taken' as const, why: takenWords(basename(taken.path), otherOwner(onStick, m, taken)!) };
     if (!need) return { ...row, state: 'on-stick' as const, why: 'On the stick already.' };
     if (room !== null && need > room) return { ...row, state: 'too-big' as const, why: `Needs ${gb(need)}; the stick has ${gb(room)} free for models.` };
     return { ...row, state: 'fits' as const, why: room === null ? 'The stick\'s free space could not be read.' : '' };
-  }).sort((a, b) => a.name.localeCompare(b.name));
+  }).sort((a, b) => FIT_ORDER[a.state] - FIT_ORDER[b.state] || a.name.localeCompare(b.name));
 }
+
+/** The rows' order: the ones that fit first (ready to tick), then those on it already, then the ones that cannot go. */
+const FIT_ORDER: Record<StickModelRow['state'], number> = { fits: 0, 'on-stick': 1, 'too-big': 2, 'name-taken': 3, 'over-4gb': 4 };
+
+const takenWords = (file: string, by: string) => `${file} on the stick is another model's file of the same name (${by}), and the stick keeps its models side by side. Send this one to the node once it is linked instead (Models, Send to a PC).`;
 
 /**
  * Copies chat models onto a minted stick's tomlin/models, each file under a .part name first (a stick pulled mid-copy
@@ -587,24 +660,36 @@ export async function copyModelsToStick(root: string, models: StickModelIn[], o:
   const look = inspect(root);
   if (!look.minted) throw new Error(`${root} has no TOMLIN on it: mint it first.`);
   const rows = stickModelRows(models, await stickModelFiles(root), look.free);
-  const bad = rows.find(r => r.state === 'over-4gb' || r.state === 'too-big');
+  const bad = rows.find(r => r.state === 'over-4gb' || r.state === 'too-big' || r.state === 'name-taken');
   if (bad) throw new Error(`${bad.name}: ${bad.why}`);
+  // Two of the picked models with a file of one name would land on one another.
+  const names = new Map<string, string>();
+  for (const m of models) for (const f of m.files) {
+    const n = basename(f.path).toLowerCase();
+    const was = names.get(n);
+    if (was !== undefined && was !== m.id) throw new Error(`${models.find(x => x.id === was)?.name ?? was} and ${m.name} both have a file called ${basename(f.path)}, and the stick keeps its models side by side. Copy only one of them.`);
+    names.set(n, m.id);
+  }
   const need = rows.reduce((s, r) => s + r.need, 0);
   const room = look.free === null ? null : look.free - STICK_SPARE;
   if (room !== null && need > room) throw new Error(`Together they need ${gb(need)}; the stick has ${gb(Math.max(0, room))} free for models. Pick fewer.`);
   const dir = join(root, 'tomlin', 'models');
   await mkdir(dir, { recursive: true });
   const onStick = await stickModelFiles(root);
+  const from = onStick.from ?? new Map<string, string>();
   let got = 0;
   try {
     for (const m of models) {
-      const todo = m.files.filter(f => onStick.get(basename(f.path).toLowerCase()) !== f.bytes);
+      const todo = m.files.filter(f => !onStickNow(onStick, m, f));
       if (!todo.length) {
         o.say(`${m.name} is on the stick already.`);
         continue;
       }
       o.say(`Copying ${m.name} (${gb(todo.reduce((s, f) => s + f.bytes, 0))})...`);
       for (const f of todo) await copyWhole(f.path, join(dir, basename(f.path)), n => o.progress?.((got += n), need));
+      // Which model these files are, for the next copy (written once the model is whole on the stick).
+      for (const f of m.files) from.set(basename(f.path).toLowerCase(), m.id);
+      await writeWholeSoon(fromFile(root), JSON.stringify(Object.fromEntries(from), null, 1));
     }
   } catch (e) {
     throw await stickGone(root, e);

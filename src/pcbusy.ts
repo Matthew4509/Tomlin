@@ -101,11 +101,13 @@ const SCRIPT = [
   '  [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int s);',
   '  [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; }',
   '  [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LII p);',
+  // Worked out in C#, unchecked: Environment.TickCount goes negative after 24.9 days up, and a [uint32] cast of it in
+  // PowerShell then fails (TickCount64 is not in Windows PowerShell 5.1); as uint the difference is right across both wraps.
+  '  public static long Idle() { var l = new LII(); l.cbSize = 8; if (!GetLastInputInfo(ref l)) return -1; return unchecked((uint)Environment.TickCount - l.dwTime); }',
   '}',
   '"@',
   '$s = 0; [void][TomlinLook]::SHQueryUserNotificationState([ref]$s)',
-  '$l = New-Object TomlinLook+LII; $l.cbSize = 8; $i = -1',
-  'if ([TomlinLook]::GetLastInputInfo([ref]$l)) { $i = ([uint32][Environment]::TickCount - $l.dwTime) }',
+  '$i = [TomlinLook]::Idle()',
   'Write-Output "$s $i"',
 ].join('\n');
 

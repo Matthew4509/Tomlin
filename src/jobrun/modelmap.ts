@@ -13,17 +13,18 @@ import { modelsWhereOn } from './storage.ts';
 import { peerHooks } from './node.ts';
 import { drivesHere } from './storage.ts';
 import { d } from './shared.ts';
-import { lastHello } from './links.ts';
+import { lastHello, missedLast } from './links.ts';
 import type { DriveMove } from '../jobrun.ts';
 import { storageView } from './storage.ts';
-import { log } from '../log.ts';
+import { log, notSaved } from '../log.ts';
+import { pcLogId } from '../pclog.ts';
 
 /**
  * `copy`: another whole copy of the same file on this drive (the same name and size), beside the one TOMLIN lists, moves,
  * deletes and backs up, which is on drive `of`. Shown so each drive's box says what it holds; a load may use it (the
  * fastest copy is loaded, src/models.ts loadPath), but nothing on the page acts on it.
  */
-export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; bytes: number; guess?: boolean; seeding?: boolean; out?: { move: boolean; to: string; done: number | null; queued?: number }; use?: ModelUse; copy?: true; of?: string }
+export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; bytes: number; guess?: boolean; seeding?: boolean; out?: { move: boolean; to: string; done: number | null; queued?: number }; use?: ModelUse; copy?: true; of?: string; /** A split model with a part missing on that drive: it cannot be loaded, moved or copied (K4). */ incomplete?: true }
 /**
  * Who a model is for, for Model storage's dots: `loaded` (in that PC's memory now: its files are in use, red), and the
  * hires it is given to (yellow when not loaded). `id`: one of this PC's hires (their chat can be opened, their model
@@ -31,8 +32,8 @@ export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; by
  */
 export interface ModelUse { loaded?: true; busy?: true; hires: { id?: string; name: string; as: string[] }[] }
 /** A model on its way to a drive (started from Model storage): shown greyed with how far it is, its room held. */
-export interface MapPending { id: string; kind: 'chat' | 'image'; key: string; name: string; bytes: number; done: number | null; failed: string; via: string; queued?: number; retry?: boolean }
-export interface MapDrive { drive: string; label: string; total: number; free: number; home: boolean; /** How fast it is, and its measured load speed (bytes a second), when known. */ speed?: DriveSpeed; read?: number; torrents?: boolean; models: MapModel[]; pending?: MapPending[]; reserved?: number; /** A backup drive: the backups on it (marked "backup", never loaded from). */ backups?: MapBackup[]; backupDrive?: { id: string; name: string } }
+export interface MapPending { id: string; kind: 'chat' | 'image'; key: string; name: string; bytes: number; done: number | null; failed: string; via: string; queued?: number; retry?: boolean; /** No word from the PC it goes to for a while: said, while it is still counted as running there. */ quiet?: string }
+export interface MapDrive { drive: string; label: string; total: number; free: number; home: boolean; /** How fast it is, and its measured load speed (bytes a second), when known. */ speed?: DriveSpeed; read?: number; torrents?: boolean; models: MapModel[]; pending?: MapPending[]; reserved?: number; /** A backup drive: the backups on it (marked "backup", never loaded from). */ backups?: MapBackup[]; backupDrive?: { id: string; name: string }; /** Files a send set aside in that PC's models folder on this drive after they failed its check (<name>.failed): never a model, deleted from here. */ failed?: { name: string; bytes: number }[] }
 export interface MapPc { id: string; name: string; here: boolean; ok: boolean; why: string; drives: MapDrive[]; elsewhere: MapModel[]; torrentWhy: string; busy?: number; batch?: { n: number; of: number }; lastMove?: string }
 
 /** The drive each model's first file is on, keyed "chat:<id>" / "image:<id>" (a model with no file here is left out). */
@@ -126,7 +127,7 @@ export function placeModels(drives: { drive: string; label: string; total: numbe
  * hours pass). `via`: 'transfer' (this PC's own copy, send or move: `ref` is its transfer), 'peer' (a direct copy between
  * two linked PCs: `from` is the source), 'move' (between two drives of one PC: no progress is told, only that it runs).
  */
-interface Going { id: string; lane: string; pc: string; drive: string; fromDrive: string; move: boolean; kind: 'chat' | 'image'; key: string; name: string; bytes: number; via: 'transfer' | 'peer' | 'move'; ref: string; from: string; at: number; failedAt?: number; failed?: string; model: string; removing?: boolean; removed?: boolean; proved?: string[]; op?: QueueOp; seenAt?: number; before?: string; fresh?: boolean; logged?: boolean }
+interface Going { id: string; lane: string; pc: string; drive: string; fromDrive: string; move: boolean; kind: 'chat' | 'image'; key: string; name: string; bytes: number; via: 'transfer' | 'peer' | 'move'; ref: string; from: string; at: number; failedAt?: number; failed?: string; model: string; removing?: boolean; removed?: boolean; proved?: string[]; op?: QueueOp; seenAt?: number; before?: string; fresh?: boolean; logged?: boolean; heardAt?: number; doneAt?: number; quiet?: string; lastDone?: number }
 const going: Going[] = [];
 let goingN = 0;
 const GOING_MS = 12 * 3600_000;
@@ -138,23 +139,37 @@ const LOST_MOVE_MS = 10 * 60_000;
 /** The same model on two PCs: its kind and file name (as the page's keyOf). */
 export const keyOfModel = (kind: string, id: string) => `${kind}:${String(id).replace(/\\/g, '/').split('/').pop()!.toLowerCase()}`;
 
-/** POST /api/storage/going { pc, drive, kind, model, name, bytes, via, ref?, from? }: the page started one. */
-export function goingAdd(b: Record<string, unknown>) {
+/**
+ * Whether one started takes the model away from where it was: a move, not a copy. One between one PC's drives goes the
+ * 'move' way whether it moves or copies; a copy there says so (move: false, or keep: true, as the PC was asked), so it
+ * is shown and logged as a copy, not "moving to" (L5).
+ */
+export const movesOf = (via: 'transfer' | 'peer' | 'move', b: { move?: unknown; keep?: unknown }): boolean => b.keep !== true && (b.move === true || (via === 'move' && b.move !== false));
+
+/** POST /api/storage/going { pc, drive, kind, model, name, bytes, via, ref?, from?, move?, keep? }: the page started one. */
+export function goingAdd(b: Record<string, unknown>, refused = '') {
   const via = b.via === 'peer' || b.via === 'move' ? b.via : 'transfer';
   const kind = b.kind === 'image' ? 'image' : 'chat';
   const bytes = Number(b.bytes);
-  const g: Going = { id: `g${Date.now().toString(36)}${++goingN}`, lane: laneOf(via, String(b.pc ?? ''), String(b.from ?? '')), pc: String(b.pc ?? '').slice(0, 80), drive: String(b.drive ?? '').toUpperCase().slice(0, 2), fromDrive: String(b.fromDrive ?? '').toUpperCase().slice(0, 2), move: b.move === true || via === 'move', kind, key: keyOfModel(kind, String(b.model ?? '')), name: String(b.name ?? '').slice(0, 200), bytes: Number.isFinite(bytes) && bytes > 0 ? bytes : 0, via, ref: String(b.ref ?? '').slice(0, 80), from: String(b.from ?? '').slice(0, 80), at: Date.now(), model: String(b.model ?? '').slice(0, 300) };
+  const g: Going = { id: `g${Date.now().toString(36)}${++goingN}`, lane: laneOf(via, String(b.pc ?? ''), String(b.from ?? '')), pc: String(b.pc ?? '').slice(0, 80), drive: String(b.drive ?? '').toUpperCase().slice(0, 2), fromDrive: String(b.fromDrive ?? '').toUpperCase().slice(0, 2), move: movesOf(via, b), kind, key: keyOfModel(kind, String(b.model ?? '')), name: String(b.name ?? '').slice(0, 200), bytes: Number.isFinite(bytes) && bytes > 0 ? bytes : 0, via, ref: String(b.ref ?? '').slice(0, 80), from: String(b.from ?? '').slice(0, 80), at: Date.now(), model: String(b.model ?? '').slice(0, 300) };
   if (!/^[A-Z]:$/.test(g.drive) || !g.pc) return { status: 400, body: { error: 'Which PC and drive?' } };
   // A move between drives with no id to go by: the report its PC gave before it started is the move before it.
   if (via === 'move') {
     const dm = driveMoveOf(g.pc);
     if (dm && dm.state !== 'moving') g.before = reportKey(dm);
   }
+  // `refused`: a queued one that did not start (pump): shown failed with why, and logged as refused, never as started (MS-04).
+  if (refused) Object.assign(g, { failedAt: Date.now(), failed: refused });
   going.push(g);
   if (going.length > 200) going.splice(0, going.length - 200);
   // Said in this PC's log as well, so a move started here can be followed afterwards (only the PCs it ran on said it).
-  const where = (id: string) => (id === 'here' ? 'this PC' : `linked PC ${id}`);
-  log.info('storage', `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} started: ${g.from ? `from ${where(g.from)}${g.fromDrive ? ` ${g.fromDrive}` : ''} ` : ''}to ${where(g.pc)} ${g.drive}.`);
+  const where = (id: string) => (id === 'here' ? 'this PC' : pcLogId(id, `linked PC ${id}`));
+  const what = `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model}`;
+  const route = `${g.from ? `from ${where(g.from)}${g.fromDrive ? ` ${g.fromDrive}` : ''} ` : ''}to ${where(g.pc)} ${g.drive}`;
+  if (refused) log.warn('storage', `${what} ${route} did not start: ${refused}`);
+  else log.info('storage', `${what} started: ${route}.`);
+  // A move between PCs ends with a delete that runs from goingNow: the turn runs until it is done (J2-30).
+  pumpOn();
   return { status: 200, body: { id: g.id } };
 }
 
@@ -164,6 +179,14 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
   const ts = transfers.view();
   const out = new Map<string, MapPending[]>();
   const from = new Map<string, NonNullable<MapModel['out']>>();
+  // A direct copy between two linked PCs is asked how it stands, all at once (each ask may wait 20 s for a PC that went
+  // off, and the page waited for them one after another, MS-03). One that failed is not asked again, and one to a PC
+  // that missed its last hello is taken as no word without asking.
+  const asks = new Map<Going, Promise<{ status: number; body: unknown } | null>>();
+  for (const g of going) {
+    if (g.via !== 'peer' || g.failedAt) continue;
+    asks.set(g, missedLast(g.pc) ? Promise.resolve(null) : peerHooks.copy({ from: g.from, to: g.pc, action: 'state', copy: g.ref }).catch(() => null));
+  }
   for (let i = going.length - 1; i >= 0; i--) {
     const g = going[i];
     const pc = pcs.find(p => p.id === g.pc);
@@ -183,15 +206,20 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
       // the queue behind it for hours (19 Dec 2026).
       if (t && state === 'done' && !there) moved = true;
     } else if (g.via === 'peer') {
-      const r = await peerHooks.copy({ from: g.from, to: g.pc, action: 'state', copy: g.ref }).catch(() => null);
-      const pc = (r?.body as { peerCopy?: { transfer?: { done?: number; bytes?: number; state?: string; said?: string; copy?: string } | null; checked?: { copy?: string; files?: unknown; hashed?: unknown } | null; kept?: { copy?: string; risk?: unknown } | null } } | undefined)?.peerCopy;
+      // null: no answer (not asked again once failed, or that PC is not answering now).
+      const r = g.failedAt ? null : await (asks.get(g) ?? Promise.resolve(null));
+      const pc = r?.status === 200 ? (r.body as { peerCopy?: { transfer?: { done?: number; bytes?: number; state?: string; said?: string; copy?: string } | null; checked?: { copy?: string; files?: unknown; hashed?: unknown } | null; kept?: { copy?: string; risk?: unknown } | null } } | undefined)?.peerCopy : undefined;
       const t = pc?.transfer;
       // Only an answer for this very copy counts (an older PC answers with its latest copy, whichever it was).
-      if (t && (!t.copy || t.copy === g.ref)) {
+      const mine = !!t && (!t.copy || t.copy === g.ref);
+      if (t && mine) {
         state = String(t.state ?? 'working');
         said = String(t.said ?? '');
         done = t.bytes ? Math.round(((t.done ?? 0) / t.bytes) * g.bytes) : 0;
+        g.lastDone = done;
       }
+      // No answer: how far it was when last heard.
+      if (!pc && g.lastDone !== undefined) done = g.lastDone;
       checked = !!g.ref && pc?.checked?.copy === g.ref;
       // L6: the PC it went to held each file's whole SHA-256 against the first PC's download record (and the published
       // files) before it said checked. An older TOMLIN there does not: its word alone deletes nothing.
@@ -199,20 +227,33 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
       const kept = !!g.ref && pc?.kept?.copy === g.ref ? String(pc.kept.risk ?? '').slice(0, 300) : '';
       // The files that copy proved, by name: the first PC deletes only those (an older PC there does not say them).
       if (checked && Array.isArray(pc?.checked?.files)) g.proved = (pc.checked.files as unknown[]).filter((x): x is string => typeof x === 'string').slice(0, 64);
+      const toName = pcs.find(p => p.id === g.pc)?.name ?? 'the PC it went to';
+      const fromName = pcs.find(p => p.id === g.from)?.name ?? 'the first PC';
+      // Word of this copy: it runs there, or came in. The quiet time counts from the last such word, not from the start,
+      // and a word clears what a quiet spell said (MS-02: one missed answer after 10 minutes failed a running move for good).
+      if (mine || checked || kept) g.heardAt = now;
+      delete g.quiet;
+      if (!pc && !g.failedAt && now - (g.heardAt ?? g.at) > UNCONFIRMED_MS) {
+        // No answer is not a failure: it may still run there. Said on its row, its lane and room still held (a second
+        // copy to that PC no longer starts beside it), and Stop still works. Nothing is deleted on no word.
+        g.quiet = `No word from ${toName} for ${Math.floor((now - (g.heardAt ?? g.at)) / 60_000)} minutes${g.move ? `: nothing was deleted from ${fromName}` : ''}. It may still be copying there; this clears when ${toName} answers.`;
+      }
       if (g.move) {
-        const toName = pcs.find(p => p.id === g.pc)?.name ?? 'the PC it went to';
-        const fromName = pcs.find(p => p.id === g.from)?.name ?? 'the first PC';
         if (kept && !g.failedAt) {
           Object.assign(g, { failedAt: now, failed: `copied, and it matched the file on ${fromName} range by range, but it was not deleted from ${fromName}: ${kept}. Check both before you delete either.` });
-          log.warn('storage', `Move of ${g.name || g.model}: kept on ${fromName}: ${kept}`);
+          log.warn('storage', `Move of ${g.name || g.model}: kept on ${pcLogId(g.from, fromName)}: ${kept}`);
         } else if (checked && !hashed && !g.failedAt) {
           Object.assign(g, { failedAt: now, failed: `copied and checked range by range, but ${toName} runs an older TOMLIN that does not hold the copy against the SHA-256 written down at download, so nothing was deleted from ${fromName}. Update TOMLIN on ${toName}, or delete the first copy by hand once you have checked it.` });
         }
         // A move deletes from the first PC: it is done only when the PC it went to says this copy came in checked.
         if (checked && hashed) state = 'done';
-        else if (state === 'done' || (state === 'working' && !t)) {
-          // Listed there, or no word of it: held, and after a while said, never taken as done.
-          if (now - g.at > UNCONFIRMED_MS && !g.failedAt) Object.assign(g, { failedAt: now, failed: `copied, but ${pcs.find(p => p.id === g.pc)?.name ?? 'the PC it went to'} has not said it came in whole and checked, so nothing was deleted from ${pcs.find(p => p.id === g.from)?.name ?? 'the first PC'}. Check it there, then delete the first copy by hand.` });
+        else if (state === 'done' || (state === 'working' && !mine)) {
+          // Listed there, said done, or not known there: held, and after a while said, never taken as done.
+          if (state === 'done') g.doneAt ??= now;
+          if (pc && !g.failedAt) {
+            if (state === 'done' && now - g.doneAt! > UNCONFIRMED_MS) Object.assign(g, { failedAt: now, failed: `copied, but ${toName} has not said it came in whole and checked, so nothing was deleted from ${fromName}. Check it there, then delete the first copy by hand.` });
+            else if (state !== 'done' && now - (g.heardAt ?? g.at) > UNCONFIRMED_MS) Object.assign(g, { failedAt: now, failed: `${toName} answers but no longer knows this copy (it may have restarted part way), so nothing was deleted from ${fromName}. Retry carries on from what came in there.` });
+          }
           state = 'working';
         }
       }
@@ -248,7 +289,7 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
         void removeModelOn({ pc: g.from, kind: g.kind, id: g.model, ...(g.proved ? { files: g.proved } : {}) }).then(r => {
           if (r.status === 200) {
             g.removed = true;
-            log.info('storage', `Move of ${g.name || g.model}: deleted from ${fromName} once the copy on ${pcs.find(p => p.id === g.pc)?.name ?? 'the other PC'} ${g.drive} was checked.`);
+            log.info('storage', `Move of ${g.name || g.model}: deleted from ${pcLogId(g.from, fromName)} once the copy on ${pcLogId(g.pc, pcs.find(p => p.id === g.pc)?.name ?? 'the other PC')} ${g.drive} was checked.`);
           } else Object.assign(g, { failedAt: Date.now(), failed: `copied and checked, but not deleted from ${fromName}: ${String((r.body as { error?: unknown }).error ?? 'it was refused')} Select it there and press Delete.` });
         }, e => Object.assign(g, { failedAt: Date.now(), failed: `copied and checked, but not deleted from ${fromName}: ${(e as Error).message}` }));
       }
@@ -263,8 +304,14 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
     if (!g.failedAt && !g.logged && (there || moved) && state !== 'working') {
       g.logged = true;
       log.info('storage', there || g.via !== 'transfer'
-        ? `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pc?.name ?? "its PC"} ${g.drive} done and checked.`
-        : `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pc?.name ?? "its PC"} ${g.drive}: ${said || 'done'}`);
+        ? `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pcLogId(g.pc, pc?.name ?? 'its PC')} ${g.drive} done and checked.`
+        : `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${pcLogId(g.pc, pc?.name ?? 'its PC')} ${g.drive}: ${said || 'done'}`);
+    }
+    // Still no word after 12 hours: shown failed with what it said, not taken off unseen.
+    if (g.quiet && !g.failedAt && now - g.at > GOING_MS) {
+      Object.assign(g, { failedAt: now, failed: g.quiet.replace(/ It may still be copying there;.*$/, ' Look on both PCs before you delete either copy.') });
+      delete g.quiet;
+      log.warn('storage', `${g.move ? 'Move' : 'Copy'} of ${g.name || g.model} to ${g.drive}: ${g.failed}`);
     }
     // A failed one stays on show, with its reason, until Retry or Cancel (or 12 hours): it went after 2 minutes, unseen.
     if (g.failedAt ? now - g.failedAt > GOING_MS : ((there || moved) && state !== 'working') || now - g.at > GOING_MS) {
@@ -274,7 +321,7 @@ async function goingNow(pcs: MapPc[]): Promise<{ to: Map<string, MapPending[]>; 
     const k = `${g.pc}|${g.drive}`;
     // The copy it comes from: greyed there when it is a move (it goes from there once checked), marked when a copy.
     if (!g.failed && g.from) from.set(`${g.from}|${g.fromDrive}|${g.key}`, { move: g.move, to: g.from === g.pc ? g.drive : `${pc?.name ?? 'another PC'} ${g.drive}`, done: done === null ? null : Math.floor((done / Math.max(1, g.bytes)) * 100) });
-    out.set(k, [...(out.get(k) ?? []), { id: g.id, kind: g.kind, key: g.key, name: g.name, bytes: g.bytes, done, failed: g.failed ?? '', via: g.via, ...(g.failed && g.op ? { retry: true } : {}) }]);
+    out.set(k, [...(out.get(k) ?? []), { id: g.id, kind: g.kind, key: g.key, name: g.name, bytes: g.bytes, done, failed: g.failed ?? '', via: g.via, ...(g.failed && g.op ? { retry: true } : {}), ...(g.quiet && !g.failed ? { quiet: g.quiet } : {}) }]);
   }
   return { to: out, from };
 }
@@ -380,7 +427,7 @@ async function placedMap(): Promise<MapPc[]> {
       // What qBittorrent's torrents hold, read again (at most every 20 s): those are marked seeding, never moved.
       await heldRefresh();
       const models: MapModel[] = [
-        ...d.chatList().filter(m => !m.id.startsWith('ollama:')).map(m => ({ kind: 'chat' as const, id: m.id, name: m.name, bytes: m.bytes })),
+        ...d.chatList().filter(m => !m.id.startsWith('ollama:')).map(m => ({ kind: 'chat' as const, id: m.id, name: m.name, bytes: m.bytes, ...(m.incomplete ? { incomplete: true as const } : {}) })),
         ...d.pictureModels().filter(m => m.installed).map(m => ({ kind: 'image' as const, id: m.id, name: m.name.replace(/\s*\(.*\)$/, ''), bytes: m.bytes ?? 0 })),
       ].map(m => {
         const loaded = m.kind === 'image' ? d.imagePane.view.model === m.id && inMemory(d.imagePane.view.state) : inMemory(d.runnerFor(m.id)?.view.state);
@@ -395,13 +442,25 @@ async function placedMap(): Promise<MapPc[]> {
     const models: MapModel[] = (h?.models ?? []).filter(m => m.kind === 'chat' || m.kind === 'image').map(m => {
       // Loaded there (as its hello said), this PC's hires on it, and that PC's own (an older TOMLIN does not say them).
       const use = useOf({ loaded: m.loaded === true, busy: m.busy === true, mine: mineOn([`remote:${p.id}:${m.id}`, ...(m.loaded ? [`remote:${p.id}`] : [])]), theirs: m.assigned });
-      return { kind: m.kind === 'image' ? 'image' as const : 'chat' as const, id: m.id, name: m.name, bytes: m.bytes ?? 0, ...(use ? { use } : {}) };
+      return { kind: m.kind === 'image' ? 'image' as const : 'chat' as const, id: m.id, name: m.name, bytes: m.bytes ?? 0, ...(use ? { use } : {}), ...(m.incomplete ? { incomplete: true as const } : {}) };
     });
     const where = h?.modelDrives ?? {};
     const torrentWhy = !p.ok ? 'Not answering now' : !h?.can.includes('torrent-folder') ? 'Runs an older TOMLIN: update it to make a torrents folder from here' : p.modelsWhy;
-    out.push({ id: p.id, name: p.name, here: false, ok: p.ok, why: p.ok ? p.modelsWhy : 'Not answering now', torrentWhy, ...withTorrents(placeModels(p.drives, p.modelsDrive, models, where, Object.keys(where).length > 0, h?.modelCopyDrives ?? {}), h?.torrentDrives ?? [], h?.seeding ?? []) });
+    const placed = withTorrents(placeModels(p.drives, p.modelsDrive, models, where, Object.keys(where).length > 0, h?.modelCopyDrives ?? {}), h?.torrentDrives ?? [], h?.seeding ?? []);
+    withFailed(placed.drives, p.modelsDrive, h?.failed ?? []);
+    out.push({ id: p.id, name: p.name, here: false, ok: p.ok, why: p.ok ? p.modelsWhy : 'Not answering now', torrentWhy, ...placed });
   }
   return out;
+}
+
+/**
+ * A linked PC's files set aside after a failed check (its hello's `failed`), put on the drive its models folder is on,
+ * or its first drive when that one is not listed (a Linux node has no drive letters). Changes `drives`; none: nothing.
+ */
+export function withFailed(drives: MapDrive[], modelsDrive: string, failed: { name: string; bytes: number }[]): void {
+  if (!failed.length || !drives.length) return;
+  const x = drives.find(y => y.drive.toUpperCase() === (modelsDrive || '').toUpperCase()) ?? drives[0];
+  x.failed = failed.map(f => ({ name: f.name, bytes: f.bytes }));
 }
 
 /** POST /api/storage/models-drive { drive }: new models on this PC go to that drive's TOMLIN\models from now on. */
@@ -470,15 +529,17 @@ const QUEUE_FILE = 'storage-queue.json';
  * only its first 100, and the next save dropped the rest without a word (outside audit M4, 17 Dec 2026).
  */
 const QUEUE_MAX = 1000;
-const saveQueue = () => void d.store.writeJson(QUEUE_FILE, queue).catch(() => undefined);
-let queueRead = false;
-async function readQueue(): Promise<void> {
-  if (queueRead) return;
-  queueRead = true;
-  const kept = await d.store.readJson<unknown>(QUEUE_FILE, []).catch(() => []);
-  if (!Array.isArray(kept)) return;
-  for (const x of kept.slice(0, QUEUE_MAX) as Queued[]) if (x && typeof x.id === 'string' && typeof x.model === 'string' && typeof x.lane === 'string') queue.push(x);
-  if (queue.length && !pumpTimer) pumpTimer = setInterval(() => void placedMap().then(pump).catch(() => undefined), 5000);
+const saveQueue = () => void d.store.writeJson(QUEUE_FILE, queue).catch(notSaved('transfer', QUEUE_FILE));
+/** The kept queue's one read: every caller waits for it (J2-31), never seeing the queue empty while it is read. */
+let queueRead: Promise<void> | null = null;
+function readQueue(): Promise<void> {
+  queueRead ??= (async () => {
+    const kept = await d.store.readJson<unknown>(QUEUE_FILE, []).catch(() => []);
+    if (!Array.isArray(kept)) return;
+    for (const x of kept.slice(0, QUEUE_MAX) as Queued[]) if (x && typeof x.id === 'string' && typeof x.model === 'string' && typeof x.lane === 'string') queue.push(x);
+    pumpOn();
+  })();
+  return queueRead;
 }
 let pumping = false;
 let pumpTimer: ReturnType<typeof setInterval> | null = null;
@@ -494,9 +555,22 @@ function enqueue(x: Omit<Queued, 'id' | 'lane' | 'at'>): void {
   queue.push({ id: `q${Date.now().toString(36)}${++queueN}`, lane: laneOf(viaOf(x.op), x.pc, x.fromPc), ...x, at: Date.now() });
   batchOf.set(x.pc, (batchOf.get(x.pc) ?? 0) + 1);
 }
+/**
+ * A move between two linked PCs not finished yet: its last part, the delete from the PC it came from, runs from goingNow,
+ * so it is looked at every 5 seconds even with the page closed and the queue empty (it was left with both copies until
+ * the map was opened again).
+ */
+const peerMovesLeft = () => going.some(g => g.via === 'peer' && g.move && !g.removed && !g.failedAt);
+/** The 5-second turn: while anything waits on the queue, or a move between PCs is still to finish. */
 const pumpOn = () => {
-  if (queue.length && !pumpTimer) pumpTimer = setInterval(() => void placedMap().then(pump).catch(() => undefined), 5000);
+  if ((queue.length || peerMovesLeft()) && !pumpTimer) {
+    pumpTimer = setInterval(() => void placedMap().then(pump).catch(() => undefined), 5000);
+    // Never what keeps TOMLIN running by itself (its server does that).
+    pumpTimer.unref?.();
+  }
 };
+/** For tests: whether the 5-second turn is on. */
+export const pumpTicking = () => pumpTimer !== null;
 
 /** POST /api/storage/queue { items: [{ op, pc, drive, fromPc, fromDrive, kind, model, name, bytes }] }, { drop: id } (off the
  *  queue), { stop: id } (a running one), { retry: id } (a failed one back on the queue) or { dismiss: id } (a failed one off the page). */
@@ -539,6 +613,7 @@ export async function queueAsk(b: Record<string, unknown>) {
   const ops: QueueOp[] = ['drive', 'driveCopy', 'send', 'move', 'copy', 'copyMove', 'peer', 'peerMove'];
   let n = 0;
   let full = 0;
+  const busy: string[] = [];
   for (const x of items as Record<string, unknown>[]) {
     if (queue.length >= QUEUE_MAX) {
       full++;
@@ -550,19 +625,55 @@ export async function queueAsk(b: Record<string, unknown>) {
     if (!op || !/^[A-Z]:$/.test(drive) || typeof x.model !== 'string' || !x.model) continue;
     const pc = String(x.pc ?? '').slice(0, 80);
     const fromPc = String(x.fromPc ?? '').slice(0, 80);
+    // One model is never moved two ways at once: a drive move removed its files under a send, and a send's end removed
+    // the listed copy while another stayed (MS-06). Two copies of it may run; a move waits until nothing else has it.
+    const taken = takenBy(fromPc, keyOfModel(x.kind === 'image' ? 'image' : 'chat', x.model), op, pc, drive);
+    if (taken) {
+      busy.push(taken);
+      continue;
+    }
     enqueue({ op, pc, drive, fromPc, fromDrive: String(x.fromDrive ?? '').toUpperCase().slice(0, 2), kind: x.kind === 'image' ? 'image' : 'chat', model: x.model.slice(0, 300), name: String(x.name ?? x.model).slice(0, 200), bytes: Number.isFinite(bytes) && bytes > 0 ? bytes : 0 });
     n++;
   }
   saveQueue();
   pumpOn();
   const more = full ? ` ${full} more ${full === 1 ? 'was' : 'were'} not queued: the queue holds ${QUEUE_MAX} at most. Drop ${full === 1 ? 'it' : 'them'} again once some are done.` : '';
-  return { status: 200, body: { queued: n, said: `${n === 1 ? 'Queued: it starts when nothing else runs there.' : `${n} queued: each starts when the one before it is done.`}${more}` } };
+  const held = busy.length ? ` Not queued: ${busy.join('; ')}. Drop ${busy.length === 1 ? 'it' : 'them'} again once that is done.` : '';
+  if (!n && busy.length) return { status: 200, body: { queued: 0, said: `Nothing was queued: ${busy.join('; ')}. Drop ${busy.length === 1 ? 'it' : 'them'} again once that is done.` } };
+  return { status: 200, body: { queued: n, said: `${n === 1 ? 'Queued: it starts when nothing else runs there.' : `${n} queued: each starts when the one before it is done.`}${more}${held}` } };
+}
+
+/** Whether a queued one takes the model away from where it is. */
+const removes = (op: QueueOp) => op === 'drive' || op === 'move' || op === 'copyMove' || op === 'peerMove';
+
+/**
+ * Why model `key` on PC `fromPc` cannot be queued for `op` to `pc` `drive` now ('' when it can): it is queued or under
+ * way already, and one of the two moves it away, or both go to the same drive.
+ */
+function takenBy(fromPc: string, key: string, op: QueueOp, pc: string, drive: string): string {
+  const q = queue.find(y => y.fromPc === fromPc && keyOfModel(y.kind, y.model) === key && (removes(y.op) || removes(op) || (y.pc === pc && y.drive === drive)));
+  if (q) return `${q.name} is queued already ${removes(q.op) ? 'to be moved' : 'to be copied'}`;
+  const g = going.find(y => !y.failedAt && y.from === fromPc && y.key === key && (y.move || removes(op) || (y.pc === pc && y.drive === drive)));
+  // One gone quiet (no word from the PC it goes to) holds the model until it is heard from, fails at 12 hours, or is
+  // stopped: said, so a refused move is not left waiting half a day unexplained.
+  if (g) return `${g.name || g.model} is being ${g.move ? 'moved' : 'copied'} from there now${g.quiet ? ' (no word from the PC it goes to: press Stop on that copy to free it)' : ''}`;
+  return '';
 }
 
 /** Starts the next one in each lane that has nothing running (a failed start is shown failed, and the next goes). */
 async function pump(pcs: MapPc[]): Promise<void> {
-  if (pumping || !queue.length) {
-    if (!queue.length && pumpTimer) clearInterval(pumpTimer), (pumpTimer = null);
+  if (pumping) return;
+  if (!queue.length) {
+    // Nothing waits, but a move between PCs may still have its delete to do: moved on, and the turn kept until it is done.
+    if (peerMovesLeft()) {
+      pumping = true;
+      try {
+        await goingNow(pcs);
+      } finally {
+        pumping = false;
+      }
+    }
+    if (!queue.length && !peerMovesLeft() && pumpTimer) clearInterval(pumpTimer), (pumpTimer = null);
     return;
   }
   pumping = true;
@@ -581,11 +692,10 @@ async function pump(pcs: MapPc[]): Promise<void> {
         continue;
       }
       const body = r.body as { transfer?: { id?: string }; peerCopy?: { transfer?: { id?: string; copy?: string } }; moveId?: string; error?: unknown };
-      const added = goingAdd({ pc: q.pc, drive: q.drive, kind: q.kind, model: q.model, name: q.name, bytes: q.bytes, via: viaOf(q.op), from: q.fromPc, fromDrive: q.fromDrive, move: q.op !== 'send' && q.op !== 'copy' && q.op !== 'peer' && q.op !== 'driveCopy', ref: body.moveId ?? body.transfer?.id ?? body.peerCopy?.transfer?.copy ?? body.peerCopy?.transfer?.id ?? '' });
+      const added = goingAdd({ pc: q.pc, drive: q.drive, kind: q.kind, model: q.model, name: q.name, bytes: q.bytes, via: viaOf(q.op), from: q.fromPc, fromDrive: q.fromDrive, move: q.op !== 'send' && q.op !== 'copy' && q.op !== 'peer' && q.op !== 'driveCopy', ...(q.op === 'driveCopy' ? { keep: true } : {}), ref: body.moveId ?? body.transfer?.id ?? body.peerCopy?.transfer?.copy ?? body.peerCopy?.transfer?.id ?? '' }, r.status !== 200 ? String(body.error ?? 'It was refused.') : '');
       // What it was, so a failed one can be put back on the queue as it was (Retry).
       const g = going.find(x => x.id === (added.body as { id?: string }).id);
       if (g) g.op = q.op;
-      if (r.status !== 200 && g) Object.assign(g, { failedAt: Date.now(), failed: String(body.error ?? 'It was refused.') });
     }
   } finally {
     pumping = false;

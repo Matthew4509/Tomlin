@@ -184,11 +184,11 @@ const ORDINARY_CAPS = new Set([
   'street', 'road', 'park', 'hotel', 'club', 'bar', 'restaurant', 'airport', 'station', 'america', 'american', 'english',
 ]);
 
-function fullNames(text: string, known: Set<string>): string | null {
+function fullNames(text: string): string | null {
   // Sentence starts are capitalised anyway, so a name must be two capitalised words where neither is ordinary.
   for (const m of text.matchAll(/\b([A-Z][a-z'’]+)(?:\s+(?:de|van|von|del|la|le|da|di|al|bin|mac|mc))?\s+([A-Z][a-z'’]+)\b/g)) {
     const [a, b] = [m[1].toLowerCase(), m[2].toLowerCase()];
-    if (ORDINARY_CAPS.has(a) || ORDINARY_CAPS.has(b) || known.has(a) || known.has(b)) continue;
+    if (ORDINARY_CAPS.has(a) || ORDINARY_CAPS.has(b)) continue;
     return m[0];
   }
   return null;
@@ -197,14 +197,14 @@ function fullNames(text: string, known: Set<string>): string | null {
 /** An @handle: a real account. */
 const HANDLE = /(^|\s)@[a-z0-9_.]{2,}/i;
 
-/** The words that point at a real person, or null. `known` = names known to be made up (none unless given). */
-export function realPersonWords(text: string, known: Set<string> = new Set(), namesToo = true): string | null {
+/** The words that point at a real person, or null. Any two capitalised words that are not ordinary count as a name. */
+export function realPersonWords(text: string): string | null {
   const p = plain(text);
   const w = variants(p).map(v => PEOPLE_WORDS.exec(v)).find(Boolean);
   if (w) return w[0];
   const h = HANDLE.exec(text);
   if (h) return h[0].trim();
-  return namesToo ? fullNames(text.normalize('NFKC'), known) : null;
+  return fullNames(text.normalize('NFKC'));
 }
 
 // ---- The check ----

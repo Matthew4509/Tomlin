@@ -8,9 +8,10 @@
 // - run: without a shell, in the folder, with a time limit that ends the whole process tree, output capped, one at a
 //   time, with an environment that holds no key, token or password and that cannot sign in to push.
 import { pendingWhy } from './modelsaved.ts';
+import { isInside } from './isinside.ts';
 import { realpathSync } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { ToolDef } from './webtools.ts';
 import { stamped } from './webtools.ts';
 import type { CardExtra, Tier } from './permits.ts';
@@ -61,10 +62,8 @@ const real = (p: string): string | null => {
     return null;
   }
 };
-const within = (inner: string, outer: string) => {
-  const rel = relative(outer, inner);
-  return rel === '' || (!!rel && !rel.startsWith('..') && !/^[a-zA-Z]:/.test(rel) && !rel.startsWith(sep + sep));
-};
+// A real folder named "..old" inside a listed one counts as inside (T33).
+const within = (inner: string, outer: string) => isInside(inner, outer);
 
 /**
  * Whether the chat's folder is one the coding tools may work in: it, by its real path (a link out of a listed folder
@@ -97,6 +96,28 @@ export function secretPath(path: string): boolean {
   const name = parts.at(-1) ?? '';
   if (/^\.env(\..*)?$/.test(name) || /\.(pem|key|pfx|p12|kdbx|jks|keystore)$/.test(name) || /^id_[a-z0-9_]+(\.pub)?$/.test(name) || /^(credentials|secrets?)(\.[a-z]+)?$/.test(name) || name === '.npmrc' || name === '.netrc' || name === '.git-credentials') return true;
   return parts.includes('.ssh') || parts.includes('.gnupg') || parts[0] === 'data';
+}
+
+/**
+ * The secretPath names as git pathspecs that leave them out (S4-02): a diff, a show or a log -p prints every changed
+ * file, so a tracked .env or key file is kept out of what git shows, not only refused when named. Ignoring case and at
+ * any depth below the folder; "data/" only at the top, as secretPath has it. Pathspec words starting ":(" are taken as
+ * paths by git with or without a "--" before them.
+ */
+export const SECRET_EXCLUDES: readonly string[] = [
+  '.env', '.env.*', '*.pem', '*.key', '*.pfx', '*.p12', '*.kdbx', '*.jks', '*.keystore',
+  'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*', 'credentials', 'credentials.*', 'secret', 'secret.*', 'secrets', 'secrets.*',
+  '.npmrc', '.netrc', '.git-credentials', '.ssh/**', '.gnupg/**',
+].map(g => `:(exclude,glob,icase)**/${g}`).concat(':(exclude,glob,icase)data/**');
+
+/** Whether git's output for these words would print the text of changed files (and so gets SECRET_EXCLUDES). */
+function printsFiles(v: GitVerb, words: string[]): boolean {
+  if (v === 'diff' || v === 'show') return true;
+  // --follow takes exactly one path, the one named (already checked); a plain log lists commits, not what is in them.
+  if (v === 'log') return !words.includes('--follow') && words.some(w => w === '-p' || w === '--patch' || w === '--word-diff' || /^(-U|--unified=)\d/.test(w));
+  // ls-files --stage prints each file's blob id, which show would then print.
+  if (v === 'ls-files') return words.includes('-s') || words.includes('--stage');
+  return false;
 }
 
 /** Verbs whose output a path list after "--" limits to those paths. */
@@ -160,13 +181,21 @@ export function gitArgs(verb: unknown, raw: unknown, sub?: { isPath: (word: stri
   }
   if (v === 'branch') {
     if (out.some(a => !a.startsWith('-'))) return { error: 'git_read lists branches only; it does not make, rename or delete one.' };
-    return { argv: ['--no-pager', '--no-optional-locks', 'branch', '--list', ...out.filter(a => a !== '--')] };
+    return { argv: [...GIT_FIXED, 'branch', '--list', ...out.filter(a => a !== '--')] };
   }
-  const safe = v === 'diff' || v === 'show' || v === 'log' ? ['--no-ext-diff', '--no-textconv'] : [];
+  const safe = v === 'diff' || v === 'show' || v === 'log' ? ['--no-ext-diff', '--no-textconv'] : v === 'blame' ? ['--no-textconv'] : [];
   const scoped = sub ? inFolder(v, out, sub.isPath) : { argv: out };
   if ('error' in scoped) return scoped;
-  return { argv: ['--no-pager', '--no-optional-locks', v, ...safe, ...scoped.argv] };
+  const hide = printsFiles(v, out) ? SECRET_EXCLUDES : [];
+  return { argv: [...GIT_FIXED, v, ...safe, ...scoped.argv, ...hide] };
 }
+
+/**
+ * The words every git_read starts with: no pager, no lock, and no program the repository's own config names. A folder that
+ * came with its .git (an unzipped repository) could name one in core.fsmonitor, which git runs on status and diff, and a
+ * textconv that blame runs (files audit F10).
+ */
+const GIT_FIXED = ['-c', 'core.fsmonitor=false', '--no-pager', '--no-optional-locks'];
 
 /**
  * Whether `root` is a sub-folder of a larger git repository (git's own answer, "--show-prefix" is not empty). Asked of
@@ -191,16 +220,18 @@ export interface Named { name: string; exe: string; args: string[]; shown: strin
 const BUILT_IN = ['test', 'build', 'lint', 'typecheck'];
 /** The first word a line the person wrote may start with. */
 const FIRST_WORDS = new Set(['node', 'npm', 'npx', 'python', 'php']);
-const BANNED = /(^|[\s"'=:/\\])(push|remote|tag|commit|reset|clean|checkout|rebase|merge|rm|del|rmdir|rd|curl|wget|powershell|pwsh|cmd|bash|sh|format|install|i|add|publish|login|adduser|token)(\.exe|\.cmd)?($|[\s"'])/i;
 
-/** A line the person wrote, "name=node tools/x.js --flag": a known first word, no shell signs, none of the banned words. */
+/**
+ * A line the person wrote, "name=node tools/x.js --flag": a known first word and no shell signs. It runs with no shell,
+ * only as Run allows, and a card that asks shows this exact line. No word list on top (T30): one leaked (npm ci, npx)
+ * while refusing lines the person meant, and the line is the person's own, written in Settings, never by a model.
+ */
 export function parseExtra(line: string): Named | { error: string } {
   const m = /^([\w-]{1,30})\s*=\s*(.+)$/.exec(String(line ?? '').trim());
   if (!m) return { error: 'Write it as name=command, for example docs=npm run docs.' };
   const words = m[2].trim().split(/\s+/);
   if (/[|&;<>`$%^()\r\n"']/.test(m[2])) return { error: 'A named command cannot hold pipes, &&, redirects, quotes or variables.' };
   if (!FIRST_WORDS.has(words[0].toLowerCase())) return { error: `A named command starts with one of: ${[...FIRST_WORDS].join(', ')}.` };
-  if (BANNED.test(` ${m[2]} `) && !/^npm run [\w:-]+$/.test(m[2].trim()) && !/^npm test$/.test(m[2].trim())) return { error: 'A named command cannot push, tag, commit, reset, clean, delete, install, download or start another shell.' };
   if (words.length > 12 || m[2].length > 200) return { error: 'That command is too long.' };
   return { name: m[1].toLowerCase(), exe: words[0].toLowerCase(), args: words.slice(1), shown: m[2].trim() };
 }
@@ -233,8 +264,9 @@ export async function namedCommands(root: string, extra: string[] = []): Promise
   return out;
 }
 
-export interface Ran { code: number | null; out: string; timedOut: boolean }
-export type Exec = (exe: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxChars: number }) => Promise<Ran>;
+/** `stopped`: ended by Stop (the signal), with everything it started. */
+export interface Ran { code: number | null; out: string; timedOut: boolean; stopped?: boolean }
+export type Exec = (exe: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxChars: number; signal?: AbortSignal }) => Promise<Ran>;
 
 /**
  * npm's arguments as run: --ignore-scripts first, so `npm run test` runs the test script the card shows and not the
@@ -312,7 +344,7 @@ export class CodeTurn {
     return text.length > this.o.perCall ? `${text.slice(0, this.o.perCall)}\n[cut here: no more room; ask for less (a path, -n 10, --stat)]` : text;
   }
 
-  async run(name: string, rawArgs: string): Promise<string> {
+  async run(name: string, rawArgs: string, signal?: AbortSignal): Promise<string> {
     const now = this.o.now ?? Date.now;
     const start = now();
     let waited = 0;
@@ -349,7 +381,7 @@ export class CodeTurn {
       const g = gitArgs(a.verb, a.args, sub);
       const shown = `git ${String(a.verb ?? '').slice(0, 20)} ${(Array.isArray(a.args) ? a.args : []).join(' ')}`.trim();
       if ('error' in g) return done('git_read', false, shown, g.error.split('.')[0], `Not read: ${g.error}`);
-      const r = await exec('git', g.argv, { cwd: this.o.root, env: codeEnv(), timeoutMs: 30_000, maxChars: Math.max(this.o.perCall * 2, 8000) });
+      const r = await exec('git', g.argv, { cwd: this.o.root, env: codeEnv(), timeoutMs: 30_000, maxChars: Math.max(this.o.perCall * 2, 8000), ...(signal ? { signal } : {}) });
       if (r.timedOut) return done('git_read', false, shown, 'took too long', 'Not read: git took over 30 seconds, so it was stopped.');
       if (r.code !== 0) return done('git_read', false, shown, 'git said no', `git could not do that: ${r.out.trim().split('\n').slice(0, 3).join(' ').slice(0, 300) || 'no reason given'}`);
       if (looksSecret(r.out)) return done('git_read', false, shown, 'withheld', 'Not read: what git showed looks like it holds a password, key or token, so it was withheld. Tell the person; do not guess what it showed.');
@@ -375,7 +407,8 @@ export class CodeTurn {
       if (this.running) return done('run_command', false, cmd.name, 'one at a time', 'Not run: another command is still running. One at a time.');
       this.running = true;
       try {
-        const r = await exec(cmd.exe, cmd.args, { cwd: this.o.root, env: codeEnv(), timeoutMs: this.o.timeoutMs ?? RUN_TIMEOUT_MS, maxChars: Math.max(this.o.perCall, 4000) });
+        const r = await exec(cmd.exe, cmd.args, { cwd: this.o.root, env: codeEnv(), timeoutMs: this.o.timeoutMs ?? RUN_TIMEOUT_MS, maxChars: Math.max(this.o.perCall, 4000), ...(signal ? { signal } : {}) });
+        if (r.stopped) return done('run_command', false, cmd.name, 'stopped', `"${cmd.name}" was stopped when Stop was pressed, with everything it started.`);
         const body = looksSecret(r.out) ? '(the output looks like it holds a password, key or token, so it was withheld)' : this.give(r.out.trimEnd() || '(no output)');
         if (r.timedOut) return done('run_command', false, cmd.name, 'stopped at the time limit', `"${cmd.name}" ran past its time limit and was stopped, with everything it started.\n${body}`);
         return done('run_command', r.code === 0, cmd.name, r.code === 0 ? 'passed' : `ended with ${r.code}`, `"${cmd.name}" ${r.code === 0 ? 'finished without a fault' : `ended with a fault (exit ${r.code})`}:\n${body}`);

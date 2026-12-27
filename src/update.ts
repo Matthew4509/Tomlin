@@ -38,7 +38,6 @@ export const SHIPPED_PARTS = PARTS.filter(p => !NOT_SHIPPED.includes(p));
 // Paths are matched with either slash ("\" on Windows, "/" elsewhere).
 // PDF.js (documents in a chat) ships only its Node text reader and its font tables: its drawing add-on
 // (@napi-rs/canvas), the browser builds and the source maps stay out.
-// The private chat's files (partner.ts, scene.ts; taken out of the app) never ship, should an old folder still have them.
 // Dawn (npm "webgpu", GPU compute for apps, src/gpu.ts) ships its Windows x64 and Linux x64 builds only (the Linux one
 // for Bootable USB sticks, which are updated from this list): not macOS or ARM, its build scripts or its type file.
 // Nor Microsoft's shader compiler in its Windows build (d3dcompiler_47.dll): TOMLIN does not ship Microsoft's file. A PC
@@ -46,10 +45,13 @@ export const SHIPPED_PARTS = PARTS.filter(p => !NOT_SHIPPED.includes(p));
 // neither names nor needs it, and the next GPU job copies it into a new app folder again.
 // The tool that makes the public git copy (tools/publish-public.ts) is for the building PC only: the app never runs it.
 // Nor the Chat help trial (tools/help-try.ts): a maker's script that asks small models Help's questions; nothing uses it.
+// Nor anything in dev/ (T63): the maker's other test and benchmark tools (the retest plan and its one PC's list, the
+// slot and speed runs, the shape check, the video engine test and the cluster test). The public
+// copy drops dev/ too (tools/publish-public.ts DROP). One rule, so a tool put there never ships by being left off a list.
 // Test runners' caches in node_modules (.vitest-cache, .vite, .cache) never ship: they hold the building PC's folder paths.
 // The type check's tools (devDependencies: typescript and its program, @types/node and undici-types, the tsc
 // shortcuts) stay on the PC that builds; a test holds this to every "dev" package in package-lock.json.
-export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|src[\\/]partner\.ts$|src[\\/]scene\.ts$|test[\\/]partner\.test\.ts$|test[\\/]scene\.test\.ts$|tools[\\/]publish-public\.ts$|tools[\\/]help-try\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32-arm64)|webgpu[\\/]dist[\\/]win32-x64[\\/]d3dcompiler_47\.dll$|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
+export const SKIP = /node_modules[\\/](typescript|@typescript|@types|undici-types)([\\/]|$)|node_modules[\\/]\.bin[\\/]tsc(\.cmd|\.ps1)?$|@napi-rs[\\/]|pdfjs-dist[\\/](build|web|image_decoders|types|wasm|iccs)[\\/]|pdfjs-dist[\\/]legacy[\\/](web|image_decoders)[\\/]|pdfjs-dist[\\/].*\.map$|pdfjs-dist[\\/]legacy[\\/]build[\\/]pdf\.(sandbox|min|worker\.min)|onnxruntime-node[\\/]bin[\\/]napi-v\d+[\\/](darwin|linux|win32[\\/]arm64)|@img[\\/]sharp-(?!win32-x64|libvips-win32-x64)|^[\\/]?dev([\\/]|$)|tools[\\/]publish-public\.ts$|tools[\\/]help-try\.ts$|node_modules[\\/]\.(vitest-cache|vite|cache)([\\/]|$)|webgpu[\\/]dist[\\/](darwin|linux-arm64|win32-arm64)|webgpu[\\/]dist[\\/]win32-x64[\\/]d3dcompiler_47\.dll$|webgpu[\\/]build[\\/]|@webgpu[\\/]types([\\/]|$)|\.(part|zip)$/i;
 /** Folders a node keeps from its old copy when the update has none of them (a host without its own Node.js). */
 export const KEEP_OWN_DIRS = ['runtime/node'];
 
@@ -93,11 +95,14 @@ export function launcherIn(root: string): string {
 const MAX_TOTAL = 2 * 2 ** 30;
 const MAX_FILES = 6000;
 
+/** Windows device names (con, nul, com1...), with or without an extension: never a file in a copy. */
+const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(\..*)?$/i;
+
 /** A path one PC names to another: inside one of the parts, plain names only, never a way out of the folder. */
 export function safeAppPath(p: unknown): string | null {
   if (typeof p !== 'string' || p.length > 300 || p.includes('\\') || p.startsWith('/')) return null;
   const segs = p.split('/');
-  if (segs.some(s => !s || s === '.' || s === '..' || !/^[\w@+()[\] .,=~-]+$/.test(s) || /[. ]$/.test(s))) return null;
+  if (segs.some(s => !s || s === '.' || s === '..' || !/^[\w@+()[\] .,=~-]+$/.test(s) || /[. ]$/.test(s) || DEVICE_NAME.test(s))) return null;
   if (!PARTS.some(part => p === part || p.startsWith(`${part}/`))) return null;
   if (SKIP.test(p)) return null;
   return p;
@@ -315,7 +320,18 @@ export interface UpdateNodeDeps {
    * this copy, and the parts named in `keepOwn` come from this copy when the list has none of them.
    */
   stick?: { parent: string; list: (b: Record<string, unknown>) => AppFile[] | string; keepOwn: string[] };
+  /**
+   * A Windows node (security audit L-1): why a pushed offer's files are not the release as its signed app list (`raw`,
+   * the offer's `app`) names them, or ''. An offer with no list is taken only with this PC's own app lock PIN typed
+   * for it, never with the admin key alone. Unset (tests of the copy itself): not asked.
+   */
+  appList?: (raw: unknown, version: string, files: AppFile[]) => string;
+  /** With appList: why the stick-files.json that came (`text`) does not carry the signed list `sent` it was offered with, or ''. */
+  appFile?: (sent: unknown, text: string, version: string) => string;
 }
+
+/** What a node says of a pushed TOMLIN that is not a signed release, sent with the admin key only (security audit L-1). */
+export const unsignedWords = (pc: string) => `"${pc}" takes a TOMLIN that is not a signed release (a copy run from its source, or one whose files changed since its release) only with its own app lock PIN typed for it, not the admin key: type that PIN to update it (with no app lock there, send it a signed release instead)`;
 
 const no = (status: number, error: string) => ({ status, json: { error } as Record<string, unknown> });
 
@@ -354,7 +370,8 @@ export function updateSide(d: UpdateNodeDeps) {
   /** Where new copies and their incoming folders go: beside this copy, or a stick's persistent part. */
   const parent = d.stick?.parent ?? dirname(d.root);
   /** The update coming in now: one at a time, from one PC. */
-  let current: { version: string; build: string; files: AppFile[]; staging: string; from: string; fromName: string; at: number } | null = null;
+  /** `signed`: a stick's release-signed list as it came, kept in the new copy (SIGNED_FILE) for the stick's root to check. */
+  let current: { version: string; build: string; files: AppFile[]; staging: string; from: string; fromName: string; at: number; signed?: unknown; /** The signed app list the offer came with (a Windows node: P3-7). */ app?: unknown } | null = null;
   /** The new copy is whole and this one is ending so it starts: said on this PC's own screen until it ends. */
   let starting: { version: string; fromName: string } | null = null;
   // Updates left half way days ago (the sending PC never came back) are cleared once, at start.
@@ -402,6 +419,13 @@ export function updateSide(d: UpdateNodeDeps) {
         if (current && current.from !== who.key && Date.now() - current.at < 10 * 60_000) return no(409, current.from === HERE ? `"${d.pcName()}" is taking an update from "${current.fromName}" now.` : `another PC is updating "${d.pcName()}" now.`);
         const files = d.stick ? d.stick.list(b) : cleanManifest(b.files);
         if (typeof files === 'string') return no(400, files);
+        // A Windows node: a release's files only as signed, or this PC's own PIN for anything else (security audit L-1).
+        if (d.appList && !d.stick && !here) {
+          if (b.app !== undefined) {
+            const off = d.appList(b.app, String(b.version), files);
+            if (off) return no(400, `"${d.pcName()}" refused the update, as the TOMLIN sent is not the release as signed: ${off}.`);
+          } else if (host) return { status: 403, json: { error: `${unsignedWords(d.pcName())}.`, needPin: true } };
+        }
         // The build named must be the files listed: else the new copy would be another build than the one sent.
         const build = isBuild(b.build) ? b.build : '';
         if (build && buildIdOf(files) !== build) return no(400, `the list of files is not build ${shortBuild(build)} as sent, so the update was refused. Close TOMLIN on the sending PC, start it again, then update again.`);
@@ -439,7 +463,7 @@ export function updateSide(d: UpdateNodeDeps) {
         // A stick keeps only STICK_SPARE free: its folder is a persistence file of about 4 GB.
         const full = roomWhy(total, await room(parent), `"${d.pcName()}"`, d.stick ? STICK_SPARE : SPARE);
         if (full) return no(507, full);
-        current = { version, build, files, staging, from: who.key, fromName: who.name, at: Date.now() };
+        current = { version, build, files, staging, from: who.key, fromName: who.name, at: Date.now(), ...(d.stick ? { signed: b.signed } : {}), ...(d.appList && !d.stick && !here && b.app !== undefined ? { app: b.app } : {}) };
         return { status: 200, json: { need, at, bytes: need.reduce((n, k) => n + files[k].bytes, 0) } };
       }
       case '/worker/update-put': {
@@ -503,6 +527,15 @@ export function updateSide(d: UpdateNodeDeps) {
           bad.push(f.path);
         }
         if (bad.length) return no(409, `${bad[0]}${bad.length > 1 ? ` and ${bad.length - 1} more` : ''} ${bad.length > 1 ? 'are' : 'is'} not as it was sent: start the update again.`);
+        // The signed lists file that came with a signed offer must carry the very list the files were checked by (P3-7):
+        // else the new copy would pass on a list other PCs read as this release's.
+        if (c.app !== undefined && d.appFile && c.files.some(f => f.path === SIGNED_FILE)) {
+          const off = d.appFile(c.app, await readFile(join(c.staging, SIGNED_FILE), 'utf8').catch(() => ''), c.version);
+          if (off) {
+            await rm(join(c.staging, SIGNED_FILE), { force: true });
+            return no(400, `"${d.pcName()}" refused the update: the ${SIGNED_FILE} sent ${off}.`);
+          }
+        }
         // What an earlier try at this version left and this list does not name stays out of the new copy (it would be
         // another build than the one sent).
         await dropUnlisted(c.staging, '', new Set(c.files.map(f => f.path.toLowerCase())));
@@ -524,6 +557,9 @@ export function updateSide(d: UpdateNodeDeps) {
           if (await exists(from)) await cp(from, join(c.staging, ...k.split('/')), { recursive: true });
         }
         for (const dir of ['models/chat', 'models/image/loras']) await mkdir(join(c.staging, ...dir.split('/')), { recursive: true });
+        // A stick's copy keeps the signed list it came by: the stick's start script, as root, runs the start files a copy
+        // carries only when they are that list's, as signed (tools/usbnode/handed.ts; unread-areas audit ST1).
+        if (d.stick && c.signed !== undefined) await writeFile(join(c.staging, SIGNED_FILE), JSON.stringify(c.signed));
         // Checked again after the long check of every file: something started meanwhile finishes before the restart.
         const busyNow = await busyAfter();
         if (busyNow) return { status: 200, json: { busy: busyNow } };
@@ -645,13 +681,13 @@ export function updateWhy(pc: { name: string; ok: boolean; version: string; buil
  * Sends this copy to a linked PC: the list, then only the files it does not have, then "finish". While that PC works
  * for someone it is asked again every 10 seconds (up to 15 minutes). Gives the new folder's name there.
  */
-export async function pushUpdate(w: Wire, o: { version: string; root: string; files: AppFile[]; /** That PC's app lock PIN (one that asks it: audit X2). */ pin?: string; /** Or the host PIN it holds from this PC (src/hostpin.ts). */ hostPin?: string; progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void>; /** Update now anyway: that PC ends its work for linked PCs rather than wait on it. */ anyway?: boolean; /** Where a piece comes from (a pull: the PC it is pulled from); else read from `root`. */ read?: (f: AppFile, at: number) => Promise<Buffer>; /** A stick's release-signed list (src/stickupdate.ts), sent with the offer. */ signed?: unknown }): Promise<string> {
+export async function pushUpdate(w: Wire, o: { version: string; root: string; files: AppFile[]; /** That PC's app lock PIN (one that asks it: audit X2). */ pin?: string; /** Or the host PIN it holds from this PC (src/hostpin.ts). */ hostPin?: string; progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void>; /** Update now anyway: that PC ends its work for linked PCs rather than wait on it. */ anyway?: boolean; /** Where a piece comes from (a pull: the PC it is pulled from); else read from `root`. */ read?: (f: AppFile, at: number) => Promise<Buffer>; /** A stick's release-signed list (src/stickupdate.ts), sent with the offer. */ signed?: unknown; /** This copy's release-signed app list, which a Windows node checks the files by (security audit L-1). */ app?: unknown }): Promise<string> {
   const wait = o.wait ?? (ms => new Promise(r => setTimeout(r, ms)));
   o.progress({ stage: 'compare' });
   // The build id of exactly these files: a node at the same version takes them when its own build differs (an older
   // node ignores it and goes by the version, as before).
   const build = buildIdOf(o.files);
-  const offer = await w.ask('/worker/update-offer', { version: o.version, build, files: o.files.map(({ path, bytes, sha }) => ({ path, bytes, sha })), ...(o.pin !== undefined ? { appPin: o.pin } : {}), ...(o.hostPin !== undefined ? { hostPin: o.hostPin } : {}), ...(o.signed !== undefined ? { signed: o.signed } : {}) });
+  const offer = await w.ask('/worker/update-offer', { version: o.version, build, files: o.files.map(({ path, bytes, sha }) => ({ path, bytes, sha })), ...(o.pin !== undefined ? { appPin: o.pin } : {}), ...(o.hostPin !== undefined ? { hostPin: o.hostPin } : {}), ...(o.signed !== undefined ? { signed: o.signed } : {}), ...(o.app !== undefined ? { app: o.app } : {}) });
   const need = (Array.isArray(offer.need) ? offer.need : []).map(Number);
   const at0 = (Array.isArray(offer.at) ? offer.at : []).map(Number);
   const bytes = need.reduce((n, k) => n + (o.files[k]?.bytes ?? 0), 0);
@@ -694,21 +730,84 @@ export async function pushUpdate(w: Wire, o: { version: string; root: string; fi
 /** updateSide's `here`, bound to the PC pulled from. */
 export type Here = (p: string, b: Record<string, unknown>, piece?: Buffer) => Promise<{ status: number; json: Record<string, unknown> }>;
 
+/** The release's file of signed lists (src/stickupdate.ts STICK_FILES), which carries its signed app list as `app`. */
+const SIGNED_FILE = 'stick-files.json';
+/** What a guest network's TOMLIN that cannot be taken says next: the other way to the same release. */
+const SIGNED_ELSE = 'Update from GitHub instead (the signed release from TOMLIN\'s maker).';
+/** A reason that PC's TOMLIN is not the release as signed (signedPart): never a fault reaching that PC or reading its file. */
+class NotSigned extends Error {}
+
 /**
- * Takes a linked PC's TOMLIN into this PC: its list (checked as a push's is), then the steps of a push run here (`here`:
- * offer, each missing piece fetched from that PC and put, finish), so this PC builds and checks the new copy itself and
- * starts it as a pushed one. Gives the version, build and new folder.
+ * A guest network's TOMLIN cut down to what TOMLIN's maker released (deep audit SEC-01): its SIGNED_FILE, read from that
+ * PC and matched with the list it gave, must hold the release key's signed app list for that version, and every file of
+ * that list must be that PC's as signed. Gives those files and SIGNED_FILE; anything else that PC has is not taken.
  */
-export async function pullUpdate(w: Wire, here: Here, o: { progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void> }): Promise<{ version: string; build: string; folder: string }> {
-  o.progress({ stage: 'compare' });
+async function signedPart(w: Wire, given: AppFile[], version: string, build: string, check: (raw: unknown, version: string) => { files: AppFile[] } | string, from = 'a network this PC is a guest on'): Promise<AppFile[]> {
+  const own = given.find(f => f.path === SIGNED_FILE);
+  if (!own) throw new NotSigned(`that PC's TOMLIN is not a signed release (it has no ${SIGNED_FILE}), so nothing was taken from ${from}. ${SIGNED_ELSE}`);
+  if (own.bytes > 64 * 2 ** 20) throw new NotSigned(`that PC's ${SIGNED_FILE} is far larger than a release's, so nothing was taken. ${SIGNED_ELSE}`);
+  const parts: Buffer[] = [];
+  for (let at = 0; at < own.bytes;) {
+    const piece = await w.getPiece('/worker/update-get', { version, build, path: own.path, from: at });
+    if (!piece.length) throw new Error(`that PC sent an empty piece of its ${SIGNED_FILE}, so nothing was taken. Try again.`);
+    parts.push(piece);
+    at += piece.length;
+  }
+  const bytes = Buffer.concat(parts);
+  if (bytes.length !== own.bytes || createHash('sha256').update(bytes).digest('hex') !== own.sha) throw new Error(`that PC's ${SIGNED_FILE} is not the one its list names, so nothing was taken. Try again.`);
+  let raw: unknown;
+  try {
+    raw = (JSON.parse(bytes.toString('utf8')) as { app?: unknown }).app;
+  } catch {
+    raw = undefined;
+  }
+  const signed = check(raw, version);
+  if (typeof signed === 'string') throw new NotSigned(`TOMLIN ${version} on that PC cannot be taken from ${from}: ${signed} (a release from before signed lists, or a copy run from its source, has none). ${SIGNED_ELSE}`);
+  const theirs = new Map(given.map(f => [f.path, f]));
+  const changed = signed.files.find(f => theirs.get(f.path)?.sha !== f.sha || theirs.get(f.path)?.bytes !== f.bytes);
+  if (changed) throw new NotSigned(`that PC's files are not the release's as signed (${changed.path} ${theirs.has(changed.path) ? 'differs' : 'is missing'}), so nothing was taken. ${SIGNED_ELSE}`);
+  return [...signed.files, own];
+}
+
+/** What a linked PC gives to be pulled: its version, build and list of files, checked to agree. */
+async function givenList(w: Wire): Promise<{ version: string; build: string; given: AppFile[] }> {
   const list = await w.ask('/worker/update-list', {});
   const version = list.version;
   if (!isVersion(version)) throw new Error('that PC did not say what version of TOMLIN it gives, so nothing was taken.');
   const build = list.build;
   if (!isBuild(build)) throw new Error('that PC did not say what build its files are, so nothing was taken.');
-  const files = cleanManifest(list.files);
-  if (typeof files === 'string') throw new Error(files);
-  if (buildIdOf(files) !== build) throw new Error(`the list of files that PC sent is not build ${shortBuild(build)} as it said, so nothing was taken. Try again; if it says so again, close TOMLIN there and start it again.`);
+  const given = cleanManifest(list.files);
+  if (typeof given === 'string') throw new Error(given);
+  if (buildIdOf(given) !== build) throw new Error(`the list of files that PC sent is not build ${shortBuild(build)} as it said, so nothing was taken. Try again; if it says so again, close TOMLIN there and start it again.`);
+  return { version, build, given };
+}
+
+/**
+ * Why a linked PC's TOMLIN cannot be taken by the release's signed list (checked by `check`), or '' when it can: asked
+ * before a pull from one of this owner's own PCs starts, so one whose files differ is offered Install anyway (P3-6). A
+ * fault reaching that PC, or a piece of its file that came short or changed, throws (it is no reason to take its files
+ * unchecked): only a real difference from the signed list is a reason.
+ */
+export async function signedPullWhy(w: Wire, check: (raw: unknown, version: string) => { files: AppFile[] } | string): Promise<string> {
+  const { version, build, given } = await givenList(w);
+  try {
+    await signedPart(w, given, version, build, check, 'that PC');
+    return '';
+  } catch (e) {
+    if (!(e instanceof NotSigned)) throw e;
+    return e.message.replace(/\.?\s*Update from GitHub instead.*$/, '');
+  }
+}
+
+/**
+ * Takes a linked PC's TOMLIN into this PC: its list (checked as a push's is), then the steps of a push run here (`here`:
+ * offer, each missing piece fetched from that PC and put, finish), so this PC builds and checks the new copy itself and
+ * starts it as a pushed one. Gives the version, build and new folder.
+ */
+export async function pullUpdate(w: Wire, here: Here, o: { progress: (p: Partial<Progress> & { stage?: 'compare' | 'send' | 'start' }) => void; signal: AbortSignal; waiting?: (busy: string) => void; wait?: (ms: number) => Promise<void>; /** A network this PC is a guest on (SEC-01), or one of this owner's PCs that carries one (security audit U-1): only the release's signed app list is taken, checked by this. */ signed?: (raw: unknown, version: string) => { files: AppFile[] } | string; /** Where it is taken from, for the words: a guest network unless said. */ from?: string }): Promise<{ version: string; build: string; folder: string }> {
+  o.progress({ stage: 'compare' });
+  const { version, build, given } = await givenList(w);
+  const files = o.signed ? await signedPart(w, given, version, build, o.signed, o.from) : given;
   const local: Wire = {
     async ask(p, b) {
       const a = await here(p, b);

@@ -26,9 +26,11 @@ export class ReadCount {
 
 /**
  * Watches `drive` ("D:") until stop(). `onBytes` gets the bytes read so far, about once a second. Nothing on a PC that
- * is not Windows, or a drive without a letter (a network share): the screen then goes by the clock.
+ * is not Windows, or a drive without a letter (a network share): the screen then goes by the clock. `onDead` is called
+ * once when typeperf ends or fails before it gave a line, or gives none in 5 s (a counter name it does not know, as on
+ * a Windows in another language): the bytes are then not counted, rather than counted as none.
  */
-export function watchDrive(drive: string, onBytes: (bytes: number, now: number) => void): { stop: () => void; counting: boolean } {
+export function watchDrive(drive: string, onBytes: (bytes: number, now: number) => void, onDead?: () => void): { stop: () => void; counting: boolean } {
   if (process.platform !== 'win32' || !/^[A-Z]:$/i.test(drive)) return { stop: () => undefined, counting: false };
   let child: ChildProcess | null = null;
   try {
@@ -38,6 +40,15 @@ export function watchDrive(drive: string, onBytes: (bytes: number, now: number) 
   }
   const count = new ReadCount();
   let held = '';
+  let heard = false;
+  let dead = false;
+  const die = () => {
+    if (heard || dead) return;
+    dead = true;
+    onDead?.();
+  };
+  const quiet = setTimeout(die, 5000);
+  quiet.unref();
   child.stdout?.setEncoding('utf8');
   child.stdout?.on('data', (piece: string) => {
     const lines = (held + piece).split(/\r?\n/);
@@ -46,14 +57,19 @@ export function watchDrive(drive: string, onBytes: (bytes: number, now: number) 
       const r = rateOfLine(l);
       if (r === null) continue;
       const now = Date.now();
+      heard = true;
+      clearTimeout(quiet);
       count.add(r, now);
       onBytes(count.bytes, now);
     }
   });
-  child.on('error', () => undefined);
+  child.on('error', die);
+  child.on('exit', die);
   return {
     counting: true,
     stop: () => {
+      clearTimeout(quiet);
+      dead = true;
       if (child && child.exitCode === null) child.kill();
       child = null;
     },

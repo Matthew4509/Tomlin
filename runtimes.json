@@ -17,6 +17,10 @@
       "engine": "llama", "device": "vulkan", "name": "llama.cpp b12977, Vulkan (any graphics chip, the newer build: reads Qwen 4)", "licence": "MIT",
       "parts": [{ "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-vulkan-x64.zip", "bytes": 38599391, "sha256": "7eb25d19b6279242eadcd6bca45a1ffb2660b7de7fe074014ae6e2dc739c511f" }]
     },
+    "llama-rocm": {
+      "engine": "llama", "device": "rocm", "name": "llama.cpp b12977, ROCm 10.0 (AMD Radeon cards; Vulkan is the other runner for them)", "licence": "MIT; ROCm libraries under AMD's licences",
+      "parts": [{ "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-rocm-10.0-x64.zip", "bytes": 314779399, "sha256": "b9db5b399f73743623151d88bd246588b733423e8fedc1566228ba08a78d3d9e" }]
+    },
     "llama-cuda": {
       "engine": "llama", "device": "cuda", "name": "llama.cpp b11284, CUDA 12.4 (NVIDIA, older cards too)", "licence": "MIT; CUDA runtime under NVIDIA's licence",
       "cuda": { "version": "12.4", "native": [86, 89], "ptx": [50, 61, 70, 75, 80, 90], "driver": "551.61", "mmqIdsFault": "its expert-matrix kernel reads past its buffer (fixed upstream in October 2026, in b12250)", "crashedOn": [{ "cc": [86], "driver": "560.94", "card": "GeForce RTX 3060 12 GB", "why": "it crashed with an illegal memory access on long prompts" }] },

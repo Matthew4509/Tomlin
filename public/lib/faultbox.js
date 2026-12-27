@@ -17,6 +17,9 @@
 function showFault(box, text, detail, note, make) {
   // The page's el by name (a script-level const of app.js, not on globalThis), read only when no `make` is given.
   const mk = make ?? el;
+  // A fault is read out as it comes: the box is an alert from its first use (set before any fault is put in it, so the
+  // first one is heard too), as the page's fault boxes are plain divs.
+  if (box.getAttribute?.('role') !== 'alert') box.setAttribute?.('role', 'alert');
   if (!text) {
     box.hidden = true;
     box.dataset.sig = '';

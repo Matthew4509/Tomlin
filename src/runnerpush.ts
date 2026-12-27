@@ -37,7 +37,7 @@ export interface RunnerHello {
    * Every way it can run the chat runner SAFELY, best first (src/runnermatch.ts), so Max mode can pick one llama.cpp build
    * for every PC. Unset: an older TOMLIN (only `rpc` above).
    */
-  can?: { build: string; device: 'cuda' | 'vulkan' | 'cpu'; pin: string; have: boolean; tested: boolean }[];
+  can?: { build: string; device: 'cuda' | 'vulkan' | 'rocm' | 'cpu'; pin: string; have: boolean; tested: boolean }[];
   /** Where its first-run runner test stands. Unset: an older TOMLIN. */
   check?: 'none' | 'due' | 'passed' | 'failed' | 'skipped';
   /** The last word about it (ready, or why it failed). */
@@ -65,7 +65,8 @@ export function startFact(line: string): boolean {
  */
 export function noCardStart(device: Device, facts: string[]): string {
   if (device === 'cpu' || !facts.some(l => /offloaded \d+\/\d+ layers/i.test(l))) return '';
-  const kind = device === 'cuda' ? 'CUDA' : 'Vulkan';
+  // llama.cpp's ROCm build names its cards "ROCm0" (its init line is still ggml_cuda_init).
+  const kind = device === 'cuda' ? 'CUDA' : device === 'rocm' ? 'ROCm' : 'Vulkan';
   if (facts.some(l => new RegExp(`using device ${kind}\\d`, 'i').test(l))) return '';
   return `the ${kind} runner found no card it can use on this PC and loaded the model on the CPU`;
 }
@@ -105,8 +106,8 @@ function cleanCan(raw: unknown[]): NonNullable<RunnerHello['can']> {
   const out: NonNullable<RunnerHello['can']> = [];
   for (const x of raw.slice(0, 12)) {
     const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : {};
-    if (typeof o.build !== 'string' || !/^b\d{3,6}$/.test(o.build) || (o.device !== 'cuda' && o.device !== 'vulkan' && o.device !== 'cpu')) continue;
-    if (typeof o.pin !== 'string' || !/^llama-(cpu|vulkan|cuda\d{0,2})$/.test(o.pin)) continue;
+    if (typeof o.build !== 'string' || !/^b\d{3,6}$/.test(o.build) || (o.device !== 'cuda' && o.device !== 'vulkan' && o.device !== 'rocm' && o.device !== 'cpu')) continue;
+    if (typeof o.pin !== 'string' || !/^llama-(cpu|vulkan|rocm|cuda\d{0,2})$/.test(o.pin)) continue;
     out.push({ build: o.build, device: o.device, pin: o.pin, have: o.have === true, tested: o.tested === true });
   }
   return out;

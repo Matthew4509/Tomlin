@@ -115,6 +115,81 @@ export function allWords(o: { started: number; busy: { name: string; items: stri
   return parts.join(' ') || 'No linked PC was updated.';
 }
 
+// ---- This PC's own work an update or a shut down of it would cut (stable review U2, handoff L3) ----
+
+/** What this PC itself is doing that a restart or a turn-off would cut; every part may be missing. */
+export interface OwnSigns {
+  /** Its own downloads list (src/server/hf.ts dlLines). */
+  downloads?: { name: string; state: string; got?: number; bytes?: number }[] | null;
+  /** The transfers this PC runs with its linked PCs (src/carry.ts Transfers), each naming the other PC. */
+  transfers?: { kind: string; what: string; pcName: string; state: string; done?: number; bytes?: number; queued?: boolean; away?: boolean }[] | null;
+  /** A move or copy of models between this PC's own drives (Model storage, src/modelhome.ts MoveState). */
+  driveMove?: { state: string; to?: string; got?: number; bytes?: number } | null;
+  /** An update a linked PC is putting into this PC now (src/update.ts updateSide incoming). */
+  incoming?: { version: string; from: string; starting?: boolean } | null;
+}
+
+/** A transfer of this PC's own, said from here: what goes which way, and with which PC. */
+const OWN_TRANSFER: Record<string, (what: string, pc: string) => string> = {
+  copy: (w, pc) => `copying ${w} from "${pc}"`,
+  send: (w, pc) => `sending ${w} to "${pc}"`,
+  move: (w, pc) => `moving ${w} to "${pc}"`,
+  backup: (_w, pc) => `keeping a restore point of this PC on "${pc}"`,
+  bring: (w, pc) => `bringing back the restore point ${w} from "${pc}"`,
+  projects: (_w, pc) => `backing up your projects to "${pc}"`,
+  restore: (_w, pc) => `bringing your projects back from "${pc}"`,
+  fetch: (w, pc) => `having "${pc}" download ${w}`,
+  runner: (w, pc) => `sending the runner ${w} to "${pc}"`,
+  linux: (_w, pc) => `the Linux updates of "${pc}"`,
+  update: (w, pc) => `updating "${pc}" to ${w}`,
+  pull: (w, pc) => `taking ${w} from "${pc}"`,
+  'drive-install': (_w, pc) => `installing TOMLIN onto a drive of "${pc}"`,
+};
+
+/**
+ * What this PC is doing now that an update of it or a turn-off would cut, each in a few plain words ("downloading
+ * Qwen4-32B (40%)", "sending Gemma to "Worker PC""); empty when nothing known is. A download that only waits in the list
+ * is not cut (it starts when its turn comes), so only one that runs counts; the ones behind it are named with it.
+ */
+export function ownInProgress(s: OwnSigns): string[] {
+  const out: string[] = [];
+  const downloads = (s.downloads ?? []).filter(x => x && (x.state === 'running' || x.state === 'waiting'));
+  const running = downloads.filter(x => x.state === 'running');
+  if (running.length) {
+    const more = downloads.length - 1;
+    out.push(`downloading ${short(running[0].name)}${pct(running[0].got, running[0].bytes)}${more > 0 ? ` and ${more} more in the downloads list` : ''}`);
+  }
+  // Not one that has not begun (queued), one waiting for an off PC to come back (away, up to a day), nor one following a
+  // download on another PC (fetch): each carries on by itself after a restart (src/jobrun/comeback.ts), so it never
+  // holds Update now up (round 2 F4).
+  for (const t of (s.transfers ?? []).filter(x => x && x.state === 'working' && !x.queued && !x.away && x.kind !== 'fetch')) {
+    out.push(`${(OWN_TRANSFER[t.kind] ?? ((w: string, pc: string) => `a transfer of ${w} with "${pc}"`))(short(t.what), short(t.pcName, 40))}${pct(t.done, t.bytes)}`);
+  }
+  const m = s.driveMove;
+  if (m && m.state === 'moving') out.push(`putting model files on drive ${short(m.to, 20) || 'another drive'}${pct(m.got, m.bytes)}`);
+  if (s.incoming) out.push(s.incoming.starting ? `starting TOMLIN ${short(s.incoming.version, 20)}, just put in by "${short(s.incoming.from, 40)}"` : `taking in TOMLIN ${short(s.incoming.version, 20)} from "${short(s.incoming.from, 40)}"`);
+  return out;
+}
+
+/**
+ * A Linux node's own root jobs a turn-off would cut (unread-areas audit ST4), read from the state files the start
+ * script's root helpers keep (tools/usbnode/start.sh, in /run/tomlin-node; `read` gives one, '' when it is not there):
+ * Linux updates being installed (dpkg cut part way leaves Debian half updated, and an installed node has no one to log
+ * in and mend it), NVIDIA's driver being built or put in, and TOMLIN being installed onto a drive.
+ */
+export async function rootJobsNow(read: (rel: string) => Promise<string>): Promise<string[]> {
+  const st = async (rel: string) => (await read(rel).catch(() => '')).trim();
+  const out: string[] = [];
+  if ((await st('linux/state')) === 'installing') out.push('installing its Linux updates');
+  if ((await st('nvidia/state')) === 'building') out.push("building NVIDIA's driver");
+  if (['starting', 'running'].includes(await st('nvfix/state'))) out.push("putting in NVIDIA's driver");
+  if ((await st('drive/state')) === 'installing') out.push('installing TOMLIN onto a drive');
+  return out;
+}
+
+/** Update now refused for this PC's own work: "Update now would cut work in progress on this PC: …". */
+export const ownUpdateWords = (items: string[]) => `Update now would cut work in progress on this PC: ${items.join(', ')}. Wait for it to finish (or stop it), then press Update now again.`;
+
 // ---- "Update once it's done": the ask is kept on this PC and that PC looked at again until nothing is in progress ----
 
 /** That PC is looked at again this often. */

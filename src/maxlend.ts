@@ -7,7 +7,7 @@
 // there (it is asked again on what is left). Plain rules and the parts that run it; tested in test/maxlend.test.ts.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, statfs } from 'node:fs/promises';
 import { connect, createServer, type Socket } from 'node:net';
 import { availableParallelism, freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
@@ -18,8 +18,11 @@ import { alive } from './hardware.ts';
 import * as leftovers from './leftovers.ts';
 import { LEND_AIM_KEEP } from './maxplace.ts';
 import { cleanedTail } from './runnerexit.ts';
+import { hostLog } from './pclog.ts';
 import { onExit } from './exithook.ts';
 import { gbText } from './bytes.ts';
+import { writeAtomic } from './atomic.ts';
+import { notSaved } from './log.ts';
 
 /** The RPC servers and presence readers running now: ended with TOMLIN (its window closed, Quit), never left lending. */
 const running = new Set<ChildProcess>();
@@ -106,6 +109,16 @@ export const DISK_FLOOR = 6 * 2 ** 30;
  */
 export const cacheAgain = (limit = CACHE_LIMIT): number => CACHE_DISK + limit;
 export const CACHE_AGAIN = cacheAgain();
+/** The mark that the disk floor ended a loan, in the cache folder (beside parts.json), so a restart keeps the cache off too. */
+export const FLOOR_FILE = 'floor.json';
+/**
+ * Whether the weight cache has room for a loan: `lend`, the most the borrower said its load may put here (bytes), and
+ * the floor besides, so its writes cannot take the disk to DISK_FLOOR and end the loan part-way (outside audit MAX-06).
+ * Null (an older borrower says nothing): room is not asked, as before. CACHE_DISK is asked by the caller either way.
+ */
+export const cacheFits = (room: number, lend: number | null): boolean => lend === null || room >= lend + DISK_FLOOR;
+/** A borrower's `lend` as sent: bytes above 0, else null (not said). */
+export const cleanLend = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= Number.MAX_SAFE_INTEGER ? Math.round(v) : null);
 /** After a loan ended by force, the cache files it wrote this recently go: one cut short by the stop would load as wrong weights. */
 export const CUT_SHORT_MS = 5 * 60_000;
 /** Why a loan ends when the borrower is done (an end that cuts nothing short). */
@@ -252,6 +265,8 @@ export interface Presence {
    * signed in ('nobody'). The last three set `locked`.
    */
   seen?: 'console' | 'remote' | 'locked' | 'disconnected' | 'nobody';
+  /** Linux: the terminal typed in last ("tty2", "pts/0"); unset when none has been since the start, and on Windows. */
+  term?: string;
 }
 
 /** How long ago, exact to the second under 10 minutes ("2 min" beside "after 2 minutes" read as if it should lend). */
@@ -269,6 +284,8 @@ export function presenceWords(p: Presence): string {
     if (p.seen === 'nobody') return 'nobody is signed in to Windows there';
     return 'Windows is locked';
   }
+  // Linux: a terminal, named, so its owner knows which one to close ("pts" is an SSH or other remote session).
+  if (p.term) return `a terminal there, ${p.term} (${p.term.startsWith('pts/') ? 'an SSH session or a terminal window' : 'at its own keyboard'}), was used ${ago(p.idleMs)} ago`;
   // 14 Nov: Windows+L pressed in a Remote Desktop window locks the PC in front of you, never the one in the window.
   if (p.seen === 'remote') return `last used ${ago(p.idleMs)} ago over Remote Desktop, not locked: Windows+L in a Remote Desktop window locks the PC in front of you. Lock it from its own Start menu, or close the Remote Desktop window`;
   return `last used ${ago(p.idleMs)} ago${p.saver ? '; its screen saver is on but does not lock Windows' : ''}`;
@@ -294,7 +311,7 @@ export interface Lease {
  */
 export function lendWhy(o: { pc: string; on: boolean; allow: Allow; away: boolean; presence: Presence | null; idleMinutes: number; lease: Lease | null; by: { hash: string }; busy?: string | null }): string {
   if (!o.on) return `"${o.pc}" is not lending to other PCs now (it is not a node).`;
-  if (!o.allow.lend) return `"${o.pc}" does not lend its card memory: its owner ticks "Allow to be used as part of a cluster" there (Network, Sharing and cluster permissions).`;
+  if (!o.allow.lend) return `"${o.pc}" does not lend its card memory: its owner ticks "Allow to be used as part of a cluster" there (This PC, Sharing and cluster permissions).`;
   if (o.away) return `someone is using "${o.pc}" (they pressed "I need to use the pc"), so it lends nothing for now.`;
   if (o.lease && o.lease.hash !== o.by.hash) return `"${o.pc}" is lending its card memory to "${o.lease.name}" now. One PC borrows it at a time.`;
   // Its own work first: a PC answering with its own model has no card or memory to spare, and lending then slows both
@@ -407,14 +424,43 @@ export function presenceOf(line: string): Presence | null {
  */
 export function linuxPresence(devs: () => string[] = linuxTerminals, atime: (f: string) => number = f => statSync(f).atimeMs, now = Date.now()): Presence {
   let newest = 0;
+  let term = '';
   for (const f of devs()) {
     try {
-      newest = Math.max(newest, atime(f));
+      const t = atime(f);
+      // A time ahead of the clock is from before the clock was set back (a start that took UTC from the web, or the
+      // host's clock sync): it says nothing about anyone typing, and read as "0 s ago" it held the PC "in use" for hours.
+      if (t > now + 60_000) continue;
+      if (t > newest) [newest, term] = [t, f.replace(/^\/dev\//, '')];
     } catch {
       // Gone meanwhile.
     }
   }
-  return { idleMs: newest ? Math.max(0, now - newest) : 24 * 3_600_000, locked: false };
+  return newest ? { idleMs: Math.max(0, now - newest), locked: false, term } : { idleMs: 24 * 3_600_000, locked: false };
+}
+
+/**
+ * Whether a Linux desktop runs on this PC (an X or Wayland display): someone may then have programs open that do not
+ * show as a terminal. False when neither can be seen.
+ */
+export function linuxDesktop(list: (dir: string) => string[] = readdirSync): boolean {
+  try {
+    if (list('/tmp/.X11-unix').some(n => /^X\d+$/.test(n))) return true;
+  } catch {
+    // No X.
+  }
+  try {
+    for (const u of list('/run/user')) {
+      try {
+        if (list(`/run/user/${u}`).some(n => /^wayland-\d+$/.test(n))) return true;
+      } catch {
+        // Not readable.
+      }
+    }
+  } catch {
+    // No /run/user.
+  }
+  return false;
 }
 
 /** The terminals a person could type at: tty2 to tty6 and every SSH terminal (/dev/pts). */
@@ -472,8 +518,9 @@ export class PresenceReader {
     keepTrack(child);
     leftovers.started(child.pid, 'powershell.exe');
     let buf = '';
-    child.stdout?.on('data', (b: Buffer) => {
-      buf += b.toString();
+    child.stdout?.setEncoding('utf8'); // decoded per stream: a character split between two chunks comes through whole
+    child.stdout?.on('data', (b: string) => {
+      buf += b;
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? '';
       for (const l of lines) {
@@ -512,7 +559,7 @@ export class PresenceReader {
 export interface RpcProgram {
   exe: string;
   /** 'cpu': no card (or only one built into the processor): RAM is lent. */
-  device: 'cpu' | 'vulkan' | 'cuda';
+  device: 'cpu' | 'vulkan' | 'cuda' | 'rocm';
   threads: number;
   /** The llama.cpp build this program is from ("b12250"), or '' when unknown. A borrower's runner must be the same build. */
   build?: string;
@@ -531,8 +578,8 @@ export const programFor = (all: RpcProgram[], want: string): RpcProgram | null =
 /** The threads a lending CPU device uses when the PC has no chat threads setting: half the logical cores, at least 2. */
 export const lendThreads = (logical: number): number => Math.max(2, Math.floor(logical / 2));
 
-/** The device names llama.cpp's RPC server takes in -d for a card runner ("CUDA0", "Vulkan0"); '' for the CPU runner. */
-const cardDevice = (d: RpcProgram['device']): string => (d === 'cuda' ? 'CUDA0' : d === 'vulkan' ? 'Vulkan0' : '');
+/** The device names llama.cpp's RPC server takes in -d for a card runner ("CUDA0", "Vulkan0", "ROCm0"); '' for the CPU runner. */
+const cardDevice = (d: RpcProgram['device']): string => (d === 'cuda' ? 'CUDA0' : d === 'vulkan' ? 'Vulkan0' : d === 'rocm' ? 'ROCm0' : '');
 
 /** What a loan with `p` lends, for the log: only what its RPC server takes (a PC with no card lends RAM and cores, never "card"). */
 export function lentWords(p: RpcProgram | null, all: boolean): string {
@@ -650,8 +697,8 @@ export class Lender {
   /** One more for every end(): a start that sees it change stops before it lends anything. */
   private ends = 0;
   private cacheDir: string;
-  /** The disk floor ended a loan: the next ones run without the cache until cacheAgain(limit) is free. */
-  private noCache = false;
+  /** The disk floor ended a loan: the next ones run without the cache until cacheAgain(limit) is free. Kept on disk (FLOOR_FILE); null: not read yet. */
+  private noCache: boolean | null = null;
   /** The loan running now uses the cache, and since when (ms): what an end by force may have cut short. */
   private cacheSince: number | null = null;
   /** The cache limit read as the loan running now started (0: none running). */
@@ -689,14 +736,17 @@ export class Lender {
     return spawn(program.exe, rpcArgs(port, program, cache), { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: libDirEnv(program.exe, { ...process.env, LLAMA_CACHE: this.cacheDir, ...(program.device === 'cuda' ? { CUDA_CACHE_MAXSIZE: process.env.CUDA_CACHE_MAXSIZE || String(4 * 2 ** 30) } : {}) }) });
   }
 
-  /** The RPC server's port for `by` (started when it is not running). Throws in plain words when it cannot start. */
-  async open(by: { hash: string; name: string }, program: RpcProgram | null): Promise<number> {
+  /**
+   * The RPC server's port for `by` (started when it is not running). Throws in plain words when it cannot start.
+   * `o.lend`: the most the borrower said its load may put here (bytes); it decides the cache only as the server starts.
+   */
+  async open(by: { hash: string; name: string }, program: RpcProgram | null, o: { lend?: number | null } = {}): Promise<number> {
     if (this.lease && this.lease.hash !== by.hash) throw new Error(`it is lending to "${this.lease.name}" now`);
     if (this.child && this.port) return this.port;
     if (this.starting) return this.starting;
     if (!program) throw new Error('it has no model runner that can lend (its RPC server is missing). Update TOMLIN there.');
     this.lease = { hash: by.hash, name: by.name, since: new Date().toISOString() };
-    this.starting = this.start(program, by).finally(() => (this.starting = null));
+    this.starting = this.start(program, by, cleanLend(o.lend)).finally(() => (this.starting = null));
     try {
       return await this.starting;
     } catch (e) {
@@ -705,7 +755,7 @@ export class Lender {
     }
   }
 
-  private async start(program: RpcProgram, by: { hash: string; name: string }): Promise<number> {
+  private async start(program: RpcProgram, by: { hash: string; name: string }, lend: number | null): Promise<number> {
     const ends = this.ends;
     const port = await freePort();
     await mkdir(this.cacheDir, { recursive: true }).catch(() => undefined);
@@ -716,14 +766,19 @@ export class Lender {
     const room = await this.cacheRoom();
     const limit = await this.cacheLimit();
     const part = (await this.partsSeen()).get(by.hash);
+    this.noCache ??= await this.floorSeen();
+    if (this.noCache && room >= cacheAgain(limit)) await this.setFloor(false);
     // Ended while the port and the disk were read (sharing turned off, someone came back): nothing is started.
     if (this.ends !== ends) throw new Error('the loan ended as it started');
-    if (this.noCache && room >= cacheAgain(limit)) this.noCache = false;
     // A lent part bigger than the cache keeps would be written and then removed by the prune: it is not written at all.
     const tooBig = partTooBig(part, limit, Date.now());
-    const cache = room >= CACHE_DISK && !this.noCache && !tooBig;
+    // The borrower said the most this load may put here: without room for it and the floor, the cache would fill the
+    // disk to the floor and end the loan part-way, so it is not used (outside audit MAX-06). Not said: as before.
+    const short = !cacheFits(room, lend);
+    const cache = room >= CACHE_DISK && !this.noCache && !tooBig && !short;
     if (this.noCache) this.mem?.say(`Weight cache: not used for this loan, as the last one ended with the disk nearly full. It is used again once ${(cacheAgain(limit) / 2 ** 30).toFixed(0)} GB is free (${(room / 2 ** 30).toFixed(1)} GB now).`);
-    else if (tooBig && part) this.mem?.say(`Weight cache: not used for this loan, as the last loan to "${by.name}" that used it wrote ${gbText(part.bytes)} of cache files here, more than the ${Math.round(limit / 2 ** 30)} GB the cache keeps on this drive: it would be written and then removed. The model's part comes over the network each time instead. The cache is tried again from ${new Date(part.at + PART_KEEP_MS).toISOString().slice(0, 10)}, or sooner once it may keep that much.`);
+    else if (tooBig && part) this.mem?.say(`Weight cache: not used for this loan, as the last loan to ${hostLog(by)} that used it wrote ${gbText(part.bytes)} of cache files here, more than the ${Math.round(limit / 2 ** 30)} GB the cache keeps on this drive: it would be written and then removed. The model's part comes over the network each time instead. The cache is tried again from ${new Date(part.at + PART_KEEP_MS).toISOString().slice(0, 10)}, or sooner once it may keep that much.`);
+    else if (short && room >= CACHE_DISK) this.mem?.say(`Weight cache: not used for this loan, as ${hostLog(by)} may put up to ${gbText(lend!)} here and the disk has ${gbText(room)} free: the cache could fill it to the ${Math.round(DISK_FLOOR / 2 ** 30)} GB floor and end the loan part-way. The model's part comes over the network instead.`);
     this.cacheSince = cache ? Date.now() : null;
     this.loanLimit = limit;
     const child = this.spawnRpc(program, port, cache);
@@ -740,7 +795,10 @@ export class Lender {
     });
     for (let t = 0; t < RPC_START_MS / 200; t++) {
       if (this.child !== child) throw new Error('its RPC server stopped as it started');
-      if (await answers(port)) {
+      if (await this.reach(port)) {
+        // Ended while it was asked (sharing turned off, someone came back, MX3): no port for a server that was killed,
+        // and no tick timer left running with no loan.
+        if (this.child !== child || this.ends !== ends) throw new Error('the loan ended as it started');
         this.port = port;
         this.idleSince = Date.now();
         this.watchMemory(true);
@@ -751,6 +809,11 @@ export class Lender {
     }
     await this.end('its RPC server did not start');
     throw new Error(`its RPC server did not start in ${RPC_START_MS / 1000} seconds`);
+  }
+
+  /** Whether the RPC server on `port` answers yet (a test puts a stand-in here). */
+  protected reach(port: number): Promise<boolean> {
+    return answers(port);
   }
 
   /** A stream to the RPC server is open (its socket on the network side). */
@@ -772,10 +835,23 @@ export class Lender {
     return join(this.cacheDir, 'parts.json');
   }
 
+  /** Whether the disk floor ended a loan and the cache is still off for it (FLOOR_FILE in the cache folder, kept over a restart). */
+  private async floorSeen(): Promise<boolean> {
+    return readFile(join(this.cacheDir, FLOOR_FILE), 'utf8').then(t => (JSON.parse(t) as { at?: unknown } | null)?.at !== undefined).catch(() => false);
+  }
+
+  /** Sets (on: the floor ended a loan) or clears the cache's floor mark, in memory at once and on disk. */
+  private async setFloor(on: boolean): Promise<void> {
+    this.noCache = on;
+    const file = join(this.cacheDir, FLOOR_FILE);
+    await (on ? writeAtomic(file, JSON.stringify({ at: Date.now() })) : rm(file, { force: true })).catch(notSaved('max', FLOOR_FILE));
+  }
+
   /** What each borrower's last loan with the cache wrote there, when more than the cache keeps (read once from the cache folder). */
   private async partsSeen(): Promise<Map<string, PartSeen>> {
     if (this.parts) return this.parts;
-    const read = await readFile(this.partsFile(), 'utf8').then(t => JSON.parse(t) as unknown, () => null);
+    // A file cut short (the PC lost power as it was written) reads as none: it never stops a loan.
+    const read = await readFile(this.partsFile(), 'utf8').then(t => JSON.parse(t) as unknown).catch(() => null);
     return (this.parts ??= partsFrom(read));
   }
 
@@ -797,9 +873,9 @@ export class Lender {
     for (const [k, p] of parts) if (now - p.at >= PART_KEEP_MS) parts.delete(k);
     parts.delete(by.hash);
     parts.set(by.hash, { bytes, at: now });
-    this.mem?.say(`Weight cache: this loan to "${by.name}" wrote ${gbText(bytes)} of cache files here, more than the ${Math.round(limit / 2 ** 30)} GB the cache keeps on this drive, so its loans run without the cache for the next ${PART_KEEP_MS / 86_400_000} days, or until the cache may keep that much (nothing written to be removed again).`);
+    this.mem?.say(`Weight cache: this loan to ${hostLog(by)} wrote ${gbText(bytes)} of cache files here, more than the ${Math.round(limit / 2 ** 30)} GB the cache keeps on this drive, so its loans run without the cache for the next ${PART_KEEP_MS / 86_400_000} days, or until the cache may keep that much (nothing written to be removed again).`);
     while (parts.size > 64) parts.delete(parts.keys().next().value as string);
-    await writeFile(this.partsFile(), JSON.stringify(Object.fromEntries(parts))).catch(() => undefined);
+    await writeAtomic(this.partsFile(), JSON.stringify(Object.fromEntries(parts))).catch(notSaved('max', this.partsFile()));
   }
 
   private watchMemory(start = false): void {
@@ -864,7 +940,7 @@ export class Lender {
    */
   async end(why: string, how: 'idle' | 'floor' | 'force' = 'force'): Promise<void> {
     this.ends++;
-    if (how === 'floor') this.noCache = true;
+    if (how === 'floor') void this.setFloor(true);
     const began = this.cacheSince;
     const since = began === null ? null : Math.max(began, Date.now() - CUT_SHORT_MS);
     this.cacheSince = null;

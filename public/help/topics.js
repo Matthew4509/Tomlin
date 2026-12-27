@@ -29,6 +29,7 @@ globalThis.TOMLIN_HELP = {
     { id: 'saving', group: 'staff', title: 'Chats and saving your work', blurb: 'Projects, Save on code, the whole chat, subjects, scratch pad, snippets and Send to.' },
     { id: 'quick-think', group: 'staff', title: 'Quick or Think', blurb: 'Answer straight away, or work it out first.' },
     { id: 'web', group: 'staff', title: 'Web: searching and reading pages', blurb: 'The Web switch, the search engine, and the pace it reads at.' },
+    { id: 'subagents', group: 'staff', title: 'Subagents: staff who take a task for a chat', blurb: 'The lead hands tasks to staff on your other PCs, who work on alone; which PCs make good subagents.' },
     { id: 'memory', group: 'staff', title: 'Memory', blurb: 'The memory editor: the team\'s and each hire\'s notebook, kept as plain .md files.' },
     { id: 'tool-permissions', group: 'staff', title: 'Chat permissions: what a chat may do', blurb: 'Ask first or Auto for files and web, the coding, research and screen roles, standing rules.' },
     { id: 'agents', group: 'staff', title: 'Agents: standing jobs', blurb: 'An Agent works alone on a timer or a trigger, with only the tools you approve, and writes a report.' },
@@ -76,6 +77,6 @@ globalThis.TOMLIN_HELP = {
     'help-nodes': 'adding-pc.html', 'help-move': 'moving-staff.html', 'help-backups': 'backups.html', 'help-copies': 'copying-models.html',
     'help-git': 'git.html', 'help-scan': 'scanning.html', 'help-jobs': 'jobs.html', 'help-queue': 'queue.html', 'help-think': 'quick-think.html',
     'help-web': 'web.html', 'help-max': 'cluster.html', 'help-notebooks': 'memory.html', 'help-speed': 'speed.html', 'help-pc-costs': 'costs.html',
-    'help-install': 'installing.html', 'help-pins': 'data-lock.html', 'help-log': 'trouble.html',
+    'help-install': 'installing.html', 'help-pins': 'data-lock.html', 'help-log': 'trouble.html', 'help-sharing': 'sharing-permissions.html',
   },
 };

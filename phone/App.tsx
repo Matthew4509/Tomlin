@@ -78,18 +78,25 @@ export default function App() {
       if (screen.name === 'chat') back = { name: screen.from };
       else if (screen.name === 'recent') back = { name: 'home' };
       else if (screen.name === 'scan') back = { name: 'add' };
+      // A different home PC, asked from the PIN screen: Back goes back to it, with this home PC still kept.
+      else if (screen.name === 'add' && client) back = { name: 'pin', note: '' };
       if (back) setScreen(back);
       return !!back;
     });
     return () => sub.remove();
-  }, [screen]);
+  }, [screen, client]);
 
+  // The new home PC's address is saved by AddHome before this (over the old one): only then is the old one let go.
   const added = (c: DoorClient, hello: Hello) => {
+    if (client && client !== c) void client.lock();
     setClient(c);
     setName(hello.name || 'Home PC');
     setScreen({ name: 'pin', note: '' });
   };
-  const otherPc = () => {
+  // A different home PC: nothing is forgotten yet. The saved address stays until a new one is saved, and Back goes
+  // back to it; forgetting it is its own button there, which asks first (third audit UI13).
+  const otherPc = () => setScreen({ name: 'add' });
+  const forget = () => {
     void client?.lock();
     void forgetAddress();
     setClient(null);
@@ -100,7 +107,10 @@ export default function App() {
   if (screen.name === 'loading') body = <Page><Text style={[s.quiet, { textAlign: 'center', marginTop: 80 }]}>Starting...</Text></Page>;
   else if (screen.name === 'scan') body = <Scan onRead={text => setScreen({ name: 'add', scanned: text })} onBack={() => setScreen({ name: 'add' })} />;
   else if (screen.name === 'add' || !client) {
-    body = <AddHome first={!client} scanned={screen.name === 'add' ? screen.scanned : undefined} onScan={() => setScreen({ name: 'scan' })} onAdded={added} />;
+    body = (
+      <AddHome first={!client} scanned={screen.name === 'add' ? screen.scanned : undefined} onScan={() => setScreen({ name: 'scan' })} onAdded={added}
+        onBack={client ? () => setScreen({ name: 'pin', note: '' }) : undefined} onForget={client ? forget : undefined} />
+    );
   } else if (screen.name === 'pin') {
     body = <Pin client={client} note={screen.note} onOpen={h => { setName(h.name || 'Home PC'); setScreen({ name: 'home' }); }} onOtherPc={otherPc} />;
   } else if (screen.name === 'home') {

@@ -700,13 +700,26 @@
     b.setAttribute('aria-label', on ? 'Mute chat notifications' : 'Unmute chat notifications');
     b.replaceChildren(speakerIcon(on));
   }
+  /** The two settings as they were before the speaker muted them: unmuting puts back each one's own value. */
+  let soundBefore = /** @type {{ sound: boolean, windows: boolean } | null} */ (null);
   function soundButton() {
     const b = el('button', { class: 'btn quiet office-sound', type: 'button' });
     b.addEventListener('click', async () => {
+      const now = homeUi.data?.notify?.settings ?? {};
+      const muting = soundOn();
+      // Unmuting with nothing kept (both were off when the page opened): both on.
+      const want = muting ? { sound: false, windows: false } : soundBefore ?? { sound: true, windows: true };
       try {
-        const r = await api('/api/notify', { sound: !soundOn(), windows: !soundOn() });
+        const r = await api('/api/notify', want);
+        if (muting) soundBefore = { sound: now.sound !== false, windows: now.windows !== false };
+        else soundBefore = null;
         if (homeUi.data?.notify) homeUi.data.notify.settings = r;
-      } catch { /* the icon stays as it was */ }
+      } catch (e) {
+        // The icon stays as it was, and its tooltip says why.
+        for (const x of document.querySelectorAll('.office-sound')) paintSound(x);
+        b.title = `Not changed: ${e.message}`;
+        return;
+      }
       for (const x of document.querySelectorAll('.office-sound')) paintSound(x);
     });
     paintSound(b);
@@ -737,7 +750,8 @@
     const waiting = chatQueue.length;
     const gap = [...world.people.values()].some(buzzing) || waiting >= 8 ? 250 : waiting >= 3 ? 500 : 1000;
     chatNextAt = now + gap + Math.random() * gap;
-    for (const v of views) tell(v);
+    // Only the views on screen: one away is told when it shows again (each frame tells it).
+    for (const v of views) if (shown(v)) tell(v);
   }
   setInterval(postThought, 250);
 
@@ -1838,8 +1852,8 @@
   /** The TV's picture: a DVD logo bouncing round the screen, changing colour at each wall. It comes within a whisker
    * of a corner now and then, but never quite hits one: a bounce that would land in a corner is nudged aside. */
   const dvd = { x: 20, y: 6, vx: 13.1, vy: 7.3, col: 0 };
-  const DVD_W = 26;
-  const DVD_H = 12;
+  const DVD_W = 32;
+  const DVD_H = 15;
   function stepDvd(dt) {
     const t = PIECES.tv;
     const maxX = t.w - 14 - DVD_W;
@@ -1870,10 +1884,10 @@
     const y = t.y + 7 + dvd.y;
     const col = PALETTE[dvd.col];
     oval(c, x + DVD_W / 2, y + DVD_H - 2.2, DVD_W / 2 - 1, 2, col, null);
-    c.font = 'italic 900 9px Segoe UI, system-ui, sans-serif';
+    c.font = 'italic 900 12px Segoe UI, system-ui, sans-serif';
     c.textAlign = 'center';
     c.fillStyle = col;
-    c.fillText('DVD', x + DVD_W / 2, y + 7.5);
+    c.fillText('DVD', x + DVD_W / 2, y + 10);
     c.textAlign = 'left';
   }
 
@@ -2095,7 +2109,8 @@
     const off = p.target?.area === 'beach';
     if (!off && !breakOf(p)) return;
     const words = off ? 'PC off' : 'On a break';
-    const size = labelSize(c) * 0.9;
+    // labelSize is the smallest the full view writes (12 px on the screen): never less.
+    const size = labelSize(c);
     c.font = `600 ${size}px Segoe UI, system-ui, sans-serif`;
     const w = c.measureText(words).width + size * 2.6;
     // Worded only where it has room (or for the person picked): next to each other, the mark over each head says it.
@@ -2413,9 +2428,12 @@
   function tell(v) {
     if (v.kind === 'full' && v.thoughtsTold !== thoughtsKey()) {
       v.thoughtsTold = thoughtsKey();
+      // The newest message is at the bottom: kept in view while the list was at its end. Scrolled up to read, it stays
+      // where it was (it was drawn again on each new message and each minute).
+      const atEnd = fullThoughts.scrollHeight - fullThoughts.scrollTop - fullThoughts.clientHeight < 24;
+      const top = fullThoughts.scrollTop;
       fullThoughts.replaceChildren(...thoughtsParts(THOUGHTS_FULL, true));
-      // The newest message is at the bottom: kept in view.
-      fullThoughts.scrollTop = fullThoughts.scrollHeight;
+      fullThoughts.scrollTop = atEnd ? fullThoughts.scrollHeight : top;
     }
     const p = world.selected ? world.people.get(world.selected) : null;
     const key = p ? `${p.id}|${wordsOf(p)}|${p.row.pc ?? ''}|${holding(p)}` : `all|${world.staff.length}|${v.kind === 'tile' ? thoughtsKey() : ''}`;
@@ -2430,7 +2448,16 @@
       return;
     }
     const hint = world.staff.length ? themeWords.put(el('span', { class: 'hint' }), 'office-hint', 'Click on a staff to see what they are up to.') : themeWords.put(el('span', { class: 'hint' }), 'nobody-hired', 'Nobody hired yet.');
-    if (v.kind !== 'tile' || !world.staff.length) return v.strip.replaceChildren(hint);
+    if (v.kind !== 'tile' || !world.staff.length) { v.footFor = ''; return v.strip.replaceChildren(hint); }
+    // Only the messages are drawn again: the foot (Show general chit-chat, the speaker) stays, with the keyboard on it.
+    const box = v.strip.firstElementChild;
+    const foot = box?.classList.contains('office-thoughts') ? box.lastElementChild : null;
+    if (foot?.classList.contains('office-thoughts-foot') && v.footFor === chatMode()) {
+      while (box.firstChild && box.firstChild !== foot) box.firstChild.remove();
+      foot.before(...thoughtsParts(THOUGHTS_TILE));
+      return;
+    }
+    v.footFor = chatMode();
     v.strip.replaceChildren(el('div', { class: 'office-thoughts' }, ...thoughtsParts(THOUGHTS_TILE), el('div', { class: 'office-thoughts-foot' }, chitTick() ?? '', hint, soundButton())));
   }
 
@@ -2899,7 +2926,8 @@
       full.close();
       app.openHire?.();
     } });
-    if (free) show('FREE DRINKS', 'Energy drinks for everyone in · on the house');
+    if (!energy) show('OUT OF ORDER', 'The office did not list the drinks: close this and open the office again.');
+    else if (free) show('FREE DRINKS', 'Energy drinks for everyone in · on the house');
     else show('INSERT COIN', `Energy drinks for everyone in · ${num(energy?.price ?? 0)} tokens`);
     showBalance();
     async function insert() {

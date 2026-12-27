@@ -4,14 +4,16 @@
 // cross the network. It is a normal git repository (loose objects, refs/heads/main): git, GitHub Desktop or VS Code can
 // open or clone it, so the projects can be taken out on the node even if the host PC is gone.
 // Written here with Node's own zlib and SHA-1, no git program or package: blobs, trees, commits and one branch.
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { createDeflate, createInflate, deflateSync, inflateSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { createDeflate, createInflate, deflateSync, inflate, inflateSync } from 'node:zlib';
 import { writeAtomic } from './atomic.ts';
+import { notSaved } from './log.ts';
 
 /** The branch every backup is a commit on. */
 export const BRANCH = 'refs/heads/main';
@@ -69,35 +71,104 @@ async function exists(file: string): Promise<boolean> {
 
 export const hasObject = (repo: string, id: string) => exists(objPath(repo, id));
 
-/** Writes one object (small: a tree or a commit) when it is not there yet. Gives its id. */
+/**
+ * A temp name beside an object, new for each write (two writes of one object at once never share one), in the form
+ * trimRepo sweeps when one is left behind: "<38 hex>.<digits>.tmp".
+ */
+const tmpOf = (file: string) => `${file}.${process.pid}${randomInt(1e9)}.tmp`;
+
+/** Flushes a file written just now to the disk, so a power cut after its rename never leaves it empty. */
+async function flushFile(file: string): Promise<void> {
+  const fh = await open(file, 'r+');
+  try {
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
+
+const inflateAsync = promisify(inflate);
+
+/**
+ * When each object file was last found whole by a full read, and its size then: a save point reads in full only the
+ * objects of files that changed, and an unchanged file's object at most once a day.
+ */
+const fullyChecked = new Map<string, { at: number; size: number }>();
+const RECHECK_MS = 24 * 3600 * 1000;
+const foundWhole = (file: string, size: number) => {
+  if (fullyChecked.size >= 200_000) fullyChecked.clear();
+  fullyChecked.set(file, { at: Date.now(), size });
+};
+
+/**
+ * Whether the object file of `id` is there whole: not empty, and its contents are the id (read whole when small); a
+ * large blob (`bytes` over 4 MB) by the size its header says, as reading it whole would cost as much as storing it.
+ * `quick` (a file unchanged since the last save point): an object found whole in the last day and still the same size
+ * is only looked at, not read again. A put back checks every blob it writes out (blobToFile).
+ */
+async function objectSound(repo: string, id: string, bytes?: number, quick = false): Promise<boolean> {
+  const file = objPath(repo, id);
+  const s = await stat(file).catch(() => null);
+  if (!s?.isFile() || s.size === 0) return false;
+  const seen = fullyChecked.get(file);
+  if (quick && seen && seen.size === s.size && Date.now() - seen.at < RECHECK_MS) return true;
+  let sound = false;
+  if (bytes !== undefined && bytes > 4 * 2 ** 20) sound = (await blobSize(repo, id).catch(() => 0)) === bytes;
+  else {
+    try {
+      sound = createHash('sha1').update(await inflateAsync(await readFile(file))).digest('hex') === id;
+    } catch {
+      sound = false;
+    }
+  }
+  if (sound) foundWhole(file, s.size);
+  else fullyChecked.delete(file);
+  return sound;
+}
+
+/** Puts a written temp file in place as the object file: over a damaged one (made writable first), or given up when a whole one got there first. */
+async function placeObject(repo: string, id: string, tmp: string, bytes?: number): Promise<void> {
+  const file = objPath(repo, id);
+  try {
+    await writable(file);
+    await rename(tmp, file);
+    // Its contents were hashed as it was written: whole, as a full read would find it.
+    const s = await stat(file).catch(() => null);
+    if (s) foundWhole(file, s.size);
+  } catch (e) {
+    await rm(tmp, { force: true });
+    if (!(await objectSound(repo, id, bytes))) throw e;
+  }
+}
+
+/** Writes one object (small: a tree or a commit) when it is not there whole yet. Gives its id. */
 export async function writeObject(repo: string, type: 'blob' | 'tree' | 'commit', content: Buffer): Promise<string> {
   const head = Buffer.from(`${type} ${content.length}\0`);
   const id = createHash('sha1').update(head).update(content).digest('hex');
   const file = objPath(repo, id);
-  if (await exists(file)) return id;
+  if (await objectSound(repo, id)) return id;
   await mkdir(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = tmpOf(file);
   await writeFile(tmp, deflateSync(Buffer.concat([head, content])));
-  await rename(tmp, file).catch(async e => {
-    await rm(tmp, { force: true });
-    if (!(await exists(file))) throw e;
-  });
+  await flushFile(tmp);
+  await placeObject(repo, id, tmp);
   return id;
 }
 
 /**
  * Stores a file as a blob, read as a stream, only when its contents have the id `want` (a file that came over the
- * network is checked before it is kept). False when the contents did not match: nothing is kept.
+ * network is checked before it is kept). False when the contents did not match: nothing is kept. `unchanged` (the file
+ * is as it was at the last save point): its object is read in full again at most once a day.
  */
-export async function storeBlobFile(repo: string, file: string, want: string): Promise<boolean> {
+export async function storeBlobFile(repo: string, file: string, want: string, unchanged = false): Promise<boolean> {
   const dest = objPath(repo, want);
-  if (await exists(dest)) return true;
   const bytes = (await stat(file)).size;
+  if (await objectSound(repo, want, bytes, unchanged)) return true;
   const h = createHash('sha1');
   const head = Buffer.from(`blob ${bytes}\0`);
   h.update(head);
   await mkdir(dirname(dest), { recursive: true });
-  const tmp = `${dest}.${process.pid}.tmp`;
+  const tmp = tmpOf(dest);
   const deflate = createDeflate();
   deflate.write(head);
   const hashing = new Transform({
@@ -111,10 +182,8 @@ export async function storeBlobFile(repo: string, file: string, want: string): P
     await rm(tmp, { force: true });
     return false;
   }
-  await rename(tmp, dest).catch(async e => {
-    await rm(tmp, { force: true });
-    if (!(await exists(dest))) throw e;
-  });
+  await flushFile(tmp);
+  await placeObject(repo, want, tmp, bytes);
   return true;
 }
 
@@ -126,11 +195,25 @@ export async function readObject(repo: string, id: string): Promise<{ type: stri
   return { type, content: raw.subarray(nul + 1) };
 }
 
+/** Clears the read-only mark of a file that is there (nothing when it is not, or is writable already). */
+async function writable(file: string): Promise<void> {
+  const s = await lstat(file).catch(() => null);
+  if (s?.isFile() && !(s.mode & 0o200)) await chmod(file, s.mode | 0o200).catch(() => undefined);
+}
+
 /** Streams a blob's contents out of the repository into `dest`. Gives its size. */
 export async function blobToFile(repo: string, id: string, dest: string): Promise<number> {
   await mkdir(dirname(dest), { recursive: true });
   let seen = false;
   let bytes = 0;
+  // The object is checked as it is read: a damaged one never takes the place of the file.
+  const h = createHash('sha1');
+  const hashing = new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      h.update(chunk);
+      done(null, chunk);
+    },
+  });
   const strip = new Transform({
     transform(chunk: Buffer, _enc, done) {
       if (seen) {
@@ -149,9 +232,21 @@ export async function blobToFile(repo: string, id: string, dest: string): Promis
   // browser's half-done download, and a put back wrote through it and then renamed it away (outside audit C3, 17 Dec 2026).
   const tmp = join(dirname(dest), `.${basename(dest)}.${randomBytes(4).toString('hex')}.tmp`);
   try {
-    await pipeline(createReadStream(objPath(repo, id)), createInflate(), strip, createWriteStream(tmp, { flags: 'wx' }));
-    await rm(dest, { force: true });
-    await rename(tmp, dest);
+    await pipeline(createReadStream(objPath(repo, id)), createInflate(), hashing, strip, createWriteStream(tmp, { flags: 'wx' }));
+    if (h.digest('hex') !== id) throw new Error('the kept copy of this file is damaged');
+    // Swapped in over the file, never removed first: a virus scanner holding the new copy for a moment made the rename
+    // fail after the file was gone (files audit F11). Tried again for about 5 s, as writeAtomic does.
+    // A read-only file is made writable first: Windows refuses a rename over it (EPERM), where the earlier rm cleared it.
+    await writable(dest);
+    for (let i = 1; ; i++) {
+      try {
+        await rename(tmp, dest);
+        break;
+      } catch (e) {
+        if (i >= 15 || !['EPERM', 'EBUSY', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+        await new Promise(r => setTimeout(r, 40 * i));
+      }
+    }
   } catch (e) {
     await rm(tmp, { force: true }).catch(() => undefined);
     throw e;
@@ -264,7 +359,7 @@ export async function mendedHead(repo: string): Promise<string | null> {
   const id = await headOf(repo);
   if (id && (await readCommit(repo, id).then(() => true, () => false))) return id;
   const found = await newestReadable(repo, new Set(id ? [id] : []));
-  if (found) await writeFile(join(repo, ...BRANCH.split('/')), `${found}\n`).catch(() => undefined);
+  if (found) await writeFile(join(repo, ...BRANCH.split('/')), `${found}\n`).catch(notSaved('savepoint', BRANCH));
   return found;
 }
 
@@ -311,7 +406,7 @@ async function commitNow(repo: string, files: Entry[], message: string, now: num
   await initRepo(repo);
   for (const f of files) if (!(await hasObject(repo, f.id))) throw new Error(`a file of the backup is missing here (${f.path})`);
   const tree = await writeTree(repo, files);
-  const parent = await headOf(repo);
+  const parent = await parentFor(repo);
   if (parent && (await readCommit(repo, parent)).tree === tree) return { id: parent, same: true };
   const when = `${Math.floor(now / 1000)} +0000`;
   const text = `tree ${tree}\n${parent ? `parent ${parent}\n` : ''}author ${BY} ${when}\ncommitter ${BY} ${when}\n\n${message.replace(/\r/g, '').trim()}\n`;
@@ -319,8 +414,32 @@ async function commitNow(repo: string, files: Entry[], message: string, now: num
   const ref = join(repo, ...BRANCH.split('/'));
   await mkdir(dirname(ref), { recursive: true });
   await writeFile(`${ref}.tmp`, `${id}\n`);
+  // Flushed before the swap, as writeAtomic does: a power cut never leaves the branch file named but empty (S5-10).
+  await flushFile(`${ref}.tmp`);
   await rename(`${ref}.tmp`, ref);
   return { id, same: false };
+}
+
+/**
+ * The parent of the next commit, read strictly: null only when there is no branch file (a new history) or when the
+ * repository holds no commit that reads. A branch file that is there but empty, cut short or unreadable, while commits are
+ * kept, is damaged, not "none": taken as none it started a new history, and the next trim dropped the older versions
+ * (S5-10). Save points mend the branch before they commit (mendedHead); a linked PC's backup store is left as it is, so
+ * its backup is refused in words until it is looked at.
+ */
+async function parentFor(repo: string): Promise<string | null> {
+  const ref = join(repo, ...BRANCH.split('/'));
+  let text: string;
+  try {
+    text = await readFile(ref, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error(`the history kept here could not be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}), so nothing was saved over it; the older versions are kept`);
+  }
+  const id = text.trim();
+  if (isId(id)) return id;
+  if (!(await newestReadable(repo))) return null;
+  throw new Error('the history kept here is damaged (its branch file is empty or cut short, as after a power cut), so nothing was saved over it; the older versions are kept');
 }
 
 /**

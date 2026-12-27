@@ -450,7 +450,9 @@ const MARKS = ';:,.!?—…';
  * word. Text should have been through sayInWords first (digits are dropped here).
  */
 export function phonemize(text: string): string {
-  const parts = text.replace(/[()[\]{}]/g, ',').match(/[A-Za-z]+(?:['’][A-Za-z]+)*|[;:,.!?—…]/g) ?? [];
+  // Accents folded first ("café" is read "cafe", not "caf"): the marks are split off (NFD) and dropped.
+  const plain = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const parts = plain.replace(/[()[\]{}]/g, ',').match(/[A-Za-z]+(?:['’][A-Za-z]+)*|[;:,.!?—…]/g) ?? [];
   let out = '';
   for (const p of parts) {
     if (MARKS.includes(p)) {

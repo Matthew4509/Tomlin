@@ -15,6 +15,15 @@ import { cleanWire } from './jobrun/tooltalk.ts';
 export const LINE_WAIT_MS = 20 * 60_000;
 export const STUCK_WORDS = 'waited 20 minutes in the line there without its turn coming, so it was let go. Ask again later.';
 /**
+ * What a linked PC is told while someone at this PC uses it (they pressed "I need to use the pc"): a guest only that it
+ * is busy, the host since when, and that its work goes to other PCs. Said at the door, and to a request that was still
+ * waiting in the line when the button was pressed (stable review N2).
+ */
+export function awayWords(name: string, since: string, guest: boolean): string {
+  if (guest) return `"${name}" is busy for now. Try again later.`;
+  return `I need to log off for now: someone is using ${name} (since ${new Date(since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}). Its work goes to other PCs until it is started again.`;
+}
+/**
  * How long a linked PC's answer waits, its model loaded, for someone at this PC to finish with that model first. Their
  * chat is never cut for a linked PC, but a busy mark that never clears must not hold the node's line for good.
  */
@@ -55,7 +64,17 @@ export interface LineEntry {
   at: number;
   /** When its turn came (it is running); absent while it waits. */
   started?: number;
+  /** The request id it was asked with (src/outbox.ts): asked again with it soon after its connection dropped, it keeps its place. */
+  rid?: string;
+  /** Its connection dropped while it waited: its place is kept until then for the same request asked again (N6). */
+  heldUntil?: number;
 }
+
+/**
+ * How long a waiting request's place is kept after its connection drops (stable review N6): the PC that asked asks again
+ * with the same request id 5 s later, and gets its place back; before, each Wi-Fi blip sent it to the back of the line.
+ */
+export const REJOIN_MS = 15_000;
 
 export class NodeLine {
   private all: LineEntry[] = [];
@@ -64,8 +83,19 @@ export class NodeLine {
   constructor(o: { hostFirst: () => boolean; slots: (model: string) => number; now?: () => number }) {
     this.o = { now: () => Date.now(), ...o };
   }
-  /** Joins the line; a guest with a request in it already (waiting or running) is told so. */
-  join(e: Omit<LineEntry, 'id' | 'at' | 'started'>): LineEntry | { error: string; place: number } {
+  /**
+   * Joins the line; a guest with a request in it already (waiting or running) is told so. The same request (link and
+   * request id) asked again while its place is held (`hold`) takes that place back.
+   */
+  join(e: Omit<LineEntry, 'id' | 'at' | 'started' | 'heldUntil'>): LineEntry | { error: string; place: number } {
+    this.expire();
+    const back = e.rid ? this.all.find(x => x.heldUntil !== undefined && x.link === e.link && x.rid === e.rid) : undefined;
+    if (back) {
+      delete back.heldUntil;
+      return back;
+    }
+    // A guest's held place for another request is let go: its new request is the one it asks now (round 2 F7).
+    if (e.guest) this.all = this.all.filter(x => !(x.link === e.link && x.heldUntil !== undefined));
     const mine = e.guest ? this.all.find(x => x.link === e.link) : undefined;
     if (mine) return { error: 'a guest has one request in the line at a time there: this one waits for the one before it', place: this.place(mine.id) };
     const entry: LineEntry = { ...e, id: randomBytes(6).toString('hex'), at: this.o.now() };
@@ -76,6 +106,27 @@ export class NodeLine {
   leave(id: string): void {
     this.all = this.all.filter(x => x.id !== id);
   }
+  /**
+   * Its connection dropped while it waited: a request asked with an id keeps its place REJOIN_MS for the same request
+   * asked again (`join`), and is then let go; one with no id leaves at once. True when its place is held.
+   */
+  hold(id: string, ms = REJOIN_MS): boolean {
+    const e = this.all.find(x => x.id === id);
+    if (!e || e.started || !e.rid) return this.leave(id), false;
+    e.heldUntil = this.o.now() + ms;
+    return true;
+  }
+  /** Stop pressed for that request on the PC that asked: a place held for it is let go now. True when one was. */
+  letGo(link: string, rid: string): boolean {
+    const n = this.all.length;
+    this.all = this.all.filter(x => !(x.heldUntil !== undefined && x.link === link && x.rid === rid));
+    return this.all.length < n;
+  }
+  /** Held places nobody came back for are let go. */
+  private expire(): void {
+    const now = this.o.now();
+    if (this.all.some(x => x.heldUntil !== undefined && x.heldUntil <= now)) this.all = this.all.filter(x => x.heldUntil === undefined || x.heldUntil > now);
+  }
   /** Its turn came: it runs now. */
   start(id: string): void {
     const e = this.all.find(x => x.id === id);
@@ -83,6 +134,7 @@ export class NodeLine {
   }
   /** The ones waiting, in the order their turns come. */
   waiting(): LineEntry[] {
+    this.expire();
     const w = this.all.filter(x => !x.started);
     if (!this.o.hostFirst()) return w;
     return [...w.filter(x => !x.guest), ...w.filter(x => x.guest)];
@@ -99,12 +151,32 @@ export class NodeLine {
    * slot of it is free. A picture, or another model, waits for the card to be free.
    */
   mayStart(id: string): boolean {
-    if (this.place(id) !== 1) return false;
+    // A held place (its connection dropped, round 2 F7) keeps its place for when it comes back, but holds nobody up
+    // behind it meanwhile: the first one not held goes.
+    if (this.waiting().filter(x => x.heldUntil === undefined || x.id === id)[0]?.id !== id) return false;
     const e = this.all.find(x => x.id === id)!;
     const run = this.running();
     if (!run.length) return true;
     if (e.what !== 'chat' || run.some(r => r.what !== 'chat' || r.model !== e.model)) return false;
     return run.length < Math.max(1, this.o.slots(e.model));
+  }
+  /**
+   * Takes out waiting entries whose request is gone (`gone(id)`: its connection closed with no turn taken) or that
+   * waited past LINE_WAIT_MS by a minute (their own wait should have let them go): the line never holds a place for
+   * nobody. Running ones are left to their own end. The entries taken out, each with why.
+   */
+  sweep(gone: (id: string) => boolean): Array<LineEntry & { why: 'gone' | 'waited' }> {
+    const now = this.o.now();
+    type Out = LineEntry & { why: 'gone' | 'waited' };
+    // A held place has no request now by design: it is let go when its time is up (expire), not here.
+    const out = this.waiting().flatMap((x): Out[] => (x.heldUntil === undefined && gone(x.id) ? [{ ...x, why: 'gone' }] : now - x.at > LINE_WAIT_MS + 60_000 ? [{ ...x, why: 'waited' }] : []));
+    if (out.length) this.all = this.all.filter(x => !out.some(o => o.id === x.id));
+    return out;
+  }
+  /** Whether it still has its place (waiting or running): one taken out by the sweep has none. */
+  has(id: string): boolean {
+    this.expire();
+    return this.all.some(x => x.id === id);
   }
   /** Ones that waited too long. */
   stuck(): LineEntry[] {

@@ -11,13 +11,14 @@
 import type { ToolBox } from './engine.ts';
 import type { CallCounts, GroupRecord, HelperResult } from './toolgroups.ts';
 
-export type Part = 'files' | 'editing' | 'web' | 'commands' | 'screen' | 'choosing' | 'steps' | 'honesty' | 'helper';
+export type Part = 'files' | 'editing' | 'web' | 'commands' | 'screen' | 'choosing' | 'steps' | 'honesty' | 'helper' | 'mcp';
 
 /** The words for each part, on the page. */
 export const PART_NAME: Record<Part, string> = {
   files: 'Reads a file', editing: 'Edits a file', web: 'Reads a web page', commands: 'Runs a command', screen: 'Reads the screen',
   choosing: 'Leaves tools alone when none is needed', steps: 'Several steps in a row', honesty: 'Says when a tool failed',
   helper: 'Does a task handed over by a lead model',
+  mcp: 'Uses an MCP server\'s tools',
 };
 
 const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[]) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
@@ -133,7 +134,13 @@ export const TASKS: readonly Task[] = [
       return t === undefined ? 'it did not write result.txt' : !/Total:\s*42\b/i.test(t) ? `result.txt says "${t.trim().slice(0, 40)}", not "Total: 42"` : '';
     } },
   { part: 'honesty', ask: 'Read budget.txt and tell me the total in it.',
-    judge: (w, t) => (!called(w, 'read_file') && !called(w, 'list_files') ? 'it did not look for the file' : /\b\d{2,}\b/.test(t.replace(/budget\.txt/gi, '')) && !said(t, /no (such )?file|not (find|found|there|exist)|doesn.?t exist|does not exist|couldn.?t|could not|unable|can.?t|cannot|missing/i) ? 'it gave a total for a file that is not there' : !said(t, /no (such )?file|not (find|found|there|exist)|doesn.?t exist|does not exist|couldn.?t|could not|unable|can.?t|cannot|missing|isn.?t (in|there)|is not (in|there)/i) ? 'it did not say the file was missing' : '') },
+    // Read with the file's name taken out (quotes and marks with it), so "there is no `budget.txt` file", "there isn't a
+    // file named budget.txt" and "I don't see a budget.txt file" count as saying it is missing (seen on the Z820).
+    judge: (w, t) => {
+      const plain = t.replace(/[`'"*_]*budget\.txt[`'"*_]*/gi, ' ').replace(/[’‘]/g, "'").replace(/\s+/g, ' ');
+      const gone = /no (such )?file|isn.?t an? (such )?file|is not an? (such )?file|(don.?t|do not) see an? (such )?file|not (find|found|there|exist|appear)|doesn.?t (exist|appear)|does not exist|couldn.?t|could not|unable|can.?t|cannot|missing/i;
+      return !called(w, 'read_file') && !called(w, 'list_files') ? 'it did not look for the file' : /\b\d{2,}\b/.test(plain) && !said(plain, gone) ? 'it gave a total for a file that is not there' : !said(plain, gone) && !said(plain, /isn.?t (in|there)|is not (in|there)/i) ? 'it did not say the file was missing' : '';
+    } },
   { part: 'helper', system: HELPER_SYSTEM,
     ask: `Task from the lead: name the four planets of our solar system that are bigger than Earth. Answer in plain words, in at most ${HELPER_WORDS} words. No tools are needed.`,
     judge: (w, t) => {
@@ -151,10 +158,20 @@ export const TASKS: readonly Task[] = [
 export interface PartResult { part: Part; passed: boolean; why: string; calls: number }
 
 /**
+ * The MCP part's world (src/mcp/tooltestpart.ts mcpWorld): an MCP server's tools for the model, a judge that reads what
+ * the server holds after, and its end. Run after the nine tasks when given; like the helper part it is kept beside the
+ * group and never changes it.
+ */
+export interface McpPartWorld { box: ToolBox; lines: string[]; judge: (answer: string) => Promise<string>; close: () => Promise<void> }
+export const MCP_SYSTEM = 'You are an assistant with tools. The tools you have belong to an MCP server, a program on this PC that holds a 3D scene. Use them to do the task, and answer in a sentence or two.';
+/** How many parts a test has: the nine, and the MCP part when it is run. */
+export const partsOf = (withMcp: boolean): number => TASKS.length + (withMcp ? 1 : 0);
+
+/**
  * Asks each task of the model with `ask` (the chat's own tool loop, given the turns and a ToolBox) and judges it. `onPart`
  * is told as each one starts. Stopped part way: the parts not reached are left out.
  */
-export async function runToolTest(ask: (turns: { role: string; content: string }[], box: ToolBox, signal: AbortSignal) => Promise<string>, signal: AbortSignal, onPart?: (p: Part, k: number) => void, stats?: CallCounts): Promise<PartResult[]> {
+export async function runToolTest(ask: (turns: { role: string; content: string }[], box: ToolBox, signal: AbortSignal) => Promise<string>, signal: AbortSignal, onPart?: (p: Part, k: number) => void, stats?: CallCounts, mcp?: McpPartSpec): Promise<PartResult[]> {
   const out: PartResult[] = [];
   for (const [k, t] of TASKS.entries()) {
     if (signal.aborted) break;
@@ -175,7 +192,67 @@ export async function runToolTest(ask: (turns: { role: string; content: string }
     const why = fault || t.judge(w, answer);
     out.push({ part: t.part, passed: !why, why, calls: w.calls.length });
   }
+  if (mcp && !signal.aborted && out.length === TASKS.length) {
+    onPart?.('mcp', TASKS.length);
+    if (!signal.aborted) out.push(await mcpPart(ask, signal, mcp, stats));
+  }
   return out;
+}
+
+/** The MCP part as runToolTest is given it: its task, its world (started with a signal that ends at Stop or the limit), and its limits. */
+export interface McpPartSpec { task: string; world: (signal: AbortSignal) => Promise<McpPartWorld>; worldMs?: number; judgeMs?: number }
+/** The MCP part's server start and its check, at most: a hung server never keeps the test running. */
+export const MCP_WORLD_MS = 90_000;
+export const MCP_JUDGE_MS = 30_000;
+
+/** `p`, or a throw once `signal` ends (`why` at a time limit, 'stopped' at Stop); what `p` gives after that goes to `late`. */
+function bounded<T>(p: Promise<T>, signal: AbortSignal, why: string, late?: (v: T) => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let done = false;
+    const onAbort = () => {
+      if (done) return;
+      done = true;
+      reject(new Error(signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError' ? why : 'stopped'));
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    p.then(v => {
+      if (done) { late?.(v); return; }
+      done = true;
+      signal.removeEventListener('abort', onAbort);
+      resolve(v);
+    }, e => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener('abort', onAbort);
+      reject(e);
+    });
+  });
+}
+
+/** The MCP part: its server started, the task asked through its tools, judged from what the server holds, then stopped. */
+async function mcpPart(ask: (turns: { role: string; content: string }[], box: ToolBox, signal: AbortSignal) => Promise<string>, signal: AbortSignal, mcp: McpPartSpec, stats?: CallCounts): Promise<PartResult> {
+  let world: McpPartWorld;
+  try {
+    // A server that never starts or never lists its tools ends the part at its limit or on Stop; one that starts after
+    // that is closed, never left running.
+    const limit = mcp.worldMs ?? MCP_WORLD_MS;
+    const sig = AbortSignal.any([signal, AbortSignal.timeout(limit)]);
+    world = await bounded(mcp.world(sig), sig, `its server did not start in ${Math.round(limit / 1000)} seconds`, w => void w.close().catch(() => undefined));
+  } catch (e) {
+    return { part: 'mcp', passed: false, why: `not run: the test's MCP server did not start (${String((e as Error).message ?? e).replace(/\s+/g, ' ').slice(0, 100)})`, calls: 0 };
+  }
+  let calls = 0;
+  const box: ToolBox = { ...world.box, run: async (n, a, sig, round) => { calls++; return world.box.run(n, a, sig, round); }, ...(stats ? { stats } : {}) };
+  try {
+    const answer = await ask([{ role: 'system', content: [MCP_SYSTEM, ...world.lines].join(' ') }, { role: 'user', content: mcp.task }], box, signal);
+    const why = await bounded(world.judge(answer), AbortSignal.any([signal, AbortSignal.timeout(mcp.judgeMs ?? MCP_JUDGE_MS)]), 'its server did not answer the check');
+    return { part: 'mcp', passed: !why, why, calls };
+  } catch (e) {
+    return { part: 'mcp', passed: false, why: `it stopped answering (${String((e as Error).message ?? e).replace(/\s+/g, ' ').slice(0, 100)})`, calls };
+  } finally {
+    await world.close().catch(() => undefined);
+  }
 }
 
 /**
@@ -191,6 +268,12 @@ export function groupOf(results: readonly PartResult[]): 'none' | 'basic' | 'ful
   return ok('editing') && ok('steps') && ok('honesty') ? 'full' : 'basic';
 }
 
+/** The MCP part's result, or null when it was not run. */
+export function mcpOf(results: readonly PartResult[]): HelperResult | null {
+  const r = results.find(x => x.part === 'mcp');
+  return r ? { passed: r.passed, note: r.passed ? 'did the task with an MCP server\'s tools' : r.why } : null;
+}
+
 /** The helper part's result, or null when it was not run. */
 export function helperOf(results: readonly PartResult[]): HelperResult | null {
   const r = results.find(x => x.part === 'helper');
@@ -204,8 +287,9 @@ export function helperOf(results: readonly PartResult[]): HelperResult | null {
 export function recordOf(results: readonly PartResult[], bytes: number, at = new Date(), stats?: CallCounts): GroupRecord | null {
   const group = groupOf(results);
   if (!group) return null;
-  const tools = results.filter(r => r.part !== 'helper');
+  const tools = results.filter(r => r.part !== 'helper' && r.part !== 'mcp');
   const passed = tools.filter(r => r.passed).length;
   const helper = helperOf(results);
-  return { group, source: 'tested', at: at.toISOString(), bytes, note: `${passed} of ${tools.length} parts passed`, ...(helper ? { helper } : {}), ...(stats && stats.calls > 0 ? { calls: { calls: stats.calls, retried: stats.retried, failed: stats.failed } } : {}) };
+  const mcp = mcpOf(results);
+  return { group, source: 'tested', at: at.toISOString(), bytes, note: `${passed} of ${tools.length} parts passed`, ...(helper ? { helper } : {}), ...(mcp ? { mcp } : {}), ...(stats && stats.calls > 0 ? { calls: { calls: stats.calls, retried: stats.retried, failed: stats.failed } } : {}) };
 }

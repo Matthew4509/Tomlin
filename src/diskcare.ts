@@ -11,6 +11,9 @@
 //   "backups from other PCs" (restore points sent here).
 // - Old runner zips (src/oldfiles.ts sweepUnpinned), 1 minute after the start: files in runtime\_downloads that no pin
 //   of this version names (an older version's runner zips, about 1.2 GB each).
+// - Left clips (src/oldfiles.ts sweepLeftClips), 1 minute after the start: clip files a clip on its way writes directly
+//   in data\videos (a clip made for a linked PC and never fetched before a restart, one fetched part way), untouched
+//   for 30 minutes. Never the Videos shelf's clips (in its month folders) or its start pictures (S7-16).
 // - Project backups kept for linked PCs (src/projectstore.ts), 2 minutes after the start and every hour: each PC's
 //   newest 30 backups are kept, older history and the files only it needed go (files written in the last day stay); all
 //   of them together stay under 20 GB or a tenth of the drive, the oldest backups across every PC going first; a part
@@ -18,7 +21,7 @@
 //
 // Done where the files are written (not scheduled):
 // - Local backups of data\ (src/keep.ts backupSaying): after each backup, beyond keptByAge, the oldest go while all of
-//   them take more than a tenth of the drive or 5 times the newest one; the newest 2 always stay. data\bridge\logs is
+//   them take more than a tenth of the drive (5 times the newest one when its size is not known); the newest 2 always stay. data\bridge\logs is
 //   not in them.
 // - Workspace ".bak" copies (src/workspace.ts save): the newest 5 time-stamped ones of each file stay.
 // - The weight cache (src/maxlend.ts): brought under its limit (a quarter of its drive, at least 24 GB) at every start, hourly and around each loan (src/jobrun/node.ts);
@@ -30,7 +33,7 @@ import { join } from 'node:path';
 import { log } from './log.ts';
 import * as mute from './mute.ts';
 import { LowDiskWatch } from './lowdisk.ts';
-import { sweepParts, sweepUnpinned, type Swept } from './oldfiles.ts';
+import { sweepLeftClips, sweepParts, sweepUnpinned, type Swept } from './oldfiles.ts';
 import { trimProjectStores } from './projectstore.ts';
 import { gbOrMb } from './bytes.ts';
 
@@ -46,6 +49,8 @@ export interface CareDeps {
   mutes: { get: () => Promise<mute.Mutes> };
   /** A USB stick node (src/usbnode.ts readStick): its drive's floors are a share of its size (src/lowdisk.ts stickFloor). */
   stick?: boolean;
+  /** The folder in memory models are held in ("Stream on demand", src/memmodels.ts), when this PC has one. Read each time. */
+  memory?: () => string | null;
 }
 
 const HOUR = 3600_000;
@@ -60,9 +65,24 @@ async function pcFolders(keptRoot: string): Promise<string[]> {
 
 const said = (what: string, s: Swept) => `${what}: removed ${s.files} file${s.files === 1 ? '' : 's'} (${gbOrMb(s.bytes)}).`;
 
+/** The most file names one log line of the 7-day sweep names; past it, how many more. */
+export const PART_NAMES_MOST = 200;
+
+/**
+ * The log line of the 7-day sweep of unfinished files: how many it removed, and every one by name (it named only the
+ * first 5, so the rest were gone without a word: L7), up to PART_NAMES_MOST, then how many more.
+ */
+export function partsLine(s: Swept): string {
+  const shown = s.names.slice(0, PART_NAMES_MOST);
+  const more = s.names.length - shown.length;
+  return `${said('Unfinished downloads and copies untouched for 7 days', s)}${shown.length ? ` ${shown.length === 1 ? 'It was' : 'They were'}: ${shown.join(', ')}` : ''}${more > 0 ? `, and ${more} more` : ''}${shown.length ? '.' : ''}`;
+}
+
 /** The old parts, once. Never throws. */
-export async function sweepOldParts(d: Pick<CareDeps, 'models' | 'keptRoot' | 'runtimes'>, now = Date.now()): Promise<Swept> {
-  const models = await sweepParts([...partFolders(d.models()), d.runtimes.downloadsDir], { now });
+export async function sweepOldParts(d: Pick<CareDeps, 'models' | 'keptRoot' | 'runtimes' | 'memory'>, now = Date.now()): Promise<Swept> {
+  // The memory folder too: a send into it that failed where its PC could not be told leaves its parts in RAM (jobs round 3).
+  const mem = d.memory?.() ?? null;
+  const models = await sweepParts([...partFolders(d.models()), d.runtimes.downloadsDir, ...(mem ? [mem] : [])], { now });
   const points = await sweepParts(await pcFolders(d.keptRoot), { now, ending: '.zip.part' });
   return { files: models.files + points.files, bytes: models.bytes + points.bytes, names: [...models.names, ...points.names] };
 }
@@ -80,7 +100,7 @@ export function startDiskCare(d: CareDeps): void {
   }).start();
   const parts = async () => {
     const s = await sweepOldParts(d).catch(() => null);
-    if (s?.files) log.info('disk', `${said('Unfinished downloads and copies untouched for 7 days', s)} ${s.names.slice(0, 5).join(', ')}${s.names.length > 5 ? ', ...' : ''}`);
+    if (s?.files) log.info('disk', partsLine(s));
   };
   const runners = async () => {
     const s = await sweepUnpinned(d.runtimes.downloadsDir, d.runtimes.downloadNames()).catch(() => null);
@@ -90,7 +110,11 @@ export function startDiskCare(d: CareDeps): void {
     const r = await trimProjectStores(d.keptRoot).catch(() => null);
     if (r && (r.objects || r.leftovers)) log.info('disk', `Project backups kept for linked PCs: ${r.commits} older backup${r.commits === 1 ? '' : 's'} let go, ${r.objects + r.leftovers} files removed (${gbOrMb(r.bytes)}).`);
   };
-  setTimeout(() => void parts().then(runners), 60_000).unref();
+  const clips = async () => {
+    const s = await sweepLeftClips(join(d.data, 'videos')).catch(() => null);
+    if (s?.files) log.info('disk', `${said('Clip files left by a restart or a crash', s)} ${s.names.length === 1 ? 'It was' : 'They were'}: ${s.names.join(', ')}.`);
+  };
+  setTimeout(() => void parts().then(runners).then(clips), 60_000).unref();
   setInterval(() => void parts(), HOUR).unref();
   setTimeout(() => void projects(), 2 * 60_000).unref();
   setInterval(() => void projects(), HOUR).unref();

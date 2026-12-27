@@ -30,7 +30,7 @@ export interface PcLineFacts {
   /** Linux: an NVIDIA card is there but its driver is not installed. */
   nvidiaNoDriver?: boolean;
   /** The runners installed: the build ("b11284"; '' when its name gives none), what it runs on, and the engine. */
-  runners: { engine: 'llama' | 'sd'; build: string; device: 'cpu' | 'vulkan' | 'cuda'; cuda?: string }[];
+  runners: { engine: 'llama' | 'sd'; build: string; device: 'cpu' | 'vulkan' | 'cuda' | 'rocm'; cuda?: string }[];
   /** The drive the models folder is on ("C:"); anything else is left out (a path is never written). */
   modelsDrive?: string;
 }
@@ -60,7 +60,7 @@ const gb = (bytes: number): string => {
 /** An NVIDIA card's sm level as its compute capability: 50 is "5.0", 86 is "8.6", 120 is "12.0". */
 const level = (cc: number) => `${Math.floor(cc / 10)}.${cc % 10}`;
 
-const DEVICE = { cpu: 'CPU', vulkan: 'Vulkan', cuda: 'CUDA' };
+const DEVICE = { cpu: 'CPU', vulkan: 'Vulkan', cuda: 'CUDA', rocm: 'ROCm' };
 
 /** The [pc] line's text (the log puts the time, INFO and [pc] before it). */
 export function pcLine(f: PcLineFacts): string {

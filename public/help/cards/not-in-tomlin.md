@@ -18,8 +18,8 @@ TOMLIN does not have cloud sync or accounts. Your chats and files are kept on yo
 ## Cloud models, ChatGPT, OpenAI or other API keys
 TOMLIN does not run ChatGPT or other online models, and takes no OpenAI key. It runs local models on your PCs. Its own API lets other apps call your local models.
 
-## Plugins, plugin marketplace, MCP servers
-TOMLIN does not have plugins or MCP. Chats have their own tools: Web, Folder, files and pictures, set under Chat permissions.
+## Plugins, plugin marketplace
+TOMLIN does not have plugins or a plugin marketplace. Chats have their own tools: Web, Folder, files and pictures, set under Chat permissions.
 
 ## Discord, Telegram or Slack bots, email
 TOMLIN does not have bots or email. The API can be used to build a bot of your own.

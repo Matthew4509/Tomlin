@@ -7,6 +7,8 @@
 
 const clipRow = $('#clip-row');
 const clipSeconds = $('#clip-seconds');
+/** Camera: a move added to the clip's words on the server (src/shots.ts CAMERAS); kept for the next clip, as Length is. */
+const clipCamera = /** @type {HTMLSelectElement} */ ($('#clip-camera'));
 const clipSize = $('#clip-size');
 /** The quality choices: a group of radio buttons, so an `input...` looked for in it is one of them. */
 const clipQuality = /** @type {{ querySelector(sel: `input${string}`): HTMLInputElement | null } & HTMLElement} */ ($('#clip-quality'));
@@ -32,6 +34,9 @@ async function loadClipOptions() {
     clipSeconds.replaceChildren(...Array.from({ length: o.maxSeconds }, (_, i) => el('option', { value: String(i + 1), text: `${i + 1} s` })));
     clipSeconds.value = clipKeep('seconds') ?? String(Math.min(3, o.maxSeconds));
     if (!clipSeconds.value) clipSeconds.value = '1';
+    clipCamera.replaceChildren(...(o.cameras ?? []).map(c => el('option', { value: c.id, text: c.label, title: c.words || 'Nothing added: the clip\'s words as written' })));
+    clipCamera.value = clipKeep('camera') ?? 'none';
+    if (!clipCamera.value) clipCamera.value = 'none';
     if (o.maxSteps) clipSteps.max = String(o.maxSteps);
     const q0 = clipKeep('quality') ?? 'normal';
     clipQuality.replaceChildren(...o.qualities.map(q => el('label', { title: q.hint }, el('input', { type: 'radio', name: 'clip-quality', value: q.id, checked: q.id === q0 }), el('span', { text: q.name }))));
@@ -59,6 +64,7 @@ function drawClipSizes() {
   if (!clipSize.value) clipSize.value = first.id;
 }
 clipSeconds.addEventListener('change', () => clipKeep('seconds', clipSeconds.value));
+clipCamera.addEventListener('change', () => clipKeep('camera', clipCamera.value));
 clipSize.addEventListener('change', () => clipKeep(sizeKey(), clipSize.value));
 clipQuality.addEventListener('change', () => clipKeep('quality', clipQuality.querySelector('input:checked')?.value ?? 'normal'));
 
@@ -131,12 +137,17 @@ async function followClip(chatId, j) {
   log.append(w.box);
   log.scrollTop = log.scrollHeight;
   try {
+    // A failed look (TOMLIN busy for a moment) is asked again, up to ten in a row: one no longer ends the follow and
+    // takes the bubble away while the clip goes on.
+    let missed = 0;
     for (;;) {
       drawWait(w, j);
       if (!['queued', 'loading', 'making', 'joining'].includes(j.state)) break;
       await new Promise(r => setTimeout(r, 1000));
       const r = await api(`/api/clips/job?id=${encodeURIComponent(j.id)}`).catch(() => null);
+      if (r === null && ++missed < 10) continue;
       if (!r?.job) break;
+      missed = 0;
       j = r.job;
       // Another chat opened meanwhile: the clip carries on; this chat shows it again when it is opened.
       if ((app.chatId ?? '') !== chatId) return;
@@ -162,8 +173,11 @@ async function followClipIn(chatId) {
 app.makeClip = async message => {
   const chatId = app.chatId ?? '';
   const who = String(app.chatWho?.() ?? '');
+  // The chat it was typed in, for the words to go back to if the clip is refused.
+  const key = chatKey();
   const input = $('#chat-input');
-  input.value = '';
+  // The words leave the box; anything after them there (words put back by Send to) stays.
+  input.value = withoutMessage(input.value, message);
   const log = $('#chat-log');
   log.querySelector('.empty')?.remove();
   const mine = el('div', { class: 'msg user' }, message);
@@ -172,7 +186,7 @@ app.makeClip = async message => {
   try {
     const sent = clipStart;
     const start = sent ? { ...(sent.png ? { start: sent.png } : { startFrom: sent.from }), ...(sent.name ? { startName: sent.name } : {}) } : {};
-    const r = await api('/api/clips/make', { chatId, who, prompt: message, seconds: Number(clipSeconds.value) || 3, size: clipSize.value, quality: clipQuality.querySelector('input:checked')?.value ?? 'normal', ...clipMore(), ...start });
+    const r = await api('/api/clips/make', { chatId, who, prompt: message, seconds: Number(clipSeconds.value) || 3, camera: clipCamera.value || 'none', size: clipSize.value, quality: clipQuality.querySelector('input:checked')?.value ?? 'normal', ...clipMore(), ...start });
     // The picture went with that clip: the slot is empty for the next one.
     if (sent && clipStart === sent) setClipStart(null);
     // The chat is named by its first message and moves to the top of the list (a new one, or one opened empty).
@@ -189,9 +203,9 @@ app.makeClip = async message => {
       const c = await api(`/api/chat?id=${encodeURIComponent(error.data.chat)}`).catch(() => null);
       if (c) return void showChat(c);
     }
-    // Nothing was saved (no prompt, too long): the words go back in the box.
+    // Nothing was saved (no prompt, too long): the words go back in their chat's box, before anything typed there since.
     mine.remove();
-    input.value = message;
+    backInBox(key, message, null);
     app.chatNote(error.message);
   }
 };
@@ -390,12 +404,23 @@ async function pickStart(onPick = setClipStart) {
   await show(proj.project ? 'project' : 'gallery');
 }
 
+/**
+ * A clip's prompt into the chat box: an empty box takes it; words already typed stay, with the prompt after them on a
+ * new paragraph (not twice when they already hold it).
+ */
+function promptIntoBox(input, prompt) {
+  const words = String(prompt ?? '').trim();
+  const had = input.value.trim();
+  if (!had) input.value = words;
+  else if (words && !had.includes(words)) input.value = `${input.value.replace(/\s+$/, '')}\n\n${words}`;
+}
+
 /** Opens a Videographer's chat with `pick` as the start picture and `prompt` (if any) ready in the box. */
 async function intoVideographer(who, pick, name = '', prompt = '', project = '') {
   await app.openVideographer(who, project);
   setClipStart(pick, name);
   const input = $('#chat-input');
-  if (prompt) input.value = prompt;
+  if (prompt) promptIntoBox(input, prompt);
   input.focus();
 }
 
@@ -437,7 +462,7 @@ async function carryOn(clip, png, chat, name) {
   }
   setClipStart({ png }, name);
   const input = $('#chat-input');
-  input.value = clip.prompt ?? '';
+  promptIntoBox(input, clip.prompt);
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
 }
@@ -516,8 +541,15 @@ function clipTile(c, st) {
   const cap = el('div', { class: 'cap' }, el('span', { text: `${c.seconds} s · ${c.width}×${c.height}` }), el('span', { class: 'clip-acts' }, open, del));
   const tile = el('div', { class: `tile clip-tile${picked ? ' picked' : ''}`, 'data-id': c.id }, video, el('p', { class: 'hint clip-prompt', text: c.prompt, title: `${c.prompt}\n${clipWhen(c.at)} · ${c.model}` }), cap, st.picking ? null : app.clipActs(c, video, c.chat));
   del.addEventListener('click', () => {
+    // Off while the delete goes, so a double click sends one.
+    const yes = el('button', { class: 'btn danger', type: 'button', text: 'Delete' });
+    yes.addEventListener('click', async () => {
+      yes.disabled = true;
+      await removeClips(st, [c.id]);
+      yes.disabled = false;
+    });
     cap.replaceChildren(el('span', { text: 'Delete for good?' }),
-      el('button', { class: 'btn danger', type: 'button', text: 'Delete', onclick: () => removeClips(st, [c.id]) }),
+      yes,
       el('button', { class: 'btn quiet', type: 'button', text: 'Keep', onclick: () => st.redraw() }));
   });
   if (st.picking) {

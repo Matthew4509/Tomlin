@@ -182,7 +182,8 @@ Drag onto a PC to move ${hire.name} there`;
 /** New chat, from a project's menu in Recent chats: a new chat in that project, with whoever its most recent chat is with. */
 async function newInProject(project, who) {
   try {
-    await showOpened(await api('/api/chats/new', { who, plain: plainWho(), project }));
+    const turn = ++openTurn;
+    await showOpened(await api('/api/chats/new', { who, plain: plainWho(), project }), turn);
   } catch (e) {
     app.chatNote?.(e.message);
   }
@@ -221,12 +222,19 @@ function railMenu(button, rows, host = document.body) {
     const items = /** @type {HTMLElement[]} */ ([...menu.querySelectorAll('[role="menuitem"]')]);
     const at = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
     if (e.key === 'Escape') {
+      // Only the menu closes: a dialog it sits in (a PC's window) must not take the same Escape and close too.
+      e.preventDefault();
+      e.stopPropagation();
       close();
       button.focus();
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
-    } else if (e.key === 'Tab') close();
+    } else if (e.key === 'Tab') {
+      // The keyboard goes on from the button, not from where the menu was.
+      close();
+      button.focus();
+    }
   };
   function close() {
     menu.remove();
@@ -278,18 +286,29 @@ function fillRolePick(sel, visible, now) {
     return { kind, name, roles };
   }).filter(k => k.roles.length);
   const values = ['*', ...kinds.flatMap(k => [`kind:${k.kind}`, ...k.roles.map(([id]) => `role:${id}`)])];
-  sel.replaceChildren(el('option', { value: '*', text: 'All roles' }), ...kinds.map(k => {
-    const g = el('optgroup', { label: k.name });
-    g.append(el('option', { value: `kind:${k.kind}`, text: `All ${k.name.toLowerCase()}` }), ...k.roles.map(([id, name]) => el('option', { value: `role:${id}`, text: name })));
-    return g;
-  }));
-  sel.value = values.includes(now) ? now : '*';
+  // Built again only when its choices change (the left panel draws often): an open list stays open.
+  const sig = JSON.stringify(kinds);
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.replaceChildren(el('option', { value: '*', text: 'All roles' }), ...kinds.map(k => {
+      const g = el('optgroup', { label: k.name });
+      g.append(el('option', { value: `kind:${k.kind}`, text: `All ${k.name.toLowerCase()}` }), ...k.roles.map(([id, name]) => el('option', { value: `role:${id}`, text: name })));
+      return g;
+    }));
+  }
+  const want = values.includes(now) ? now : '*';
+  if (sel.value !== want) sel.value = want;
   return sel.value;
 }
 function fillPick(sel, options, now) {
   const want = options.some(o => o[0] === now) ? now : '*';
-  sel.replaceChildren(...options.map(([value, text]) => el('option', { value, text })));
-  sel.value = want;
+  // Built again only when its choices change (each left-panel draw refilled it): an open list stays open.
+  const sig = JSON.stringify(options);
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.replaceChildren(...options.map(([value, text]) => el('option', { value, text })));
+  }
+  if (sel.value !== want) sel.value = want;
   return want;
 }
 
@@ -463,7 +482,7 @@ function drawHead() {
  * to speak of. A PC whose TOMLIN is too old to share them is asked once (the bar says so while the chat is open).
  */
 // `chat`: the PC of the chat drawn in the chat pane; `person`: the one of the person page (a face on a PC card).
-const meters = { pc: '', who: '', timer: 0, asking: false, chat: { pc: '', who: '' }, person: /** @type {{ pc: string, who: string } | null} */ (null) };
+const meters = { pc: '', who: '', timer: 0, slow: false, asking: false, chat: { pc: '', who: '' }, person: /** @type {{ pc: string, who: string } | null} */ (null) };
 const chatOnScreen = () => !document.hidden && (!!$('#pane-chat').getClientRects().length || !!$('#person-page').getClientRects().length);
 async function askMeters() {
   const pc = meters.pc;
@@ -478,10 +497,13 @@ async function askMeters() {
     if (pc !== meters.pc || !chatOnScreen()) return;
     // Which PC it is goes with it: the bar's Drop asks that PC to let go of what it loaded for this one.
     app.showBarPc?.(r.state === 'gone' ? null : { ...r, pc });
-    // Too old to share them: asked once, not every 3 s (the bar keeps saying so).
-    if (r.state === 'old' || r.state === 'gone') {
+    // Too old to share them (or gone): asked once a minute, not every 3 s (the bar keeps saying so); back to every 3 s
+    // once it shares them again (updated, or back).
+    const slow = r.state === 'old' || r.state === 'gone';
+    if (slow !== !!meters.slow) {
       clearInterval(meters.timer);
-      meters.timer = 0;
+      meters.slow = slow;
+      meters.timer = setInterval(askMeters, slow ? 60_000 : 3000);
     }
   } catch {
     // The page is locked or TOMLIN stopped: the next tick tries again.
@@ -501,6 +523,7 @@ function metersFor(view) {
   clearInterval(meters.timer);
   meters.pc = pc;
   meters.timer = 0;
+  meters.slow = false;
   // A chat on this PC: the bar is this PC's again at once.
   app.showBarPc?.(null);
   if (!pc) return;
@@ -525,7 +548,12 @@ app.chatWho = subjectWho;
 /** In the host's chat, the model picked or connected there becomes the host's own (its pencil shows the same). */
 app.chatModelPicked = async id => {
   if (!id || subjectWho() !== 'manager') return;
-  await api('/api/settings', { hostModel: id }).catch(() => undefined);
+  try {
+    await api('/api/settings', { hostModel: id });
+  } catch (e) {
+    app.chatNote?.(`The host's own model was not saved: ${e.message}`);
+    return;
+  }
   if (app.models?.settings) app.models.settings.hostModel = id;
 };
 
@@ -619,9 +647,11 @@ app.artistPointer = () => {
  */
 /** The latest chat with `who`, or a new one. `project` (a project's id): the latest of theirs in that project, else a new one in it. */
 const openLatestWith = async (who, project = '') => {
+  // Numbered at the press (before the lists are read): a chat pressed after it wins.
+  const turn = ++openTurn;
   await loadChats();
   const last = chatUi.list.find(c => c.who === who && (!project || c.project === project));
-  await showOpened(last ? await api('/api/chats/open', { id: last.id, plain: plainWho() }) : await api('/api/chats/new', { who, plain: plainWho(), ...(project ? { project } : {}) }));
+  await showOpened(last ? await api('/api/chats/open', { id: last.id, plain: plainWho() }) : await api('/api/chats/new', { who, plain: plainWho(), ...(project ? { project } : {}) }), turn);
 };
 app.openArtist = openLatestWith;
 app.openVideographer = openLatestWith;
@@ -688,19 +718,20 @@ app.afterSend = async (id = app.chatId ?? '', from = id, who = '') => {
 
 /**
  * Shows a chat the server just opened (or made): its lines, its person's model in the list, its pictures. Each opening
- * is numbered: one pressed after it wins, so a slow one finishing late never shows the chat before over it.
+ * is numbered: one pressed after it wins, so a slow one finishing late never shows the chat before over it. True when
+ * it was shown; false when another opening came after it (Send to then sends nothing).
  */
 let openTurn = 0;
 async function showOpened(r, turn = ++openTurn) {
   await loadModels();
-  if (turn !== openTurn) return;
+  if (turn !== openTurn) return false;
   if (r.model) await useModelOf({ model: r.model, kind: 'chat' });
   // An artist's chat: their picture model is picked in the pictures pane (Connect is still pressed by hand), and they draw.
   if (r.imageModel && app.status?.panes.image.state === 'disconnected' && [...panes.image.model.options].some(o => o.value === r.imageModel && !o.disabled)) {
     panes.image.model.value = r.imageModel;
     await api('/api/settings', { pane: 'image', model: r.imageModel }).catch(() => undefined);
   }
-  if (turn !== openTurn) return;
+  if (turn !== openTurn) return false;
   showChat(r);
   // Then the lists that are slow to come (Draw as asks every linked PC about its staff): they follow, not hold it up.
   app.drawAs?.();
@@ -713,6 +744,7 @@ async function showOpened(r, turn = ++openTurn) {
   setView('chat');
   if (!phone.matches) ($('#panes').dataset.show === 'image' ? $('#img-prompt') : $('#chat-input')).focus();
   refresh();
+  return true;
 }
 
 async function openChat(id) {
@@ -734,6 +766,8 @@ app.openChat = openChat;
 /** A hire's latest chat id ('' when none), for Model storage's Jump to chat. */
 app.lastChatOf = who => chatUi.list.filter(c => c.who === who).sort((a, b) => String(b.updated).localeCompare(String(a.updated)))[0]?.id ?? '';
 app.showOpened = showOpened;
+/** A chat opening's number, taken at the press, for showOpened(r, turn) from another file: a later press wins. */
+app.openTurn = () => ++openTurn;
 
 // ---- New chat: who with? ----
 
@@ -752,12 +786,20 @@ function staffKind(p) {
   return 'writing';
 }
 
+/**
+ * Where a person runs, as every page names that PC (app.pcLabel, public/home.js; UI walk P1-1): the server's words
+ * (src/server/people.ts) only for this PC, or before Home has read the linked PCs.
+ */
+const runsOnWords = p => (p.pcId && app.pcLabel && (homeUi.pcs ?? []).some(x => x.id === p.pcId) ? `${app.pcLabel(p.pcId)}${/, guest$/.test(p.pc) ? ', guest' : ''}` : p.pc);
+
+/** The host's Change name form, open and what is typed in it: kept while the people are drawn again. */
+const hostRename = { open: false, text: '' };
 function drawPeople() {
   // The search box only when there are more than 6 to pick from.
   $('.new-chat-find').hidden = chatUi.people.length <= 6;
   const words = ($('.new-chat-find').hidden ? '' : $('#new-chat-search').value).toLowerCase().split(/\s+/).filter(Boolean);
   const kind = $('.new-chat-find').hidden ? 'all' : $('.new-chat-kinds [aria-pressed="true"]')?.dataset.kind ?? 'all';
-  const matches = p => (kind === 'all' || staffKind(p) === kind) && words.every(w => `${p.name} ${p.role} ${modelWords(p)} ${p.pc}`.toLowerCase().includes(w));
+  const matches = p => (kind === 'all' || staffKind(p) === kind) && words.every(w => `${p.name} ${p.role} ${modelWords(p)} ${runsOnWords(p)}`.toLowerCase().includes(w));
   const list = chatUi.people.filter(matches).map(p => {
     // A profile card: photo, name, role, model, node.
     const b = el('button', { class: 'person-card', type: 'button', 'data-key': `who:${p.who}`, title: p.hint },
@@ -765,23 +807,25 @@ function drawPeople() {
       el('span', { class: 'person-name', text: p.name }),
       el('span', { class: 'person-role', text: p.role }),
       el('span', { class: 'person-line' }, el('span', { class: 'person-label', text: 'Model' }), el('span', { class: p.use?.pick ? 'model-gone' : '', text: p.use?.state === 'missing' ? 'Model deleted or missing' : modelWords(p) })),
-      el('span', { class: 'person-line' }, el('span', { class: 'person-label', text: 'Runs on' }), el('span', { text: p.pc })),
+      el('span', { class: 'person-line' }, el('span', { class: 'person-label', text: 'Runs on' }), el('span', { text: runsOnWords(p) })),
       el('span', { class: 'person-go', text: p.kind === 'image' ? 'Draw' : 'Chat' }));
     const li = el('li', {}, b);
     // The manager answers to the name given to it.
     if (p.who === 'manager') {
-      const input = el('input', { type: 'text', maxlength: '30', autocomplete: 'off', 'aria-label': 'Its name', placeholder: 'The host' });
-      if (p.named) input.value = p.name;
+      const input = el('input', { type: 'text', maxlength: '30', autocomplete: 'off', 'data-key': 'host-name', 'aria-label': 'Its name', placeholder: 'The host' });
+      input.value = hostRename.open ? hostRename.text : p.named ? p.name : '';
+      input.addEventListener('input', () => { hostRename.text = input.value; });
       const form = el('form', { class: 'pick-name' },
         el('label', { class: 'field grow' }, el('span', { text: 'The name it answers to' }), input),
         el('button', { class: 'btn', type: 'submit', text: 'Save the name' }));
-      form.hidden = true;
+      form.hidden = !hostRename.open;
       form.addEventListener('submit', async e => {
         e.preventDefault();
         const fault = $('#new-chat-fault');
         fault.hidden = true;
         try {
           const d = await api('/api/names', { who: p.who, name: input.value });
+          hostRename.open = false;
           chatUi.people = d.people;
           chatUi.list = d.chats;
           chatUi.recent = d.recent ?? chatUi.recent;
@@ -794,7 +838,7 @@ function drawPeople() {
           fault.hidden = false;
         }
       });
-      li.append(el('button', { class: 'link pick-rename', type: 'button', text: 'Change name', onclick: e => { form.hidden = false; e.target.hidden = true; input.focus(); input.select(); } }));
+      li.append(el('button', { class: 'link pick-rename', type: 'button', text: 'Change name', hidden: hostRename.open, onclick: e => { Object.assign(hostRename, { open: true, text: input.value }); form.hidden = false; e.target.hidden = true; input.focus(); input.select(); } }));
       li.append(form);
     }
     b.addEventListener('click', () => startChat(p.who, b));
@@ -807,7 +851,8 @@ function drawPeople() {
       el('p', { class: 'hint', text: chatUi.nobody }),
       el('button', { class: 'btn primary', type: 'button', text: 'Hire staff', onclick: () => $('#new-chat-team').click() })));
   }
-  $('#new-chat-people').replaceChildren(...list);
+  const box = $('#new-chat-people');
+  keepPlace(box, () => box.replaceChildren(...list));
 }
 
 async function startChat(who, button) {
@@ -816,10 +861,11 @@ async function startChat(who, button) {
   button.disabled = true;
   try {
     const project = newChatProject();
+    const turn = ++openTurn;
     const r = await api('/api/chats/new', { who, plain: plainWho(), project });
     $('#new-chat').close();
     if (project) chatUi.openProjects.add(project);
-    await showOpened(r);
+    await showOpened(r, turn);
   } catch (e) {
     fault.textContent = e.message;
     fault.hidden = false;
@@ -966,9 +1012,10 @@ $('#person-chats-start').addEventListener('click', async e => {
   $('#person-chats-fault').hidden = true;
   b.disabled = true;
   try {
+    const turn = ++openTurn;
     const r = await api('/api/chats/new', { who: personWho, plain: plainWho() });
     $('#person-chats').close();
-    await showOpened(r);
+    await showOpened(r, turn);
   } catch (err) {
     $('#person-chats-fault').textContent = `No new chat was started: ${err.message}`;
     $('#person-chats-fault').hidden = false;
@@ -1034,8 +1081,9 @@ async function personPageStart(b) {
   $('#person-page-fault').hidden = true;
   b.disabled = true;
   try {
+    const turn = ++openTurn;
     const r = await api('/api/chats/new', { who: pageUi.who, plain: plainWho() });
-    await showOpened(r);
+    await showOpened(r, turn);
   } catch (err) {
     $('#person-page-fault').textContent = `No new chat was started: ${err.message}`;
     $('#person-page-fault').hidden = false;
@@ -1207,7 +1255,8 @@ $('#chat-title-form').addEventListener('submit', async e => {
   try {
     const r = await api('/api/chats/rename', { id: chat.id, title });
     await loadChats();
-    app.onChat({ ...chatUi.open, ...r.chat });
+    // P8-145: only onto the chat renamed; another opened meanwhile (the blur that saved this was a click on it) stays as it is.
+    if (chatUi.open?.id === chat.id) app.onChat({ ...chatUi.open, ...r.chat });
   } catch (err) {
     app.chatNote?.(`The chat's name was not changed: ${err.message}`);
   }
@@ -1328,10 +1377,11 @@ $('#chat-menu-sent').addEventListener('click', async () => {
 $('#chat-rename').addEventListener('submit', async e => {
   e.preventDefault();
   try {
-    const r = await api('/api/chats/rename', { id: app.chatId, title: $('#chat-rename-text').value });
+    const id = app.chatId;
+    const r = await api('/api/chats/rename', { id, title: $('#chat-rename-text').value });
     $('#chat-menu').close();
     await loadChats();
-    app.onChat({ ...chatUi.open, ...r.chat });
+    if (chatUi.open?.id === id) app.onChat({ ...chatUi.open, ...r.chat });
   } catch (err) {
     $('#chat-menu-fault').textContent = err.message;
     $('#chat-menu-fault').hidden = false;
@@ -1365,7 +1415,7 @@ function focusAfterDelete() {
 }
 
 /** "Delete this chat?" with the choice for its pictures: delete them too, or keep them (they stay under All chats). */
-const delDlg = el('dialog', { class: 'small-dlg', 'aria-labelledby': 'del-title' });
+const delDlg = el('dialog', { class: 'small-dlg del-dlg', 'aria-labelledby': 'del-title' });
 document.body.append(delDlg);
 function askDelete(c) {
   const n = c.pictures ?? 0;
@@ -1398,7 +1448,7 @@ function askDelete(c) {
   };
   delDlg.replaceChildren(el('div', { class: 'help-body' },
     el('h2', { id: 'del-title', text: 'Delete this chat?' }),
-    el('p', { text: `"${c.title}" with ${c.name}: all ${c.messages} message${c.messages === 1 ? '' : 's'} are deleted for good.` }),
+    el('p', { text: `"${c.title}" with ${c.name}: ${c.messages > 1 ? `all ${c.messages} messages are` : c.messages === 1 ? 'its one message is' : 'it has no messages yet, and it is'} deleted for good.` }),
     fault,
     el('div', { class: 'team-actions' },
       n ? el('button', { class: 'btn danger', type: 'button', text: `Delete it and its ${n} picture${n > 1 ? 's' : ''}`, onclick: () => go('delete') }) : el('button', { class: 'btn danger', type: 'button', text: 'Delete it', onclick: () => go('keep') }),

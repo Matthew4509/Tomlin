@@ -1,0 +1,9 @@
+#!/bin/sh
+# Before a push: the whole verify (tools/verify.ts: syntax, both type checks, lint, every test). A failure stops the
+# push. Turned on per clone by the maker (README, maker section): git config core.hooksPath tools/hooks
+# TOMLIN's own Node 24 when this copy has one (another Node on the PATH may not run every test).
+cd "$(git rev-parse --show-toplevel)" || exit 1
+NODE=node
+[ -x runtime/node/node.exe ] && NODE=runtime/node/node.exe
+[ -x runtime/node/bin/node ] && NODE=runtime/node/bin/node
+exec "$NODE" tools/verify.ts

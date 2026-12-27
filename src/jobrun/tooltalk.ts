@@ -7,8 +7,13 @@
 //
 // Host side (the PC that asked): toWire, hostHandler. Model's side (the node): cleanWire, nodeBox, ToolWaits.
 // Tested in test/tooltalk.test.ts; the whole path with a real model in docs/handoffs/tests-2026-11-10-real-models.
+import { randomBytes } from 'node:crypto';
+import { setTimeout as nap } from 'node:timers/promises';
 import type { ToolBox } from '../engine.ts';
+import { TOOL_END } from '../outbox.ts';
 import type { Grow } from '../rounds.ts';
+import { claimRecheckMcp } from '../claims.ts';
+import { blindWords, capPictures, PictureShelf, shownWords, type ToolPicture } from '../toolpics.ts';
 
 /** How long the model's PC waits for the asking PC to run one call (a permission card waits up to 10 minutes). */
 export const TOOL_WAIT_MS = 15 * 60_000;
@@ -34,8 +39,15 @@ export interface Asker {
 export const MAX_DEFS = 48;
 export const MAX_DEF_CHARS = 12_000;
 export const MAX_ARGS_CHARS = 20_000;
+/**
+ * The biggest call's arguments the model's PC sends back over the link: a whole file to save is often past
+ * MAX_ARGS_CHARS (about 450 lines), and was cut there, so the asking PC read it as not JSON and the save never happened
+ * (tool audit T1). A call past this is answered on the model's PC, in words, and never sent cut.
+ */
+export const MAX_LINK_ARGS_CHARS = 200_000;
 export const MAX_RESULT_CHARS = 200_000;
-export const MAX_ROUNDS = 24;
+/** The most rounds an answer is given at the start (48 from 2.3.58: MCP answers on a linked PC, src/mcp/kit.ts MCP_FAR_ROUNDS; 24 before). */
+export const MAX_ROUNDS = 48;
 /** The most rounds one answer may grow to (src/rounds.ts: a file answer that is getting on is granted more). */
 export const MAX_GROWN = 60;
 
@@ -49,6 +61,8 @@ export interface WireTools {
   rounds: number;
   parallel: string[];
   grow?: Grow;
+  /** Offered a program's MCP tools: a change claimed with no call is asked again on the model's PC (src/claims.ts). */
+  claimCheck?: boolean;
 }
 
 const nameOf = (def: unknown): string | null => {
@@ -57,9 +71,9 @@ const nameOf = (def: unknown): string | null => {
 };
 
 /** The asking PC's tool box as it goes over the link. */
-export function toWire(box: Pick<ToolBox, 'defs' | 'rounds' | 'parallel' | 'grow'>): WireTools {
+export function toWire(box: Pick<ToolBox, 'defs' | 'rounds' | 'parallel' | 'grow' | 'claimCheck'>): WireTools {
   const names = box.defs.map(nameOf).filter((n): n is string => !!n);
-  return { defs: box.defs, rounds: box.rounds, parallel: box.parallel ? names.filter(n => box.parallel!(n)) : [], ...(box.grow ? { grow: { step: box.grow.step, most: box.grow.most } } : {}) };
+  return { defs: box.defs, rounds: box.rounds, parallel: box.parallel ? names.filter(n => box.parallel!(n)) : [], ...(box.grow ? { grow: { step: box.grow.step, most: box.grow.most, ...(box.grow.mcp ? { mcp: true } : {}) } } : {}), ...(box.claimCheck ? { claimCheck: true } : {}) };
 }
 
 /** The most rounds an answer may have, grown or not: what the asking PC holds the other PC to. */
@@ -71,7 +85,7 @@ function cleanGrow(v: unknown, rounds: number): Grow | null {
   if (!g || typeof g !== 'object') return null;
   const step = Math.floor(Number(g.step));
   const most = Math.min(MAX_GROWN, Math.floor(Number(g.most)));
-  return Number.isFinite(step) && step >= 1 && Number.isFinite(most) && most > rounds ? { step: Math.min(step, MAX_GROWN), most } : null;
+  return Number.isFinite(step) && step >= 1 && Number.isFinite(most) && most > rounds ? { step: Math.min(step, MAX_GROWN), most, ...(g.mcp === true ? { mcp: true } : {}) } : null;
 }
 
 /** What the model's PC accepts from the wire: well-formed function definitions only, capped. Null: no tools asked. */
@@ -91,25 +105,30 @@ export function cleanWire(v: unknown): WireTools | null {
   const parallel = (Array.isArray(w.parallel) ? w.parallel : []).filter((n): n is string => typeof n === 'string' && seen.has(n));
   const rounds = Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Number(w.rounds) || 1)));
   const grow = cleanGrow(w.grow, rounds);
-  return { defs, rounds, parallel, ...(grow ? { grow } : {}) };
+  return { defs, rounds, parallel, ...(grow ? { grow } : {}), ...(w.claimCheck === true ? { claimCheck: true } : {}) };
 }
 
 /** Calls the model's PC has sent and is waiting on, by "link|rid|id". */
 export class ToolWaits {
-  private waits = new Map<string, (result: string) => void>();
+  private waits = new Map<string, (result: string, pictures?: ToolPicture[]) => void>();
+
+  /** As waitWith, the result's text only. */
+  wait(key: string, signal: AbortSignal, ms = TOOL_WAIT_MS, asker?: Asker, goneMs = TOOL_GONE_MS): Promise<string> {
+    return this.waitWith(key, signal, ms, asker, goneMs).then(r => r.text);
+  }
 
   /**
    * Waits for the result of one call: it comes, or the answer is stopped, or the time runs out, or (`asker` given) the
    * asking PC has followed the answer no more for TOOL_GONE_MS: then the answer is given up (asker.giveUp).
    */
-  wait(key: string, signal: AbortSignal, ms = TOOL_WAIT_MS, asker?: Asker, goneMs = TOOL_GONE_MS): Promise<string> {
-    return new Promise<string>(resolve => {
-      const end = (text: string) => {
+  waitWith(key: string, signal: AbortSignal, ms = TOOL_WAIT_MS, asker?: Asker, goneMs = TOOL_GONE_MS): Promise<{ text: string; pictures: ToolPicture[] }> {
+    return new Promise(resolve => {
+      const end = (text: string, pictures: ToolPicture[] = []) => {
         clearTimeout(timer);
         clearInterval(look);
         signal.removeEventListener('abort', onAbort);
         this.waits.delete(key);
-        resolve(text);
+        resolve({ text, pictures });
       };
       const onAbort = () => end('The answer was stopped before this tool finished.');
       const timer = setTimeout(() => end('The tool did not give a result in time (the PC that asked did not answer).'), ms);
@@ -130,11 +149,11 @@ export class ToolWaits {
     });
   }
 
-  /** A result arrived: true when a call was waiting for it. */
-  give(key: string, result: string): boolean {
+  /** A result arrived (with the pictures it brought, already checked: src/toolpics.ts cleanWirePictures): true when a call was waiting for it. */
+  give(key: string, result: string, pictures: ToolPicture[] = []): boolean {
     const end = this.waits.get(key);
     if (!end) return false;
-    end(String(result).slice(0, MAX_RESULT_CHARS));
+    end(String(result).slice(0, MAX_RESULT_CHARS), capPictures(pictures));
     return true;
   }
 
@@ -145,29 +164,95 @@ export class ToolWaits {
 
 /**
  * The model's PC: a tool box whose calls go back to the asking PC. `prefix` is "link|rid|", so one asking PC's answers
- * never meet another's. Calls by a name that was not offered are answered here, in words, and not sent.
+ * never meet another's. Calls by a name that was not offered are answered here, in words, and not sent. Each call's id
+ * starts with a tag of this box (stable review N4): an answer run again after this PC restarted counts its calls from 1
+ * again, and the asking PC, which answers a known id from what it already got, gave the new run's first call the old
+ * run's result. Once a call's wait is over its end is said (TOOL_END), so the outbox no longer gives it to a PC that
+ * comes back (RB3). Pictures a result brought (an MCP tool's) are shown to this PC's model when `sees` (it was started
+ * with its vision add-on); else the result says plainly that it cannot see them (src/toolpics.ts).
  */
-export function nodeBox(wire: WireTools, send: (event: string, data: Record<string, unknown>) => void, waits: ToolWaits, prefix: string, waitMs = TOOL_WAIT_MS, asker?: Asker, goneMs = TOOL_GONE_MS): ToolBox {
+export function nodeBox(wire: WireTools, send: (event: string, data: Record<string, unknown>) => void, waits: ToolWaits, prefix: string, waitMs = TOOL_WAIT_MS, asker?: Asker, goneMs = TOOL_GONE_MS, sees = false): ToolBox {
   const offered = new Set(wire.defs.map(nameOf));
   const parallel = new Set(wire.parallel);
+  const tag = randomBytes(4).toString('hex');
+  const shelf = new PictureShelf();
   let n = 0;
   return {
+    picturesOf: text => shelf.take(text),
     defs: wire.defs,
     rounds: wire.rounds,
     ...(wire.grow ? { grow: wire.grow } : {}),
+    // Asked of the asking PC: an answer that says it changed the program with no call sent there is asked once more.
+    ...(wire.claimCheck ? { claimCheck: true, recheck: (text: string) => claimRecheckMcp(text, n) } : {}),
     parallel: name => parallel.has(name),
+    // A call the engine here answered itself (it could not be read, or it was the same as in the rounds before) never
+    // goes to the asking PC as a call: it is told as a note, so the chat there shows the same status line as its own.
+    onBroken: (name, why) => send(TOOL_NOTE, { kind: 'broken', name, why: String(why).slice(0, 300) }),
+    onRepeat: name => send(TOOL_NOTE, { kind: 'repeat', name }),
     run: async (name, args, signal, round) => {
       if (!offered.has(name)) return `There is no tool called "${name}".`;
-      const id = `${round}-${++n}`;
-      const wait = waits.wait(prefix + id, signal, waitMs, asker, goneMs);
-      send('tool', { id, name, args: String(args).slice(0, MAX_ARGS_CHARS), round });
-      return wait;
+      const said = String(args);
+      if (said.length > MAX_LINK_ARGS_CHARS) return `This ${name} call is too long to send to the PC that asked (${said.length.toLocaleString('en')} letters; ${MAX_LINK_ARGS_CHARS.toLocaleString('en')} at most), so it was not run. Split the work: save a long file in parts, or change it with edit_file.`;
+      const id = `${tag}-${round}-${++n}`;
+      const wait = waits.waitWith(prefix + id, signal, waitMs, asker, goneMs);
+      send('tool', { id, name, args: said, round });
+      const got = await wait.finally(() => send(TOOL_END, { id }));
+      if (!got.pictures.length) return got.text;
+      if (!sees) return `${got.text}\n${blindWords(got.pictures.length)}`;
+      const text = `${got.text}\n${shownWords(got.pictures.length)}`;
+      shelf.put(text, got.pictures);
+      return text;
     },
+  };
+}
+
+/**
+ * The event the model's PC sends for a call its engine answered itself, not run (`kind` broken or repeat). A PC from
+ * before it came sends none, and one from before it ignores it (an event it does not know).
+ */
+export const TOOL_NOTE = 'toolnote';
+
+/**
+ * The asking PC: a note from the model's PC (TOOL_NOTE) told to this PC's box, as onBroken or onRepeat, so its chat says
+ * it as it does for a call of its own. Only a tool it offered, and no more notes than MAX_HOST_CALLS * 2 for one answer.
+ */
+export function hostNotes(box: Pick<ToolBox, 'defs' | 'onBroken' | 'onRepeat'>): (data: Record<string, unknown>) => void {
+  const offered = new Set(box.defs.map(nameOf).filter((n): n is string => !!n));
+  let told = 0;
+  return data => {
+    const name = typeof data.name === 'string' ? data.name : '';
+    if (!offered.has(name) || told >= MAX_HOST_CALLS * 2) return;
+    try {
+      if (data.kind === 'broken') {
+        told++;
+        box.onBroken?.(name, typeof data.why === 'string' ? data.why.slice(0, 300) : '');
+      } else if (data.kind === 'repeat') {
+        told++;
+        box.onRepeat?.(name);
+      }
+    } catch {
+      // Saying it is never allowed to stop the answer.
+    }
   };
 }
 
 /** The most calls the model's PC may have this PC run for one answer, whatever it says. */
 export const MAX_HOST_CALLS = 64;
+
+/**
+ * How long the asking PC waits before it posts a result again when the post failed (the Wi-Fi blipped as it went): two
+ * more tries, then the call is left to the model's PC, which gives it again when the answer is followed again (RB3).
+ */
+export const POST_RETRY_MS: readonly number[] = [2_000, 5_000];
+
+/**
+ * A result's post that the model's PC answered: thrown on for an answer worth posting again (it could not take it now:
+ * a fault there, or too busy taking in other large requests), so the post is tried again. A 404 ("no call is waiting
+ * for that result any more") is final: that call ended there.
+ */
+export function postTaken(res: { status: number }): void {
+  if (res.status >= 500 || res.status === 429) throw new Error(`the result was not taken there (${res.status}).`);
+}
 
 /**
  * The tools this PC offers to a PC it is only a guest on: none that reads or writes this PC's files, notes, screen or
@@ -189,8 +274,25 @@ export function onlyTools<T extends Pick<ToolBox, 'defs' | 'run'>>(box: T, keep:
  * most, roundsCap: the model's PC decides when to grow): the rounds are counted here (each new round number the other PC
  * gives is one more), never taken from the number it sends.
  */
-export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'rounds' | 'grow'>, signal: AbortSignal, post: (id: string, result: string) => Promise<unknown>): (data: Record<string, unknown>) => void {
-  const calls = new Map<string, Promise<string>>();
+export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'rounds' | 'grow' | 'picturesOf'>, signal: AbortSignal, post: (id: string, result: string, pictures?: ToolPicture[]) => Promise<unknown>, retryMs: readonly number[] = POST_RETRY_MS, rid = ''): (data: Record<string, unknown>) => void {
+  const calls = new Map<string, Promise<HostResult>>();
+  /**
+   * A result is posted, and posted again after a failure (POST_RETRY_MS) until the answer is stopped: one lost post
+   * left the model's PC waiting 15 minutes for a result already got here, and then told it the tool gave none (RB3).
+   */
+  const postSure = async (id: string, got: HostResult) => {
+    for (let i = 0; ; i++) {
+      try {
+        await (got.pictures?.length ? post(id, got.text, got.pictures) : post(id, got.text));
+        return;
+      } catch {
+        // Tried again below, while the answer goes on.
+      }
+      if (signal.aborted || i >= retryMs.length) return;
+      await nap(retryMs[i], undefined, { signal }).catch(() => undefined);
+      if (signal.aborted) return;
+    }
+  };
   const offered = new Set(box.defs.map(nameOf).filter((n): n is string => !!n));
   const cap = roundsCap(box);
   /** The round numbers the other PC has used, in the order they came: a call's round here is its place in this list. */
@@ -201,7 +303,14 @@ export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'roun
     const name = typeof data.name === 'string' ? data.name : '';
     if (!id || !name) return;
     const args = typeof data.args === 'string' ? data.args : '';
-    let call = calls.get(id);
+    // A call of the same request id that an earlier run here already ran (a job step asked again after "Lost the
+    // connection part-way" follows the answer still running there, which sends its waiting call again): its result is
+    // posted, never run a second time (round 2 F2). Only a call id with the run's tag (nodeBox): a node before 2.3.41
+    // numbers its calls from "0-1" again on every run, so a fresh run there under the same request id would be given the
+    // old run's results and its tools would never run.
+    const keep = rid && RUN_TAGGED.test(id) ? rid : '';
+    let call = calls.get(id) ?? (keep ? ranBefore(keep, id) : undefined);
+    if (call) calls.set(id, call);
     if (!call) {
       // Every new call is counted, whatever its name or round: past twice the cap, the other PC is sending without end
       // (calls by names never offered, or in ever new rounds), and a new one gets no answer at all.
@@ -209,12 +318,13 @@ export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'roun
       const said = String(data.round ?? '').slice(0, 20);
       if (!rounds.includes(said)) rounds.push(said);
       const round = rounds.indexOf(said);
-      if (++ran > MAX_HOST_CALLS) call = Promise.resolve(`This PC runs no more than ${MAX_HOST_CALLS} tool calls for one answer. Answer with what you have.`);
-      else if (!offered.has(name)) call = Promise.resolve(`There is no tool called "${name}".`);
-      else if (round >= cap) call = Promise.resolve(`This PC runs tools for no more than ${cap} rounds in one answer. Answer with what you have.`);
+      if (++ran > MAX_HOST_CALLS) call = Promise.resolve({ text: `This PC runs no more than ${MAX_HOST_CALLS} tool calls for one answer. Answer with what you have.` });
+      else if (!offered.has(name)) call = Promise.resolve({ text: `There is no tool called "${name}".` });
+      else if (round >= cap) call = Promise.resolve({ text: `This PC runs tools for no more than ${cap} rounds in one answer. Answer with what you have.` });
       if (call) {
         calls.set(id, call);
-        void call.then(result => post(id, result)).catch(() => undefined);
+        if (keep) keepRan(keep, id, call);
+        void call.then(result => postSure(id, result));
         return;
       }
       try {
@@ -222,12 +332,48 @@ export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'roun
       } catch {
         // Saying what it is doing is never allowed to stop the call.
       }
+      // The pictures it brought go with it (an MCP tool's, src/toolpics.ts): the other PC shows them to its model when
+      // it can see, and says plainly that it cannot when it cannot.
       call = box.run(name, args, signal, round).then(
-        r => String(r).slice(0, MAX_RESULT_CHARS),
-        e => `The tool failed: ${(e as Error).message}`,
+        r => {
+          const pictures = capPictures(box.picturesOf?.(String(r)) ?? []);
+          return { text: String(r).slice(0, MAX_RESULT_CHARS), ...(pictures.length ? { pictures } : {}) };
+        },
+        e => ({ text: `The tool failed: ${(e as Error).message}` }),
       );
       calls.set(id, call);
+      if (keep) keepRan(keep, id, call);
     }
-    void call.then(result => post(id, result)).catch(() => undefined);
+    void call.then(result => postSure(id, result));
   };
+}
+
+/** How long a call's result is kept by its request id after it was last asked for (F2). */
+export const RAN_KEEP_MS = 15 * 60_000;
+/** A call id that carries its run's tag (nodeBox: "<8 hex>-<round>-<n>"): only these are kept and given again by request id. */
+const RUN_TAGGED = /^[0-9a-f]{8}-[^-]+-\d+$/;
+/** A call's result as the asking PC posts it: its text, and the pictures it brought (none from most tools). */
+interface HostResult {
+  text: string;
+  pictures?: ToolPicture[];
+}
+
+/** The calls run for each request id, across hostHandlers (one is made for each run of an answer). */
+const ranByRid = new Map<string, { call: Promise<HostResult>; at: number }>();
+function ranBefore(rid: string, id: string, now = Date.now()): Promise<HostResult> | undefined {
+  const k = `${rid}|${id}`;
+  const r = ranByRid.get(k);
+  if (!r) return undefined;
+  if (now - r.at > RAN_KEEP_MS) {
+    ranByRid.delete(k);
+    return undefined;
+  }
+  r.at = now;
+  return r.call;
+}
+function keepRan(rid: string, id: string, call: Promise<HostResult>, now = Date.now()): void {
+  for (const [k, r] of ranByRid) if (now - r.at > RAN_KEEP_MS) ranByRid.delete(k);
+  ranByRid.set(`${rid}|${id}`, { call, at: now });
+  // Never without end: the oldest go first.
+  while (ranByRid.size > 2000) ranByRid.delete(ranByRid.keys().next().value!);
 }

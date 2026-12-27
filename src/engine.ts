@@ -1,17 +1,21 @@
 // Talking to the model: how each family of model is asked, and the streaming client for llama.cpp's server (its
 // OpenAI-style /v1/chat/completions). The plain functions are tested in test/engine.test.ts.
-import { usedFromPieces, usedFromTimings, type Used } from './meter.ts';
-import { grownRounds, type CallSeen, type Grow } from './rounds.ts';
+import { randomBytes } from 'node:crypto';
+import { scope, usedFromPieces, usedFromTimings, type Used } from './meter.ts';
+import { FREE_ROUNDS, freeRound, grownRounds, LOOP_TIMES, ROUNDS_WARN, roundsLeftLine, toolFailed, type CallSeen, type Grow } from './rounds.ts';
 import { plainFault } from './plainfault.ts';
 import { runnerHeaders } from './runnerkeys.ts';
-import { withRules } from './rules.ts';
+import { rulesNow, withRules } from './rules.ts';
 import { withPictures, type PicTurn } from './askpics.ts';
+import { capPictures, withToolPictures, type ToolPicture } from './toolpics.ts';
 import { takesThinkSwitch } from './capabilities.ts';
 import { log } from './log.ts';
 import { roundOf, speedLine, sumRounds, type RoundsSummary, type RoundTimes } from './speedline.ts';
 import { noteSent, sentOf, type SentRecord } from './sentlast.ts';
 import { compactWork, foldOverFor, foldWork, MAX_COMPACTS, wasFolded, WORK_FOLD_OVER, workSize } from './workfold.ts';
 import { MAX_RAISES } from './ctxraise.ts';
+import { deliveryWatch, type DeliveryRead, type Watch } from './delivery.ts';
+import { ANY_CALL, TOOL_MARKUP } from './toolmarkup.ts';
 
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant';
@@ -176,10 +180,14 @@ export function turnsFor(given: ChatTurn[], style: ChatStyle): ChatTurn[] {
 /**
  * A tool call a model wrote as text: Qwen's <tool_call>, Qwen3-Coder's <function=…>, Mistral's [TOOL_CALLS], and what is
  * left of Mistral's call when the runner swallows that marker: name[ARGS]{…} (Ministral 3 ended an answer with
- * open_page[ARGS]{"url": "…"}).
+ * open_page[ARGS]{"url": "…"}). Also the forms llama.cpp's own parser can fail to read, so they came through as words
+ * (tool audit T10): Llama 3's <|python_tag|>, a whole answer that is only {"name": …, "parameters"/"arguments": …},
+ * Gemma's ```tool_code block and GPT-OSS's to=functions.name call. Only these are taken out of a last-round answer.
+ * The forms are kept once, in src/toolmarkup.ts (CALL_FORMS), and both patterns are built from them there.
  */
-const TOOL_MARKUP = /<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\w.-]+>[\s\S]*?(?:<\/function>|$)|\[TOOL_CALLS\][\s\S]*$|[\w.-]+(?:\[CALL_ID\]\w*)?\[ARGS\]\s*\{[\s\S]*$/g;
-export const hasToolMarkup = (text: string): boolean => /<tool_call>|<function=[\w.-]+>|\[TOOL_CALLS\]|[\w.-]+(?:\[CALL_ID\]\w*)?\[ARGS\]\s*\{/.test(text);
+export const hasToolMarkup = (text: string): boolean => ANY_CALL.test(text);
+/** Shown in place of call markup that was not run (template mode), outside a code block. */
+export const UNRUN_CALL = 'The model wrote a tool call that could not be run, so nothing was done.';
 export const stripToolMarkup = (text: string): string => text.replace(TOOL_MARKUP, '').replace(/\n{3,}/g, '\n\n').trim();
 
 /** Where the JSON object that opens at `from` in `text` ends (the place after its closing brace); -1 when it never closes. */
@@ -205,21 +213,375 @@ function objectEnd(text: string, from: number): number {
  * whose arguments are not whole JSON (never closed, or broken inside) is `broken`, so it is answered "could not be read"
  * and asked for again, as a Qwen model's is (qwenCalls), not left as words in the answer.
  */
-export function argsCalls(text: string, names: string[]): { calls: { id: string; name: string; args: string }[]; before: string; broken?: { id: string; name: string; args: string }[] } {
+export function argsCalls(text: string, names: string[], keep?: (at: number) => boolean): { calls: { id: string; name: string; args: string }[]; before: string; broken?: { id: string; name: string; args: string }[] } {
   const calls: { id: string; name: string; args: string }[] = [];
   const broken: { id: string; name: string; args: string }[] = [];
-  const mark = /([\w.-]+)(?:\[CALL_ID\](\w*))?\[ARGS\]\s*(?=\{)/g;
   let first = -1;
-  for (let m = mark.exec(text); m; m = mark.exec(text)) {
-    if (!names.includes(m[1])) continue;
-    const end = objectEnd(text, mark.lastIndex);
-    const args = text.slice(mark.lastIndex, end < 0 ? text.length : end);
-    if (first < 0) first = m.index;
-    (jsonObject(args) ? calls : broken).push({ id: m[2] ?? '', name: m[1], args: jsonObject(args) ? args : args.trim() });
-    if (end < 0) break;
-    mark.lastIndex = end;
+  for (const { index, from, end, name, id } of argsMarks(text, names)) {
+    // Quoted (in a code block): not a call, and left as words.
+    if (keep && !keep(index)) continue;
+    const args = text.slice(from, end);
+    if (first < 0) first = index;
+    (jsonObject(args) ? calls : broken).push({ id, name, args: jsonObject(args) ? args : args.trim() });
   }
   return { calls, before: first < 0 ? text : text.slice(0, first).replace(/\[TOOL_CALLS\]\s*$/, '').trimEnd(), ...(broken.length ? { broken } : {}) };
+}
+
+/** Each name[ARGS]{…} in `text` for an offered tool: where it starts, where its arguments start and end. An unclosed one runs to the end, and is the last. */
+function argsMarks(text: string, names: string[]): { index: number; from: number; end: number; name: string; id: string }[] {
+  const out: { index: number; from: number; end: number; name: string; id: string }[] = [];
+  const mark = /([\w.-]+)(?:\[CALL_ID\](\w*))?\[ARGS\]\s*(?=\{)/g;
+  for (let m = mark.exec(text); m; m = mark.exec(text)) {
+    if (!names.includes(m[1])) continue;
+    const close = objectEnd(text, mark.lastIndex);
+    out.push({ index: m.index, from: mark.lastIndex, end: close < 0 ? text.length : close, name: m[1], id: m[2] ?? '' });
+    if (close < 0) break;
+    mark.lastIndex = close;
+  }
+  return out;
+}
+
+/**
+ * The calls (by where they start) that sit inside a code block (``` or ~~~ at the start of a line, closed or not): a
+ * call quoted to show what one looks like, not one to run (tool audit T11). A fence inside a call that is not quoted
+ * (a saved file that holds code) does not count.
+ */
+function quotedCalls(text: string, calls: { index: number; end: number }[]): Set<number> {
+  const fences = [...text.matchAll(/^[ \t]*(?:```|~~~)/gm)].map(m => m.index ?? 0);
+  const quoted = new Set<number>();
+  let inside = false;
+  let f = 0;
+  for (const c of [...calls].sort((a, b) => a.index - b.index)) {
+    while (f < fences.length && fences[f] < c.index) {
+      inside = !inside;
+      f++;
+    }
+    if (inside) quoted.add(c.index);
+    else while (f < fences.length && fences[f] < c.end) f++;
+  }
+  return quoted;
+}
+
+/**
+ * Where the calls that end `text` begin: Qwen's markup with nothing but space between them and after the last; -1 when
+ * the text does not end with one. In template mode only these are run: one written earlier, with words after it, was
+ * quoted ("this is what a call looks like"), not made (tool audit T11).
+ */
+export function callsAtEnd(text: string): number {
+  const blocks = qwenBlocks(text);
+  let at = blocks.length - 1;
+  if (at < 0 || !onlyMarks(text.slice(blocks[at].end))) return -1;
+  while (at > 0 && onlyMarks(text.slice(blocks[at - 1].end, blocks[at].index))) at--;
+  return blocks[at].index;
+}
+
+/**
+ * Nothing but space and stray marks of the format: a closing </tool_call> or </function> left over (Qwen3-Coder writes a
+ * bare <function=…> call and then closes it with </tool_call>), or a token of the chat template (<|im_end|>). Not words,
+ * so a call followed by them still ends the text (seen on the Z820: 5 of 9 first calls of Qwen3-Coder 30B-A3B never ran).
+ */
+const onlyMarks = (rest: string): boolean => /^(?:\s|<\/tool_call>|<\/function>|<\|[a-z_]+\|>)*$/.test(rest);
+
+/**
+ * DeepSeek's call markup (V3.2 and V4, "DSML"), with its own bar (｜) or a plain one: a <｜DSML｜function_calls> (or
+ * tool_calls) block of <｜DSML｜invoke name="…"> calls, each with <｜DSML｜parameter name="…" string="true|false">
+ * values (string="true": the words as they are; "false": JSON). When the runner does not read it, it came through as
+ * words and the answer ended there with the call shown and not run (seen on the Z820: DeepSeek V4 Flash in Blender).
+ */
+const DSML_OPEN = /<[｜|]DSML[｜|](?:function_calls|tool_calls)>/g;
+const DSML_CLOSE = /<\/[｜|]DSML[｜|](?:function_calls|tool_calls)>/;
+
+/** Each DSML block in `text`: where it starts and ends, and what is inside. An unclosed one runs to the end. */
+function dsmlBlocks(text: string): { index: number; end: number; body: string }[] {
+  const out: { index: number; end: number; body: string }[] = [];
+  const open = new RegExp(DSML_OPEN.source, 'g');
+  for (let m = open.exec(text); m; m = open.exec(text)) {
+    const from = m.index + m[0].length;
+    const close = DSML_CLOSE.exec(text.slice(from));
+    const end = close ? from + close.index + close[0].length : text.length;
+    out.push({ index: m.index, end, body: text.slice(from, close ? from + close.index : text.length) });
+    open.lastIndex = end;
+  }
+  return out;
+}
+
+/**
+ * The calls a DeepSeek model wrote in DSML, read as calls: only to an offered tool (`defs`); one to a tool not offered
+ * is `missing`; one whose closing </｜DSML｜invoke> never came, or a string="false" value that is not JSON, is `broken`
+ * (asked for again). A block inside a code block is quoted and not read (`keep`).
+ */
+export function dsmlCalls(text: string, defs: unknown[], keep?: (at: number) => boolean): { calls: TextCall[]; before: string; missing?: TextCall[]; broken?: TextCall[] } {
+  const props = new Map(defs.flatMap(d => {
+    const fn = (d as { function?: { name?: unknown; parameters?: { properties?: Record<string, { type?: unknown }> } } } | null)?.function;
+    return typeof fn?.name === 'string' ? [[fn.name, fn.parameters?.properties ?? {}] as const] : [];
+  }));
+  const calls: TextCall[] = [];
+  const missing: TextCall[] = [];
+  const broken: TextCall[] = [];
+  let first = -1;
+  for (const b of dsmlBlocks(text)) {
+    if (keep && !keep(b.index)) continue;
+    const invoke = /<[｜|]DSML[｜|]invoke\s+name="([\w.-]+)"\s*>([\s\S]*?)(<\/[｜|]DSML[｜|]invoke>|$)/g;
+    for (let m = invoke.exec(b.body); m; m = invoke.exec(b.body)) {
+      if (!m[0]) break;
+      if (first < 0) first = b.index;
+      const name = m[1];
+      const known = props.get(name);
+      const args: Record<string, unknown> = {};
+      let bad = !m[3];
+      const param = /<[｜|]DSML[｜|]parameter\s+name="([\w.-]+)"(?:\s+string="(true|false)")?\s*>([\s\S]*?)<\/[｜|]DSML[｜|]parameter>/g;
+      for (let p = param.exec(m[2]); p; p = param.exec(m[2])) {
+        const [, key, isString, value] = p;
+        if (isString === 'true') args[key] = value;
+        else if (isString === 'false') {
+          try {
+            args[key] = JSON.parse(value);
+          } catch {
+            bad = true;
+          }
+        } else args[key] = typedValue(known?.[key]?.type, value);
+      }
+      if (!known) missing.push({ id: '', name, args: JSON.stringify(args) });
+      else if (bad) broken.push({ id: '', name, args: m[2].trim().slice(0, 2000) });
+      else calls.push({ id: '', name, args: JSON.stringify(args) });
+      if (!m[3]) break;
+    }
+  }
+  return { calls, before: first < 0 ? text : text.slice(0, first).trimEnd(), ...(missing.length ? { missing } : {}), ...(broken.length ? { broken } : {}) };
+}
+
+/**
+ * A call in GLM's form, the inside of its <tool_call>: the tool's name, then <arg_key>key</arg_key><arg_value>value</arg_value>
+ * pairs, nothing else. A name alone counts only for an offered tool (a word in a tag is not a call). Null when it is
+ * not that form (TOMLIN answered these "could not be read" before, so GLM's calls never ran).
+ */
+function glmCall(body: string, schema: Map<string, unknown>): { name: string; pairs: [string, string][] } | null {
+  const head = /^([\w.-]+)\s*/.exec(body);
+  if (!head) return null;
+  const pairs: [string, string][] = [];
+  let at = head[0].length;
+  while (at < body.length) {
+    if (!body.startsWith('<arg_key>', at)) return null;
+    const keyEnd = body.indexOf('</arg_key>', at);
+    if (keyEnd < 0) return null;
+    const key = body.slice(at + '<arg_key>'.length, keyEnd).trim();
+    const v = /^\s*<arg_value>/.exec(body.slice(keyEnd + '</arg_key>'.length));
+    if (!v || !/^[\w.-]+$/.test(key)) return null;
+    const from = keyEnd + '</arg_key>'.length + v[0].length;
+    // A value ends at the </arg_value> followed only by space and then the next key or the end.
+    let close = body.indexOf('</arg_value>', from);
+    while (close >= 0 && !/^\s*(?:$|<arg_key>)/.test(body.slice(close + '</arg_value>'.length))) close = body.indexOf('</arg_value>', close + 1);
+    if (close < 0) return null;
+    pairs.push([key, body.slice(from, close)]);
+    at = close + '</arg_value>'.length;
+    at += /^\s*/.exec(body.slice(at))![0].length;
+  }
+  if (!pairs.length && !schema.has(head[1])) return null;
+  return { name: head[1], pairs };
+}
+
+/** A value written as text, turned back into the number, yes/no, list or object its tool asks for (`type`). */
+function typedValue(t: unknown, value: string): unknown {
+  if ((t === 'integer' || t === 'number') && /^\s*-?\d+(\.\d+)?\s*$/.test(value)) return Number(value);
+  if (t === 'boolean' && /^\s*(true|false)\s*$/i.test(value)) return /true/i.test(value);
+  if ((t === 'object' || t === 'array') && /^\s*[[{]/.test(value)) {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+type TextCall = { id: string; name: string; args: string };
+/**
+ * The tool calls a model wrote as text, when the runner gave none itself: Mistral's name[ARGS]{…} first, then Qwen's
+ * markup (argsCalls, qwenCalls), then an answer that is only bare JSON calls (bareCalls). A call inside a code block is quoted and not read; in template mode (`inTemplate`) a
+ * Qwen call counts only among the calls that end the text (tool audit T11).
+ */
+export function textCalls(text: string, defs: unknown[], inTemplate: boolean): { calls: TextCall[]; before: string; missing?: TextCall[]; broken?: TextCall[] } {
+  const names = toolNames(defs);
+  const quoted = quotedCalls(text, [...qwenBlocks(text), ...argsMarks(text, names), ...dsmlBlocks(text)]);
+  const keep = (at: number) => !quoted.has(at);
+  const mistral = argsCalls(text, names, keep);
+  if (mistral.calls.length || mistral.broken?.length) return mistral;
+  const deepseek = dsmlCalls(text, defs, keep);
+  if (deepseek.calls.length || deepseek.missing?.length || deepseek.broken?.length) return deepseek;
+  const qwen = inTemplate ? qwenAtEnd(text, defs, keep) : qwenCalls(text, defs, keep);
+  if (qwen.calls.length || qwen.missing?.length || qwen.broken?.length) return qwen;
+  const bare = bareCalls(text, names);
+  if (bare) return { calls: bare, before: '' };
+  const odd = oddOpener(text, names);
+  return odd ? { calls: [], before: text.slice(0, odd.at).trimEnd(), broken: [{ id: '', name: odd.name, args: text.slice(odd.at).trim().slice(0, 2000) }] } : qwen;
+}
+
+/**
+ * A call to an offered tool that ends the text with something more in its opening tag (<function=read_file path="a">,
+ * not Qwen's form, so not a block and not read): where it starts and its tool, so it is answered as a call that could
+ * not be read and written again, not left as words. Null when quoted in a code block, or when words follow its
+ * </function> (or the opening tag, when it has none).
+ */
+function oddOpener(text: string, names: string[]): { at: number; name: string } | null {
+  const last = [...text.matchAll(/<function=([\w.-]+)\s[^>]*>/g)].at(-1);
+  if (!last || !names.includes(last[1])) return null;
+  const at = last.index ?? 0;
+  const rest = text.slice(at + last[0].length);
+  const close = rest.lastIndexOf('</function>');
+  if (!onlyMarks(close >= 0 ? rest.slice(close + '</function>'.length) : rest)) return null;
+  return quotedCalls(text, [{ index: at, end: text.length }]).has(at) ? null : { at, name: last[1] };
+}
+
+/** Template mode: the Qwen calls that end the text (callsAtEnd), with the words before them. */
+function qwenAtEnd(text: string, defs: unknown[], keep: (at: number) => boolean): ReturnType<typeof qwenCalls> {
+  const at = callsAtEnd(text);
+  if (at < 0 || !keep(at)) return { calls: [], before: text };
+  return { ...qwenCalls(text.slice(at), defs), before: text.slice(0, at).trimEnd() };
+}
+
+/**
+ * The calls that end a model's working, when its answer has no words (tool audit T6): Qwen's markup with nothing after
+ * it, not in a code block, every one whole and to an offered tool; null for anything else (a call it only weighed up,
+ * with more working after it, is not made). `thought`: the working before the calls.
+ */
+export function thoughtCalls(working: string, defs: unknown[]): { calls: TextCall[]; before: string; thought: string } | null {
+  const quoted = quotedCalls(working, qwenBlocks(working));
+  const at = callsAtEnd(working);
+  if (at < 0 || quoted.has(at)) return null;
+  const r = qwenCalls(working.slice(at), defs);
+  if (!r.calls.length || r.missing?.length || r.broken?.length) return null;
+  return { calls: r.calls, before: '', thought: working.slice(0, at).trimEnd() };
+}
+
+/**
+ * An answer that is nothing but tool calls written as bare JSON, {"name": …, "parameters" or "arguments": {…}} (one or
+ * more, apart by space or ;, after Llama 3's <|python_tag|> or not): what Llama 3.1 writes when llama.cpp's parser does
+ * not take its call (tool audit T10). Only when every one is to an offered tool (`names`) with a JSON object for its
+ * arguments; anything else, words around it included, is not a call (null).
+ */
+export function bareCalls(text: string, names: string[]): TextCall[] | null {
+  const t = text.trim().replace(/^<\|python_tag\|>\s*/, '');
+  const calls: TextCall[] = [];
+  for (let i = 0; i < t.length; ) {
+    if (/[\s;]/.test(t[i])) {
+      i++;
+      continue;
+    }
+    if (t[i] !== '{') return null;
+    const end = objectEnd(t, i);
+    if (end < 0) return null;
+    let o: { name?: unknown; parameters?: unknown; arguments?: unknown };
+    try {
+      o = JSON.parse(t.slice(i, end));
+    } catch {
+      return null;
+    }
+    const a = o.parameters ?? o.arguments;
+    if (typeof o.name !== 'string' || !names.includes(o.name) || !a || typeof a !== 'object' || Array.isArray(a)) return null;
+    calls.push({ id: '', name: o.name, args: JSON.stringify(a) });
+    i = end;
+  }
+  return calls.length ? calls : null;
+}
+
+/**
+ * The calls written in Qwen's markup in `text`, each with where it starts and ends: <tool_call>…</tool_call>, or a bare
+ * <function=…>…</function>. A call ends at the first closing tag followed only by space and then the end, the next call,
+ * or the start of more words that hold another call; a closing tag written inside a value (a file about this very
+ * format, an XML sample) is not taken for the end, so the value is not cut there (tool audit T12). An unclosed call
+ * runs to the end of the text.
+ */
+export function qwenBlocks(text: string): { index: number; end: number; body: string }[] {
+  const out: { index: number; end: number; body: string }[] = [];
+  const open = /<tool_call>|<function=[\w.-]+>/g;
+  for (let m = open.exec(text); m; m = open.exec(text)) {
+    const wrapped = m[0] === '<tool_call>';
+    const close = wrapped ? '</tool_call>' : '</function>';
+    const opener = wrapped ? /<tool_call>/ : /<tool_call>|<function=[\w.-]+>/;
+    let stop = -1;
+    for (let c = text.indexOf(close, m.index + m[0].length); c >= 0; ) {
+      // A bare call's </function> with one of its parameters still open is inside that value (a saved file's example
+      // call), when a later </function> closes every parameter: it goes on to that one. A call that only lost a
+      // </parameter> never comes back even, so it ends as before.
+      if (!wrapped && openParameters(text.slice(m.index, c)) > 0) {
+        let later = text.indexOf(close, c + close.length);
+        while (later >= 0 && openParameters(text.slice(m.index, later)) !== 0) later = text.indexOf(close, later + close.length);
+        if (later >= 0) {
+          c = later;
+          continue;
+        }
+      }
+      const after = c + close.length;
+      const next = text.indexOf(close, after);
+      // Nothing but space up to the end or another call: this is the end.
+      if (/^\s*(?:$|<tool_call>|<function=[\w.-]+>)/.test(text.slice(after))) {
+        stop = c;
+        break;
+      }
+      // Words after it, then a new call before any other closing tag, or no other closing tag at all: the end too.
+      if (next < 0 || opener.test(text.slice(after, next))) {
+        stop = c;
+        break;
+      }
+      c = next;
+    }
+    const end = stop >= 0 ? stop + close.length : text.length;
+    out.push({ index: m.index, end, body: text.slice(m.index + (wrapped ? m[0].length : 0), stop >= 0 ? stop : text.length) });
+    open.lastIndex = end;
+  }
+  return out;
+}
+
+/** How many more <parameter=…> than </parameter> `text` holds. */
+const openParameters = (text: string): number => (text.match(/<parameter=[\w.-]+>/g)?.length ?? 0) - (text.match(/<\/parameter>/g)?.length ?? 0);
+
+/** The function's name and what is inside it, from a call in the XML form: up to its closing </function>. */
+function functionParts(body: string): [string, string, string] | null {
+  const m = /<function=([\w.-]+)>/.exec(body);
+  if (!m) return null;
+  const inner = body.slice(m.index + m[0].length);
+  // Its closing tag only when nothing but space and stray marks (a second </tool_call>) follow it (a bare call's block stops before its own).
+  const last = inner.lastIndexOf('</function>');
+  return [m[0], m[1], last >= 0 && onlyMarks(inner.slice(last + '</function>'.length)) ? inner.slice(0, last) : inner];
+}
+
+/**
+ * The parameters of a call in the XML form, by name, in order. A value runs to the next <parameter=…> that starts
+ * another one: a name not given yet in this call that is one of the tool's own (`known`; any name when the tool is not
+ * known) or comes straight after a </parameter> and leads only to more parameters and the end (`toEnd`). It loses its
+ * own last </parameter>: one written inside the value stays in it (tool audit T12). A value sits between a newline after
+ * its opening tag and one before its closing tag; those two are the format's, not the value's.
+ */
+function parameterParts(inner: string, known: string[] | null): [string, string][] {
+  const seen = new Set<string>();
+  // From a <parameter=…> on: each closing tag is followed only by space and then another <parameter=…> or the end. An
+  // example call inside a saved file has words after its parameters (its </function>, the rest of the file), so a name
+  // the tool does not have, written there after a </parameter>, no longer cut the file (seen on the Z820, Qwen3.5 9B).
+  const toEnd = (from: number): boolean => {
+    for (let at = from; ; ) {
+      const close = inner.indexOf('</parameter>', at);
+      if (close < 0) return true;
+      const rest = inner.slice(close + '</parameter>'.length);
+      const next = /^\s*(?:$|<parameter=[\w.-]+>)/.exec(rest);
+      if (!next) return false;
+      if (!next[0].trim()) return true;
+      at = close + '</parameter>'.length + next[0].length;
+    }
+  };
+  const starts = [...inner.matchAll(/<parameter=([\w.-]+)>/g)].filter((p, i) => {
+    const at = p.index ?? 0;
+    const fresh = i === 0 || (!seen.has(p[1]) && (!known || known.includes(p[1]) || (/<\/parameter>\s*$/.test(inner.slice(0, at)) && toEnd(at + p[0].length))));
+    if (fresh) seen.add(p[1]);
+    return fresh;
+  });
+  return starts.map((p, i) => {
+    const from = (p.index ?? 0) + p[0].length;
+    const to = i + 1 < starts.length ? (starts[i + 1].index ?? inner.length) : inner.length;
+    let v = inner.slice(from, to);
+    const last = v.lastIndexOf('</parameter>');
+    if (last >= 0 && !v.slice(last + '</parameter>'.length).trim()) v = v.slice(0, last);
+    return [p[1], v.replace(/^\n/, '').replace(/\n$/, '')] as [string, string];
+  });
 }
 
 /**
@@ -230,7 +592,7 @@ export function argsCalls(text: string, names: string[]): { calls: { id: string;
  * there rather than lost. `before`: the words written ahead of the first call of either kind. Used when the tools go to
  * the chat template only (toolsInTemplate), so llama.cpp does no tool work of its own for every word.
  */
-export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string; name: string; args: string }[]; before: string; missing?: { id: string; name: string; args: string }[]; broken?: { id: string; name: string; args: string }[] } {
+export function qwenCalls(text: string, defs: unknown[], keep?: (at: number) => boolean): { calls: { id: string; name: string; args: string }[]; before: string; missing?: { id: string; name: string; args: string }[]; broken?: { id: string; name: string; args: string }[] } {
   const schema = new Map(defs.flatMap(d => {
     const fn = (d as { function?: { name?: unknown; parameters?: { properties?: Record<string, { type?: unknown }> } } } | null)?.function;
     return typeof fn?.name === 'string' ? [[fn.name, fn.parameters?.properties ?? {}] as const] : [];
@@ -252,9 +614,12 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
   const missing: { id: string; name: string; args: string }[] = [];
   const broken: { id: string; name: string; args: string }[] = [];
   let first = -1;
-  for (const m of text.matchAll(/<tool_call>([\s\S]*?)(?:<\/tool_call>|$)|(<function=[\w.-]+>[\s\S]*?(?:<\/function>|$))/g)) {
-    const body = (m[1] ?? m[2] ?? '').trim();
+  for (const m of qwenBlocks(text)) {
+    // Quoted (in a code block): not a call, and left as words.
+    if (keep && !keep(m.index)) continue;
+    const body = m.body.trim();
     let call: { name: string; args: string } | null = null;
+    let glm: ReturnType<typeof glmCall> = null;
     if (body.startsWith('{')) {
       const end = objectEnd(body, 0);
       try {
@@ -274,13 +639,37 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
         }
       }
     } else {
-      const fn = /<function=([\w.-]+)>([\s\S]*?)(?:<\/function>|$)/.exec(body);
+      const fn = functionParts(body);
       if (fn) {
         const props = schema.get(fn[1]) ?? {};
         const args: Record<string, unknown> = {};
-        // A value sits between a newline after its opening tag and one before its closing tag; those two are the format's, not the value's.
-        for (const p of fn[2].matchAll(/<parameter=([\w.-]+)>\n?([\s\S]*?)\n?(?:<\/parameter>|(?=<parameter=)|$)/g)) args[p[1]] = typed(props, p[1], p[2]);
-        call = { name: fn[1], args: JSON.stringify(args) };
+        for (const [k, v] of parameterParts(fn[2], schema.has(fn[1]) ? Object.keys(props) : null)) args[k] = typed(props, k, v);
+        try {
+          call = { name: fn[1], args: JSON.stringify(args) };
+        } catch {
+          // Nested too deep to write back as JSON: a broken call to an offered tool (asked again), else left as words.
+          if (schema.has(fn[1])) {
+            if (first < 0) first = m.index ?? 0;
+            broken.push({ id: '', name: fn[1], args: fn[2].trim().slice(0, 2000) });
+          }
+          continue;
+        }
+      } else if ((glm = glmCall(body, schema))) {
+        // GLM's form (GLM 4.5 and later): <tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>…</tool_call>.
+        const g = glm;
+        const props = schema.get(g.name) ?? {};
+        const args: Record<string, unknown> = {};
+        for (const [k, v] of g.pairs) args[k] = typed(props, k, v);
+        call = { name: g.name, args: JSON.stringify(args) };
+      } else {
+        // In neither form (<read_file><path>…</path></read_file>, or the name with no <function=): a broken call when it
+        // names an offered tool and ends the text, so the model is told it could not be read and writes it again, not left
+        // to vanish. Not one with words after it (a sample written in prose).
+        const named = !onlyMarks(text.slice(m.end)) ? undefined : [...schema.keys()].find(n => new RegExp(`(?<![\\w.-])${n.replace(/[.]/g, '\\.')}(?![\\w.-])`).test(body));
+        if (named) {
+          if (first < 0) first = m.index ?? 0;
+          broken.push({ id: '', name: named, args: body.slice(0, 2000) });
+        }
       }
     }
     if (!call) continue;
@@ -289,6 +678,29 @@ export function qwenCalls(text: string, defs: unknown[]): { calls: { id: string;
   }
   return { calls, before: first < 0 ? text : text.slice(0, first).trimEnd(), ...(missing.length ? { missing } : {}), ...(broken.length ? { broken } : {}) };
 }
+
+const ID_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+/**
+ * An ID for a call that came without one (read from the text): nine letters and digits. Mistral's own templates (Nemo,
+ * Small 3.x) refuse any other ID ("Tool call IDs should be alphanumeric strings with length 9"), so the next round
+ * failed with a 500 and the call's result never reached the model (tool audit T9). Every other template takes it.
+ */
+export function callId(): string {
+  return [...randomBytes(9)].map(b => ID_CHARS[b % ID_CHARS.length]).join('');
+}
+
+/** The most calls run in one round of an answer on this PC: as many as a linked PC runs for a whole answer (MAX_HOST_CALLS in src/jobrun/tooltalk.ts). */
+export const MAX_ROUND_CALLS = 64;
+/** Told for each call past MAX_ROUND_CALLS in one round, as its result. */
+export const TOO_MANY_CALLS = `Not run: more than ${MAX_ROUND_CALLS} tool calls came in one go, and this PC runs no more than ${MAX_ROUND_CALLS} a round. Use the results you have, and make fewer calls at a time if you need more.`;
+/**
+ * Told for a call made word for word in each of the LOOP_TIMES - 1 rounds before, as its result: it is not run a
+ * LOOP_TIMES-th time in a row (seen on the Z820: Gemma 4 12B listed the same folder once a round for 15 rounds).
+ */
+export const REPEATED_CALL = `Not run: this exact call was made in each of the last ${LOOP_TIMES - 1} rounds, and its result is above. Do not make it again: use the results you have, or answer in words.`;
+
+/** Told for a call made a second time, word for word, in the same round, as its result: it ran once. */
+export const SAME_CALL = 'Not run again: this exact call was already made in this round, and its result is above. Do not repeat it.';
 
 /** Told to a model that called a tool it was not given, as that call's result: it goes on with what it has. */
 export const noSuchTool = (name: string, offered: string[]): string =>
@@ -311,14 +723,22 @@ function paramsOf(defs: unknown[], name: string): { props: Record<string, ParamD
 const typesOf = (p: ParamDef | undefined): string[] => (typeof p?.type === 'string' ? [p.type] : Array.isArray(p?.type) ? p.type.filter((t): t is string => typeof t === 'string') : []);
 
 /**
+ * A whole number written bare where only text is asked (a year, a page, an issue number: small models leave out the
+ * quotes), taken as its digits. Only one that JSON keeps exactly: a fraction (1.10 reads as 1.1) or a number past 2^53
+ * would come out as other text, so the model is asked to write it again in quotes.
+ */
+const wholeAsText = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
+
+/**
  * Whether `value` will do for a parameter of these JSON types. A number or yes/no written in quotes is taken where a
- * number or yes/no is asked (the tools read it as one, and small models often quote them); anything else must be the
- * type itself. A parameter with no type takes anything.
+ * number or yes/no is asked (the tools read it as one, and small models often quote them), and a whole number where
+ * text is asked (wholeAsText: the call is given it as text, numbersAsText); anything else must be the type itself. A
+ * parameter with no type takes anything.
  */
 function fits(value: unknown, types: string[]): boolean {
   if (!types.length) return true;
   return types.some(t => {
-    if (t === 'string') return typeof value === 'string';
+    if (t === 'string') return typeof value === 'string' || wholeAsText(value);
     if (t === 'integer') return (typeof value === 'number' && Number.isInteger(value)) || (typeof value === 'string' && /^\s*-?\d+\s*$/.test(value));
     if (t === 'number') return (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value));
     if (t === 'boolean') return typeof value === 'boolean' || (typeof value === 'string' && /^\s*(true|false)\s*$/i.test(value));
@@ -327,6 +747,33 @@ function fits(value: unknown, types: string[]): boolean {
     if (t === 'null') return value === null;
     return true;
   });
+}
+
+/**
+ * A call's arguments with each whole number given for a parameter that takes only text written as that text ("2024"),
+ * so the tool gets what its definition says. Any other arguments, and arguments that are not a JSON object, are as given.
+ */
+export function numbersAsText(defs: unknown[], name: string, args: string): string {
+  const p = paramsOf(defs, name);
+  if (!p) return args;
+  let a: unknown;
+  try {
+    a = JSON.parse(args.trim() || '{}');
+  } catch {
+    return args;
+  }
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return args;
+  const o = a as Record<string, unknown>;
+  const textOnly = (k: string) => { const t = typesOf(p.props[k]); return t.includes('string') && !t.includes('number') && !t.includes('integer'); };
+  const keys = Object.keys(o).filter(k => k in p.props && wholeAsText(o[k]) && textOnly(k));
+  if (!keys.length) return args;
+  for (const k of keys) o[k] = String(o[k]);
+  try {
+    return JSON.stringify(o);
+  } catch {
+    // Nested too deep to write back: given as it was.
+    return args;
+  }
 }
 
 /** A tool's parameters in a line, for a model that wrote a call to it that could not be read. */
@@ -362,6 +809,27 @@ export function callProblem(defs: unknown[], name: string, args: string): string
   return '';
 }
 
+/**
+ * The call a round cut by the length limit was cut inside, or null when its calls were whole. Written as text: the last
+ * one, when the text does not end with a closing tag or brace (a broken one first: an unclosed JSON call). From the
+ * runner: the last, when its arguments are not a whole JSON object.
+ */
+function cutInside<T extends { args: string }>(written: { text: string; calls: T[]; broken: T[] } | null, asked: T[]): T | null {
+  if (!written) return asked.length && !jsonObject(asked[asked.length - 1].args) ? asked[asked.length - 1] : null;
+  // The last call in the XML form (<function=…><parameter=…>) is whole only with its own closing tag: a closing brace is
+  // the end of a JSON call, and code inside a cut save often ends with one (Codex audit 27 Dec 2026, finding 2).
+  const last = written.text.slice(Math.max(0, written.text.lastIndexOf('<tool_call>')));
+  const ends = /<function=[\w.-]+>/.test(last)
+    ? /(?:<\/tool_call>|<\/function>)\s*(?:<\|[a-z_]+\|>\s*)*$/
+    : /(?:<\/tool_call>|<\/function>|<\/[｜|]DSML[｜|](?:function_calls|tool_calls)>|\})\s*(?:<\|[a-z_]+\|>\s*)*$/;
+  if (ends.test(written.text)) return null;
+  return written.broken.at(-1) ?? written.calls.at(-1) ?? null;
+}
+
+/** Told to a model whose call was cut off by the length limit for one answer: it is not run, and is written again in parts. */
+export const cutCall = (name: string): string =>
+  `The call to ${name.slice(0, 60)} was cut off by the length limit of one answer before it was finished, so nothing was done. Write it again shorter, or in smaller parts. For a long file: save the first part with save_file, then add each next part with edit_file, its find the file's last line and its replace that line followed by the next lines. A second save_file replaces the whole file, so the first part would be lost.`;
+
 /** Told to a model whose call could not be read, the first time: it writes the call again. */
 export const unreadCall = (name: string, why: string, defs: unknown[]): string =>
   `The call to ${name.slice(0, 60)} could not be read: ${why}, so nothing was done. ${paramLine(defs, name)} Write the call again, whole.`;
@@ -387,16 +855,72 @@ const toolNames = (defs: unknown[]): string[] =>
 /** Told to a model whose tool rounds are used up and that still calls one: it answers now with what it has. */
 export const OUT_OF_ROUNDS = 'You have no tool calls left for this answer. Answer now, in words, with what you have found so far. If a file could not be saved, put its whole content in your answer so the person can save it, and say what you could not finish.';
 /** Said when even that answer was only a tool call. */
+/** Told to a model whose round after tool calls ended with no words and no call: it answers now, tools off. */
+export const EMPTY_AGAIN = 'You wrote no answer after those tool calls. Answer now, in words, with what you have found so far, and say plainly what you could not find.';
 export const OUT_OF_ROUNDS_SAID = 'It used all its tool calls for this answer before it finished. Ask it to carry on.';
 
+/** `raw` without its finished <think> blocks. An unfinished one counts only where it opens what is left: an answer that names the tag later keeps its text. */
+function thinkRest(raw: string): { rest: string; open: string | null } {
+  const rest = raw.replace(/<think>[\s\S]*?<\/think>\s*/g, '');
+  const m = /^\s*<think>([\s\S]*)$/.exec(rest);
+  return { rest: m ? '' : rest, open: m ? m[1] : null };
+}
+
+/** Qwen call markup, whole or cut, a stray closing tag, or a chat-template token. */
+const QWEN_MARKUP = /<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\w.-]+[^>]*>[\s\S]*?(?:<\/function>|$)|<\/tool_call>|<\/function>|<\|[a-z_]+\|>/g;
+
+/**
+ * An answer whose call markup was not run, as it is shown: markup inside a code block stays as written (an example the
+ * model meant to show); outside one it is taken out, and UNRUN_CALL ends the answer. Unchanged when there is none.
+ */
+export function unrunOut(text: string): string {
+  let inside = false;
+  let removed = false;
+  const out = text.split(/(^[ \t]*(?:```|~~~).*$)/m).map(part => {
+    if (/^[ \t]*(?:```|~~~)/.test(part)) {
+      inside = !inside;
+      return part;
+    }
+    if (inside) return part;
+    return part.replace(QWEN_MARKUP, () => {
+      removed = true;
+      return '';
+    });
+  });
+  if (!removed) return text;
+  const left = out.join('').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+  return left ? `${left}\n\n${UNRUN_CALL}` : UNRUN_CALL;
+}
+
+/** `text` without the call markup at its end, or the start of one coming: what template mode shows while it streams. */
+const withoutCallComing = (text: string): string => text.replace(/<tool_call>[\s\S]*$|<function=[\s\S]*$|<[a-z_=]*$/, '').trimEnd();
+/**
+ * The same for a model whose calls come back as words outside template mode (DeepSeek's DSML, GPT-OSS's to=functions, the
+ * other CALL_FORMS): everything from the first call on, and the start of one coming (a "<" or "<｜" at the very end), is not
+ * shown while it streams. Its round reads the calls when it ends, as before; until then the person saw the raw
+ * <｜DSML｜tool_calls> block, and kept it when the answer was cut short (overnight test, 26 Dec 2026).
+ */
+export const withoutAnyCall = (text: string): string => {
+  const at = ANY_CALL.exec(text)?.index ?? -1;
+  return (at >= 0 ? text.slice(0, at) : text).replace(/<[｜|]?[A-Za-z_=]*$/, '').trimEnd();
+};
+
 export function visibleText(raw: string): string {
-  return raw.replace(/<think>[\s\S]*?<\/think>\s*/g, '').replace(/<think>[\s\S]*$/, '').trimStart();
+  return thinkRest(raw).rest.trimStart();
 }
 
 /** The reasoning inside <think> tags in `raw` (when the model server did not take it out itself), finished or not. */
 export function thinkingText(raw: string): string {
-  return [...raw.matchAll(/<think>([\s\S]*?)(?:<\/think>|$)/g)].map(m => m[1].trim()).filter(Boolean).join('\n\n');
+  const done = [...raw.matchAll(/<think>([\s\S]*?)<\/think>/g)].map(m => m[1]);
+  const open = thinkRest(raw).open;
+  return [...done, ...(open === null ? [] : [open])].map(t => t.trim()).filter(Boolean).join('\n\n');
 }
+
+/**
+ * The most of a round's working sent back with its tool calls (characters, about 2,000 word-pieces): a long one is cut
+ * at the start, so the plan it ended with is kept (tool audit T5).
+ */
+export const REASONING_BACK = 8000;
 
 /** The most thinking kept with an answer (characters): a long one is cut at the start, where it began. */
 export const THOUGHT_KEPT = 40_000;
@@ -579,7 +1103,7 @@ export const LINE_REPEATS = 5;
  */
 export function thinkingLoops(text: string): boolean {
   const prose = proseOf(text);
-  if (repeatCut(prose) !== null) return true;
+  if (repeatCut(prose, true, true) !== null) return true;
   const seen = new Map<string, number>();
   for (const line of prose.split('\n')) {
     const l = line.replace(/^[\s*\-\d.)]+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -613,11 +1137,13 @@ export function workingInstead(thought: string): string {
  * The conversation asked again for the answer alone, once working was stopped (in circles, too long, or Answer now):
  * the working so far goes with the last message, so the answer uses it instead of starting over.
  */
-export function withWorking(turns: ChatTurn[], thought: string): ChatTurn[] {
+export function withWorking(turns: ChatTurn[], thought: string, toolsOff = false): ChatTurn[] {
   const at = turns.map(t => t.role).lastIndexOf('user');
   if (at < 0 || !thought.trim()) return turns;
   const tail = thought.length > 3000 ? `…${thought.slice(-3000)}` : thought;
-  return turns.map((t, i) => (i === at ? { ...t, content: `${t.content}\n\nYour working so far (use it; do not repeat it):\n${tail}\n\nNow write only the answer.` } : t));
+  // Tools are off for this ask: the model is told so, so it does not say it saved or ran something that never ran.
+  const off = toolsOff ? ' No tool runs now: do not say a file was saved or a tool was used unless a tool result above shows it.' : '';
+  return turns.map((t, i) => (i === at ? { ...t, content: `${t.content}\n\nYour working so far (use it; do not repeat it):\n${tail}\n\nNow write only the answer.${off}` } : t));
 }
 
 /** What is said while a model writes a tool call (onCalling): what it is writing, and how much so far. */
@@ -684,12 +1210,15 @@ function codeRanges(text: string): [number, number][] {
 
 /**
  * A small model can fall into a loop, writing the same paragraph again and again until its allowance runs out.
- * Returns the answer cut before the repeat once a finished paragraph comes round a second time, or a sentence a third
- * time; null while it is not repeating. Prose only: code repeats itself by nature (ctx.fillRect, pipes.forEach ... were
+ * Returns the answer cut before the repeat once a finished paragraph comes round in a way only a loop does, or a
+ * sentence a third time; null while it is not repeating. A loop: a paragraph straight after itself, a paragraph whose
+ * next paragraph comes round with it (A B A B, seen 30 characters into the second B), or a paragraph a fourth time
+ * (PARAGRAPH_TIMES). A chorus or a repeated row a few times with new text between is not, and its sentences are not
+ * counted on their own either. `strict` (working, thinkingLoops): any finished paragraph a second time, as before. Prose only: code repeats itself by nature (ctx.fillRect, pipes.forEach ... were
  * "sentences" that came a third time, and a game's page was cut mid-file as a loop, 17 Nov 2026), so a fenced block is
  * checked on its own by repeatedCode: the same eight lines three times.
  */
-export function repeatCut(text: string, sentences = true): string | null {
+export function repeatCut(text: string, sentences = true, strict = false): string | null {
   const run = sameRunCut(text);
   if (run !== null) return run;
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -704,22 +1233,44 @@ export function repeatCut(text: string, sentences = true): string | null {
     starts.push(i);
     at = i + p.length;
   }
-  for (let i = 0; i < paras.length - 1; i++) {
-    const p = norm(paras[i]);
+  const normed = paras.map(norm);
+  const last = paras.length - 1;
+  const before = new Map<string, number[]>();
+  // Paragraphs a few repeats of an earlier one (a chorus, a repeated row): their sentences are judged here, not below.
+  const repeated = new Set<number>();
+  for (let i = 0; i < last; i++) {
+    const p = normed[i];
     if (p.length < 30 || inCode(starts[i]) || p.includes('```')) continue;
-    if (seen.has(p)) return paras.slice(0, i).join('\n\n').trimEnd();
+    if (strict && seen.has(p)) return paras.slice(0, i).join('\n\n').trimEnd();
     seen.add(p);
+    const was = before.get(p) ?? [];
+    if (!strict && was.length) {
+      repeated.add(i);
+      // A loop: the same paragraph straight after itself, or the paragraph after it coming round too (a cycle), or a
+      // paragraph a fourth time. A chorus or a row a few times with new text between is not.
+      if (was.at(-1) === i - 1 || was.some(j => cycleGoesOn(normed, j + 1, i + 1, last)) || was.length + 1 >= PARAGRAPH_TIMES) return paras.slice(0, i).join('\n\n').trimEnd();
+    }
+    was.push(i);
+    before.set(p, was);
   }
+  // The paragraph still being written, while it reads as a copy of an earlier one.
+  if (!strict && normed[last] && normed.some((p, j) => j < last && p.length >= 30 && p.startsWith(normed[last]))) repeated.add(last);
+  // Sentences come in order, so the paragraph each is in moves only forward.
+  let para = 0;
+  const inRepeated = (index: number) => {
+    while (para + 1 < starts.length && starts[para + 1] <= index) para++;
+    return repeated.has(para);
+  };
   const counts = new Map<string, number>();
   const secondAt = new Map<string, number>();
   // Each run of words is taken whole and kept only when a full stop, ! or ? ends it. The pattern with the stop required
   // tried again from every letter of a long run with none (a list, a run of x's): 40,000 such characters took 4 s a look,
   // and the whole app stood still while an answer like that streamed.
   // `sentences` false: a plan's steps repeat whole sentences by design ("Link styles.css in the head." in every page's
-  // brief), and this check cut Qwen 4's plans after three or four steps (8 Dec 2026); a paragraph twice still ends it.
+  // brief), and this check cut Qwen 4's plans after three or four steps (8 Dec 2026); a loop of paragraphs still ends it.
   if (!sentences) return repeatedCode(text, code);
   for (const m of text.matchAll(/[^.!?\n]+[.!?]?/g)) {
-    if (!/[.!?]$/.test(m[0]) || inCode(m.index)) continue;
+    if (!/[.!?]$/.test(m[0]) || inCode(m.index) || inRepeated(m.index)) continue;
     const s = norm(m[0]);
     if (s.length < 25) continue;
     const n = (counts.get(s) ?? 0) + 1;
@@ -729,6 +1280,21 @@ export function repeatCut(text: string, sentences = true): string | null {
     if (n === 3) return text.slice(0, secondAt.get(s)).trimEnd();
   }
   return repeatedCode(text, code);
+}
+
+/** How many times a paragraph may come, with new text between, before it counts as a loop (the fourth ends it). */
+export const PARAGRAPH_TIMES = 4;
+
+/**
+ * After a paragraph came again, the one after it repeats the one after its earlier copy: a cycle (A B A B). The one
+ * after may still be being written (`last`): then its first 30 characters (or all of a shorter one) are enough.
+ */
+function cycleGoesOn(normed: string[], was: number, now: number, last: number): boolean {
+  const old = normed[was];
+  const next = normed[now];
+  if (now > last || !old || !next) return false;
+  if (now < last) return next === old;
+  return next.length >= Math.min(30, old.length) && old.startsWith(next);
 }
 
 /** The same eight lines (160 characters or more) a third time inside a code block: cut where the second began. */
@@ -793,6 +1359,9 @@ function sameRunCut(text: string): string | null {
 export function repeatWatch(sentences = true): (text: string) => string | null {
   let at = 0;
   return text => {
+    // A new round of the same answer (after its tool calls) starts again from no text: so does the watch, or a loop in
+    // it went unseen until it passed the last round's length (chat core C5: caught after 170 repeats, not 2).
+    if (text.length < at) at = 0;
     if (text.length - at < Math.max(200, at / 16)) return null;
     at = text.length;
     return repeatCut(text, sentences);
@@ -835,6 +1404,8 @@ export interface Streamed {
   longestGap?: number;
   /** Set when the model went quiet for this many seconds part-way and the answer was ended there (it is offered Continue). */
   stalled?: number;
+  /** How the word-pieces came from the runner, every round (src/delivery.ts): worked out only when asked (a Max answer). */
+  delivery?: () => DeliveryRead | null;
 }
 
 /** An answer that has begun and then gets no word-piece for this long is ended and offered Continue: a hung runner, not a slow one. */
@@ -867,6 +1438,11 @@ export type ThoughtStop = 'loop' | 'long' | 'hurry';
  */
 export interface AskOpts {
   plain?: boolean;
+  /**
+   * TOMLIN's own housekeeping ask (a fold's summary): the person's standing rules are not added. A small model copied them
+   * into the summary ("no deletions or changes without consent. Password handling strict"), and they took its room.
+   */
+  noRules?: boolean;
   /** false: the repeat watch lets a sentence come again (a plan's briefs share sentences); see repeatCut. */
   repeatSentences?: boolean;
   think?: boolean;
@@ -908,6 +1484,11 @@ export interface AskOpts {
   web?: { seed: string[]; perCall: number; total: number };
   /** Inside a round of tool calls: the calls and what they gave so far, sent after the turns (set by streamChat). */
   toolTurns?: Record<string, unknown>[];
+  /**
+   * The pictures tools sent in the latest round that brought any, by tool_call_id, for a model that can see them: added
+   * to those tool messages as they are sent (src/toolpics.ts), never kept in toolTurns (set by streamChat).
+   */
+  toolPics?: { id: string; pictures: ToolPicture[] }[];
   /** How many times this answer's tool turns were compacted after the context filled (set by streamChat; src/workfold.ts). */
   compacts?: number;
   /** Told when the context filled part-way and the tool turns were compacted to go on. */
@@ -927,6 +1508,18 @@ export interface AskOpts {
   callsSeen?: { before: CallSeen[]; block: CallSeen[] };
   /** The tools whose last call could not be read and was asked for again: a second broken one is not asked again (set by streamChat). */
   retrying?: string[];
+  /** The calls made in each of the last LOOP_TIMES - 1 rounds of this answer, by name and arguments (set by streamChat). */
+  roundCalls?: string[][];
+  /** The answer was asked again once with ToolBox.recheck's correction: not rechecked again (set by streamChat). */
+  rechecked?: boolean;
+  /** Rounds of this answer not counted, all their calls refused by safe mode (src/rounds.ts freeRound; set by streamChat). */
+  freeRounds?: number;
+  /**
+   * The caller asks for words itself when the answer comes back empty after tool calls (Help, src/server/help.ts, with
+   * its own words for a place it showed): the engine's own ask (EMPTY_AGAIN) is then not made, so the model is not
+   * asked twice.
+   */
+  ownEmptyAgain?: boolean;
   /** The timings of each round of this answer, kept as the rounds go by (set by streamChat; src/speedline.ts). */
   tally?: AnswerTally;
   /** Pictures for a model here started with its vision add-on, each on the message it came with (src/askpics.ts). */
@@ -963,11 +1556,18 @@ export interface ToolBox {
   onBroken?: (name: string, why: string) => void;
   /** Told of a call written to a tool that was not offered (answered "no tool called …"), with its name. */
   onMissing?: (name: string) => void;
+  /** Told of a call not run because it was made word for word in each of the rounds before (REPEATED_CALL), with its name. */
+  onRepeat?: (name: string) => void;
   /** Whether a call by this name may run beside the others in its round (unset: one after another). */
   parallel?: (name: string) => boolean;
   /** A long answer's tool turns made smaller before the next ask (src/researchtools.ts foldToolTurns). Unset: sent whole. */
   fold?: (turns: Record<string, unknown>[]) => Record<string, unknown>[];
   rounds: number;
+  /**
+   * Told once when the rounds are used up with the model still calling tools: it is asked for its answer with the
+   * tools off, with `rounds` the limit it reached (grown ones too). Not for Answer now or any other last ask.
+   */
+  onOutOfRounds?: (rounds: number) => void;
   /**
    * More rounds for an answer that is getting on (src/rounds.ts): when `rounds` are used up, `step` more while the last
    * block read or saved a file it had not before and did not loop, never past `most`. Unset: `rounds` is the end.
@@ -978,6 +1578,22 @@ export interface ToolBox {
    * could-not-be-read error and asked for again (`retried`), and every call still broken on its second try (`failed`).
    */
   stats?: { calls: number; retried: number; failed: number };
+  /**
+   * Asked of an answer that ended in words with no call, while rounds are left: a correction to ask it once more with
+   * (its tools still on, its words kept as a draft), or '' to keep it. An answer that says "Saved notes.md" with no
+   * save made is asked to save it or say it did not (src/filetools.ts claimRecheck). Never asked of the answer to it.
+   */
+  recheck?: (text: string) => string;
+  /**
+   * The answer was offered a program's MCP tools: `recheck` asks again when it claims a change there with no call
+   * (src/claims.ts). Goes over the link (src/jobrun/tooltalk.ts), so the model's PC builds that recheck itself.
+   */
+  claimCheck?: boolean;
+  /**
+   * The pictures a call sent back that the model is to be shown, asked with the exact result text `run` gave (taken
+   * once; src/toolpics.ts PictureShelf). Unset, or none: the result goes as text only.
+   */
+  picturesOf?: (result: string) => ToolPicture[];
 }
 
 /**
@@ -1102,6 +1718,8 @@ export interface AnswerTally {
   tools: number;
   /** The first round's request as the runner got it, without the person's messages (src/sentlast.ts). */
   sent?: SentRecord;
+  /** When each word-piece came, every round (src/delivery.ts); a gap between rounds (tool calls) is not counted. */
+  pace?: Watch;
 }
 
 /**
@@ -1111,12 +1729,14 @@ export interface AnswerTally {
 export async function streamChat(base: string, model: string, turns: ChatTurn[], onText: (text: string) => void, signal: AbortSignal, maxTokens = MAX_ANSWER, opts: AskOpts = {}): Promise<Streamed> {
   // A round inside an answer that is already counted adds to its tally; the first one owns it and writes the line.
   if (opts.tally) return streamRound(base, model, turns, onText, signal, maxTokens, opts);
-  const tally: AnswerTally = { rounds: [], tools: 0 };
+  const pace = deliveryWatch();
+  const tally: AnswerTally = { rounds: [], tools: 0, pace };
   try {
     const got = await streamRound(base, model, turns, onText, signal, maxTokens, { ...opts, tally });
+    pace.done();
     const rounds = sumRounds(tally.rounds);
     if (tally.sent) noteSent(tally.sent);
-    return { ...got, ...(rounds ? { rounds } : {}), ...(tally.sent ? { sent: tally.sent } : {}) };
+    return { ...got, ...(rounds ? { rounds } : {}), ...(tally.sent ? { sent: tally.sent } : {}), delivery: () => pace.result() };
   } finally {
     // Not waited for: the answer is not held back for a line in the log.
     void writeSpeedLine(opts.raise?.base ?? base, model, turns, tally);
@@ -1129,7 +1749,7 @@ async function writeSpeedLine(base: string, model: string, turns: ChatTurn[], ta
     const sum = sumRounds(tally.rounds);
     if (!sum) return;
     const ctx = await contextOf(base);
-    log.info('speed', speedLine({ model, sum, ...(ctx ? { ctx } : {}), tools: tally.tools, systemChars: withRules(turns).filter(t => t.role === 'system').reduce((n, t) => n + t.content.length, 0) }));
+    log.info('speed', speedLine({ model, sum, ...(ctx ? { ctx } : {}), tools: tally.tools, systemChars: withRules(turns, rulesHere()).filter(t => t.role === 'system').reduce((n, t) => n + t.content.length, 0) }));
   } catch {
     // A line that cannot be written never costs an answer.
   }
@@ -1167,6 +1787,9 @@ export async function contextOf(base: string): Promise<number> {
   }
 }
 
+/** Whose standing rules this request gets: work for a linked PC (the meter's scope says whom) gets only what it sent. */
+const rulesHere = () => rulesNow(!!scope.getStore()?.forPc);
+
 async function streamRound(base: string, model: string, turns: ChatTurn[], onText: (text: string) => void, signal: AbortSignal, maxTokens = MAX_ANSWER, opts: AskOpts = {}): Promise<Streamed> {
   // The runner was started again with a larger context part-way (opts.raise): every later round goes to its new address.
   if (opts.raise?.base) base = opts.raise.base;
@@ -1192,6 +1815,8 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
   let hurry: (() => void) | null = null;
   // Tools: offered while rounds are left; the last round says none may be called, so the model answers in words.
   const round = opts.round ?? 0;
+  // The rounds used up with calls in the last one: this is the ask with the tools off (Answer now and the like are final).
+  if (opts.tools && round > 0 && round >= opts.tools.rounds && !opts.final) opts.tools.onOutOfRounds?.(opts.tools.rounds);
   const inTemplate = !!opts.tools && toolsInTemplate(model);
   // In the template, the tools are left out once the rounds are used up (llama.cpp's own: tool_choice none).
   const tools = !opts.tools ? {} : inTemplate ? (round >= opts.tools.rounds ? {} : { chat_template_kwargs: { ...((style.sampling.chat_template_kwargs as Record<string, unknown> | undefined) ?? {}), tools: opts.tools.defs } }) : { tools: opts.tools.defs, tool_choice: round >= opts.tools.rounds ? 'none' : 'auto' };
@@ -1204,7 +1829,8 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       unanswered = true;
       ac.abort();
     }, stallMs * QUIET_START);
-    const request = { messages: [...withPictures(turnsFor(withRules(turns), style), opts.pictures ?? []), ...(opts.toolTurns ?? [])], stream: true, max_tokens: maxTokens, ...style.sampling, ...tools, return_progress: true };
+    // The standing rules of the person asking: this PC's owner's, or for work a linked PC asked, the ones it sent (SEC-02).
+    const request = { messages: [...withPictures(turnsFor(opts.noRules ? turns : withRules(turns, rulesHere()), style), opts.pictures ?? []), ...withToolPictures(opts.toolTurns ?? [], opts.toolPics)], stream: true, max_tokens: maxTokens, ...style.sampling, ...tools, return_progress: true };
     // What the runner gets, noted once an answer (its first round): never the person's messages, only their lengths.
     if (opts.tally && !opts.tally.sent) opts.tally.sent = sentOf(model, request);
     let res: Response;
@@ -1223,10 +1849,14 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     } finally {
       clearTimeout(firstReply);
     }
-    if (!res.ok || !res.body) {
-      const all = await res.text().catch(() => '');
+    /**
+     * What the runner refused with, before the stream or part-way through it (`status` 0): the context-full path
+     * (compact, then raise) or the error in words. Part-way it was skipped as a line with no choices, so the answer ended
+     * empty or cut with no reason and the context-full path was never tried (tool audit T4).
+     */
+    const refused = async (all: string, status: number): Promise<Streamed> => {
       const said = plainReply(all);
-      if (res.status === 400 && turns.at(-1)?.role === 'assistant' && /prefill/i.test(said)) throw new NoPrefill(said);
+      if (status === 400 && turns.at(-1)?.role === 'assistant' && /prefill/i.test(said)) throw new NoPrefill(said);
       const full = contextFull(all);
       // Filled part-way through a tool answer: compacted with a handoff and asked again (at most MAX_COMPACTS times),
       // so the rounds already done are not lost (17 Dec 2026: a Rust hire lost three turns of saves at 64k).
@@ -1246,8 +1876,17 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
         return streamChat(up, model, turns, onText, signal, maxTokens, opts);
       }
       if (full) throw full;
-      throw new Error(`The model server answered ${res.status}: ${said}`);
-    }
+      if (status) throw new Error(`The model server answered ${status}: ${said}`);
+      let words = said;
+      try {
+        const e = (JSON.parse(all) as { error?: unknown }).error;
+        words = String(typeof e === 'string' ? e : ((e as { message?: unknown } | null)?.message ?? said)).slice(0, 200);
+      } catch {
+        // Not JSON: said as it came.
+      }
+      throw new Error(`The model server failed part-way through the answer: ${words}`);
+    };
+    if (!res.ok || !res.body) return refused(await res.text().catch(() => ''), res.status);
     let raw = '';
     let reasoning = '';
     // Timed by a clock that only goes forward, not the PC's clock: one put right part way never looks like a stall.
@@ -1279,7 +1918,9 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       latest = thought;
       if (thoughtEnd || thought.length - checkedAt < 200) return;
       checkedAt = thought.length;
-      if (thought.length > room * 3) halt('long');
+      // Its room is in word-pieces: about 3 characters each in English, about one each in Chinese, Japanese or Korean,
+      // which never reached 3 characters a piece before the runner's own limit, so no answer came (chat core C2).
+      if (thought.length > room * 3 || pieces > room) halt('long');
       else if (!asking && clock() >= quietUntil && thinkingLoops(thought.slice(loopFrom))) {
         if (!opts.loopAsk) return halt('loop');
         asking = true;
@@ -1331,6 +1972,8 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     watchdog.unref();
     // Tool calls, as they stream in: each by its index, its name once, its arguments in pieces.
     const calls: { id: string; name: string; args: string }[] = [];
+    // An error the runner sent after the stream opened, as it came (handled by `refused` once the stream is left).
+    let streamFault = '';
     let buffer = '';
     const decoder = new TextDecoder();
     try {
@@ -1355,6 +1998,10 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
           // A line that is JSON but no message (a bare null, a number) is skipped like one that is not JSON: it ended the
           // whole answer with a code error (stress test CHAT-S7, 5 Dec 2026).
           if (!msg || typeof msg !== 'object') continue;
+          if ((msg as { error?: unknown }).error && !Array.isArray(msg.choices)) {
+            streamFault = data;
+            break;
+          }
           // Only a line the runner really sent counts as heard (a piece, reading progress, its timings): a stream of junk
           // kept the quiet limit from ever ending the answer (stress test CHAT-S8, 5 Dec 2026).
           if ((Array.isArray(msg.choices) || (msg as { prompt_progress?: unknown }).prompt_progress || msg.timings)) heardAt = clock();
@@ -1366,7 +2013,11 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
           const thinking = msg.choices?.[0]?.delta?.reasoning_content;
           let callAt = -1;
           for (const c of msg.choices?.[0]?.delta?.tool_calls ?? []) {
-            const k = Number.isInteger(c.index) && c.index! >= 0 && c.index! < 16 ? c.index! : calls.length;
+            // No index (a server other than llama.cpp): the piece adds to the last call, unless it starts a new one
+            // (a new id, or a name when the last call already has one).
+            const last = calls.length - 1;
+            const fresh = last < 0 || !calls[last] || (!!c.id && !!calls[last].id && c.id !== calls[last].id) || (!!c.function?.name && !!calls[last].name);
+            const k = Number.isInteger(c.index) && c.index! >= 0 && c.index! < 16 ? c.index! : fresh ? calls.length : last;
             calls[k] ??= { id: '', name: '', args: '' };
             if (c.id) calls[k].id = c.id;
             if (c.function?.name && !calls[k].name) calls[k].name = c.function.name;
@@ -1378,6 +2029,7 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
             pieces++;
             const now = clock();
             if (lastAt) longestGap = Math.max(longestGap, now - lastAt);
+            opts.tally?.pace?.text(now, lastAt > 0);
             lastAt = now;
             firstAt ||= lastAt;
             if (pieces > overrunAt(maxTokens) && !overran) {
@@ -1397,7 +2049,7 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
           if (piece) {
             raw += piece;
             // Calls written as text (tools in the template) are never shown as words, nor the start of one coming.
-            const shown = inTemplate ? visibleText(raw).replace(/<tool_call>[\s\S]*$|<function=[\s\S]*$|<[a-z_=]*$/, '').trimEnd() : visibleText(raw);
+            const shown = inTemplate ? withoutCallComing(visibleText(raw)) : opts.tools ? withoutAnyCall(visibleText(raw)) : visibleText(raw);
             // Still inside <think> tags: the working grows, nothing of the answer yet.
             if (!shown && /<think>/.test(raw)) {
               if (unasked) sawReasoning(model);
@@ -1422,12 +2074,21 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
             if (n) readTokens = n;
           }
         }
+        if (streamFault) break;
       }
     } catch (error) {
       if (!(stopped || stalled || overran) || signal.aborted) throw error;
     } finally {
       clearInterval(watchdog);
       loopOver.abort();
+    }
+    if (streamFault && !signal.aborted) {
+      // Nothing of the answer yet: handled as a refusal before the stream (compacted or raised when the context filled).
+      // Part-way, the words so far are not passed off as the whole answer.
+      if (!visibleText(raw).trim() && !calls.some(c => c?.name)) return refused(streamFault, 0);
+      const full = contextFull(streamFault);
+      if (full) throw full;
+      return refused(streamFault, 0);
     }
     if (overran) cut = true;
     if (silent && !signal.aborted) {
@@ -1456,8 +2117,12 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     // The model asked for tools: each one is run, and it is asked again with what they gave (the answer so far is
     // written afresh), until it answers in words or the rounds are used up.
     // A Mistral model's call written as text (name[ARGS]{…}) is run as the call it is, when the runner gave no call itself.
-    const mistral = opts.tools && !why && !calls.some(c => c?.name) ? argsCalls(visibleText(raw), toolNames(opts.tools.defs)) : null;
-    const written = mistral && !mistral.calls.length && !mistral.broken?.length && opts.tools ? qwenCalls(visibleText(raw), opts.tools.defs) : mistral;
+    // Then a Qwen call written as text; neither when it is quoted in a code block, nor in template mode when words follow it (T11).
+    const inText = opts.tools && !why && !calls.some(c => c?.name) ? textCalls(visibleText(raw), opts.tools.defs, inTemplate) : null;
+    // No words and no call, but a whole call to an offered tool ends the working (a Qwen model wrote it before </think>,
+    // so the runner put it in the reasoning): it is run, not lost with an empty answer (tool audit T6).
+    const inThought = inText && !inText.calls.length && !inText.missing?.length && !inText.broken?.length && !visibleText(raw).trim() ? thoughtCalls(all, opts.tools!.defs) : null;
+    const written = inThought ?? inText;
     // A written call to a tool it was not offered is answered "no tool called …" (below), not taken out with the answer.
     const notOffered = (written as { missing?: { id: string; name: string; args: string }[] } | null)?.missing ?? [];
     // A written call to an offered tool that is not whole JSON is answered "could not be read" (below), not left as words.
@@ -1469,10 +2134,16 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       // round writes it. They are kept as a draft, folded above the answer.
       const draft = (writtenAll.length ? written!.before : visibleText(raw)).trim();
       onText('');
-      const ids = asked.map((c, i) => c.id || `call_${round}_${i}`);
+      const ids = asked.map(c => c.id || callId());
       // Arguments that are not a JSON object (cut by the length limit, or a small model's broken JSON) are sent back as
       // {}: llama-server refuses the whole next ask over them (a 500, measured). The call is not run (below).
-      const said: Record<string, unknown>[] = [{ role: 'assistant', content: writtenAll.length ? written!.before : visibleText(raw), tool_calls: asked.map((c, i) => ({ id: ids[i], type: 'function', function: { name: c.name, arguments: jsonObject(c.args) ? c.args : '{}' } })) }];
+      // The round's working goes back with its calls, so the next round goes on from it rather than reasoning afresh:
+      // GPT-OSS, Qwen with Think, GLM and DeepSeek expect it, and llama.cpp's templates read it (tool audit T5). Only
+      // inside this answer (the tool turns are this answer's own), its last REASONING_BACK characters, and without the
+      // calls themselves when they were taken from it (T6).
+      const working = (inThought ? inThought.thought : all).trim();
+      const back = working.length > REASONING_BACK ? working.slice(-REASONING_BACK) : working;
+      const said: Record<string, unknown>[] = [{ role: 'assistant', content: writtenAll.length ? written!.before : visibleText(raw), ...(back ? { reasoning_content: back } : {}), tool_calls: asked.map((c, i) => ({ id: ids[i], type: 'function', function: { name: c.name, arguments: jsonObject(c.args) ? c.args : '{}' } })) }];
       // Calls the tools say may run side by side (web pages: each site keeps its own pace, so two sites take turns) start
       // at once; the others run one after another, in order. The results go back in the order they were asked.
       const tools = opts.tools;
@@ -1482,12 +2153,47 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       const before = new Set(opts.retrying ?? []);
       const retrying = new Set(before);
       const answers = new Map<(typeof asked)[number], string>();
+      // A name the tools do not offer is missing however it came: written in the text, or a native call (llama-server
+      // passes any name). It used to reach tools.run, which asked the person to allow a tool that does not exist, and
+      // the tool test did not count it as broken (tool audit T2).
+      const offeredNames = new Set(toolNames(tools.defs));
+      // At most MAX_ROUND_CALLS run in one round, and the same call once: a small model in a repeat wrote one call 40
+      // times before its length limit, and every copy ran (tool audit T13). The rest are answered in words.
+      const ranThisRound = new Set<string>();
+      // Every whole call of this round, run or not, for the repeat across rounds (REPEATED_CALL).
+      const madeThisRound = new Set<string>();
+      // The round ended at the length limit inside its last call (never closed): that call is not run, even when what was
+      // written of it reads as whole (an XML value runs to the end), and the model is told it was cut (seen on the Z820: a
+      // 600-line save stopped at line 486 was saved, and the model said all 600 were).
+      const cutOne = cut ? cutInside(writtenAll.length ? { text: inThought ? all : visibleText(raw), calls: written!.calls, broken: brokenWritten } : null, asked) : null;
       for (const c of asked) {
         if (tools.stats) tools.stats.calls++;
-        const missing = notOffered.includes(c);
+        if (c === cutOne) {
+          if (tools.stats) tools.stats.retried++;
+          retrying.add(c.name);
+          tools.onBroken?.(c.name, 'it was cut off by the length limit');
+          answers.set(c, cutCall(c.name));
+          continue;
+        }
+        const missing = notOffered.includes(c) || !offeredNames.has(c.name);
         const why = missing ? '' : callProblem(tools.defs, c.name, c.args);
         if (!missing && !why) {
+          // A whole number where the tool takes text goes to it as that text.
+          c.args = numbersAsText(tools.defs, c.name, c.args);
           retrying.delete(c.name);
+          const same = `${c.name}\u0000${c.args.trim()}`;
+          const recent = opts.roundCalls ?? [];
+          // Spacing in the JSON does not make it another call.
+          const key = `${c.name}\u0000${jsonObject(c.args) ? JSON.stringify(JSON.parse(c.args)) : c.args.trim()}`;
+          madeThisRound.add(key);
+          if (ranThisRound.has(same)) answers.set(c, SAME_CALL);
+          else if (recent.length >= LOOP_TIMES - 1 && recent.slice(-(LOOP_TIMES - 1)).every(r => r.includes(key))) {
+            // Made word for word in each of the rounds before: a loop across rounds (T13 counts only within one).
+            answers.set(c, REPEATED_CALL);
+            tools.onRepeat?.(c.name);
+          }
+          else if (ranThisRound.size >= MAX_ROUND_CALLS) answers.set(c, TOO_MANY_CALLS);
+          else ranThisRound.add(same);
           continue;
         }
         const again = before.has(c.name);
@@ -1502,7 +2208,9 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
         if (answer !== undefined) return answer;
         tools.onCall?.(c.name, c.args);
         try {
-          return await tools.run(c.name, c.args, signal, round);
+          // Stop ends the wait at once, even for a tool that does not heed the signal (a command, a screen tool): the
+          // answer stayed "working" up to a command's 5 minutes (tool audit T3). The tool itself is told by the signal.
+          return await untilStopped(tools.run(c.name, c.args, signal, round), signal);
         } catch (e) {
           if (signal.aborted) throw e;
           // In plain words, without full paths (FILES-S2, S7, S10, 5 Dec 2026).
@@ -1512,22 +2220,48 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       const side = asked.map(c => (tools.parallel?.(c.name) ? one(c) : null));
       // A side-by-side call that fails while another is awaited is caught when its turn comes (not left unhandled).
       for (const p of side) p?.catch(() => undefined);
-      for (const [i, c] of asked.entries()) said.push({ role: 'tool', tool_call_id: ids[i], content: await (side[i] ?? one(c)) });
+      // Pictures a call sent back, for a model that can see them: only this round's are shown from here on (the newest
+      // round that brought any), within TOOL_PICS_ROUND and TOOL_PICS_BYTES, so they never pile up in the context.
+      const roundPics: { id: string; pictures: ToolPicture[] }[] = [];
+      let picsLeft: ToolPicture[] | null = null;
+      const contents: string[] = [];
+      for (const [i, c] of asked.entries()) {
+        const content = await (side[i] ?? one(c));
+        contents.push(content);
+        said.push({ role: 'tool', tool_call_id: ids[i], content });
+        const pics = tools.picturesOf?.(content) ?? [];
+        if (pics.length) roundPics.push({ id: ids[i], pictures: pics });
+      }
+      if (roundPics.length) {
+        picsLeft = capPictures(roundPics.flatMap(p => p.pictures));
+        const keep = new Set(picsLeft);
+        for (const p of roundPics) p.pictures = p.pictures.filter(x => keep.has(x));
+      }
+      const toolPics = picsLeft ? roundPics.filter(p => p.pictures.length) : opts.toolPics;
       // A tool box that grows: the calls are kept, and when this was its last round, another block is granted while
       // the answer is getting on (src/rounds.ts). Checked before the next ask, which is the one sent with the tools off.
       let seen = opts.callsSeen;
       let box = tools;
+      // A round whose every call Blender's safe mode refused ran nothing: it is not counted (one more round), at most
+      // FREE_ROUNDS an answer, so a model that keeps sending refused scripts still ends (Blender test, 27 Dec 2026).
+      const free = freeRound(contents) && (opts.freeRounds ?? 0) < FREE_ROUNDS;
+      if (free) box = { ...box, rounds: box.rounds + 1 };
       if (tools.grow) {
-        seen = { before: seen?.before ?? [], block: [...(seen?.block ?? []), ...asked.map(c => ({ name: c.name, args: c.args }))] };
-        if (round + 1 >= tools.rounds) {
-          const more = grownRounds(tools.rounds, tools.grow, seen.before, seen.block, wasFolded(opts.toolTurns ?? []));
-          if (more > tools.rounds) {
-            box = { ...tools, rounds: more };
+        seen = { before: seen?.before ?? [], block: [...(seen?.block ?? []), ...asked.map((c, i) => ({ name: c.name, args: c.args, ok: !toolFailed(contents[i] ?? '') }))] };
+        if (round + 1 >= box.rounds) {
+          const more = grownRounds(box.rounds, tools.grow, seen.before, seen.block, wasFolded(opts.toolTurns ?? []));
+          if (more > box.rounds) {
+            box = { ...box, rounds: more };
             seen = { before: [...seen.before, ...seen.block], block: [] };
           }
         }
       }
-      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), retrying: [...retrying], toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : await foldNow(opts.raise?.base ?? base, turns, [...(opts.toolTurns ?? []), ...said], maxTokens), round: round + 1 });
+      // A long tool box (12 rounds or more: files, MCP, research) tells the model when ROUNDS_WARN are left, after this
+      // round's last result, so a build is finished and saved rather than cut off (a CAD build ran out mid-way, 27 Dec).
+      const left = box.rounds - (round + 1);
+      const lastSaid = said[said.length - 1];
+      if (box.rounds >= 12 && left === ROUNDS_WARN && lastSaid?.role === 'tool' && typeof lastSaid.content === 'string') lastSaid.content = `${lastSaid.content}\n\n${roundsLeftLine(left)}`;
+      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), ...(free ? { freeRounds: (opts.freeRounds ?? 0) + 1 } : {}), retrying: [...retrying], ...(toolPics?.length ? { toolPics } : {}), roundCalls: [...(opts.roundCalls ?? []), [...madeThisRound]].slice(-(LOOP_TIMES - 1)), toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : await foldNow(opts.raise?.base ?? base, turns, [...(opts.toolTurns ?? []), ...said], maxTokens), round: round + 1 });
       const drafts = [draft, ...(next.drafts ?? [])].filter(Boolean);
       return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds, ...(drafts.length ? { drafts } : {}) };
     }
@@ -1536,8 +2270,11 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     // place of an empty answer, with a plain note (workingInstead).
     if (why && !signal.aborted && !opts.final) {
       // What the tools gave goes with it (Answer now in a later round must not lose the pages read), calls off.
-      const web = opts.tools && opts.toolTurns?.length ? { tools: opts.tools, toolTurns: opts.toolTurns, round: opts.tools.rounds } : {};
-      const again = await streamChat(base, model, withWorking(turns, all), onText, signal, Math.max(512, maxTokens - room), { plain: opts.plain, final: true, ...(opts.tally ? { tally: opts.tally } : {}), ...(opts.thinkSwitch !== undefined ? { thinkSwitch: opts.thinkSwitch } : {}), ...web, ...(opts.pictures ? { pictures: opts.pictures } : {}) });
+      const web = opts.tools && opts.toolTurns?.length ? { tools: opts.tools, toolTurns: opts.toolTurns, round: opts.tools.rounds, ...(opts.toolPics ? { toolPics: opts.toolPics } : {}) } : {};
+      // noRules stays: a summary asked without the standing rules does not get them here (Codex audit, finding 15).
+      const againOpts = { plain: opts.plain, final: true, ...(opts.noRules ? { noRules: true } : {}), ...(opts.tally ? { tally: opts.tally } : {}) };
+      const againMore = { ...(opts.thinkSwitch !== undefined ? { thinkSwitch: opts.thinkSwitch } : {}), ...web, ...(opts.pictures ? { pictures: opts.pictures } : {}) };
+      const again = await streamChat(base, model, withWorking(turns, all, !!opts.tools), onText, signal, Math.max(512, maxTokens - room), { ...againOpts, ...againMore });
       if (!again.text.trim() && !signal.aborted) {
         const instead = workingInstead(all);
         if (instead) {
@@ -1551,6 +2288,14 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
     // tool_choice none): never shown as the answer. It is asked once more, told it has no calls left; whatever markup
     // that still holds is taken out (1 Dec, 2.2.18: a "look it up, then save it" answer ended as a raw web_search call).
     const said = why ? '' : visibleText(raw);
+    // A round after tool calls that ended with neither calls nor words: asked once more, tools off, to answer in words
+    // (gpt-oss-20b: 2 of 566 soak answers ended so after one call, and a subagent's last web round, 26-27 Dec 2026).
+    // Only once (final), and not after a stop, a cut, or working stopped for going round in circles.
+    if (!said.trim() && !why && !cut && opts.tools && opts.toolTurns?.length && !opts.final && !opts.ownEmptyAgain && !signal.aborted) {
+      onText('');
+      const again = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, final: true, round: opts.tools.rounds, toolTurns: [...opts.toolTurns, { role: 'user', content: EMPTY_AGAIN }] });
+      return { ...again, thought: [thought, again.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + again.thoughtSeconds };
+    }
     if (said && opts.tools && round >= opts.tools.rounds && hasToolMarkup(said) && !signal.aborted) {
       if (!opts.final) {
         onText('');
@@ -1562,13 +2307,42 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       if (!signal.aborted) answered.on?.(base, perSecond ?? null);
       return { text: left || OUT_OF_ROUNDS_SAID, tokens, perSecond, read, readTokens, cut: false, thought, thoughtSeconds };
     }
+    // Words that claim what the tools did not do (a save never made): asked once more, its tools still on, with the
+    // correction after its words, which are kept as a draft ("Before it checked"). Not on the last round, a cut or a
+    // stopped answer, after Answer now, or for the answer to the correction.
+    const fix = !why && !cut && !asked.length && !opts.final && !opts.rechecked && opts.tools?.recheck && round < opts.tools.rounds && !signal.aborted && !opts.hurry?.aborted ? opts.tools.recheck(visibleText(raw)) : '';
+    if (fix) {
+      const draft = visibleText(raw).trim();
+      onText('');
+      const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, rechecked: true, toolTurns: [...(opts.toolTurns ?? []), { role: 'assistant', content: draft }, { role: 'user', content: fix }], round });
+      const drafts = [draft, ...(next.drafts ?? [])].filter(Boolean);
+      return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds, ...(drafts.length ? { drafts } : {}) };
+    }
+    // Template mode hides call markup while it streams; markup that was not run as a call (quoted, or not read) is part of
+    // the answer, so it is shown now: a linked PC and a job step get only what is shown (src/jobrun/who.ts localBrain), and
+    // a call that could not be read used to vanish there, leaving the words before it as the whole answer.
+    // Outside a code block that markup is not shown as written: a plain line says a call was written and not run (unrunOut).
+    const unrun = inTemplate && !why && !signal.aborted && visibleText(raw).trimEnd() !== withoutCallComing(visibleText(raw)) ? unrunOut(visibleText(raw)) : null;
+    if (unrun !== null) onText(unrun);
     // An answer that came back whole: the run history counts it for the runner at `base` (src/server/faults.ts).
     if (!signal.aborted) answered.on?.(base, perSecond ?? null);
-    return { text: why ? '' : visibleText(raw), tokens, perSecond, read, readTokens, cut: cut && !why, thought, thoughtSeconds, ...(why ? { thoughtStopped: why } : {}), ...(firstAt ? { firstWord: Math.round((firstAt - t0) / 1000) } : {}), ...(longestGap >= 1000 ? { longestGap: Math.round(longestGap / 1000) } : {}), ...(stalled ? { stalled } : {}) };
+    return { text: why ? '' : unrun ?? visibleText(raw), tokens, perSecond, read, readTokens, cut: cut && !why, thought, thoughtSeconds, ...(why ? { thoughtStopped: why } : {}), ...(firstAt ? { firstWord: Math.round((firstAt - t0) / 1000) } : {}), ...(longestGap >= 1000 ? { longestGap: Math.round(longestGap / 1000) } : {}), ...(stalled ? { stalled } : {}) };
   } finally {
     signal.removeEventListener('abort', stop);
     if (hurry) opts.hurry?.removeEventListener('abort', hurry);
   }
+}
+
+/** `p`, or a rejection as soon as `signal` ends (its listener taken off either way); `p` failing later is not left unhandled. */
+export function untilStopped<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  p.catch(() => undefined);
+  if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('stopped'));
+  let end = () => undefined as void;
+  const stopped = new Promise<never>((_y, no) => {
+    end = () => no(signal.reason instanceof Error ? signal.reason : new Error('stopped'));
+    signal.addEventListener('abort', end, { once: true });
+  });
+  return Promise.race([p, stopped]).finally(() => signal.removeEventListener('abort', end));
 }
 
 /** True when `text` is a JSON object (what llama-server takes as a tool call's arguments). */

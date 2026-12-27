@@ -92,16 +92,16 @@ export const noticesGet: Routes = {
 export const noticesPost: Routes = {
   '/api/mute': async ({ res, b }) => {
     // Mute or unmute one chat, staff member or job room, or all of them; or the "stuck still tells me" tick.
-    let m = await mutes.get();
-    if ('stuckTells' in b) m = { ...m, stuckTells: b.stuckTells !== false };
-    if ('key' in b) {
-      const key = b.key === 'all' ? 'all' : mute.isKey(b.key) ? b.key : null;
-      const length = b.for === 'off' ? 'off' : mute.isLength(b.for) ? b.for : null;
-      if (!key) return json(res, 400, { error: 'Mute what? That chat, person or job room is not known here.' });
-      if (!length) return json(res, 400, { error: 'Mute for how long? Pick 1 hour, until tomorrow morning or until you unmute.' });
-      m = mute.set(m, key, length);
-    }
-    return json(res, 200, mute.view(await mutes.save(m)));
+    const key = 'key' in b ? (b.key === 'all' ? 'all' : mute.isKey(b.key) ? b.key : null) : undefined;
+    const length = 'key' in b ? (b.for === 'off' ? 'off' : mute.isLength(b.for) ? b.for : null) : undefined;
+    if (key === null) return json(res, 400, { error: 'Mute what? That chat, person or job room is not known here.' });
+    if (length === null) return json(res, 400, { error: 'Mute for how long? Pick 1 hour, until tomorrow morning or until you unmute.' });
+    // Changed from the mutes as they are when it is saved, in their file's turn (jobs round 2, after third audit R04).
+    return json(res, 200, mute.view(await mutes.change(now => {
+      let m = 'stuckTells' in b ? { ...now, stuckTells: b.stuckTells !== false } : now;
+      if (key && length) m = mute.set(m, key, length);
+      return m;
+    })));
   },
   '/api/notes': async ({ res, b }) => {
     // {scratch}: the scratch pad's words; {add, subject?, project?}: a new snippet (global, or kept with that project);

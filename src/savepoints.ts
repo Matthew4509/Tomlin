@@ -5,15 +5,20 @@
 // A folder that already has its own git is never committed to (it could clash with the person's own work): only a .git
 // TOMLIN made itself (it carries the MARK file) is written. Left out: .git, node_modules and the usual build folders,
 // what the folder's own .gitignore names (the plain forms), TOMLIN's .bak copies, half-downloaded .part files, and any
-// file over MAX_FILE_BYTES (said in `left`).
+// file over MAX_FILE_BYTES (said in `left`). Only text and code files and the specialists' work are kept, never hidden files
+// or key files (keptKind), and past MAX_TOTAL_BYTES the biggest files are left out (files audit F4, F5; files round 2).
 // The same for a folder inside the person's own git repository (a .git in a folder above it: gitAbove): a history made
 // there would be a repository inside theirs.
 // Tested in test/savepoints.test.ts.
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import * as clock from './clockguard.ts';
-import { blobIdOfFile, commitFiles, mendedHead, initRepo, inRepoTurn, logOf, readCommit, listTree, shallowOf, storeBlobFile, trimRepo, type Entry } from './gitstore.ts';
+import { SPECIALISTS } from './folders.ts';
+import { looksSecret } from './rules.ts';
+import { TEXT_EXT } from './workspace.ts';
+import { blobIdOfFile, commitFiles, mendedHead, initRepo, inRepoTurn, logOf, readCommit, listTree, safePath, shallowOf, storeBlobFile, trimRepo, type Entry } from './gitstore.ts';
+import { notSaved } from './log.ts';
 
 /** In a .git TOMLIN made: the history is TOMLIN's to write. */
 export const MARK = 'tomlin-savepoints';
@@ -29,6 +34,30 @@ export const FRESH_MS = 3000;
 export const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', '.nuxt', 'target', '__pycache__', '.venv', 'venv', '.cache', 'coverage', '.tomlin-trash']);
 /** Files never kept: TOMLIN's one-step undo copies and half-written files. */
 const SKIP_FILE = /\.(bak|part|tmp)$|^\.tomlin-write-test$/i;
+/**
+ * The most bytes one save point keeps in all (files audit F4: one answer's note made a 67 MB second copy of a folder of
+ * photos). Past it the biggest files are left out (`capped`), so a project with a few long clips or big tables still has
+ * save points for the rest (files round 2: the whole project lost them).
+ */
+export const MAX_TOTAL_BYTES = 200 * 2 ** 20;
+
+/** Key files by their name: a private key, a certificate store, a password database, a VPN profile (files round 2). */
+export const KEY_FILE = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*\.(?:pem|key|pfx|p12|keystore|jks|ppk|gpg|asc|kdbx|ovpn))$/i;
+
+/**
+ * Whether a save point keeps this file (`path` from the folder's top, with forward slashes). Only what TOMLIN's staff can
+ * write, so what an answer changed can be put back: text and code files (the endings the file tools take), and any file
+ * in a specialists folder (the artists' pictures, the Videographer's clips). Never the person's photos, PDFs and videos,
+ * which TOMLIN never writes (F4); never a hidden file or folder (.env, .ssh) nor a key file by its name (KEY_FILE), which a
+ * second copy in a .git would carry wherever the folder goes (files audit F5). A file whose text holds a key is left out
+ * by what it holds (savePoint). By name only real key files: reset-password.html, design-tokens.json and data/*.json are
+ * a project's own work (files round 2).
+ */
+export function keptKind(path: string): boolean {
+  const parts = path.split('/');
+  if (parts.some(p => p.startsWith('.')) || KEY_FILE.test(parts.at(-1) ?? '')) return false;
+  return TEXT_EXT.has(extname(path).toLowerCase()) || parts.slice(0, -1).some(p => p.toLowerCase() === SPECIALISTS);
+}
 
 // gc.auto 0: git (or GitHub Desktop, VS Code) never packs this history by itself. A packed history is one TOMLIN cannot
 // read (src/gitstore.ts reads loose objects only); it is said, never written over (audit 4 Dec 2026, P0-2).
@@ -50,8 +79,15 @@ export function excludeText(old: string | null, now: string[]): string {
   const add = excludeAlways().filter(l => !have.has(l));
   // From the top of the folder ("/"), with git's pattern signs written plain.
   const line = (p: string) => `/${p.replace(/[\\*?[\]]/g, '\\$&').replace(/ $/, '\\ ')}`;
-  return `${top}${add.length ? `${add.join('\n')}\n` : ''}${EXCLUDE_NOW}\n${now.map(line).join('\n')}${now.length ? '\n' : ''}`;
+  return `${top}${add.length ? `${add.join('\n')}\n` : ''}${EXCLUDE_NOW}\n${kindLines().join('\n')}\n${now.map(line).join('\n')}${now.length ? '\n' : ''}`;
 }
+
+/**
+ * keptKind as git's exclude lines: everything left out, then folders, text and code files and the specialists' folders
+ * taken back in, then hidden files and folders out again, and what is always left out once more (git takes the last
+ * line that matches a path, so "!*\/" must not take node_modules back in).
+ */
+const kindLines = (): string[] => ['*', '!*/', ...[...TEXT_EXT].map(e => `!*${e}`), `!**/${SPECIALISTS}/**`, '.*', ...excludeAlways()];
 
 async function writeExclude(dir: string, now: string[]): Promise<void> {
   const file = join(dir, 'info', 'exclude');
@@ -98,6 +134,39 @@ export async function gitAbove(root: string): Promise<string> {
   return '';
 }
 
+/** The folder a path really is (links, junctions, short names and a subst drive followed), for comparing two folders. */
+async function realFolder(path: string): Promise<string> {
+  const real = await realpath(path).catch(() => resolve(path));
+  const plain = real.replace(/[\\/]+$/, '') || real;
+  return process.platform === 'win32' ? plain.toLowerCase() : plain;
+}
+
+/** Whether two paths are the same folder once links and spellings are followed (files audit F6: the guard compared two strings). */
+export async function sameFolder(a: string, b: string): Promise<boolean> {
+  return (await realFolder(a)) === (await realFolder(b));
+}
+
+/** The workspace folder, for placeWhy (set by the server: src/server/core.ts). None in the tests unless they set one. */
+let workspaceOf: (() => Promise<string>) | null = null;
+export const setWorkspaceOf = (fn: (() => Promise<string>) | null): void => {
+  workspaceOf = fn;
+};
+
+/**
+ * Why no save points go in this folder because of where it is ('' when they may): the top of a drive, the workspace
+ * itself, or a folder that holds the workspace (a project in an existing folder above it, Documents say): its history
+ * would hold every chat's folder and every project (files audit F6).
+ */
+async function placeWhy(root: string): Promise<string> {
+  const at = await realFolder(root);
+  if (dirname(resolve(root)) === resolve(root) || /^[a-z]:$/i.test(at) || at === '/') return 'This folder is the top of a drive, so TOMLIN keeps no save points in it: they would copy the whole drive.';
+  const ws = workspaceOf ? await workspaceOf().then(realFolder, () => '') : '';
+  if (!ws) return '';
+  if (ws === at) return 'This folder is the top of the workspace, so TOMLIN keeps no save points in it: they would hold every other project too.';
+  if (ws.startsWith(`${at}${at.endsWith(sep) ? '' : sep}`)) return 'This folder holds the whole workspace, so TOMLIN keeps no save points in it: they would hold every chat\'s folder and every project too.';
+  return '';
+}
+
 /**
  * Why TOMLIN writes no history in this folder ('' when it may, as far as git goes): it has its own git, or it is inside
  * the person's git repository. A history TOMLIN made in such a folder before this was looked for is left as it is (never
@@ -105,6 +174,8 @@ export async function gitAbove(root: string): Promise<string> {
  * and no on or off: nothing more of TOMLIN's is written inside the person's repository.
  */
 export async function noPointsWhy(root: string): Promise<string> {
+  const where = await placeWhy(root);
+  if (where) return where;
   const mine = await exists(join(root, '.git'));
   if (mine && (await historyOf(root)) === 'own') return OWN_WHY;
   const above = await gitAbove(root);
@@ -139,7 +210,8 @@ async function keepUnpacked(dir: string): Promise<void> {
 /** Turns save points off (or on again) for a folder whose history is TOMLIN's. False for the person's own git. */
 export async function setOff(root: string, off: boolean): Promise<boolean> {
   const was = await historyOf(root);
-  if (was === 'own' || was === 'packed' || (await gitAbove(root))) return false;
+  // noPointsWhy: inside the person's git, or a drive's top, the workspace or a folder holding it (no .git made there).
+  if (was === 'own' || was === 'packed' || (await noPointsWhy(root))) return false;
   const dir = join(root, '.git');
   if (was === 'none') await startHistory(dir);
   if (off) await writeFile(join(dir, OFF), 'Save points are off for this folder. Delete this file, or turn them on in TOMLIN, to keep them again.\n');
@@ -186,13 +258,16 @@ export interface KeptFile { path: string; full: string; bytes: number; mtimeMs: 
  * files in the last save point; one the folder's .gitignore names later is kept all the same, as git keeps a file it
  * already tracks (else its newer text was in no save point, and Put back wrote the old one over it: audit P0-1).
  */
-export async function filesToKeep(root: string, tracked: Set<string> = new Set()): Promise<{ files: KeptFile[]; left: string[]; own: string[]; more: boolean }> {
+export async function filesToKeep(root: string, tracked: Set<string> = new Set()): Promise<{ files: KeptFile[]; left: string[]; own: string[]; more: boolean; capped: string[]; withheld: string[] }> {
   const ignored = ignoreTest(await readFile(join(root, '.gitignore'), 'utf8').catch(() => ''));
   const files: KeptFile[] = [];
   const left: string[] = [];
   /** Folders with a history of their own, left to it. */
   const own: string[] = [];
+  /** Key files by their name (KEY_FILE): left out, and named to git so `git status` stays clean. */
+  const withheld: string[] = [];
   let more = false;
+  let total = 0;
   const walk = async (dir: string, rel: string): Promise<void> => {
     const names = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const n of names) {
@@ -202,21 +277,40 @@ export async function filesToKeep(root: string, tracked: Set<string> = new Set()
       if (n.isDirectory()) {
         // A folder with a history of its own (another project's save points, or the person's own git) is its own.
         // One .gitignore names is still read for the files kept in a save point before (as git keeps a tracked file).
+        // A hidden folder (.ssh, .private, .git) is never kept (F5).
         const under = `${path}/`;
-        if (SKIP_DIRS.has(n.name.toLowerCase()) || (ignored(path, true) && ![...tracked].some(p => p.startsWith(under)))) continue;
+        if (n.name.startsWith('.') || SKIP_DIRS.has(n.name.toLowerCase()) || (ignored(path, true) && ![...tracked].some(p => p.startsWith(under)))) continue;
         if (await exists(join(dir, n.name, '.git'))) own.push(path);
         else await walk(join(dir, n.name), path);
+      } else if (n.isFile() && !SKIP_FILE.test(n.name) && !keptKind(path)) {
+        if (!path.split('/').some(p => p.startsWith('.')) && KEY_FILE.test(n.name)) withheld.push(path);
       } else if (n.isFile() && !SKIP_FILE.test(n.name) && (!ignored(path, false) || tracked.has(path))) {
         const s = await stat(join(dir, n.name)).catch(() => null);
         if (!s) continue;
         if (s.size > MAX_FILE_BYTES) left.push(path);
-        else files.push({ path, full: join(dir, n.name), bytes: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs });
+        else {
+          total += s.size;
+          files.push({ path, full: join(dir, n.name), bytes: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs });
+        }
       }
     }
   };
   await walk(root, '');
+  // Past the most a save point keeps: the biggest go first, named in `capped` (a file the same size: by its path).
+  const capped: string[] = [];
+  if (total > MAX_TOTAL_BYTES) {
+    const bySize = [...files].sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
+    const out = new Set<string>();
+    for (const f of bySize) {
+      if (total <= MAX_TOTAL_BYTES) break;
+      out.add(f.path);
+      capped.push(f.path);
+      total -= f.bytes;
+    }
+    files.splice(0, files.length, ...files.filter(f => !out.has(f.path)));
+  }
   files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
-  return { files, left, own, more };
+  return { files, left, own, more, capped, withheld };
 }
 
 // ---- Git's index, so `git status` in the folder says nothing changed ----
@@ -290,10 +384,19 @@ export interface Saved {
   /** Files in it, and the paths changed since the one before (new, changed or gone). */
   files: number;
   changed: string[];
-  /** Left out for their size. */
+  /** Left out for their size (over MAX_FILE_BYTES). */
   left: string[];
+  /** Left out so the save point stays under MAX_TOTAL_BYTES: the biggest files. */
+  capped: string[];
+  /** Left out as key files by their name, or as text that holds a key or a password. */
+  withheld: string[];
   /** Could not be read (open in another program): their last kept text is in this save point. */
   busy: string[];
+  /**
+   * Could not be read for another reason (the disk full, access refused, gone while it was read), each with that reason
+   * in words: their last kept text is in this save point. Never said as "open in another program" (files audit F13).
+   */
+  unread: string[];
 }
 
 /**
@@ -303,34 +406,51 @@ export interface Saved {
 export function savePoint(root: string, message: string | ((changed: string[]) => string), now = Date.now()): Promise<Saved> {
   const dir = join(root, '.git');
   return inRepoTurn(`${dir}#savepoint`, async (): Promise<Saved> => {
-    const none = (why: string): Saved => ({ made: false, why, started: false, files: 0, changed: [], left: [], busy: [] });
+    const none = (why: string): Saved => ({ made: false, why, started: false, files: 0, changed: [], left: [], capped: [], withheld: [], busy: [], unread: [] });
     const was = await historyOf(root);
     const stop = await noPointsWhy(root);
     if (stop) return none(stop);
     if (was === 'packed') return none(PACKED_WHY);
     if (was === 'off') return none('Save points are off for this folder.');
+    const tooMany = (w: { more: boolean }) => (w.more ? `This folder has more than ${MAX_FILES.toLocaleString('en-GB')} files, so TOMLIN keeps no save points in it.` : '');
+    // A new history: the folder is walked first, so one too big to keep is left with no .git at all (files audit F6).
+    const lookedFirst = Date.now();
+    const first = was === 'none' ? await filesToKeep(root) : null;
+    if (first && tooMany(first)) return none(tooMany(first));
     if (was === 'none') await startHistory(dir);
     else await keepUnpacked(dir);
     // The last save point first: its files stay kept even if .gitignore names them now.
     const before = await mendedHead(dir);
     const old = new Map<string, string>();
     if (before) for (const e of await listTree(dir, (await readCommit(dir, before)).tree).catch(() => [] as Entry[])) old.set(e.path, e.id);
-    const looked = Date.now();
-    const { files, left, own, more } = await filesToKeep(root, new Set(old.keys()));
-    if (more) return none(`This folder has more than ${MAX_FILES.toLocaleString('en-GB')} files, so TOMLIN keeps no save points in it.`);
-    // A file unchanged since the last save point (same size and time) is not read again.
+    const looked = first ? lookedFirst : Date.now();
+    const { files, left, own, more, capped, withheld } = first ?? (await filesToKeep(root, new Set(old.keys())));
+    if (tooMany({ more })) return none(tooMany({ more }));
+    // A file unchanged since the last save point (same size and time) is not read again, and its kept object is read in
+    // full at most once a day (storeBlobFile `unchanged`); a put back checks every object it writes out.
     const known = await readIndex(dir);
     const rows: (KeptFile & { id: string })[] = [];
     // Open in another program (Windows will not let it be read): its last kept text stays in this save point, and the
     // index says "look again" (time 0), so git shows it changed. One locked file no longer stops the whole save point.
     const busy: string[] = [];
+    const unread: string[] = [];
+    /** Text that looks like it holds a key or a password (as read_file withholds it): never copied into the history (F5). */
+    const secret: string[] = [];
     for (const f of files) {
       const k = known.get(f.path);
       let id = k && k.bytes === f.bytes && k.mtimeMs === Math.floor(f.mtimeMs) ? k.id : '';
+      if (!id && f.bytes <= DIFF_MAX_BYTES && TEXT_EXT.has(extname(f.path).toLowerCase())) {
+        const text = await readFile(f.full, 'utf8').catch(() => null);
+        if (text !== null && looksSecret(text)) {
+          secret.push(f.path);
+          continue;
+        }
+      }
       try {
+        const unchanged = !!id;
         if (!id) id = (await blobIdOfFile(f.full)).id;
         // Stored as read; a file changed between the two reads is read again at the next save point.
-        if (!(await storeBlobFile(dir, f.full, id))) {
+        if (!(await storeBlobFile(dir, f.full, id, unchanged))) {
           id = (await blobIdOfFile(f.full)).id;
           if (!(await storeBlobFile(dir, f.full, id))) throw new Error('it changed while it was read');
         }
@@ -338,8 +458,10 @@ export function savePoint(root: string, message: string | ((changed: string[]) =
         // the same file time (Windows stamps files by a clock that ticks every 1 to 16 ms, some USB drives every 2 s),
         // and the next save point would take it for unchanged. So its time is not kept: it is read again next time.
         rows.push(f.mtimeMs > looked - FRESH_MS ? { ...f, id, mtimeMs: 0, ctimeMs: 0 } : { ...f, id });
-      } catch {
-        busy.push(f.path);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? '';
+        if (code === 'EBUSY' || code === 'EPERM') busy.push(f.path);
+        else unread.push(`${f.path} (${readFault(e)})`);
         const was = old.get(f.path);
         if (was) rows.push({ ...f, id: was, mtimeMs: 0, ctimeMs: 0 });
       }
@@ -350,8 +472,8 @@ export function savePoint(root: string, message: string | ((changed: string[]) =
     const c = await commitFiles(dir, entries, typeof message === 'function' ? message(changed) : message, now);
     await writeIndex(dir, rows);
     // git is told what was left out, so `git status` shows nothing of it (audit 4 Dec 2026, P2-1). Never a fault of the save point.
-    await writeExclude(dir, [...left, ...own.map(p => `${p}/`)]).catch(() => undefined);
-    return { made: !c.same, why: '', started: was === 'none', id: c.id, files: rows.length, changed: c.same ? [] : changed, left, busy };
+    await writeExclude(dir, [...left, ...capped, ...secret, ...withheld, ...own.map(p => `${p}/`)]).catch(notSaved('savepoint', 'exclude'));
+    return { made: !c.same, why: '', started: was === 'none', id: c.id, files: rows.length, changed: c.same ? [] : changed, left, capped, withheld: [...withheld, ...secret].sort(), busy, unread };
   });
 }
 
@@ -424,21 +546,35 @@ async function afterSaved(root: string, name: (files: number) => string, saved: 
     // A file left out for its size is said the first time only, not under every answer while it is there (P2-8).
     const saidFile = join(root, '.git', LEFT_SAID);
     const saidBefore = new Set((await readFile(saidFile, 'utf8').catch(() => '')).split('\n').filter(Boolean));
-    const big = s.made || s.started ? s.left.filter(p => !saidBefore.has(p)) : [];
+    // The same for the files left out to stay under the cap and the key files left out (files round 2): once each.
+    const outNow = [...s.left, ...s.capped, ...s.withheld];
+    const fresh = (l: string[]) => (s.made || s.started ? l.filter(p => !saidBefore.has(p)) : []);
+    const [big, cut, keys] = [fresh(s.left), fresh(s.capped), fresh(s.withheld)];
     if (s.made || s.started) {
-      if (s.left.length && (big.length || saidBefore.size !== s.left.length)) await writeFile(saidFile, `${s.left.join('\n')}\n`).catch(() => undefined);
-      else if (!s.left.length && saidBefore.size) await rm(saidFile, { force: true }).catch(() => undefined);
+      if (outNow.length && (big.length || cut.length || keys.length || saidBefore.size !== outNow.length)) await writeFile(saidFile, `${outNow.join('\n')}\n`).catch(notSaved('savepoint', saidFile));
+      else if (!outNow.length && saidBefore.size) await rm(saidFile, { force: true }).catch(() => undefined);
     }
-    const left = (big.length ? ` Left out of it for their size (over ${MAX_FILE_BYTES / 2 ** 20} MB): ${big.slice(0, 3).join(', ')}${big.length > 3 ? ` and ${big.length - 3} more` : ''}.` : '')
-      + (s.busy.length ? ` Open in another program, so their last saved text is kept instead: ${s.busy.slice(0, 3).join(', ')}${s.busy.length > 3 ? ` and ${s.busy.length - 3} more` : ''}.` : '');
+    const few = (l: string[]) => `${l.slice(0, 3).join(', ')}${l.length > 3 ? ` and ${l.length - 3} more` : ''}`;
+    const left = (big.length ? ` Left out of it for their size (over ${MAX_FILE_BYTES / 2 ** 20} MB): ${few(big)}.` : '')
+      + (cut.length ? ` Left out of it so it stays under ${MAX_TOTAL_BYTES / 2 ** 20} MB (the biggest files): ${few(cut)}.` : '')
+      + (keys.length ? ` Left out of it as files of keys or passwords: ${few(keys)}.` : '')
+      + (s.busy.length ? ` Open in another program, so their last saved text is kept instead: ${s.busy.slice(0, 3).join(', ')}${s.busy.length > 3 ? ` and ${s.busy.length - 3} more` : ''}.` : '')
+      + (s.unread.length ? ` Could not be read, so their last saved text is kept instead: ${s.unread.slice(0, 3).join(', ')}${s.unread.length > 3 ? ` and ${s.unread.length - 3} more` : ''}.` : '');
     if (!s.made && s.why && s.why === PACKED_WHY) return { said: s.why, id: '' };
     // The answer's own save point (What changed under it): only when this answer made one.
     const id = s.made && s.id ? s.id : '';
-    if (s.started) return { said: `TOMLIN keeps a history of this project's files from now on (a hidden .git folder in it), with a save point after each answer that changes them, so a change can be put back.${left}`, id };
+    if (s.started) return { said: `TOMLIN keeps a history of this project's files from now on (a hidden .git folder in it), with a save point after each answer that changes them, so a change can be put back. It keeps the text and code files and the specialists' work, never the folder's other files (photos, PDFs, videos), hidden files or files of keys and passwords.${left}`, id };
     return { said: s.made ? left.trim() : '', id };
   } catch (e) {
     return { said: `No save point was kept for this ${what} (${((e as Error).message || String(e)).split('\n')[0].slice(0, 160)}).`, id: '' };
   }
+}
+
+/** Why a file could not be read, in words (files audit F13). */
+function readFault(e: unknown): string {
+  const code = (e as NodeJS.ErrnoException).code ?? '';
+  const words: Record<string, string> = { ENOSPC: 'the disk is full', EACCES: 'Windows refused access to it', ENOENT: 'it went while it was read', EIO: 'the disk could not read it', EMFILE: 'too many files open' };
+  return words[code] ?? (((e as Error).message || String(e)).split('\n')[0].replace(/^E[A-Z]+:\s*/, '').slice(0, 80) || 'it could not be read');
 }
 
 /** In a .git TOMLIN made: the files left out for their size that an answer has been told of already (one a line). */
@@ -596,6 +732,10 @@ export async function changesAt(root: string, id: string, caps: { file?: number;
   const files: FileChange[] = [];
   const paths = [...new Set([...now.keys(), ...was.keys()])].filter(p => now.get(p) !== was.get(p)).sort();
   for (const path of paths) {
+    if (!safePath(path)) {
+      files.push({ path: path.slice(0, 120), kind: 'changed', why: 'Not a name a file in this folder can have: it is not shown, and Put back never writes it.' });
+      continue;
+    }
     const kind = !was.has(path) ? 'new' : !now.has(path) ? (await stillThere(path) ? 'left' : 'gone') : 'changed';
     if (kind === 'left') {
       files.push({ path, kind, why: 'Still in the folder, but no longer kept in save points (over 50 MB now, or left out): Put back leaves it as it is.' });
@@ -690,6 +830,12 @@ export function putBack(root: string, id: string, only: string[] | null, person 
     const failed: string[] = [];
     const realRoot = await realpath(root).catch(() => resolve(root));
     for (const p of paths) {
+      // A name in the history that no file of this folder can have (.git/hooks/..., a "name:stream", ".."): a hand-made
+      // history that carries TOMLIN's mark is never let write it (files audit F17).
+      if (!safePath(p)) {
+        failed.push(`${p.slice(0, 120)} (not a name a file in this folder can have, so it was not touched)`);
+        continue;
+      }
       const full = join(root, ...p.split('/'));
       // A folder on the way that is now a link (a junction) to somewhere else: never written or removed through it
       // (stress test FILES-S31, 5 Dec 2026). Save points never follow links when they read, so neither does a put back.

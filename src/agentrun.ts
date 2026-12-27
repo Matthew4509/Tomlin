@@ -17,6 +17,7 @@ import { foldToolTurns, quotedIn, plainText } from './researchtools.ts';
 import { kitLines, LOOP_CUT, type AgentKit, type Held, type Use } from './agenttools.ts';
 import { recipeText, type Recipe } from './recipe.ts';
 import { guardData } from './promptscan.ts';
+import { notSaved } from './log.ts';
 
 export type Chat = (turns: ChatTurn[], maxTokens: number, onText: (t: string) => void, signal: AbortSignal, opts?: AskOpts) => Promise<string>;
 
@@ -29,6 +30,21 @@ export interface RunNotes {
   uses: number;
   /** True once it has been carried on after a restart: a second cut fails it. */
   resumed?: boolean;
+  /** What it spent of its limits so far (AJ7): a run carried on after a restart gets only what is left. */
+  spentMs?: number;
+  wordsRead?: number;
+  rounds?: number;
+  /** Its run folder (kept by the server), so a run carried on writes into the folder it began in. */
+  dir?: string;
+}
+
+/**
+ * What a run may still spend (AJ7): its whole limits when fresh; carried on after a restart, what its notes say is left
+ * (at least one round and a moment, so it can still write its report). `words`: the words read so far. Pure.
+ */
+export function limitsLeft(stop: { rounds: number; minutes: number; words: number }, resume?: RunNotes | null): { ms: number; words: number; rounds: number } {
+  const spent = Math.max(0, Number(resume?.spentMs) || 0);
+  return { ms: Math.max(1000, stop.minutes * 60_000 - spent), words: Math.max(0, Number(resume?.wordsRead) || 0), rounds: Math.max(1, stop.rounds - Math.max(0, Number(resume?.rounds) || 0)) };
 }
 
 export interface RunResult {
@@ -144,7 +160,12 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
   const r = o.recipe;
   const system = [o.system, ...kitLines(kit)].filter(Boolean).join('\n\n');
   let plan = o.resume?.plan ?? '';
-  const notesNow = (): RunNotes => ({ plan, notes: [...kit.notes], uses: kit.uses.length, ...(o.resume || o.resumed ? { resumed: true } : {}) });
+  // What is left of its limits (AJ7): carried on after a restart, not the whole of them again.
+  const limits = limitsLeft(r.stop, o.resume);
+  const clock = o.now ?? Date.now;
+  const begun = clock();
+  let roundsDone = 0;
+  const notesNow = (): RunNotes => ({ plan, notes: [...kit.notes], uses: kit.uses.length, ...(o.resume || o.resumed ? { resumed: true } : {}), spentMs: (Number(o.resume?.spentMs) || 0) + Math.max(0, clock() - begun), wordsRead: kit.wordsRead, rounds: (Number(o.resume?.rounds) || 0) + roundsDone, ...(o.resume?.dir ? { dir: o.resume.dir } : {}) });
   const base = (): Omit<RunResult, 'state' | 'line' | 'report'> => ({ plan, notes: [...kit.notes], held: [...kit.held], proposals: [], uses: [...kit.uses], check: { quotes: 0, missing: [], mended: false }, wordsRead: kit.wordsRead, saved: [...kit.saved], flagged: kit.flagged, spent: kit.spent, nothingNew: false });
   const failed = (error: string): RunResult => ({ ...base(), state: o.signal.aborted ? 'stopped' : 'failed', line: o.signal.aborted ? 'Stopped.' : `Failed: ${error}.`, report: '', ...(o.signal.aborted ? {} : { error }) });
   const turns: ChatTurn[] = [{ role: 'system', content: system }, { role: 'user', content: brief(o) }];
@@ -152,7 +173,7 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
   // ever) while asked for its plan held the run, and this PC's place in the queue, until the engine's hour (JOBS-S3).
   const cut = new AbortController();
   const grace = o.graceMs ?? 2 * 60_000;
-  const left = Math.max(1000, r.stop.minutes * 60_000 + grace);
+  const left = Math.max(1000, limits.ms + grace);
   const timer = setTimeout(() => cut.abort(new Error('minutes')), left);
   timer.unref?.();
   /** A last ask after the work (the report after a cut, the mend of its quotes): the grace, on its own. */
@@ -174,7 +195,7 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
         if (!o.signal.aborted && cut.signal.aborted) return failed(`the model wrote no plan within the run's time (${r.stop.minutes} minute${r.stop.minutes === 1 ? '' : 's'} and the grace)`);
         throw e;
       }
-      await o.save?.(notesNow()).catch(() => undefined);
+      await o.save?.(notesNow()).catch(notSaved('agents', 'the run notes'));
     }
     turns.push({ role: 'assistant', content: plan });
     turns.push({ role: 'user', content: `Now do the work with your tools (${kit.names().join(', ') || 'none'}), following your plan. When you are done, or your limits are reached: ${REPORT_SHAPE}${r.memory ? ' If you learned something worth remembering next time, use propose_memory.' : ''}` });
@@ -183,12 +204,13 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
     let folded: Record<string, unknown>[] = [];
     const box: ToolBox = {
       defs: kit.defs,
-      rounds: r.stop.rounds,
+      rounds: limits.rounds,
       run: async (name, args, signal, round) => {
         const out = await kit.run(name, args, signal, round);
+        roundsDone = Math.max(roundsDone, round + 1);
         stage(`Round ${round + 1}: ${name.replace(/_/g, ' ')}`);
         if (kit.repeats >= LOOP_CUT) cut.abort(new Error('loop'));
-        void o.save?.(notesNow()).catch(() => undefined);
+        void o.save?.(notesNow()).catch(notSaved('agents', 'the run notes'));
         return out;
       },
       fold: t => (folded = foldToolTurns(t, kit.notesBlock())),
@@ -241,7 +263,7 @@ export async function runAgent(o: RunOpts): Promise<RunResult> {
     const line = summaryOf(report) || 'Done.';
     const proposals = r.memory ? [...new Set([...kit.proposals, ...lines])].slice(0, 3) : [];
     const state: RunEnd = kit.spent ? 'budget' : kit.held.length ? 'held' : 'done';
-    await o.save?.(notesNow()).catch(() => undefined);
+    await o.save?.(notesNow()).catch(notSaved('agents', 'the run notes'));
     return { ...base(), state, line, report, proposals, check: { quotes: quotes.length, missing, mended }, nothingNew: saysNothingNew(line) };
   } catch (e) {
     return failed(say(e));

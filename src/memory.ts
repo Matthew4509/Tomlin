@@ -17,6 +17,7 @@ import type { ChatTurn } from './engine.ts';
 import { cleanGroup, DEFAULT_GROUP, entryHash, parseBook, PIN_GROUP, writeBook, type FileEntry } from './notebookfile.ts';
 import { looksSecret } from './rules.ts';
 import type { ChatLine, Store } from './store.ts';
+import { notSaved } from './log.ts';
 
 export { DEFAULT_GROUP, PIN_GROUP } from './notebookfile.ts';
 
@@ -61,15 +62,25 @@ export const CHARS_PER_TOKEN = 3;
  * and each ASCII punctuation mark as a word-piece of its own: Qwen's tokenizer (and others) splits numbers digit by
  * digit, and commas, brackets and quotes are pieces of their own, so a list of numbers came to 1.85 characters a piece
  * and a message called 218,000 pieces was 353,148 (5 Dec 2026). JSON comes nearer too (about 2 a piece).
+ * Chinese, Japanese and Korean count a word-piece a character too (P1-2, 24 Dec 2026): a Chinese chat counted at 3
+ * characters a piece never folded at 16K, the model counted 17,378, and the oldest messages were cut, the code word
+ * with them. Their tokenizers give about 0.7 to 1 piece a character, so this is on the safe side, as the rest is.
  */
 export function pieceChars(text: string): number {
   let own = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
-    if ((c >= 33 && c <= 64 && c !== 39) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)) own++;
+    if ((c >= 33 && c <= 64 && c !== 39) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126) || wide(c)) own++;
   }
   return text.length + own * (CHARS_PER_TOKEN - 1);
 }
+
+/**
+ * A UTF-16 unit of the scripts read a piece a character: CJK punctuation, kana, Hangul letters, CJK ideographs (and
+ * extension A), Hangul syllables, compatibility ideographs and full-width forms; and the first half of a pair (the
+ * rarer ideographs past U+FFFF), which with its second half then counts as a piece or more.
+ */
+const wide = (c: number): boolean => (c >= 0x3000 && c <= 0x30ff) || (c >= 0x3130 && c <= 0x318f) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef) || (c >= 0xd840 && c <= 0xd87f);
 
 const oneLine = (s: unknown, max: number) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -119,6 +130,13 @@ export const cutSafe = (s: string, max: number) => {
   return s.slice(0, c >= 0xd800 && c <= 0xdbff ? max - 1 : max);
 };
 
+/** A line without the spaces and tabs at its end: by hand, as /[ \t]+$/ is quadratic on a long run inside it (CHAT-P2-3). */
+function endSpaces(l: string): string {
+  let e = l.length;
+  while (e && (l[e - 1] === ' ' || l[e - 1] === '\t')) e--;
+  return l.slice(0, e);
+}
+
 /**
  * One entry to keep, its lines kept: each line's end trimmed, runs of spaces inside a line folded to one (indents at
  * the start stay), at most one blank line in a row, the whole trimmed. Not cut: '' for nothing, and the caller refuses
@@ -128,7 +146,7 @@ export const cleanEntry = (text: unknown): string =>
   String(text ?? '')
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .map(l => l.replace(/[ \t]+$/, '').replace(/(\S)[ \t]{2,}/g, '$1 '))
+    .map(l => endSpaces(l).replace(/(\S)[ \t]{2,}/g, '$1 '))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -157,12 +175,20 @@ export function rememberCommand(message: string): { team: boolean; text: string 
 /** Added to a chat's system message: the model may SUGGEST one line; he decides. */
 export const SUGGEST_RULE = 'If the person tells you a lasting fact worth keeping (a name, a preference, a standing rule), you may end your answer with one extra line: REMEMBER: the fact in one short sentence. Only for facts the person told you, never for your own ideas. You do not save it; the person decides.';
 
-/** A "REMEMBER: ..." line at the end of an answer, taken out: the answer without it, and the suggested line. */
+/**
+ * A "REMEMBER: ..." line at the end of an answer, taken out: the answer without it, and the suggested line. Only a
+ * whole last line that starts with it counts (bold allowed, in any case: a small model writes "Remember:" as often as
+ * SUGGEST_RULE's capitals); "... Remember: arrays start at 0" inside the last sentence is part of the answer and stays.
+ * It is only offered (Keep or Drop), never kept by itself. Nothing is cut unless a line is offered (one too short to
+ * keep leaves the answer whole).
+ */
 export function takeSuggestion(answer: string): { answer: string; suggest: string | null } {
-  const m = /\n?[ \t]*\**REMEMBER\**\s*:\s*(.+?)\s*$/i.exec(answer.replace(/\s+$/, ''));
+  // trimEnd, not /\s+$/: that regex is quadratic on a long run of spaces inside an answer (CHAT-P2-1).
+  const m = /(?:^|\n)[ \t]*\**REMEMBER\**[ \t]*:[ \t]*([^\n]+)$/i.exec(answer.trimEnd());
   if (!m) return { answer, suggest: null };
   const suggest = cleanNote(m[1].replace(/^\**|\**$/g, ''));
-  return { answer: answer.slice(0, m.index).replace(/\s+$/, ''), suggest: suggest.length >= 6 ? suggest : null };
+  if (suggest.length < 6) return { answer, suggest: null };
+  return { answer: answer.slice(0, m.index).trimEnd(), suggest };
 }
 
 const STOP = new Set('about after again also because been before being could does doing from have here into just like made make more most much need only other over same should some such than that their them then there these they this those very want what when where which while will with would your yours write please thanks thank'.split(' '));
@@ -240,7 +266,7 @@ export function olderSummary(lines: ChatLine[], name: string, max: number): stri
     const s = /^(.{12,}?[.!?])(\s|$)/.exec(one)?.[1] ?? one;
     return s.length > 110 ? `${s.slice(0, 107).replace(/\s+\S*$/, '')}…` : s;
   };
-  const rows = lines.filter(l => !l.refused && !l.failed && l.content.trim()).map(l => `- ${l.role === 'user' ? 'They' : name}: ${l.picture ? `[a picture: ${first(l.picture.prompt)}]` : first(l.content)}`);
+  const rows = lines.filter(l => !l.refused && !l.failed && l.content.trim()).map(l => `- ${l.role === 'user' ? 'They' : name}: ${typeof l.picture?.prompt === 'string' ? `[a picture: ${first(l.picture.prompt)}]` : first(l.content)}`);
   const out: string[] = [];
   let n = 0;
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -333,7 +359,7 @@ export function chatRoom(ctx: number, maxAnswer: number): number {
 export const docRoom = (room: number) => Math.floor(room * 0.4);
 
 const tok = (chars: number) => Math.ceil(chars / CHARS_PER_TOKEN);
-const part = (key: string, label: string, text: string, state: Part['state'], note?: string): Part => ({ key, label, chars: text.length, tokens: tok(text.length), state, ...(note ? { note } : {}) });
+const part = (key: string, label: string, text: string, state: Part['state'], note?: string): Part => ({ key, label, chars: text.length, tokens: tok(pieceChars(text)), state, ...(note ? { note } : {}) });
 
 /**
  * The one context builder for a chat turn. Room for the answer is set aside first, then the parts are filled in this
@@ -350,7 +376,7 @@ export function buildChat(x: ChatInput): ChatContext {
   // The notebook lines are picked by the chat's first message, not by each new one: the system turn is then the same on
   // every turn of a chat, and a remote runner reads it once (a different pick re-read the whole prompt each turn).
   const topic = x.history.find(l => l.role === 'user' && !l.refused && !l.failed && l.content.trim())?.content ?? x.message;
-  let left = room - x.card.length - (x.rules?.length ?? 0) - x.message.length;
+  let left = room - x.card.length - (x.rules?.length ?? 0) - pieceChars(x.message);
   // A Default hire has no card: nothing about who they are is sent.
   parts.push(x.card ? part('card', 'Who they are', x.card, 'whole') : part('card', 'Who they are', '', 'none', 'Default role: no instructions are sent'));
   const sections: string[] = x.card ? [x.card] : [];
@@ -393,8 +419,9 @@ export function buildChat(x: ChatInput): ChatContext {
   // counted apart, a long message (a paste) moved the start once on its own turn and again on the next, and each move
   // was a full re-read (two of about 30 minutes each at 119K on the Z820, measured 22 Nov). What is kept still fits:
   // the message's size is added to the room as well as to the lines.
-  const sizes = history.map(l => l.content.length + 8);
-  const mine = x.message ? x.message.length + 8 : 0;
+  // Counted as the size checks count (pieceChars), not by length: a list of numbers is near 2 characters a piece.
+  const sizes = history.map(l => pieceChars(l.content) + 8);
+  const mine = x.message ? pieceChars(x.message) + 8 : 0;
   const at = Math.min(history.length, keptFrom(mine ? [...sizes, mine] : sizes, left - sumRoom + mine));
   // On one of his messages: a chat template may refuse an answer straight after the system message (measured).
   const start = userFrom(history, at);
@@ -417,8 +444,8 @@ export function buildChat(x: ChatInput): ChatContext {
   parts.push(part('message', 'Your new message', x.message, x.message ? 'whole' : 'none'));
   const system = sections.join('\n\n');
   const turns: ChatTurn[] = [...(system ? [{ role: 'system' as const, content: system }] : []), ...recent.map(l => ({ role: l.role, content: l.content })), ...(x.message ? [{ role: 'user' as const, content: x.message }] : [])];
-  const used = system.length + recentText.length + x.message.length;
-  const whole = fixed + history.reduce((n, l) => n + l.content.length + 8, 0);
+  const used = system.length + sizes.slice(start).reduce((n, s) => n + s, 0) + (x.message ? pieceChars(x.message) : 0);
+  const whole = fixed + sizes.reduce((n, s) => n + s, 0);
   return { turns, parts, ctx, answerTokens, room, used, fill: Math.round((whole / room) * 100), docsWhole };
 }
 
@@ -468,7 +495,7 @@ const traceList = (items: string[], noun: string) => `${items.slice(0, TRACE_EAC
  */
 export function answerTrace(l: ChatLine): string {
   if (l.role !== 'assistant') return '';
-  const saved = [...(l.filesSaved ?? '').replace(/^Saved:\s*/i, '').matchAll(/(.+?) \(([\d,]+) bytes?\)(?:, |$)/g)].map(m => `${traceWord(m[1], 80)} (${m[2]} byte${m[2] === '1' ? '' : 's'})`);
+  const saved = [...(typeof l.filesSaved === 'string' ? l.filesSaved : '').replace(/^Saved:\s*/i, '').matchAll(/(.+?) \(([\d,]+) bytes?\)(?:, |$)/g)].map(m => `${traceWord(m[1], 80)} (${m[2]} byte${m[2] === '1' ? '' : 's'})`);
   const uses = Array.isArray(l.tools) ? l.tools : [];
   const hostOf = (a: string) => {
     try {
@@ -486,12 +513,68 @@ export function answerTrace(l: ChatLine): string {
 }
 
 /** A "[Done in this answer: …]" line in an answer's own words: the model wrote it, so it is not TOMLIN's record. */
-const MODEL_TRACE = /^[ \t>*_]*\[Done in this answer:[^\n]*$\n?/gim;
+const MODEL_TRACE = /^[ \t>*_]*[\[［]\s*Done in this answer\s*[:：][^\n]*$\n?/gim;
+
+/**
+ * `text` with `fn` applied outside its fenced code blocks only (``` or ~~~): code he pasted, TOMLIN's own among it,
+ * is never changed there, so Copy copies it as written (max round 2). A fence not closed yet runs to the end.
+ */
+export function outsideFences(text: string, fn: (t: string) => string): string {
+  if (!/```|~~~/.test(text)) return fn(text);
+  const out: string[] = [];
+  let buf: string[] = [];
+  let fence = '';
+  const flush = () => {
+    if (buf.length) out.push(fn(buf.join('\n')));
+    buf = [];
+  };
+  for (const line of text.split('\n')) {
+    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      out.push(line);
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = '';
+      continue;
+    }
+    if (m) {
+      flush();
+      out.push(line);
+      fence = m[1];
+      continue;
+    }
+    buf.push(line);
+  }
+  flush();
+  return out.join('\n');
+}
 
 /** An answer's words with any trace line the model wrote itself taken out (only TOMLIN's own goes back under it). */
 export function withoutModelTraces(text: string): string {
-  const kept = text.replace(MODEL_TRACE, '');
+  const kept = outsideFences(text, t => t.replace(MODEL_TRACE, '').replace(MARKED_TRACE, ''));
   return kept === text ? text : kept.replace(/\n{3,}/g, '\n\n').trimEnd();
+}
+
+/**
+ * The start of a trace the model wrote itself, where it is in the shown answer (one line; its closing bracket if any):
+ * in brackets (full-width too) anywhere, or at a line's start with none, in bold or not, a space before the colon or a
+ * full-width colon (max round 2). The page's public/lib/chatwords.js matches the same. Spaces before the words stay on
+ * their line: a \s there split a run of blank lines every way, cubic in their number (CHAT-P2-2).
+ */
+const TRACE_IN_ANSWER = /(?:[\[［]|^([ \t>-]*))[ \t]*(?:\*\*|__)?[ \t]*Done in this answer\s*[:：]\s*(?:\*\*|__)?\s*([^\]］\n]*)[\]］]?/gim;
+/** The words a model's own trace is shown in (the page's public/lib/chatwords.js modelTraceMarked says the same). */
+export const MARKED_WORDS = 'The model wrote this itself, so it is not TOMLIN\'s record and may not have been done:';
+/** A model's own trace as markModelTraces shows it, a line of its own: taken out of the history too. */
+const MARKED_TRACE = /^[ \t>*_]*\(The model wrote this itself, so it is not TOMLIN's record and may not have been done:[^\n]*$\n?/gim;
+
+/**
+ * An answer as it is kept and shown: a "[Done in this answer: …]" line in it is never TOMLIN's (TOMLIN's own record goes
+ * only to the model, in the history, from real tool results: answerTrace), so a model that writes one is shown as
+ * having written it: "(The model wrote this itself, so it is not TOMLIN's record and may not have been done: saved
+ * data/count.json (14 bytes))". Seen with Qwen3-Coder-30B, which wrote a saved line with no tool call at all (soak and
+ * link audit P1-4). The same answer marked again is not changed.
+ */
+export function markModelTraces(text: string): string {
+  if (!/Done in this answer\s*[:：]/i.test(text)) return text;
+  return outsideFences(text, t => t.replace(TRACE_IN_ANSWER, (_m, lead: string | undefined, said: string) => `${lead ?? ''}(${MARKED_WORDS} ${said.trim().replace(/[*_]+$/, '').trim() || 'nothing named'})`));
 }
 
 /**
@@ -619,13 +702,13 @@ export const bookFull = (entries: { text: string; group?: string }[]) => {
 };
 
 /** Why one more entry of `size` characters does not fit in group `group`, or null. */
-function fullFault(entries: { text: string; group?: string }[], size: number, group?: string): string | null {
+function fullFault(entries: { text: string; group?: string }[], size: number, group?: string, count = true): string | null {
   if (group === INBOX_GROUP) {
     const waiting = entries.filter(e => e.group === INBOX_GROUP).length;
     return waiting >= INBOX_MOST ? `The Inbox is full (${INBOX_MOST} lines waiting). Keep or drop some, then add this one.` : null;
   }
   const f = bookFull(entries);
-  if (f.entries >= f.maxEntries) return `This memory is full (${f.maxEntries} entries). Delete some you no longer need, then add this one.`;
+  if (count && f.entries >= f.maxEntries) return `This memory is full (${f.maxEntries} entries). Delete some you no longer need, then add this one.`;
   if (f.chars + size > f.maxChars) return `This memory is full (${f.maxChars.toLocaleString('en-GB')} characters). Delete or shorten some entries, then add this one.`;
   return null;
 }
@@ -736,7 +819,7 @@ export class Notebooks {
   /** Writes the file and its sidecar; the file as it was is kept as <name>.md.bak. Only inside the file's turn. */
   private async write(scope: string, groups: string[], entries: BookEntry[], keepBak: boolean): Promise<void> {
     const file = this.fileOf(scope);
-    if (keepBak) await copyFile(file, `${file}.bak`).catch(() => undefined);
+    if (keepBak) await copyFile(file, `${file}.bak`).catch(notSaved('memory', `${file}.bak`, 'ENOENT'));
     await writeAtomic(file, writeBook(this.titleOf(scope), groups, entries));
     const meta: Record<string, Meta> = {};
     for (const e of entries) meta[entryHash(e.text)] ??= { id: e.id, at: e.at, from: e.from };
@@ -800,8 +883,10 @@ export class Notebooks {
       if (!l) return { out: { error: 'That line is not there any more. It may have been deleted in another window, or changed in Notepad.' } };
       if (typeof was === 'string' && cleanEntry(was) !== l.text) return { out: { error: `That line was changed in another window (or in Notepad) since you opened it. It now says: "${l.text.slice(0, 200)}". Your change was not saved: open it again and make your change there.`, changed: true } };
       if (clean !== null && clean.length > l.text.length) {
-        const full = fullFault(b.entries.filter(x => x !== l), clean.length);
-        if (full && !full.includes('entries')) return { out: { error: full } };
+        // Only its size counts: an edit adds no entry. (The size words hold "entries", which this filtered out, so an edit
+        // could pass the 100,000-character limit: planner audit M4.)
+        const full = fullFault(b.entries.filter(x => x !== l), clean.length, undefined, false);
+        if (full) return { out: { error: full } };
       }
       if (clean !== null) {
         l.text = clean;

@@ -31,9 +31,10 @@ export function ranFor(ms: number): string {
  * The log line for a loan of this PC's card or RAM that ended (src/jobrun/maxnode.ts): to whom, after how long (its RPC
  * server ran as long) and why; when the RPC server stopped on its own, `why` holds its exit code and last lines.
  */
-export function loanEndWords(e: { to: string; why: string; at: string }, since: string | null | undefined): string {
+export function loanEndWords(e: { to: string; why: string; at: string }, since: string | null | undefined, to?: string): string {
   const ms = since ? Date.parse(e.at) - Date.parse(since) : NaN;
-  return `Stopped lending to "${e.to}"${Number.isFinite(ms) && ms >= 0 ? ` after ${ranFor(ms)}` : ''}: ${e.why}.`;
+  // `to`: the borrower as the log names it (src/pclog.ts hostLog); its quoted name when not given.
+  return `Stopped lending to ${to ?? `"${e.to}"`}${Number.isFinite(ms) && ms >= 0 ? ` after ${ranFor(ms)}` : ''}: ${e.why}.`;
 }
 
 /** The runner's program name without its folder ("llama-server.exe"): a path can hold the user's name. */

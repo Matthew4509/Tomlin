@@ -3,9 +3,9 @@
 // shown plainly as not answered, with the home PC's words. With no chat named it is a new chat: the home PC makes it
 // with the first message, and it is in Recent chats and in TOMLIN on the PC from then on.
 import { useEffect, useRef, useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { DoorClient, DoorError, MESSAGE_MOST, type Line } from '../door';
-import { Bar, Fault, Page, colours, s } from '../ui';
+import { Bar, Button, Fault, Page, colours, s } from '../ui';
 
 interface Shown extends Line {
   key: string;
@@ -31,7 +31,12 @@ export function Chat({ client, chat, onBack, onLock, onPinNeeded, onAnswering }:
   const [draft, setDraft] = useState('');
   const [fault, setFault] = useState('');
   const [loading, setLoading] = useState(!!chat);
+  /** The chat could not be opened: said, with Try again, never shown as an empty chat (third audit UI14). */
+  const [openFailed, setOpenFailed] = useState(false);
   const [answering, setAnswering] = useState(false);
+  /** A new chat's reply could not be read: the next Send asks first (it may make a second chat). */
+  const [checkFirst, setCheckFirst] = useState(false);
+  const mounted = useRef(true);
   const run = useRef<{ ac: AbortController; id: string } | null>(null);
   const list = useRef<FlatList<Shown>>(null);
 
@@ -40,16 +45,26 @@ export function Chat({ client, chat, onBack, onLock, onPinNeeded, onAnswering }:
     setFault(e instanceof DoorError ? e.message : 'The home PC could not be reached.');
   };
 
-  useEffect(() => {
+  const openIt = () => {
     if (!chat) return;
-    let gone = false;
+    setLoading(true);
+    setOpenFailed(false);
+    setFault('');
     client.open(chat).then(o => {
-      if (gone) return;
+      if (!mounted.current) return;
       setTitle(o.chat.title || 'Chat');
       setLines(o.lines.map(shown));
-    }, e => !gone && doorFault(e)).finally(() => !gone && setLoading(false));
-    return () => { gone = true; };
-    // Opened once, for the chat this screen was opened on.
+    }, e => {
+      if (!mounted.current) return;
+      setOpenFailed(true);
+      doorFault(e);
+    }).finally(() => mounted.current && setLoading(false));
+  };
+  useEffect(() => {
+    mounted.current = true;
+    openIt();
+    return () => { mounted.current = false; };
+    // Opened once, for the chat this screen was opened on (Try again opens it again).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -63,12 +78,22 @@ export function Chat({ client, chat, onBack, onLock, onPinNeeded, onAnswering }:
   /** Changes the answer still coming (the last line). */
   const live = (f: (l: Shown) => Shown) => setLines(ls => ls.map((l, i) => (i === ls.length - 1 && l.live ? f(l) : l)));
 
-  const send = async () => {
+  const send = async (anyway = false) => {
     const message = draft.trim();
     if (!message || answering) return;
+    // The last message of this new chat may be in a chat on the home PC already (its reply could not be read): one tap
+    // asks first, so it does not make a second chat unseen (third audit UI11, cold audit round 2).
+    if (checkFirst && !anyway) {
+      return Alert.alert('Look in Recent chats first?', 'Your last message may already be in a new chat on the home PC. Sending it here makes a second chat.', [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Send anyway', onPress: () => void send(true) },
+      ]);
+    }
+    setCheckFirst(false);
     if (message.length > MESSAGE_MOST) return setFault('That message is too long.');
     setFault('');
     setDraft('');
+    const fresh = !chatId;
     const at = new Date().toISOString();
     setLines(ls => [...ls, shown({ role: 'user', content: message, at }), { ...shown({ role: 'assistant', content: '', at }), live: true }]);
     const ac = new AbortController();
@@ -86,6 +111,12 @@ export function Chat({ client, chat, onBack, onLock, onPinNeeded, onAnswering }:
       if (end.error && !end.text) live(l => ({ ...l, content: end.error, failed: true, live: false }));
       else live(l => ({ ...l, stopped: end.stopped || undefined, live: false }));
       if (end.error && end.text) setFault(end.error);
+      // A new chat whose reply could not be read (its id never came): the message goes back in the box, unless something
+      // new was typed there meanwhile; the reply's line says to look in Recent chats first (third audit UI11).
+      if (fresh && !end.chat && end.error) {
+        setDraft(d => (d.trim() ? d : message));
+        setCheckFirst(true);
+      }
     } catch (e) {
       // Nothing was answered: the message was not taken (a gone chat, busy, the PIN needed). It goes back in the box,
       // unless something new was typed there meanwhile (outside audit I20, 17 Dec 2026).
@@ -117,7 +148,12 @@ export function Chat({ client, chat, onBack, onLock, onPinNeeded, onAnswering }:
           keyExtractor={l => l.key}
           contentContainerStyle={{ padding: 14, gap: 10 }}
           onContentSizeChange={() => list.current?.scrollToEnd({ animated: false })}
-          ListEmptyComponent={<Text style={[s.quiet, { textAlign: 'center', marginTop: 40 }]}>{loading ? 'Opening the chat...' : chat ? 'This chat is empty.' : 'Type a message to start.'}</Text>}
+          ListEmptyComponent={openFailed && !loading
+            ? <View style={{ alignItems: 'center', marginTop: 40, gap: 12 }}>
+                <Text style={s.quiet}>This chat could not be opened.</Text>
+                <Button label="Try again" onPress={openIt} />
+              </View>
+            : <Text style={[s.quiet, { textAlign: 'center', marginTop: 40 }]}>{loading ? 'Opening the chat...' : chat ? 'This chat is empty.' : 'Type a message to start.'}</Text>}
           renderItem={({ item }) => <Bubble line={item} />}
         />
         <Fault text={fault} />

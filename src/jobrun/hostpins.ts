@@ -5,8 +5,15 @@
 import * as hostpin from '../hostpin.ts';
 import type { Remote } from '../store.ts';
 import { d } from './shared.ts';
-import { hello, lastHello } from './links.ts';
+import type { Hello } from '../jobrun.ts';
+import { hello, helloHooks, lastHello } from './links.ts';
 import { wireFor } from './copies.ts';
+
+/** How the key goes to a linked PC: its fresh hello, then the sealed ask (a test puts its own here). */
+export const keyWire = {
+  hello: (r: Remote, ms: number): Promise<Hello> => hello(r, ms),
+  ask: (r: Remote, p: string, b: Record<string, unknown>): Promise<Record<string, unknown>> => wireFor(r).ask(p, b),
+};
 
 let keyP: Promise<hostpin.HostKey> | null = null;
 /**
@@ -37,11 +44,11 @@ async function hostedPcs(): Promise<Remote[]> {
 /**
  * What goes to one linked PC for an update, a turn-off, a delete or a permission change: this PC's key when nothing was
  * typed and that PC holds this key (`keyId`, the id it says it holds), else the PIN typed on this page for that PC
- * (`nodePin`), sent as that PC's own app lock PIN. `_holds` is kept for the callers' shape (it said a typed host PIN was held).
+ * (`nodePin`), sent as that PC's own app lock PIN.
  * `r` (2.2.56): a PC that holds no key from this one yet, and takes one with nothing typed (hostpin.FREE_CAN), is given it
  * now, so unlocking this PC is the only PIN typed for it.
  */
-export async function pinTyped(b: Record<string, unknown>, _holds: boolean, keyId = '', r?: Remote): Promise<{ hostPin: string } | { appPin: string }> {
+export async function pinTyped(b: Record<string, unknown>, keyId = '', r?: Remote): Promise<{ hostPin: string } | { appPin: string }> {
   const typed = typeof b.nodePin === 'string' && b.nodePin ? b.nodePin : '';
   // Made and kept only while this PC is unlocked; with a shut lock nothing is sent.
   if (!typed && !(notPage.has(b) && !d.appLockOn())) {
@@ -55,6 +62,46 @@ export async function pinTyped(b: Record<string, unknown>, _holds: boolean, keyI
   }
   return { appPin: typed };
 }
+
+/**
+ * Just linked as that PC's admin, with its setup code: it takes this PC's key now (security audit L-1), since a PC takes
+ * one with nothing typed only in the minutes after it is linked. Later, its own PIN is typed once instead. Not for a guest
+ * link, and not for a program on this PC with no app lock here (as pinTyped). True when that PC holds the key now.
+ */
+export async function giveKeyAtLink(r: Remote, b: Record<string, unknown>): Promise<boolean> {
+  if (r.role === 'guest' || (notPage.has(b) && !d.appLockOn())) return false;
+  keyDue.set(r.id, Date.now() + hostpin.FREE_MINUTES * 60_000);
+  return giveDue(r, lastHello(r.id));
+}
+
+/**
+ * The PCs just linked that have not taken the key yet (their hello timed out, or this PC was locked): by id, until when
+ * they take one with nothing typed. Each later hello tries again while that PC still says it takes one (P3-5).
+ */
+const keyDue = new Map<string, number>();
+const giving = new Set<string>();
+async function giveDue(r: Remote, h: Hello | null | undefined): Promise<boolean> {
+  const until = keyDue.get(r.id);
+  if (!until || Date.now() > until) {
+    keyDue.delete(r.id);
+    return false;
+  }
+  if (!h?.can.includes(hostpin.FREE_CAN) || giving.has(r.id)) return false;
+  giving.add(r.id);
+  try {
+    const given = await giveKey(r, '', true).catch(() => false);
+    if (given) keyDue.delete(r.id);
+    return given;
+  } finally {
+    giving.delete(r.id);
+  }
+}
+/** After each hello: a PC just linked that has not taken the key yet is given it now, while it still takes one free. */
+export function keyDueHello(r: Remote, h: Hello): Promise<boolean> | undefined {
+  if (keyDue.has(r.id) && !giving.has(r.id) && r.role !== 'guest') return giveDue(r, h);
+  return undefined;
+}
+helloHooks.push((r, h) => void keyDueHello(r, h));
 
 /** This PC's key can be sent now (this PC unlocked, or no app lock with the owner's tick): made first when there is none. */
 export async function keyUsable(): Promise<boolean> {
@@ -75,11 +122,11 @@ export async function giveKey(r: Remote, nodePin: string, fresh = false): Promis
   const k = await (await hostKey()).use();
   if (!k || r.role === 'guest') return false;
   // `fresh`: what that PC holds is asked now, not taken from its last hello (which may be up to 30 s old).
-  const h = (fresh ? null : lastHello(r.id)) ?? (await hello(r, 5000));
+  const h = (fresh ? null : lastHello(r.id)) ?? (await keyWire.hello(r, 5000));
   if (!h.can.includes(hostpin.CAN)) return false;
   if (h.hostKey === k.id) return true;
-  await wireFor(r).ask(hostpin.SET_DOOR, { newPin: k.secret, kind: 'password', keyId: k.id, appPin: nodePin });
-  void hello(r, 3000).catch(() => undefined);
+  await keyWire.ask(r, hostpin.SET_DOOR, { newPin: k.secret, kind: 'password', keyId: k.id, appPin: nodePin });
+  void keyWire.hello(r, 3000).catch(() => undefined);
   return true;
 }
 

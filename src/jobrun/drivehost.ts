@@ -6,12 +6,14 @@ import * as adminkey from '../adminkey.ts';
 import { cleanDriveList, cleanInstallView, DRIVE_CAN, DRIVE_INSTALL_DOOR, DRIVE_LIST_DOOR, DRIVE_STATE_DOOR, ERASE_WORD, installFraction, stepWords, type DriveInstallView } from '../driveinstall.ts';
 import type { Hello } from '../jobrun.ts';
 import { log } from '../log.ts';
+import { pcLog } from '../pclog.ts';
 import * as usbadmin from '../usbadmin.ts';
 import type { Remote } from '../store.ts';
 import type * as carry from '../carry.ts';
 import { hello } from './links.ts';
 import { transfers, wireFor } from './copies.ts';
 import { d } from './shared.ts';
+import { cleanName } from '../share.ts';
 
 type Reply = { status: number; body: Record<string, unknown> };
 
@@ -92,10 +94,27 @@ export async function followInstall(f: FollowDeps): Promise<string> {
 }
 
 /**
+ * The drive's own identity, made on the stick (`n`: its id, public key and name), put on this PC's list of sticks so the
+ * drive links as a stick does, with no code. Only once the install has said Installed: an install that fails or is
+ * stopped part way leaves no key trusted here for a drive that never got TOMLIN. False when the stick did not say it.
+ */
+export async function trustDrive(n: Record<string, unknown>, pcName: string): Promise<boolean> {
+  const id = adminkey.cleanStickId(n.id);
+  const pub = adminkey.cleanPub(n.pub);
+  if (!id || !pub) return false;
+  const usb = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
+  if (!usb.sticks.some(x => x.id === id)) {
+    const name = cleanName(n.name ?? pcName) || pcName;
+    await d.store.writeJson(usbadmin.FILE, { ...usb, sticks: [...usb.sticks, { id, pub, at: new Date().toISOString(), drive: 'drive', name }] });
+  }
+  return true;
+}
+
+/**
  * { pc, path, serial, word, models? }: installs TOMLIN onto that drive of that stick's PC, wiping it. Only with the word typed
  * as ERASE_WORD (checked here, by the stick's door, and by its root script). Logged here: which PC, the drive, its
- * model and serial, and that the word was typed. The drive's own identity is put on this PC's list of sticks, so it
- * links as a stick does (no code). Followed as a transfer ('drive-install') to its end.
+ * model and serial, and that the word was typed. Followed as a transfer ('drive-install') to its end; once it says
+ * Installed, the drive's own identity is put on this PC's list of sticks (trustDrive), so it links as a stick does.
  */
 export async function driveInstallOn(b: Record<string, unknown>): Promise<Reply> {
   if (b.word !== ERASE_WORD) return { status: 400, body: { error: `Nothing was done: type ${ERASE_WORD} (in small letters) to install onto that drive.` } };
@@ -114,25 +133,20 @@ export async function driveInstallOn(b: Record<string, unknown>): Promise<Reply>
     a = await w.ask(DRIVE_INSTALL_DOOR, { path, serial, word: ERASE_WORD, ...(b.models === true ? { models: true } : {}) });
   } catch (e) {
     const no = refused(e);
-    log.warn('drive', `Install onto a drive of "${r.name}" (${path}, serial ${serial}) was asked from this PC with ${ERASE_WORD} typed, and refused there: ${String(no.body.error)}`);
+    log.warn('drive', `Install onto a drive of ${pcLog(r)} (${path}, serial ${serial}) was asked from this PC with ${ERASE_WORD} typed, and refused there: ${String(no.body.error)}`);
     return no;
   }
   const g = (a.drive && typeof a.drive === 'object' ? a.drive : {}) as Record<string, unknown>;
   const model = typeof g.model === 'string' && g.model ? g.model.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 80) : 'the drive';
-  log.info('drive', `Install onto a drive asked from this PC for "${r.name}": ${path}, ${model}, serial ${serial}; ${ERASE_WORD} was typed. That drive is being wiped.${b.models === true ? ' The stick\'s models are copied to it too (ticked).' : ''}`);
-  // The drive's own identity, made on the stick: on this PC's list, so it links as a stick does.
+  log.info('drive', `Install onto a drive asked from this PC for ${pcLog(r)}: ${path}, ${model}, serial ${serial}; ${ERASE_WORD} was typed. That drive is being wiped.${b.models === true ? ' The stick\'s models are copied to it too (ticked).' : ''}`);
+  // The drive's own identity, made on the stick: trusted here only when the install has ended well (trustDrive).
   const n = (a.node && typeof a.node === 'object' ? a.node : {}) as Record<string, unknown>;
-  const id = adminkey.cleanStickId(n.id);
-  const pub = adminkey.cleanPub(n.pub);
-  if (id && pub) {
-    const usb = usbadmin.cleanRecords(await d.store.readJson<unknown>(usbadmin.FILE, {}).catch(() => ({})));
-    if (!usb.sticks.some(x => x.id === id)) {
-      const name = String(n.name ?? r.name).replace(/[^\w .'-]/g, '').slice(0, 40) || r.name;
-      await d.store.writeJson(usbadmin.FILE, { ...usb, sticks: [...usb.sticks, { id, pub, at: new Date().toISOString(), drive: 'drive', name }] });
-    }
-  } else log.warn('drive', `"${r.name}" did not say the drive's own identity: the drive will need linking with its setup code.`);
-  const t = transfers.start({ kind: 'drive-install', what: `Install onto ${model}`, pc: r.id, pcName: r.name }, (progress, signal) =>
-    followInstall({ state: () => w.ask(DRIVE_STATE_DOOR, {}), progress, signal, pcName: r.name }));
+  if (!adminkey.cleanStickId(n.id) || !adminkey.cleanPub(n.pub)) log.warn('drive', `${pcLog(r)} did not say the drive's own identity: the drive will need linking with its setup code.`);
+  const t = transfers.start({ kind: 'drive-install', what: `Install onto ${model}`, pc: r.id, pcName: r.name }, async (progress, signal) => {
+    const said = await followInstall({ state: () => w.ask(DRIVE_STATE_DOOR, {}), progress, signal, pcName: r.name });
+    await trustDrive(n, r.name).catch(e => log.warn('drive', `The drive on ${pcLog(r)} is installed, but its own identity could not be kept here (${(e as Error).message}): link it with its setup code.`));
+    return said;
+  });
   if ('error' in t) return { status: 409, body: { error: `${t.error} The install has begun on "${r.name}" all the same: its own screen says how far it is.` } };
   return { status: 200, body: { started: true, id: t.id, transfer: t } };
 }

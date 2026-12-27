@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pickBuild, type Member as BuildMember, type Option } from './runnermatch.ts';
 import type { RunnerLook } from './runners.ts';
+import { notSaved } from './log.ts';
 
 export { fitsOnePc } from './cluster/engine.ts';
 
@@ -325,7 +326,7 @@ export class MaxSpeeds {
     const by = { ...(before?.by && typeof before.by === 'object' ? before.by : {}) };
     if (where) by[atKey(where)] = kept(by[atKey(where)], perSecond, tokens, now);
     all[key] = { ...kept(before, perSecond, tokens, now), ...(Object.keys(by).length ? { by } : {}) };
-    void this.write(this.file(), JSON.stringify(all)).catch(() => undefined);
+    void this.write(this.file(), JSON.stringify(all)).catch(notSaved('max', this.file()));
   }
 
   // ---- Expert-parallel runner crashes (data/max-crashes.json, beside the speeds) ----
@@ -346,7 +347,7 @@ export class MaxSpeeds {
   }
 
   private saveCrashes(): void {
-    void this.write(this.crashFile(), JSON.stringify(this.readCrashes())).catch(() => undefined);
+    void this.write(this.crashFile(), JSON.stringify(this.readCrashes())).catch(notSaved('max', this.crashFile()));
   }
 
   /**

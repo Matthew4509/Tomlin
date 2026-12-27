@@ -18,6 +18,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import * as link from './link.ts';
 import * as share from './share.ts';
@@ -372,6 +373,12 @@ export class VideoNode {
     const after = this.here.busy();
     if (after) return out.json(409, { error: busyWords(pc, after), kind: 'busy', busy: true });
     if ([...this.made.values()].some(x => x.state === 'working')) return out.json(409, { error: makingWords(pc), kind: 'busy', busy: true });
+    // Stopped while room was made (CHAT-P2-6): that Stop found no clip yet, so it was kept as early; the clip is not made.
+    const late = this.early.get(cid);
+    if (late && late.owner === owner.key) {
+      this.early.delete(cid);
+      return out.json(409, { error: STOPPED, kind: 'stopped' });
+    }
     let over = () => undefined as void;
     const ended = new Promise<void>(r => (over = r));
     const m: Made = { cid, owner: owner.key, pcName: owner.name, state: 'working', progress: null, ac: new AbortController(), endedAt: 0, followers: new Set(), ended, over };
@@ -403,7 +410,11 @@ export class VideoNode {
         tell('progress', c);
       }, m.ac.signal);
       const st = await stat(clip.file);
-      if (st.size > MAX_CLIP_BYTES) throw new VideoFault('crashed', `the clip "${pc}" made is larger than ${MAX_CLIP_BYTES / 2 ** 30} GB, so it was not sent.`);
+      if (st.size > MAX_CLIP_BYTES) {
+        // Not sent, so not kept: forget() removes only m.file, which is never set for it.
+        await rm(clip.file, { force: true }).catch(() => undefined);
+        throw new VideoFault('crashed', `the clip "${pc}" made is larger than ${MAX_CLIP_BYTES / 2 ** 30} GB, so it was not sent.`);
+      }
       m.file = clip.file;
       m.meta = { bytes: st.size, sha256: await sha256Of(clip.file), mime: clip.mime, seconds: clip.seconds, width: clip.width, height: clip.height, model: clip.model, tookMs: clip.tookMs };
       m.state = 'done';
@@ -460,7 +471,7 @@ export interface LinkedPc {
  */
 export function sealedWire(r: LinkedPc, o: { guard?: () => Promise<void> | void } = {}): VideoWire {
   const keys = link.keysOf(r.key);
-  if (!keys) throw new VideoFault('crashed', `"${r.name}" was linked before links were encrypted. Link it again: Network, Find PCs on my network, then its setup code.`);
+  if (!keys) throw new VideoFault('crashed', `"${r.name}" was linked before links were encrypted. Link it again: Settings, Add another PC, Find PCs on my network, then its setup code.`);
   const send = async (path: string, body: unknown, signal?: AbortSignal) => {
     await o.guard?.();
     let dropped = false;
@@ -595,13 +606,21 @@ export class RemoteVideoRunner implements VideoRunner {
     this.o = { quietMs: QUIET_MS, pollMs: POLL_MS, lostMs: LOST_MS, ...o };
   }
 
+  /**
+   * Whether the video runner is installed there. A PC that is off, held for Backups only or by a cluster, or busy, is
+   * said as that (a pc-off or busy fault), never as "not installed" (pictures audit VID-04).
+   */
   async installed(): Promise<boolean> {
+    let a: { status: number; body: Record<string, unknown> };
     try {
-      const a = await this.o.wire.ask(VIDEO_STATE, {});
-      return a.status === 200 && a.body.installed === true;
-    } catch {
+      a = await this.o.wire.ask(VIDEO_STATE, {});
+    } catch (e) {
+      if (e instanceof VideoFault) throw e;
+      if (unreachable(e)) throw pcOffFault(this.o.pc, this.o.hire);
       return false;
     }
+    if (a.status === 503 || a.status === 409 || a.status === 429) throw refusalFault(this.o.pc, a.status, a.body);
+    return a.status === 200 && a.body.installed === true;
   }
 
   async make(job: VideoJob, onProgress: (p: VideoProgress) => void, signal: AbortSignal): Promise<VideoClip> {
@@ -715,10 +734,13 @@ export class RemoteVideoRunner implements VideoRunner {
         let piece: Buffer | null = null;
         for (let tries = 0; !piece; tries++) {
           try {
-            piece = await wire.getPiece(VIDEO_GET, { cid, at });
+            // Stop ends a piece on its way; the piece keeps its own time limit.
+            piece = await wire.getPiece(VIDEO_GET, { cid, at }, AbortSignal.any([signal, AbortSignal.timeout(120_000)]));
           } catch (e) {
+            if (signal.aborted) throw stopped();
             if (!unreachable(e) || tries >= 2) throw unreachable(e) ? pcOffFault(pc, this.o.hire, 'It stopped answering while the clip was being sent here.') : e;
-            await new Promise(r => setTimeout(r, Math.min(this.o.pollMs, 3000)));
+            await sleep(Math.min(this.o.pollMs, 3000), undefined, { signal }).catch(() => undefined);
+            if (signal.aborted) throw stopped();
           }
         }
         if (!piece.length || piece.length > VIDEO_PIECE || at + piece.length > meta.bytes) throw new VideoFault('crashed', `"${pc}" sent a piece of the clip that does not fit, so the clip was not kept.`);

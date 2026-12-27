@@ -46,10 +46,15 @@ async function remoteDo(body) {
 async function remoteLoad() {
   try {
     remoteUi.view = await api('/api/remote');
+    remoteUi.off = false;
   } catch (e) {
-    remoteUi.said = e.message;
+    // Not in this version (src/server/remote.ts REMOTE_READY): the page says why it is off and the other ways.
+    if (e.data?.soon) remoteUi.off = true;
+    else remoteUi.said = e.message;
   }
   remoteDraw();
+  // Off for good here: nothing changes, so it is not asked again.
+  if (remoteUi.off) return;
   clearTimeout(remoteUi.timer);
   if (homeUi.view === 'remote') remoteUi.timer = setTimeout(remoteLoad, 3000);
 }
@@ -293,6 +298,10 @@ function remoteDraw(force = false) {
   const box = $('#remote-page');
   const v = remoteUi.view;
   if (!box) return;
+  // The lead line above is the built feature's: shown only when it can be used.
+  const lead = /** @type {HTMLElement | null} */ (document.querySelector('#remote-body > .set-lead'));
+  if (lead) lead.hidden = !!remoteUi.off;
+  if (remoteUi.off) return void (box.firstElementChild?.id !== 'remote-off' && box.replaceChildren(remoteOff()));
   if (!v) return void box.replaceChildren(el('p', { class: 'fault-line', text: remoteUi.said || 'Reading…' }));
   // The link went (removed at the other end) while Remove was being asked: there is nothing left to ask about.
   if (!v.link) remoteUi.removing = false;
@@ -340,6 +349,48 @@ function remoteFocus(keep) {
   if (!to) return;
   to.focus();
   if (to === again && keep.start != null) try { to.setSelectionRange(keep.start, keep.end); } catch { /* a box with no selection */ }
+}
+
+/** A titled card of the page that says remote connections are off: a heading and its lines. */
+const remoteOffCard = (title, ...lines) => el('section', { class: 'set-part' }, el('h3', { class: 'remote-sub', text: title }), el('div', { class: 'set-card remote-off-card' }, ...lines));
+
+/**
+ * Remote connections are off in this version, and nothing in TOMLIN switches them on: why, and the ways a person who
+ * can do the work may reach their PCs from away, each with what it asks of them.
+ */
+function remoteOff() {
+  const base = `${location.origin}/app/v1`;
+  const example = [
+    '// Node 18 or newer, on this PC. TOMLIN_KEY: a key from Settings, API, ticked for Staff and Chat.',
+    'const key = process.env.TOMLIN_KEY;',
+    `const base = '${base}';`,
+    "const ask = (path, body) => fetch(base + path, body ? { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) } : { headers: { authorization: `Bearer ${key}` } }).then(r => r.json());",
+    '',
+    "const { staff } = await ask('/staff');",
+    "const { answer } = await ask('/chat', { staff: staff[0].id, message: 'Hello from my own app' });",
+    'console.log(answer);',
+  ].join('\n');
+  const p = text => el('p', { class: 'hint', text });
+  return el('div', { id: 'remote-off' },
+    el('div', { class: 'set-card remote-off-warn', role: 'note' },
+      el('b', { text: 'Off, and off for good by default.' }),
+      el('p', { text: 'TOMLIN answers only this PC and the PCs you linked on your own network. Nothing on this page, or anywhere in TOMLIN, switches that off.' }),
+      el('p', { text: 'An open connection lets anyone who finds it try your PIN, use your models and reach your files. If you cannot do one of the ways below yourself, you cannot cover the risks an open network brings: leave it off.' })),
+    remoteOffCard('1. Build your own app on TOMLIN\'s API',
+      p('Settings, API makes a key for a program on this PC. Your app runs here, talks to TOMLIN with that key, and is the only thing you open to the outside: you decide how it checks who is asking (a login) and how it is kept private on the way (HTTPS). TOMLIN still checks every call against the key\'s ticks, and the actions marked "asks" wait for Allow on this PC.'),
+      el('pre', { class: 'remote-code', tabindex: '0', 'aria-label': 'Example app', text: example }),
+      p('Settings, API, "Build an app that connects to TOMLIN" lists every call, with a prompt to copy for Claude, which writes the app with you.'),
+      el('div', { class: 'set-line' }, app.setButton('Open Settings, API', () => app.openApps?.()))),
+    remoteOffCard('2. Change TOMLIN\'s files, and TOMLIN OS\'s files',
+      p('TOMLIN listens only on this PC and your home network, and refuses every other address. TOMLIN OS takes only the links it was told to expect. A connection from outside means changing both: where TOMLIN listens and which addresses it lets in (its server files), what TOMLIN OS accepts (its own files), and putting your own encryption and login in front of them.'),
+      p('An update puts TOMLIN\'s files back as they ship, so the change is made again after each one. Only for someone who can read, change and test that code.')),
+    remoteOffCard('3. Use Claude Code Remote Control',
+      p('Run Claude Code on this PC and switch on its Remote Control: you then talk to Claude on this PC from the Claude app on your phone, or at claude.ai. Claude works here, on this PC, and can use TOMLIN for you through its API. No part of TOMLIN is opened to the internet.'),
+      p('Your Claude account becomes the way in: keep it safe, with a strong password and two-step sign-in. Remote Control needs a Claude plan that has it.')),
+    remoteOffCard('4. Let Claude set up your network',
+      p('Ask Claude (Claude Code on this PC) to set up a private network between your own devices, such as a VPN (WireGuard or Tailscale). Claude can explain each step, do it with you, and say what each one opens before it does it. Your phone then joins your network as if it were at home.'),
+      p('TOMLIN\'s own guards still decide what they let in: an address it does not count as your home network is refused, unless you also take way 2.')),
+    p('The link to your own TOMLIN OS, and the Tailscale door, are built but stay switched off in this version.'));
 }
 
 app.openRemote = () => {

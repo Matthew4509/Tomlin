@@ -64,9 +64,14 @@ export function backupSource({ repo = ROOT, dest, notes = NOTES, now = new Date(
     const refs = g(['for-each-ref', '--format=%(objectname) %(refname)']).toString();
     const patch = g(['diff', 'HEAD', '--binary']);
     const files = noteFiles(repo, g(['ls-files', '--others', '--exclude-standard', '-z']).toString('utf8').split('\0'), notes);
-    const stamp = createHash('sha256').update(refs).update(patch).update(JSON.stringify(files)).digest('hex');
-    const last = existsSync(join(dest, STAMP)) ? readFileSync(join(dest, STAMP), 'utf8').trim() : '';
-    if (stamp === last) {
+    const stamp = createHash('sha256').update(refs).update(patch).update(JSON.stringify(files));
+    // The notes' bytes too: a note changed in place with its size and time kept is still new (third audit BC12).
+    for (const [f] of files) stamp.update(f).update(readFileSync(join(repo, f)));
+    const stampHex = stamp.digest('hex');
+    // The stamp names the folder it was made with: nothing new is said only while that folder and its bundle are still
+    // there, so a newest backup removed by hand is made again (third audit BC13).
+    const [last = '', lastFolder = ''] = (existsSync(join(dest, STAMP)) ? readFileSync(join(dest, STAMP), 'utf8').trim() : '').split('\n');
+    if (stampHex === last && lastFolder && existsSync(join(dest, lastFolder, 'source.bundle'))) {
       const said = 'Nothing new since the last backup.';
       log(said);
       return { made: null, removed: [], said };
@@ -89,9 +94,10 @@ export function backupSource({ repo = ROOT, dest, notes = NOTES, now = new Date(
       if (listed.length < files.length) throw new Error(`notes.zip holds ${listed.length} entries, ${files.length} files were to go in`);
     }
     renameSync(part, folder);
-    writeFileSync(join(dest, STAMP), stamp);
+    writeFileSync(join(dest, STAMP), `${stampHex}\n${name}`);
     // Thinned as data backups are: the newest 5, then one a day for a week, a week for a month, a quarter for a year.
-    const runs = readdirSync(dest).filter(n => RUN.test(n) && statSync(join(dest, n)).isDirectory())
+    // Only folders this tool made (they hold source.bundle): any other date-named folder there is never removed (BC11).
+    const runs = readdirSync(dest).filter(n => RUN.test(n) && statSync(join(dest, n)).isDirectory() && existsSync(join(dest, n, 'source.bundle')))
       .map(n => ({ name: n, at: new Date(+n.slice(0, 4), +n.slice(5, 7) - 1, +n.slice(8, 10), +n.slice(11, 13), +n.slice(13, 15), +n.slice(15, 17)).getTime(), bytes: 0 }));
     const kept = keptByAge(runs, now);
     const removed = runs.filter(r => !kept.has(r.name)).map(r => r.name);

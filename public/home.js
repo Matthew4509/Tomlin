@@ -27,14 +27,31 @@ const memWords = (ram, vram) => `${Math.round(ram / 2 ** 30)} GB / ${vram ? `${M
 const pcName = (key, fallback) => app.pcProfileOf?.(key)?.name || app.pcProfileOf?.(key)?.model || fallback;
 const pcMake = key => (app.pcProfileOf?.(key)?.name ? app.pcProfileOf(key).model : '');
 /** The words that tell two linked PCs of one name apart, by id (public/lib/pcwords.js twinWords). */
-const pcTwinWords = (pcs = homeUi.pcs ?? []) => twinWords(pcs, pcName);
-/** A PC's name as every list shows it: 'here' or '' for this PC; a linked PC with a twin name gets its telling words. */
+const pcTwinWords = (pcs = homeUi.pcs ?? []) => twinWords(foldTwins(pcs), pcName);
+/**
+ * A PC's name as every list shows it: 'here' or '' for this PC; a linked PC with a twin name gets its telling words. The
+ * one source of a PC's shown name on every page (UI walk P1-1): the name you gave it, else its own. The off system of a
+ * box whose other system answers now is said by that one's name, "Z820 (other system)", unless you named it yourself.
+ */
 app.pcLabel = id => {
   if (!id || id === 'here') return pcName('here', 'My PC');
   const p = (homeUi.pcs ?? []).find(x => x.id === id);
   if (!p) return pcName(id, 'A linked PC');
+  const on = twinIdOf(p, homeUi.pcs ?? []);
+  if (on && !app.pcProfileOf?.(id)?.name) return `${app.pcLabel(on)} (other system)`;
   const at = pcTwinWords()[id];
-  return at ? `${pcName(id, p.name)} (${at})` : pcName(id, p.name);
+  // A PC that has not said its name yet is "A linked PC", never the word "undefined".
+  const own = pcName(id, p.name || 'A linked PC');
+  return at ? `${own} (${at})` : own;
+};
+/** The linked PCs (Home's), one row per box (public/lib/pcwords.js foldTwins): what every list of PCs shows. */
+app.pcsFolded = () => foldTwins(homeUi.pcs ?? []);
+/** Whether a linked PC, by id, is the off system of a box whose other system answers now (left out of lists by id). */
+app.pcIsTwin = id => !!app.pcTwinOf(id);
+/** The id of the PC that stands for this one's box ('' for a PC of its own): where a page says what the other system holds. */
+app.pcTwinOf = id => {
+  const p = (homeUi.pcs ?? []).find(x => x.id === id);
+  return p ? twinIdOf(p, homeUi.pcs ?? []) : '';
 };
 /**
  * A linked PC's name in a list that came from the server (Direct links, the admin key, updates and copies): as the left
@@ -60,8 +77,21 @@ function pageTicket() {
 }
 app.pageTicket = pageTicket;
 
-/** @param {string} view */
-function setView(view) {
+/** The page each page was opened from, for its X (closePage): { models: 'settings', settings: 'home' }. */
+/** @type {Record<string, string>} */
+const cameFrom = {};
+/** True when `view` is `from` or a page `from` was opened from, so opening `view` again goes back, not forward. */
+function cameThrough(from, view) {
+  for (let v = from, n = 0; v && n < 40; v = cameFrom[v], n++) if (v === view) return true;
+  return false;
+}
+
+/**
+ * @param {string} view
+ * @param {boolean} [back] True when the X goes back: the page it goes to keeps the page it was opened from.
+ */
+function setView(view, back = false) {
+  if (!back && homeUi.view && homeUi.view !== view && !cameThrough(homeUi.view, view)) cameFrom[view] = homeUi.view;
   pageTurn++;
   // Leaving a Settings page shown from a window (Staff, Jobs, Files): its window closes with it.
   if (asPage.dlg?.open && asPage.view !== view) asPage.dlg.close();
@@ -90,7 +120,7 @@ function setView(view) {
 app.showPanes = () => setView('chat');
 
 /** The page each view shows (the chat: its message box); Staff, Jobs and Files are windows shown as pages (asPage). */
-const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', guests: '#guests-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', planner: '#planner-page', queue: '#queue-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', roles: '#settings-roles', storage: '#storage-page', modelstore: '#modelstore-page', help: '#help' };
+const PAGE_OF = { home: '#home', nodes: '#nodes', thispc: '#thispc', models: '#models-page', settings: '#settings', updates: '#updates-page', cluster: '#cluster-page', guests: '#guests-page', allchats: '#allchats-page', person: '#person-page', memory: '#memory-page', planner: '#planner-page', queue: '#queue-page', agents: '#agents-page', data: '#settings-data', perms: '#settings-perms', colours: '#settings-colours', usb: '#settings-usb', remote: '#settings-remote', addpc: '#settings-addpc', manage: '#settings-manage', roles: '#settings-roles', storage: '#storage-page', modelstore: '#modelstore-page', mcp: '#settings-mcp', help: '#help' };
 /** Off for the first view at start: the page opens where it was, focus left alone. */
 let pageFocus = false;
 /**
@@ -131,7 +161,7 @@ const crumbName = view => (view === 'chat' ? 'Chat' : view === 'staff' ? 'Staff'
 // ---- Settings' pages: Staff, Jobs and Files open as pages beside the Settings menu, not as windows over it ----
 
 /** The pages the Settings menu stays beside, and the ones a window is shown in. */
-const SETUP_VIEWS = ['settings', 'models', 'storage', 'modelstore', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'guests', 'agents', 'memory', 'roles'];
+const SETUP_VIEWS = ['settings', 'models', 'storage', 'modelstore', 'nodes', 'thispc', 'staff', 'jobs', 'files', 'updates', 'data', 'perms', 'colours', 'usb', 'remote', 'addpc', 'manage', 'cluster', 'guests', 'agents', 'memory', 'roles', 'mcp'];
 const PAGE_VIEWS = ['staff', 'jobs', 'files'];
 /** The window shown as a page now, its view, and the page Close goes back to. */
 /** @type {{ dlg: HTMLDialogElement | null, view: string, back: string, fromMenu: boolean }} */
@@ -194,6 +224,35 @@ function showAsPage(dlg, view) {
   if (top < 0 || top > innerHeight / 3) dlg.scrollIntoView({ block: 'start' });
 }
 app.showAsPage = showAsPage;
+
+// ---- The X at the top right of every page shown in place of the chat (lib/closex.js) ----
+
+/**
+ * The page on screen closes: back to the page it was opened from (a page with a Back of its own presses that). A page
+ * the app opened at start, with nowhere known to go back to: a Settings page goes to Settings, any other to Home.
+ */
+function closePage() {
+  const now = homeUi.view;
+  const own = PAGE_OF[now] && $(PAGE_OF[now])?.querySelector(':scope > .home-head > .back:not([data-back])');
+  if (own instanceof HTMLButtonElement) return own.click();
+  let to = cameFrom[now];
+  // Staff, Jobs and Files are windows: closed, their page is empty, so the X goes back past them.
+  for (let n = 0; to && (to === now || PAGE_VIEWS.includes(to)) && n < 40; n++) to = cameFrom[to];
+  if (!to) to = now !== 'settings' && SETUP_VIEWS.includes(now) ? 'settings' : 'home';
+  for (const d of /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog[open]'))) if (!d.classList.contains('as-page')) d.close();
+  setView(to, true);
+}
+app.closePage = closePage;
+// Every page but Home gets the X at the right end of its title row.
+for (const [view, sel] of Object.entries(PAGE_OF)) {
+  if (view === 'home') continue;
+  const page = $(sel);
+  const head = page?.querySelector(':scope > .home-head, :scope > .person-page-head');
+  if (!head || head.querySelector('.page-x')) continue;
+  const x = closeX(() => closePage());
+  x.classList.add('page-x');
+  head.append(x);
+}
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => setView('rail'));
 $('#rail-home').addEventListener('click', () => setView('home'));
 $('#rail-home-row').addEventListener('click', () => setView('home'));
@@ -272,6 +331,8 @@ const keepPlain = v => {
 $('#who').addEventListener('change', e => keepPlain(/** @type {HTMLSelectElement} */ (e.target).value));
 
 async function talkTo(row) {
+  // A press elsewhere while the chat is fetched (another page, another person) wins: this one shows nothing then.
+  const late = pageTicket();
   // Someone asleep opens straight to their chat: Connect there loads their model (nothing loads by itself).
   try {
     if (row !== 'manager' && row.kind === 'image') {
@@ -284,23 +345,29 @@ async function talkTo(row) {
     if (row === 'manager') {
       const r = await app.talkTo(plainWho());
       await loadModels();
+      if (late()) return void refresh();
       // The host's own model (its pencil), as a hire's chat picks theirs.
       await useModelOf({ model: app.models?.settings?.hostModel, kind: 'chat' });
+      if (late()) return void refresh();
       showChat(r);
     } else if (row.who) {
       // Someone who lives on a paired PC: their latest chat opens (they answer there).
       const r = await app.talkTo(row.who);
       await loadModels();
+      if (late()) return void refresh();
       showChat(r);
     } else {
       const r = await app.talkTo(`staff:${row.id}`);
       await loadModels();
+      if (late()) return void refresh();
       showChat(r);
       await useModelOf(row);
     }
   } catch (e) {
+    if (late()) return void refresh();
     app.chatNote?.(e.message);
   }
+  if (late()) return void refresh();
   setView('chat');
   if (!phone.matches) $('#chat-input').focus();
   refresh();
@@ -443,7 +510,7 @@ function drawGuest(d, counts, inChat, marked) {
   const box = $('#rail-guest');
   // Drawn again only when something in it changed: the left panel is drawn every few seconds, and a row rebuilt under
   // the pointer loses the press.
-  const sig = JSON.stringify([nets.map(g => [g.id, g.name, g.activity, g.expires, g.passEnded]), d.staff.filter(s => nets.some(g => g.id === (s.pcId ?? ''))).map(s => [s.id, s.name, s.modelName, s.state, s.text, s.busy, s.speed, counts[s.id], inChat && marked(`staff:${s.id}`, s.active)]),
+  const sig = JSON.stringify([nets.map(g => [g.id, g.name, g.activity, g.expires, g.passEnded]), d.staff.filter(s => nets.some(g => g.id === (s.pcId ?? ''))).map(s => [s.id, s.name, s.modelName, s.state, s.text, s.busy, s.speed, counts[s.id], inChat && marked(`staff:${s.id}`, s.active), app.mutedBy?.([`staff:${s.id}`]) ?? null]),
     guestUi.choices && nets.map(g => guestMissing(g.id).length), [...guestUi.adding], guestUi.said, guestUi.formOpen]);
   if (sig === guestUi.sig && box.childElementCount) return;
   $('#rail-guest-title').textContent = nets.length ? `Guest (${nets.length})` : 'Guest';
@@ -458,7 +525,8 @@ function drawGuest(d, counts, inChat, marked) {
     const off = el('button', { class: 'link', type: 'button', text: 'Disconnect', title: `Stops using "${g.name}". Its staff are kept and work again when you connect with a guest pass.`, onclick: async () => {
       if (!(await askHere(ask, `Disconnect from "${g.name}"? Its staff are kept, without a model, and work again when you connect with a new guest pass from its owner.`, 'Disconnect', 'Stay connected'))) return;
       try {
-        await api('/api/remotes', { action: 'remove', id: g.id });
+        const said = await api('/api/remotes', { action: 'remove', id: g.id });
+        if (said?.note) guestUi.said = said.note;
       } catch (err) {
         guestUi.said = err.message;
       }
@@ -699,10 +767,33 @@ function drawRail() {
     ? `Memory nearly full: ${(used / 2 ** 30).toFixed(1)} of ${(total / 2 ** 30).toFixed(1)} GB of RAM in use (${Math.round((used / total) * 100)}%). A model may not load ${where} now: unload one, or close other programs there.`
     : '');
   const mineFull = hw ? fullWords(hw.ram.used, hw.ram.total, 'on this PC') : '';
+  // A linked PC runs a newer TOMLIN than this one: the yellow (!) is on My PC's card (this PC is the one behind), says so
+  // plainly, and pressing it offers to update this PC from that PC over the home network (nodes.js pullWithAsk, the same
+  // ask and run as that PC's window's Update this PC from it). A pull under way: pressing shows how it goes.
+  const pulling = homeUi.pcs.find(p => p.updating?.kind === 'pull');
+  const ahead = pulling ? null : homeUi.pcs.find(p => p.newer && !p.newer.other && !p.guest && p.activity !== 'offline') ?? homeUi.pcs.find(p => p.newer && !p.guest && p.activity !== 'offline') ?? null;
+  const aheadName = ahead ? pcName(ahead.id, ahead.name || 'A linked PC') : '';
+  const mineBehind = ahead ? (ahead.newer.other
+    ? `TOMLIN ${ahead.newer.version} on "${aheadName}" has different files from this PC's. Press to update this PC from it over the network.`
+    : `This PC runs TOMLIN ${ahead.newer.mine}, and ${ahead.newer.version} is on your network ("${aheadName}"). Press to update this PC from it over the network.`) : '';
+  const mineFlag = [mineBehind, mineFull].filter(Boolean).join('\n');
+  const pullAhead = async () => {
+    // That PC's window first: the question (and a fault) are said inside the open window (nodes.js pullAskBox), and
+    // its Update this PC from it button is there for a second try.
+    app.openPc?.(ahead.id);
+    if (typeof pullWithAsk !== 'function') return;
+    try {
+      const r = await pullWithAsk({ id: ahead.id, name: aheadName, version: ahead.newer.version, build: ahead.newer.build ?? '' });
+      if (r?.transfer) app.openUpdate?.(r.transfer);
+    } catch {
+      // Why it cannot, and the button again, are in that PC's window.
+      app.openPc?.(ahead.id);
+    }
+  };
   const desks = [{ id: '', row: staffRow({
     key: 'pc:mine', name: pcName('here', 'My PC'), avatar: 'PC', sub: [hw ? memWords(hw.ram.total, hw.gpu && !hw.gpu.shared ? hw.gpu.total : 0) : 'This PC', pcMake('here')].filter(Boolean).join(' · '), state: 'on', stateText: 'This PC', activity: 'available',
-    title: `${mineFull ? `${mineFull}
-` : ''}My PC: its uptime, total tokens and what its work cost`, onClick: () => app.openPc?.('here'), mutable: false, flag: mineFull || undefined,
+    title: `${mineFlag ? `${mineFlag}
+` : ''}My PC: its uptime, total tokens and what its work cost`, onClick: () => (pulling ? app.showUpdate?.(pulling.updating.id) : ahead ? void pullAhead() : app.openPc?.('here')), mutable: false, flag: mineFlag || undefined,
   }) }];
   // Two linked PCs with one name (two machines both called "Worker PC") read as one PC that is both off and on:
   // those cards start their second line with the computer's own name, else their address (pcTwinWords).
@@ -710,18 +801,22 @@ function drawRail() {
   for (const p of homeUi.pcs) {
     if (p.guest) continue;
     if (p.ram) homeUi.pcMem[p.id] = { ram: p.ram, vram: p.vram };
-    const name = pcName(p.id, p.name);
+    // The off system of a box whose other system answers now: "Z820 (other system)", as every page says it (app.pcLabel).
+    // As every page says it (app.pcLabel, without the telling words: the card's second line has them), in its tip and
+    // marks too: not the name it gave itself. The off system of a box: "Z820 (other system)".
+    const name = twinIdOf(p, homeUi.pcs) ? app.pcLabel(p.id) : pcName(p.id, p.name || 'A linked PC');
     const at = twinWords[p.id] ?? '';
     // Answering with nothing loaded: still free for work (the green dot), but the word says it is asleep.
     const asleep = p.activity === 'available' && p.state === 'asleep' && !p.backupsOnly;
-    // Behind this PC: the yellow (!) on its card; its window (press the card) has Update it. Ahead of it, and it lets
-    // this PC take its TOMLIN: the same mark, and its window has Update this PC from it.
-    const old = p.outdated ? (p.outdated.other ? `Runs ${p.outdated.version} but different files from this PC: press to update "${p.name}"` : `This PC runs ${p.outdated.mine}; "${p.name}" runs ${p.outdated.version}: press to update "${p.name}"`)
-      : p.newer ? (p.newer.other ? `Runs ${p.newer.version} with different files from this PC: press to update this PC to it` : `This PC runs ${p.newer.mine}; "${p.name}" runs ${p.newer.version}: press to update this PC to ${p.newer.version}`) : '';
-    const full = p.activity !== 'offline' ? fullWords(p.ramUsed, p.ram, `on "${p.name}"`) : '';
+    // Behind this PC: the yellow (!) on its card; its window (press the card) has Update it. Ahead of it: no mark here,
+    // the (!) is on My PC's card (this PC is the one behind) with the offer to update from it; its window still has
+    // Update this PC from it.
+    const old = p.outdated ? (p.outdated.other ? `Runs ${p.outdated.version} but different files from this PC: press to update "${name}"` : `This PC runs ${p.outdated.mine}; "${name}" runs ${p.outdated.version}: press to update "${name}"`)
+      : '';
+    const full = p.activity !== 'offline' ? fullWords(p.ramUsed, p.ram, `on "${name}"`) : '';
     // An update going there now (or this PC taking one from it): a turning wheel, not the yellow (!), and pressing the
     // card opens the update's steps again (they run on the server, so its window may have been closed).
-    const upd = p.updating ? (p.updating.kind === 'pull' ? `Updating this PC to ${p.updating.what} from "${p.name}": press to see how it goes` : `Updating "${p.name}" to ${p.updating.what}: press to see how it goes`) : '';
+    const upd = p.updating ? (p.updating.kind === 'pull' ? `Updating this PC to ${p.updating.what} from "${name}": press to see how it goes` : `Updating "${name}" to ${p.updating.what}: press to see how it goes`) : '';
     const flag = [upd ? '' : old, full].filter(Boolean).join('\n');
     const mem = homeUi.pcMem[p.id];
     // A "Backups only" PC: no staff work there, so its card says what it keeps instead of what it has loaded.
@@ -737,14 +832,14 @@ function drawRail() {
     desks.push({ id: p.id, name: at ? `${name} (${at})` : name, pc: name, word, activity: asleep ? 'asleep' : p.activity, backupsOnly: p.backupsOnly, held, row: staffRow({
       key: `pc:${p.id}`, name, avatar: 'PC', sub: sub.filter(Boolean).join(' · ') || p.url, state: p.state, stateText: held && p.activity !== 'offline' ? 'In the cluster: held for big models, no staff' : p.backupsOnly && p.activity !== 'offline' ? 'Backups only: keeps backups, no staff' : p.text, activity: p.activity, activityWord: did || (held && p.activity !== 'offline' ? 'In the cluster' : p.word ?? (asleep ? 'Asleep' : undefined)),
       title: upd ? `${[upd, full].filter(Boolean).join('\n')}
-${p.name} at ${p.url}` : `${flag ? `${flag}
-` : ''}${p.name} at ${p.url}: its uptime, total tokens and what its work cost`, onClick: () => (p.updating ? app.showUpdate?.(p.updating.id) : app.openPc?.(p.id)), mutable: false, flag: flag || undefined, updating: upd || (did ? `${did}: "${p.name}"` : undefined),
+${name} at ${p.url}` : `${flag ? `${flag}
+` : ''}${name} at ${p.url}: its uptime, total tokens and what its work cost`, onClick: () => (p.updating ? app.showUpdate?.(p.updating.id) : app.openPc?.(p.id)), mutable: false, flag: flag || undefined, updating: upd || (did ? `${did}: "${name}"` : undefined),
     }) });
   }
   const card = x => {
     const on = d.staff.filter(s => (s.pcId ?? '') === x.id);
     const li = el('li', { class: `pc-card${x.held ? ' pc-held' : ''}`, 'data-pc': x.id, 'data-activity': x.activity ?? 'available', ...(x.backupsOnly ? { 'data-backups': '1' } : {}), ...(x.held ? { 'data-held': '1' } : {}) },
-      on.length ? el('div', { class: 'pc-desk', 'aria-label': `Working on ${x.name ?? 'this PC'}` }, ...on.map(s => {
+      on.length ? el('div', { class: 'pc-desk', role: 'group', 'aria-label': `Working on ${x.name ?? 'this PC'}` }, ...on.map(s => {
         const a = staffActivity(s);
         const b = el('button', { class: 'desk-face', type: 'button', title: `${s.name} (${s.role}): ${staffWord(s) ?? ACTIVITY_WORD[a] ?? ''}. Drag onto another PC to move them`, 'aria-label': `${s.name}, ${staffWord(s) ?? ACTIVITY_WORD[a] ?? ''}` },
           app.avatar ? app.avatar(`staff:${s.id}`, initials(s.name), activityDot(a)) : el('span', { class: 'rail-avatar' }, initials(s.name), activityDot(a)));
@@ -770,14 +865,14 @@ ${p.name} at ${p.url}` : `${flag ? `${flag}
   keepFocus($('#rail-cluster'), clusterCard ? [clusterCard] : []);
   keepFocus($('#rail-mypc'), [card(desks[0])]);
   $('#rail-pcs-head').hidden = desks.length < 2;
-  // Manage at the right of the Linked PCs heading (Update all, Scan for hardware changes, Shut down all: manage.js),
-  // with a yellow ! when some linked PCs are behind this one (how many: on hover).
+  // Manage network at the right of the PCs heading, shown with no linked PC too: Add my new sticks and the look for new
+  // PCs are there, as well as Update all, Scan for hardware changes and Shut down all (manage.js). A yellow ! when some
+  // linked PCs are behind this one (how many: on hover).
   const behind = homeUi.pcs.filter(p => p.outdated && !p.updating && p.activity !== 'offline').length;
   const railFast = $('#rail-fast-update');
-  railFast.hidden = !homeUi.pcs.length;
   railFast.onclick = () => app.openManage?.();
   const toUpdate = `${behind} linked PC${behind === 1 ? '' : 's'} to update`;
-  railFast.replaceChildren('Manage', ...(behind ? [el('span', { class: 'rail-flag', role: 'img', 'aria-label': toUpdate, title: toUpdate, text: '!' })] : []));
+  railFast.replaceChildren('Manage network', ...(behind ? [el('span', { class: 'rail-flag', role: 'img', 'aria-label': toUpdate, title: toUpdate, text: '!' })] : []));
   // Offline PCs go to the bottom of the list; the others keep their order (a stable sort).
   keepFocus($('#rail-pcs'), desks.slice(1).sort((a, b) => Number(a.activity === 'offline') - Number(b.activity === 'offline')).map(card));
   // The office in Staff overview (office.js): the same desks and staff; in a chat it follows the person talked to.
@@ -866,7 +961,8 @@ function clusterHostCard(cl, ask) {
       : 'This PC loads the model from its own drive and sends each node its part. Where each model is, and the drive to keep it on, fastest first.' }), body)));
   const SPEED = { nvme: 'NVMe SSD', ssd: 'SSD', hdd: 'hard disk', 'very slow': 'very slow hard disk' };
   const speedOf = s => SPEED[s] ?? 'speed not known yet';
-  const gb = n => `${(n / 1e9).toFixed(1)} GB`;
+  // GB as every other panel counts it (2^30), not 1e9 (T62).
+  const gb = n => gbText(n);
   const opOf = (from, to) => (from.pc === to.pc ? 'driveCopy' : from.here ? 'send' : to.here ? 'copy' : 'peer');
   const fill = a => {
     if (!a) return body.replaceChildren(el('p', { class: 'hint', text: 'Reading where your models are…' }));
@@ -949,7 +1045,9 @@ function drawCluster(pcs, cl) {
   const box = $('#cluster-body');
   if (!box) return;
   const ask = $('#cluster-ask');
-  const usable = pcs.filter(p => !p.backupsOnly);
+  // pcs undefined: the linked PCs not read yet since this page started (W1).
+  const asking = !Array.isArray(pcs);
+  const usable = (pcs ?? []).filter(p => !p.backupsOnly);
   // What each PC has: the linked PC's own figures (its hello), else what the left list last knew of it.
   const memOf = p => {
     const seen = (homeUi.pcs ?? []).find(x => x.id === p.id) ?? p;
@@ -972,9 +1070,8 @@ function drawCluster(pcs, cl) {
       sayHere(ask, `"${asked.name}" was not added: ${offReason(asked)}.`);
       return;
     }
-    const done = await changeCluster({ members: into ? [...have, id] : have.filter(x => x !== id) }, ask);
-    // The cluster's link choice is made once for all its PCs: one added to a cluster whose links are unencrypted takes it too.
-    if (done && into && members.length && members.every(p => p.plainLink === true)) await api('/api/remotes', { action: 'plain-link', id, on: true }).catch(e => sayHere(ask, `"${asked?.name ?? id}" stays encrypted: ${e.message}`));
+    // The cluster's link choice is one for all its PCs (its Encrypted links switch): a PC added takes it with nothing to set.
+    await changeCluster({ members: into ? [...have, id] : have.filter(x => x !== id) }, ask);
   };
   const on = el('label', { class: 'set-sw' }, el('input', { type: 'checkbox', role: 'switch', checked: cl.on === true, disabled: !cl.members.length, 'data-key': 'cluster-on', 'aria-label': 'Cluster on', onchange: async e => {
     const want = e.target.checked;
@@ -1002,7 +1099,7 @@ function drawCluster(pcs, cl) {
       el('span', { class: 'cluster-mark' }, clusterIcon(ICON_PC, 20)),
       el('b', {}, app.pcLabel(p.id), inSet && rank === 0 && members.length > 1 ? el('span', { class: 'cluster-tag', text: 'Strongest' }) : null,
         inSet && cl.out && cl.loader === p.id ? el('span', { class: 'cluster-tag cluster-loads', text: 'Loads the model' }) : null),
-      el('button', { class: 'btn', type: 'button', 'data-key': `cluster-move:${p.id}`, text: inSet ? 'Remove' : 'Add', disabled: !!off, title: off || null, 'aria-label': inSet ? `Remove ${p.name} from the cluster` : `Add ${p.name} to the cluster`, onclick: async e => {
+      el('button', { class: 'btn', type: 'button', 'data-key': `cluster-move:${p.id}`, text: inSet ? 'Remove' : 'Add', disabled: !!off, title: off || null, 'aria-label': inSet ? `Remove ${app.pcLabel(p.id)} from the cluster` : `Add ${app.pcLabel(p.id)} to the cluster`, onclick: async e => {
         e.currentTarget.disabled = true;
         await move(p.id, !inSet);
       } }),
@@ -1101,7 +1198,7 @@ function drawCluster(pcs, cl) {
   // Any chat model from anywhere (this PC, the linked PCs, Hugging Face) while this PC loads the model; with this PC out, only
   // the models on the loader's own disk (it never takes a model over this PC's link).
   const many = !cl.out && !!ex;
-  if (many && !ex.hasNet()) ex.ask(() => { if (homeUi.view === 'cluster') drawCluster(homeUi.others ?? [], homeUi.cluster ?? cl); });
+  if (many && !ex.hasNet()) ex.ask(() => { if (homeUi.view === 'cluster') drawCluster(homeUi.others, homeUi.cluster ?? cl); });
   const pickedLine = el('p', { class: 'cluster-picked', 'data-key': 'cluster-picked' });
   const showPicked = r => pickedLine.replaceChildren(el('span', { class: 'hint', text: 'Model: ' }), el('b', { text: r?.name ?? 'none picked yet' }));
   const picker = many ? ex.picker((app.models?.chat ?? []).filter(m => m.installed !== false), homeUi.clusterLlm, r => { homeUi.clusterLlm = r.key; showPicked(r); }) : null;
@@ -1169,19 +1266,19 @@ function drawCluster(pcs, cl) {
   // Shutdown turns the cluster's nodes off, asking each in turn (each asks its own PIN). Never this PC.
   const offAll = members.length ? el('p', { class: 'hint cluster-off' }, el('button', { class: 'btn', type: 'button', 'data-key': 'cluster-off', title: 'Turns each node of the cluster off, one at a time, asking each one for its app lock PIN. This PC stays on.', onclick: async e => {
     const btn = e.currentTarget;
-    if (!(await askHere(ask, `Turn off ${members.map(p => `"${p.name}"`).join(', ')}? Each shuts down about 15 seconds after it answers, one after the other, and stays off until someone switches it on again. Each asks for its own app lock PIN. This PC stays on.`, 'Turn them off', 'Keep them on'))) return;
+    if (!(await askHere(ask, `Turn off ${members.map(p => `"${app.pcLabel(p.id)}"`).join(', ')}? Each shuts down about 15 seconds after it answers, one after the other, and stays off until someone switches it on again. Each asks for its own app lock PIN. This PC stays on.`, 'Turn them off', 'Keep them on'))) return;
     btn.disabled = true;
     const said = [];
     for (const p of members) {
       if (!canTurnOff(p)) {
-        said.push(`"${p.name}": ${!p.ok ? 'not answering' : p.allow?.off === true ? 'cannot be turned off from here' : 'its owner has not allowed it'}.`);
+        said.push(`"${app.pcLabel(p.id)}": ${!p.ok ? 'not answering' : p.allow?.off === true ? 'cannot be turned off from here' : 'its owner has not allowed it'}.`);
         continue;
       }
       try {
         const r = await powerOffWithPin(p);
-        said.push(r ? `${r.said}` : `"${p.name}": not turned off (no PIN given).`);
+        said.push(r ? `${r.said}` : `"${app.pcLabel(p.id)}": not turned off (no PIN given).`);
       } catch (err) {
-        said.push(`"${p.name}": ${err.message}`);
+        said.push(`"${app.pcLabel(p.id)}": ${err.message}`);
       }
       sayHere(ask, said.join(' '));
     }
@@ -1203,13 +1300,13 @@ function drawCluster(pcs, cl) {
           : 'Put at least one PC in the cluster, then switch it on. With no cluster, any linked PC that allows it is borrowed from.' })),
       el('span', { class: 'set-side' }, on))),
     partRow,
-    clusterPlainRow(members, ask),
+    clusterPlainRow(cl, members, ask),
     specs,
     el('div', { class: 'cluster-cols' },
       // This PC above the cluster's box, joined to it: it connects to the cluster, it is not one of its nodes.
       el('div', { class: 'cluster-side' }, host, joins,
         zone(true, 'The cluster', cl.out ? 'Its nodes, strongest first. The one marked "Loads the model" starts it from its own disk and borrows from the others.' : 'Its nodes, strongest first. They lend their card and RAM to this PC, which loads the model.', [members.length ? el('ul', { class: 'cluster-list' }, ...members.map((p, k) => tile(p, true, k))) : el('p', { class: 'hint cluster-empty', text: 'Drag a PC here, or press Add on its tile.' })])),
-      zone(false, 'Available', 'Linked PCs not in the cluster: they work as usual. Strongest first.', [others.length ? el('ul', { class: 'cluster-list' }, ...others.map(p => tile(p, false, -1))) : el('p', { class: 'hint cluster-empty', text: usable.length ? 'Every linked PC is in the cluster.' : 'No linked PC yet: link one under Network first.' })])),
+      zone(false, 'Available', 'Linked PCs not in the cluster: they work as usual. Strongest first.', [others.length ? el('ul', { class: 'cluster-list' }, ...others.map(p => tile(p, false, -1))) : el('p', { class: 'hint cluster-empty', text: asking ? 'Asking the linked PCs…' : usable.length ? 'Every linked PC is in the cluster.' : 'No linked PC yet: link one under Network first.' })])),
     cl.members.length ? clusterHostCard(cl, ask) : null,
     start,
     gaps || three || offAll ? el('div', { class: 'cluster-under' }, ...[gaps, three, offAll].filter(Boolean)) : null,
@@ -1217,48 +1314,40 @@ function drawCluster(pcs, cl) {
 }
 
 /**
- * The Cluster page's "Encrypted links": one switch for every PC in the cluster. Off asks for an unencrypted link to each
- * (this PC's side, /api/remotes plain-link) and allows it on that PC too (its "Allow unencrypted cluster links", set from
- * here with its owner's "Allow host to test and change model run settings" tick and its PIN or this PC's key, as the
- * permissions fold does); a PC that cannot be set from here says what its owner ticks there. On seals them all again.
- * Only the borrowing of cards and RAM goes unencrypted; every other link (chats, updates, PINs, copies) stays sealed.
+ * The Cluster page's "Encrypted links": this PC's one switch for the whole cluster (src/cluster/members.ts `plain`), not a
+ * permission on the other PCs: nothing is set or asked there. On (the default): every stream of the cluster is sealed.
+ * Off: Not encrypted from the next load, for every PC or for none: a member that cannot run unencrypted (an older TOMLIN
+ * that still needs its own permission) keeps the whole cluster encrypted, and is named here. Only the borrowing of cards
+ * and RAM goes unencrypted; every other link (chats, updates, PINs, copies) stays sealed.
  */
-function clusterPlainRow(members, ask) {
+function clusterPlainRow(cl, members, ask) {
   if (!members.length) return null;
-  const plainAll = members.every(p => p.plainLink === true);
-  const stateOf = p => (p.plainLink !== true ? 'encrypted' : p.plainNow ? 'NOT encrypted now' : p.plainOk ? 'not encrypted from the next load' : `still encrypted: "${p.name}" has not allowed it there`);
-  const sw = el('label', { class: 'set-sw' }, el('input', { type: 'checkbox', role: 'switch', checked: !plainAll, 'data-key': 'cluster-encrypt', 'aria-label': 'Encrypted links', onchange: async e => {
+  const plain = cl.plain === true;
+  // Members whose last hello says their TOMLIN cannot take an unencrypted stream: the whole cluster stays encrypted.
+  const older = members.filter(p => p.ok && p.plainOk !== true);
+  const lock = app.status?.max?.lock;
+  const sw = el('label', { class: 'set-sw' }, el('input', { type: 'checkbox', role: 'switch', checked: !plain, 'data-key': 'cluster-encrypt', 'aria-label': 'Encrypted links', onchange: async e => {
     const encrypt = e.target.checked;
-    if (!encrypt && !confirm('Turn off encryption for the cluster?\n\nFaster (about 18% in our test), but anything on your home network could read the model\'s traffic between these PCs, or change it. Only on a wired network you trust. Chats, updates and PINs stay encrypted.')) {
+    if (!encrypt && !(await askHere(ask, 'Turn off encryption for the cluster? Faster (about 18% in our test), but anything on your home network could read the model\'s traffic between these PCs, or change it. Only on a wired network you trust. Chats, updates and PINs stay encrypted.', 'Turn off encryption', 'Keep it encrypted'))) {
       e.target.checked = true;
       return;
     }
     e.target.disabled = true;
-    const notes = [];
-    for (const p of members) {
-      try {
-        await api('/api/remotes', { action: 'plain-link', id: p.id, on: !encrypt });
-        if (encrypt || p.plainOk === true) continue;
-        // The other half, on that PC: its own "Allow unencrypted cluster links", set from here when its owner allows it.
-        if (!p.ok || !p.can?.includes('perm-set') || p.allow?.tune !== true) {
-          notes.push(`"${p.name}": tick "Allow unencrypted cluster links" on it (Network, Sharing permissions), or tick "Allow host to test and change model run settings" there so it can be set from here.`);
-          continue;
-        }
-        const r = await permSetWithPin(p, { plainLinks: true });
-        if (r === null) notes.push(`"${p.name}": its PIN was not typed, so it stays encrypted.`);
-      } catch (err) {
-        notes.push(`"${p.name}": ${err.message}`);
-      }
-    }
-    sayHere(ask, encrypt ? 'The cluster\'s links are encrypted again from the next load.' : `Encryption off from the next load (unload and load the model).${notes.length ? ` ${notes.join(' ')}` : ''}`);
+    // One change of the cluster, said by the server (which PC, if any, keeps it encrypted); refused: the switch goes back.
+    if (!(await changeCluster({ plain: !encrypt }, ask))) e.target.checked = !encrypt;
     e.target.disabled = false;
-    refreshOthers();
   } }), el('i', { 'aria-hidden': 'true' }));
+  const names = older.map(p => `"${app.pcLabel(p.id)}"`).join(' and ');
+  const words = !plain ? 'On: the model\'s traffic between the PCs is encrypted. Switch it off for speed on a wired network you trust. This PC decides for the whole cluster; nothing is set on the other PCs.'
+    : older.length ? `Off, but every load stays encrypted: ${names} ${older.length === 1 ? 'runs' : 'run'} an older TOMLIN that cannot take an unencrypted link. Update ${older.length === 1 ? 'it' : 'them'}, or switch this on again.`
+    : 'Off: the model\'s traffic between the PCs is not encrypted from the next load (faster; only on a network you trust). Switch it on to seal it again.';
+  // How the streams run now, from the status: unencrypted now, or which PC kept the last load encrypted.
+  const now = !plain ? '' : lock?.now === 'plain' ? 'Not encrypted now.' : lock?.kept ? `The last load: ${lock.kept}.` : '';
   return el('div', { class: 'set-card cluster-plain' }, el('div', { class: 'set-row' },
     el('span', { class: 'set-tile' }, clusterIcon(ICON_PC, 18)),
     el('span', { class: 'set-txt' }, el('b', { text: 'Encrypted links' }),
-      el('span', { class: 'set-about', text: plainAll ? 'Off: the model\'s traffic between the PCs is not encrypted (faster; only on a network you trust). Switch it on to seal it again.' : 'On: the model\'s traffic between the PCs is encrypted. Switch it off for speed on a wired network you trust (both PCs are set from here).' }),
-      el('span', { class: 'set-about', text: members.map(p => `"${p.name}": ${stateOf(p)}`).join(' · ') })),
+      el('span', { class: 'set-about', text: words }),
+      now ? el('span', { class: 'set-about', role: 'status', text: now }) : null),
     el('span', { class: 'set-side' }, sw)));
 }
 
@@ -1529,15 +1618,18 @@ function deskTooBig(s, pc, pcName, m) {
   const anyway = /** @type {HTMLButtonElement} */ (el('button', { class: 'btn danger', type: 'button', text: 'Load it anyway', title: `Sets ${label} to load on ${where} even if it does not seem to fit, then moves ${s.name} there. Parts of it are then read from the disk as it answers, so it can be very slow.`, onclick: async () => {
     anyway.disabled = true;
     said.textContent = `Setting ${label} to load even if it does not seem to fit…`;
+    let forced = false;
     try {
       if (pc) await api('/api/network/run-set', { pc, model: String(m.id).slice(`remote:${pc}:`.length), force: true });
       else await api('/api/settings', { runModel: m.id, run: { force: true } });
+      forced = true;
       said.textContent = `Moving ${s.name}…`;
       team.data = await api('/api/staff', { action: 'change', id: s.id, model: m.id, move: true });
       close();
       refresh();
     } catch (err) {
-      said.textContent = err.message;
+      // The setting was saved before the move failed: it stays, and is said, so nobody thinks nothing changed.
+      said.textContent = forced ? `${err.message} ${label} stays set to load on ${where} even if it does not seem to fit (its settings in Models change it back).` : err.message;
       anyway.disabled = false;
     }
   } }));
@@ -1586,7 +1678,9 @@ app.deskDragging = () => homeUi.dragging;
 const moveDlg = /** @type {HTMLDialogElement & { where: string, main?: any, redraw?: () => void }} */ ($('#desk-move'));
 // Counts the windows closed: a copy being followed stops when its window is closed (they are then not moved).
 const moveRun = { n: 0 };
-moveDlg.addEventListener('close', () => { moveRun.n++; });
+// Counts the windows asked for: a window being filled stops when it is closed, or opened again for another hire or PC.
+const moveTurn = { n: 0 };
+moveDlg.addEventListener('close', () => { moveRun.n++; moveTurn.n++; });
 /** src/calc.ts ramFit and chatNeed, so the window need not offer what the server would refuse (it checks again at the move). */
 const moveFit = (need, mem) => (!mem?.ram || !need ? null : need <= (mem.vram ?? 0) + Math.max(0, mem.ram - 3 * GB) ? 'ok' : need <= ((mem.vram ?? 0) + mem.ram) * 1.05 ? 'tight' : 'no');
 const moveNeed = bytes => (bytes + Math.min(bytes * 0.2, 1.5 * GB)) * 1.1 + 0.8 * GB;
@@ -1616,6 +1710,11 @@ async function deskMove(s, pc, pcName) {
   let spare = 2 * GB;
   // "Copy file" or "Stream on demand": chosen anew for each machine (the default is worked out when it is drawn).
   moveDlg.where = '';
+  // Cancel's own word at every opening: a copy that ran in this window before left it saying Close.
+  $('#desk-move-cancel').textContent = 'Cancel';
+  const turn = ++moveTurn.n;
+  // Closed (or asked for another hire or PC) during a wait: this one draws nothing more.
+  const late = () => turn !== moveTurn.n || (!!pc && !moveDlg.open);
   try {
     // The window opens at once (the answer from the PC can take a moment), and is filled when it comes.
     const waiting = () => {
@@ -1646,10 +1745,10 @@ async function deskMove(s, pc, pcName) {
       const answers = () => !!team.data?.pcs?.find(p => p.id === pc)?.ok;
       for (let i = 0; i < (answers() ? 1 : 4) && !deskModels(s, pc).length; i++) {
         await new Promise(r => setTimeout(r, 1500));
-        if (!moveDlg.open) return;
+        if (late()) return;
         team.data = await api('/api/staff');
       }
-      if (!moveDlg.open) return;
+      if (late()) return;
     }
     // What that PC lets this one do (Network's own words), and, for a model deleted here, its place in the suggested list.
     if (pc) {
@@ -1660,9 +1759,11 @@ async function deskMove(s, pc, pcName) {
       // The same for a model of a linked PC with no copy of its file on this PC (that PC gone, or no longer holding it).
       const lost = s.modelGone ? s.modelWas : !s.sendId ? s.modelFile : '';
       if (lost && workOf(s) === 'chat' && !net?.fetch) cat = await moveCatalog(lost).catch(() => null);
-      if (!moveDlg.open) return;
+      if (late()) return;
     }
+    if (late()) return;
   } catch (err) {
+    if (late()) return;
     if (moveDlg.open) moveDlg.close();
     return sayHere($('#home-ask-say'), err.message);
   }
@@ -1834,6 +1935,7 @@ async function deskMove(s, pc, pcName) {
     b.classList.toggle('off', !!ways[k]);
     $(`#desk-move-${k}-say`).textContent = ways[k] || say;
   }
+  radioRove($('#desk-move-where'));
   // Their model on another linked PC: Copy (greyed with why when it cannot be done), Stream (greyed: only this PC's own
   // copy streams), and Choose another model (the list below when it has any, else their profile, where a model is picked).
   if (peerC) {
@@ -2037,9 +2139,13 @@ async function moveGo(act, load = true) {
     $('#desk-move-fault').textContent = err.message;
     $('#desk-move-fault').hidden = false;
   } finally {
-    go.disabled = false;
-    $('#desk-move-only').disabled = false;
-    delete moveDlg.dataset.busy;
+    // Only this run's window is set free: one closed and opened again since (another hire, another PC) has its own,
+    // and its Continue must not be pressable while its own move runs.
+    if (run === moveRun.n) {
+      go.disabled = false;
+      $('#desk-move-only').disabled = false;
+      delete moveDlg.dataset.busy;
+    }
   }
 }
 $('#desk-move-go').addEventListener('click', () => moveGo(moveDlg.main));

@@ -8,6 +8,8 @@ import { plainFault } from './plainfault.ts';
 import { TONES } from './persona.ts';
 import { cleanLook, type Look } from './look.ts';
 import { pickedStyle } from './styles.ts';
+import { isServerRef } from './mcp/servers.ts';
+import { notSaved } from './log.ts';
 
 export interface Level {
   id: string;
@@ -32,16 +34,16 @@ export const DEFAULT_LEVEL: Level = { id: 'default', name: 'Default', size: 'any
 export const LEVELS: Level[] = [
   { id: 'junior', name: 'Junior', size: 'about 2B (up to 3B)', minB: 0, maxB: 3.5,
     style: 'You are junior: you keep to small, clear tasks, say so when something is beyond you, and ask one short question when the request is unclear. Keep answers short.',
-    suggest: 'A 1B to 3B model, for example a small Qwen3 or Gemma 3. Runs on almost any PC.' },
+    suggest: 'A 1B to 3B model, for example Qwen3.5 2B or Gemma 4 E2B. Runs on almost any PC.' },
   { id: 'experienced', name: 'Experienced', size: '7B to 9B (4B to 13B)', minB: 3.5, maxB: 13.5,
     style: 'You are experienced (a few years in the job): you give a solid answer first, then point out the one thing that most often goes wrong.',
-    suggest: 'A 7B to 9B model, for example Qwen3 8B or Gemma 3 12B. Wants 8 GB of free memory or more.' },
+    suggest: 'A 7B to 9B model, for example Qwen3.5 9B or Gemma 4 12B. Wants 8 GB of free memory or more.' },
   { id: 'expert', name: 'Expert', size: 'about 35B (14B to 50B)', minB: 13.5, maxB: 50,
     style: 'You are an expert: you are brief and decisive, give the answer and the reason, and say what you would do differently and why.',
-    suggest: 'A 30B to 35B model, often a "mixture of experts" model that is fast for its size. Wants about 24 GB of memory or a graphics card.' },
+    suggest: 'A 30B to 35B model, for example Qwen3.6 35B or Qwen4 35B: "mixture of experts" models, fast for their size. Wants about 24 GB of memory or a graphics card.' },
   { id: 'senior', name: 'Senior', size: '70B and up', minB: 50, maxB: 100000,
     style: 'You are senior: you see the whole picture, weigh trade-offs, say what you would not do and why, and say plainly when you are unsure.',
-    suggest: 'A 70B or bigger model, for example GLM 5.2 (not tried here). Needs a big machine or a linked machine; TOMLIN will tell you if it will not fit.' },
+    suggest: 'A 70B or bigger model, for example Qwen3-Next 80B. Needs a big machine or a linked machine; TOMLIN will tell you if it will not fit.' },
 ];
 
 export interface Check {
@@ -344,6 +346,11 @@ export interface StaffMember {
    * its RAM (and loaded) when it says hello. Unset: streamed into its RAM when a chat needs it (the default).
    */
   stickModel?: 'drive' | 'ram';
+  /**
+   * The MCP servers this hire may use in a chat (Edit staff; none at first): a server's id here, or "<pc id>/<id>" for
+   * one a linked PC offers (src/mcp/linked.ts). Chat permissions, MCP tools still decides each call.
+   */
+  mcp?: string[];
 }
 
 /** Every model a hire may use on this PC, the default first: `model` and the group, without blanks, repeats or other PCs. */
@@ -752,7 +759,7 @@ export class Staff {
       const text = (await readHeld(file).catch(() => null)) ?? '';
       await setAside(file);
       f = { staff: salvageStaff(text), auditions: {} };
-      if (f.staff!.length) await writeAtomic(file, JSON.stringify(f, null, 1)).catch(() => undefined);
+      if (f.staff!.length) await writeAtomic(file, JSON.stringify(f, null, 1)).catch(notSaved('staff', file));
     }
     if (f && typeof f === 'object' && !Array.isArray(f)) {
       s.file = { ...f, staff: Array.isArray(f.staff) ? f.staff.filter(m => m && typeof m.id === 'string').map(sound) : [], auditions: f.auditions && typeof f.auditions === 'object' ? f.auditions : {}, gone: Array.isArray(f.gone) ? f.gone.filter(x => typeof x === 'string') : [] };
@@ -807,7 +814,7 @@ export class Staff {
     return m;
   }
 
-  async change(id: string, change: { name?: unknown; role?: unknown; roleDefault?: unknown; roleText?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown; files?: unknown; stickModel?: unknown }): Promise<StaffMember | null> {
+  async change(id: string, change: { name?: unknown; role?: unknown; roleDefault?: unknown; roleText?: unknown; level?: unknown; model?: unknown; fallback?: unknown; parked?: unknown; style?: unknown; group?: unknown; active?: unknown; cover?: unknown; tone?: unknown; look?: unknown; initials?: unknown; files?: unknown; stickModel?: unknown; mcp?: unknown }): Promise<StaffMember | null> {
     const m = this.get(id);
     if (!m) return null;
     if (typeof change.name === 'string' && change.name.trim()) m.name = change.name.trim().replace(/\s+/g, ' ').slice(0, 30);
@@ -841,6 +848,12 @@ export class Staff {
     if (change.initials === true) m.initials = true;
     if (change.files === true) m.files = true;
     else if (change.files !== undefined) delete m.files;
+    // The MCP servers they may use: refs only (src/mcp/linked.ts isServerRef), at most 24, none kept as no list.
+    if (change.mcp !== undefined) {
+      const refs = Array.isArray(change.mcp) ? [...new Set(change.mcp.filter(isServerRef))].slice(0, 24) : [];
+      if (refs.length) m.mcp = refs;
+      else delete m.mcp;
+    }
     // Where their model lives on a USB stick (src/stickmodel.ts): 'demand' (or anything else) is the default, kept as none.
     if (change.stickModel === 'drive' || change.stickModel === 'ram') m.stickModel = change.stickModel;
     else if (change.stickModel !== undefined) delete m.stickModel;

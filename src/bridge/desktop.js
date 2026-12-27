@@ -32,7 +32,7 @@ function openFolder(dir) {
   return {};
 }
 function revealFile(file) {
-  if (cfg.DRY || cfg.DEMO) return { dryRun: 'explorer /select,' + file };
+  if (cfg.DRY) return { dryRun: 'explorer /select,' + file };
   os.revealFile(file);
   return {};
 }

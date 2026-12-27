@@ -5,6 +5,7 @@
 // a page, a file or memory; a line that looks like a key is replaced. At most 30 sends an hour in all, one retry each.
 // The topic is a secret: it is kept in data/agent-secrets.json (never in a restore point sent to another PC, never in
 // a log), shown masked, and sent in the body, never in an address. Plain parts tested in test/agentnotify.test.ts.
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { readData, updateData } from './atomic.ts';
 import { looksSecret } from './rules.ts';
@@ -32,7 +33,9 @@ export function cleanServer(raw: unknown): string {
     if (u.protocol === 'https:') return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
     // Plain http only to a server on this PC or the home network (a self-hosted ntfy), never across the internet.
     const h = u.hostname.replace(/^\[|\]$/g, '');
-    const home = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|f[cd][0-9a-f]{2}:)/i.test(h) || /\.(lan|local|home|internal|home\.arpa)$/i.test(h) || !h.includes('.');
+    // The ranges are tested on an address only, so a name such as 10.example.com is not taken for one.
+    const ip = isIP(h);
+    const home = (ip > 0 && /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|f[cd][0-9a-f]{2}:|fe80:)/i.test(h)) || (!ip && (/^localhost$/i.test(h) || /\.(lan|local|home|internal|home\.arpa)$/i.test(h) || !h.includes('.')));
     if (u.protocol === 'http:' && home) return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
     return '';
   } catch {

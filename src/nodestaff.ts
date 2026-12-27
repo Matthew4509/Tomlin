@@ -109,13 +109,17 @@ export function cleanShared(raw: unknown): SharedModel[] {
 }
 
 /**
- * Whether a linked PC may run a model here: still on this PC (every model on a node is lent), and not answering
- * something else. Null when it may; else the refusal (said on that PC) and whether it is only busy (that PC waits and
- * asks again).
+ * Whether a linked PC may run a model here: still on this PC (every model on a node is lent), not while this PC lends
+ * its card memory for Max mode (`lentTo`: to whom), and not answering something else. Null when it may; else the
+ * refusal (said on that PC), whether it is only busy (that PC waits and asks again; so while it lends), and `lent` while it lends (MX1: a
+ * model loaded or answering on a card an rpc-server holds fails out of memory, or ends the borrower's answer).
  */
-export function modelRefusal(id: string, o: { onPc: (id: string) => string | null; busy: boolean; pcName: string }): { error: string; busy?: true } | null {
+export function modelRefusal(id: string, o: { onPc: (id: string) => string | null; busy: boolean; pcName: string; lentTo?: string | null }): { error: string; busy?: true; lent?: true } | null {
   const name = o.onPc(id);
   if (!name) return { error: `that model is not on "${o.pcName}" any more.` };
+  // Said as busy too, so an asking PC (an older one waits only on `busy`) and its queue wait for the loan to end. The
+  // word "busy" is in the words: a 2.3.33-2.3.40 queue puts an item back only for words it knows, and "busy" is one.
+  if (o.lentTo) return { error: `"${o.pcName}" is busy lending its card memory to "${o.lentTo}" now (Max mode), so it runs none of its own models until that loan ends.`, busy: true, lent: true };
   if (o.busy) return { error: `${name} is answering something else on "${o.pcName}" now.`, busy: true };
   return null;
 }
@@ -148,7 +152,8 @@ export const LOW_MEMORY_DROP_MS = 2 * 60_000;
 
 /**
  * When a model loaded for linked PCs is let go for being unused: null = never, else after `ms` with `why` for the log.
- * Never on a USB node (a dedicated worker) or when the owner chose Never; never while nobody is using the PC (Windows locked,
+ * Never on a USB node (a dedicated worker: it keeps one model at a time, and the next load unloads the idle one first,
+ * src/loadrules.ts makeWay, L7) or when the owner chose Never; never while nobody is using the PC (Windows locked,
  * or no key press or mouse move for `idleMinutes`, src/maxlend.ts nobodyThere). With someone there: after the owner's
  * minutes, or after two minutes when free memory is low. No reading of who is there: as someone using it.
  */

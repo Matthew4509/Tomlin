@@ -5,6 +5,7 @@
 // while someone here is using this PC (reading the text file excepted), never to a guest (refused before this). The
 // work itself is src/server/backups.ts backupsDoor.
 import * as carry from '../../carry.ts';
+import { hostLog } from '../../pclog.ts';
 import * as peerlink from '../../peerlink.ts';
 import { peerWire } from '../peerwire.ts';
 import { backupDoorWhy } from '../../backups.ts';
@@ -31,6 +32,6 @@ export const backups: Door = async (c, n) => {
     }
     : undefined;
   const a = await d.backupsDoor!(p, body, { key: by, name: who.name }, { piece: c.piece, peer });
-  if (a.status === 200 && typeof a.body.noted === 'string') noted(`"${who.name}" ${a.body.noted}`);
+  if (a.status === 200 && typeof a.body.noted === 'string') noted(`${hostLog(who)} ${a.body.noted}`);
   return workerJson(res, a.status, a.body);
 };

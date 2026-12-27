@@ -23,6 +23,11 @@ export interface ClockNodeDeps {
   /** A line in this PC's log, a warning or not. */
   warn: (line: string) => void;
   info: (line: string) => void;
+  /** Started from a Bootable USB stick: it takes the admin PC's time zone (L5). */
+  stick?: () => boolean;
+  /** This TOMLIN's time zone now, and how it is changed (process.env.TZ: Node.js reads it again at once). */
+  zoneNow?: () => string;
+  setZone?: (zone: string) => void;
 }
 
 type Ran = { code: number; out: string; err: string };
@@ -34,6 +39,8 @@ const systemRoot = () => process.env.SystemRoot || 'C:\\Windows';
 const powershell = () => join(systemRoot(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 export function clockNode(dp: ClockNodeDeps) {
+  const zoneNow = dp.zoneNow ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+  const setZone = dp.setZone ?? ((zone: string) => { process.env.TZ = zone; });
   const os: clock.ClockHello['os'] = process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'other';
   let canNow = false;
   let canAt = 0;
@@ -67,7 +74,15 @@ export function clockNode(dp: ClockNodeDeps) {
   let warned = '';
   let warnedAt = 0;
   /** A host's hello carries its time (`now`): the gap is learned from it, and said in the log when it is over the line. */
-  const saw = (hostNow: unknown, by: string): void => {
+  const saw = (hostNow: unknown, by: string, hostZone?: unknown): void => {
+    // A stick has no time zone of its own (its Debian is on UTC): it takes the one of the admin PC it is plugged into,
+    // so its jobs and log read the same times as that PC's (L5). TOMLIN's own clock only: the PC's is never changed.
+    const zone = clock.cleanZone(hostZone);
+    if (zone && dp.stick?.() && dp.mode() !== 'warn' && zone !== zoneNow()) {
+      const was = zoneNow();
+      setZone(zone);
+      dp.info(`This stick's time zone is ${zone} now (it was ${was || 'not set'}), as on "${by}".`);
+    }
     const t = Number(hostNow);
     if (!Number.isSafeInteger(t) || t < clock.SET_TIME_MIN || t >= clock.SET_TIME_MAX) return;
     const gap = Date.now() - t;

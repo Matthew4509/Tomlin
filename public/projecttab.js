@@ -79,7 +79,7 @@
         el('button', { class: 'btn quiet pt-page', type: 'button', 'data-key': `${key}:page`, text: 'Project page', title: `${p.name}'s chats, and its code, pictures, writing and videos`, onclick: () => app.openProjectPage?.(p.id) }),
         el('button', { class: 'btn quiet pt-page', type: 'button', 'data-key': `${key}:board`, text: 'Production board', title: `${p.name}'s cast, the PCs drawing for it and its line of pictures, with Share out`, onclick: () => app.openBoard?.(p.id) })),
       ...groups.map(k => el('section', { class: 'pt-kind', 'aria-label': k.name }, el('h4', { text: k.name }), el('ul', { class: 'pt-people' }, ...k.people.map(person)))),
-      el('button', { class: 'btn quiet pt-new', type: 'button', 'data-key': `${key}:new`, text: '+ New chat in this project', title: `New chat, with ${p.name} picked as its project`, onclick: () => $('#rail-new').click() }),
+      el('button', { class: 'btn quiet pt-new', type: 'button', 'data-key': `${key}:new`, text: '+ New chat in this project', title: `New chat, with ${p.name} picked as its project`, onclick: () => app.newChatIn(p.id) }),
     ]);
     // The shot lists of its other video chats, now and then, while this is on screen.
     const video = groups.find(k => k.id === 'videos')?.people.flatMap(g => g.chats.map(c => c.id)).filter(id => id !== now.chat) ?? [];

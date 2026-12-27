@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" width="160" height="90" role="img"><title>Download a model and chat</title><rect width="160" height="90" rx="10" fill="#e8eefc"/>
+<rect x="22" y="22" width="44" height="44" rx="8" fill="#2457d6"/>
+<path d="M44 31v20m-8-8 8 8 8-8" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M33 57h22" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+<path d="M76 44h10" stroke="#8a94a3" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 6"/>
+<path d="M96 26h40a8 8 0 0 1 8 8v18a8 8 0 0 1-8 8h-24l-10 8v-8h-6a8 8 0 0 1-8-8V34a8 8 0 0 1 8-8z" fill="#fff" stroke="#2457d6" stroke-width="3"/>
+<circle cx="106" cy="43" r="3" fill="#2457d6"/><circle cx="116" cy="43" r="3" fill="#2457d6"/><circle cx="126" cy="43" r="3" fill="#2457d6"/>
+</svg>

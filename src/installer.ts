@@ -11,7 +11,7 @@
 // Settings > Apps all point at TOMLIN.exe, which never moves, so they keep working after every update.
 // An install made before the TOMLIN name (Programs\Smart Manager, Smart Manager.exe) keeps its names: see FORMER.
 // Tested in test/installer.test.ts.
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { type Dirent, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { access, readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { psQuote } from './psquote.ts';
@@ -97,12 +97,47 @@ export function chooseRoot(typed: string, offered: string, setupDir: string, hom
   if (root.length < 4) return { error: 'Pick a folder, not a whole drive.' };
   if (existsSync(root) && !existsSync(join(root, CURRENT))) {
     try {
-      if (readdirSync(root).length) return { error: 'That folder is not empty and holds no TOMLIN. Pick an empty folder, or a new name (it is made for you).' };
+      const names = readdirSync(root);
+      // A folder that holds this setup itself (an unzipped tomlin-<version> beside nothing else) is never taken for a cut install.
+      if (names.length && (!cutInstall(root) || low(setupDir).startsWith(`${low(root)}\\`))) return { error: 'That folder is not empty and holds no TOMLIN. Pick an empty folder, or a new name (it is made for you).' };
     } catch {
       return { error: 'That folder cannot be read.' };
     }
   }
   return { root };
+}
+
+/** Written by a first install before it copies anything, removed once current.txt is in (tools/install.ts). */
+export const INSTALLING = 'TOMLIN-installing.txt';
+
+/**
+ * True when the folder `root` holds only what a first install writes before current.txt (tools/install.ts): copies
+ * named tomlin-<version>, the program and its side names, the icon, the tray stamp, current.txt's own swap file and the
+ * INSTALLING marker. And it must show it was TOMLIN's: the marker, or a copy whose package.json is TOMLIN's (a cut
+ * install from before the marker). Such an install was cut off part way (a full disk, a virus scanner, a power cut),
+ * so setup run again may use the folder: the next install takes a new copy name and the cut copy is swept with the old
+ * ones (copiesToRemove). A person's own folders that only look like these names are never taken.
+ */
+export function cutInstall(root: string): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return false;
+  }
+  const copy = /^tomlin-\d+(\.\d+)+( \(\d+\))?$/;
+  const exes = [EXE, FORMER.exe].flatMap(e => [e, sideExe(e, 'old'), sideExe(e, 'new')].map(n => n.toLowerCase()));
+  const own = (n: string) =>
+    copy.test(n) || exes.includes(n.toLowerCase()) || /^icon\.ico$/i.test(n) || n === 'tray.sha256' || n === INSTALLING || /^current\.txt\.\d+-[0-9a-f]+\.tmp$/.test(n);
+  if (!names.length || !names.every(own)) return false;
+  const tomlinCopy = (n: string) => {
+    try {
+      return COPY_NAMES.has(String((JSON.parse(readFileSync(join(root, n, 'package.json'), 'utf8')) as { name?: unknown }).name));
+    } catch {
+      return false;
+    }
+  };
+  return names.includes(INSTALLING) || names.some(n => copy.test(n) && tomlinCopy(n));
 }
 
 /** True when `root` is the data home or a folder around it: removing it whole would delete the data. */
@@ -305,6 +340,33 @@ export function holdsModels(dir: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The folders in the install folder `root` whose models/ folder holds a model file, or cannot be read to tell (full
+ * paths; the install folder itself first, then each folder in it, links left out). Uninstall deletes `root` whole, so it
+ * stops while any is listed: an older copy kept because it still holds models TOMLIN uses there was deleted with the
+ * words "your models are kept" (T9-10).
+ */
+export function copiesWithModels(root: string): string[] {
+  const out: string[] = [];
+  const look = (dir: string) => {
+    try {
+      if (readdirSync(join(dir, 'models'), { recursive: true }).some(n => /\.(gguf|safetensors|ckpt)$/i.test(String(n)))) out.push(dir);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') out.push(dir);
+    }
+  };
+  look(root);
+  let names: Dirent[] = [];
+  try {
+    names = readdirSync(root, { withFileTypes: true });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return [root];
+  }
+  for (const d of names) if (d.isDirectory()) look(join(root, d.name));
+  return out;
 }
 
 /** holdsModels, read without holding the app up: an older copy's models/ folder can hold many files. */

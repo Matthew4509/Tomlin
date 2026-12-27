@@ -1,9 +1,11 @@
 // Doors of the network door for PCs a host introduced to this one (src/peerlink.ts): the host sends its
 // introductions, asks whether this PC reaches one of them, and orders a model copied straight from one.
 import * as peerlink from '../../peerlink.ts';
+import { hostLog } from '../../pclog.ts';
 import { peerPing } from '../peercall.ts';
 import { peerCopy } from '../peercopy.ts';
 import type { Door } from './door.ts';
+import { int } from '../../bodyfields.ts';
 import { nodeClusterFrom } from '../peercluster.ts';
 
 // A host's introductions for this PC (src/peerlink.ts mergePeers): which PCs may call it directly, and which it may
@@ -14,7 +16,7 @@ export const peerPut: Door = async (c, n) => {
   const { res, body, who } = c;
   const { workerJson, saveShare, keepOf, noted } = n;
   if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can introduce PCs to this one.' });
-  const gen = Number(body.gen);
+  const gen = int(body.gen);
   if (!Number.isSafeInteger(gen) || gen <= 0 || !body.peers || typeof body.peers !== 'object') return workerJson(res, 400, { error: 'the introductions sent were not in the expected form.' });
   const by = keepOf(who);
   const linked = new Set(n.shareState.paired.filter(l => l.role === undefined).map(l => keepOf(l)));
@@ -23,7 +25,7 @@ export const peerPut: Door = async (c, n) => {
     n.shareState.peers = got.peers;
     n.shareState.peerGens = { ...n.shareState.peerGens, [by]: gen };
     await saveShare();
-    if (got.taken) noted(`"${who.name}" sent the PCs this one may talk to directly (${got.taken} changed).`);
+    if (got.taken) noted(`${hostLog(who)} sent the PCs this one may talk to directly (${got.taken} changed).`);
   }
   const mine = [...(n.shareState.peers?.in ?? []), ...(n.shareState.peers?.out ?? [])].filter(x => x.by === by);
   return workerJson(res, 200, { ok: true, gen: got.stale ? n.shareState.peerGens?.[by] ?? gen : gen, stale: got.stale, held: mine.filter(x => !x.revoked).length, removedHere: [...new Set(mine.filter(x => x.removedHere).map(x => x.id))] });
@@ -61,7 +63,7 @@ export const clusterSetDoor: Door = async (c, n) => {
   if ('error' in set) return workerJson(res, 400, set);
   n.shareState.nodeCluster = set;
   await saveShare();
-  noted(set.on ? `"${who.name}" set this PC to run its cluster, borrowing from ${set.members.length} PC${set.members.length === 1 ? '' : 's'} it introduced here.` : `"${who.name}" switched this PC's cluster off.`);
+  noted(set.on ? `${hostLog(who)} set this PC to run its cluster, borrowing from ${set.members.length} PC${set.members.length === 1 ? '' : 's'} it introduced here${set.plain ? ', over links that are NOT encrypted (its choice for the cluster)' : ''}.` : `"${who.name}" switched this PC's cluster off.`);
   void n.readPeerHellos?.();
   return workerJson(res, 200, { ok: true, on: set.on, members: set.members });
 };

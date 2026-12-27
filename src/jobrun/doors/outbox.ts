@@ -26,9 +26,10 @@ export const usage: Door = async (c, n) => {
 
 // This PC's agents (src/server/agents.ts): only the admin PC sets them on a node (D6), and collects their reports.
 export const agents: Door = async (c, n) => {
-  const { res, body } = c;
-  const { workerJson } = n;
-  const got = await agentDoor.handle(body);
+  const { res, body, who } = c;
+  const { workerJson, keepOf } = n;
+  // The link it came on: a job saved over it ends with it (AJ3).
+  const got = await agentDoor.handle(body, { keep: keepOf(who), hosts: agentDoor.hostLinks() ?? [] });
   return workerJson(res, got.status, got.body);
 };
 
@@ -53,5 +54,7 @@ export const stop: Door = async (c, n) => {
   const { res, body, who } = c;
   const { workerJson, keepOf } = n;
   const rid = cleanRid(body.rid);
+  // Stopped while it waited in the line and its connection dropped: the place kept for it is let go now (N6).
+  if (rid && n.line.letGo(keepOf(who), rid)) n.lineKick();
   return workerJson(res, 200, { stopped: rid ? await n.box.stop(keepOf(who), rid) : false });
 };

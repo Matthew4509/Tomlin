@@ -39,8 +39,11 @@ export interface Told {
   open: string;
 }
 
-/** The hires the speed and crash tests make ("Speed Test", "Crash Test"): their answers are not news, so no sound or pop-up. */
-export const isTestHire = (name: string): boolean => /^(speed|crash) test$/i.test(name.trim());
+/**
+ * The hires the speed and crash tests make ("Speed Test", "Speed Check", "Crash Test"): their answers are not news, so
+ * no sound or pop-up, and they are offered no tools (src/filetools.ts toolsFor), so a timed answer is only writing.
+ */
+export const isTestHire = (name: string): boolean => /^(?:speed|crash) (?:test|check)$/i.test(name.trim());
 
 /** A job event worth telling, worded with the person who did it ("the coder" when nobody was hired), or null. */
 export function jobTold(e: JobEvent, who: (role: string | null) => string): { event: Event; text: string; role: string | null } | null {

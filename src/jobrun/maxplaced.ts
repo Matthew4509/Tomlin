@@ -55,7 +55,7 @@ export function lendersOf(max: { endpoints: string[]; lent: string[]; ids?: stri
  * instead of llama.cpp's fit (13 Nov 2026: it filled the HP 800 first and crashed it). Null when it does not apply (no
  * lender, no layer count); `note` only when the fit stays; `refuse` when the PCs cannot hold the model.
  */
-export async function maxSplit(o: { name: string; layers: number; bytes: number; cache: number; exe: string; device: 'cuda' | 'vulkan' | 'cpu'; cards?: string[]; max: { endpoints: string[]; lent: string[]; ids?: string[] } | null; path?: string | null; experts?: { count: number; used: number } | null }): Promise<Placed | null> {
+export async function maxSplit(o: { name: string; layers: number; bytes: number; cache: number; exe: string; device: 'cuda' | 'vulkan' | 'rocm' | 'cpu'; cards?: string[]; max: { endpoints: string[]; lent: string[]; ids?: string[] } | null; path?: string | null; experts?: { count: number; used: number } | null }): Promise<Placed | null> {
   if (!o.max?.endpoints.length || !(o.layers > 0)) return null;
   const listed = parseListed(await listWith(o.exe, o.max.endpoints));
   const read = await readPerLayer(o);
@@ -75,15 +75,15 @@ export async function maxSplit(o: { name: string; layers: number; bytes: number;
   const pcs = maxPcs();
   const idOf = (name: string) => o.max?.ids?.[o.max.lent.indexOf(name)] ?? pcs.find(r => labelOf(r) === name)?.id ?? '';
   nowHolding(Object.fromEntries(Object.entries(got.ramHeld).map(([name, bytes]) => [idOf(name), bytes]).filter(([id]) => id)));
-  log.info('max', `${o.name}: ${got.how === 'speed' ? got.words : `layers dealt by room (${got.words})`}; -dev ${got.dev.join(',')} -ts ${got.split.join(',')} -ngl ${got.ngl}.${got.notes.length ? ` ${got.notes.join(' ')}` : ''}`);
-  return { maxPlace: { device: o.device, dev: got.dev, split: got.split, override: [], ngl: got.ngl }, note: `Max mode: ${got.words}.${got.notes.length ? ` ${got.notes.join(' ')}` : ''}` };
+  log.info('max', `${o.name}: ${got.how === 'speed' ? got.words : `layers dealt by room (${got.words})`}; -dev ${got.dev.join(',')} -ts ${got.split.join(',')} -ngl ${got.ngl}${got.override.length ? ` -ot ${got.override.join(',')}` : ''}.${got.notes.length ? ` ${got.notes.join(' ')}` : ''}`);
+  return { maxPlace: { device: o.device, dev: got.dev, split: got.split, override: got.override, ngl: got.ngl }, note: `Max mode: ${got.words}.${got.notes.length ? ` ${got.notes.join(' ')}` : ''}` };
 }
 
 /**
  * `exe`: the host's runner for `device`; `max`: what maxLoad said (the lenders' --rpc addresses and names, same order);
  * `layers`, `cache`: the model's block count and context cache bytes.
  */
-export async function maxPlaced(o: { path: string; name: string; layers: number; cache: number; exe: string; device: 'cuda' | 'vulkan'; cards?: string[]; max: { endpoints: string[]; lent: string[]; ids?: string[] } | null }): Promise<Placed | null> {
+export async function maxPlaced(o: { path: string; name: string; layers: number; cache: number; exe: string; device: 'cuda' | 'vulkan' | 'rocm'; cards?: string[]; max: { endpoints: string[]; lent: string[]; ids?: string[] } | null }): Promise<Placed | null> {
   if (!shareAll() || placeOff() || !o.max?.endpoints.length) return null;
   const ew = await expertWeights(o.path);
   if (!ew || !ew.perLayer) return null;

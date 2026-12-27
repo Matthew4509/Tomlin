@@ -26,6 +26,13 @@ export interface ClusterSet {
    * owner chooses, and a choice is never made for them. Never set with `out`.
    */
   part?: true;
+  /**
+   * "Encrypted links" switched off on the Cluster page: the host's one choice for every stream of the cluster (Not
+   * encrypted, faster on the network). Unset: Encrypted, the default. Never a permission on the members: a member follows
+   * the host for the streams the host opens to it, and the whole cluster stays encrypted for a load when any member
+   * cannot run unencrypted (src/jobrun/maxhost.ts rpcFor).
+   */
+  plain?: true;
 }
 
 export const NO_CLUSTER: ClusterSet = { on: false, members: [] };
@@ -38,11 +45,21 @@ export const MAX_MEMBERS = 8;
  * PC out only with a loader that is still a member (otherwise it takes part again, as before the switch existed).
  */
 export function cleanCluster(raw: unknown): ClusterSet {
-  const o = raw && typeof raw === 'object' ? (raw as { on?: unknown; members?: unknown; out?: unknown; loader?: unknown; part?: unknown }) : {};
+  const o = raw && typeof raw === 'object' ? (raw as { on?: unknown; members?: unknown; out?: unknown; loader?: unknown; part?: unknown; plain?: unknown }) : {};
   const members = [...new Set((Array.isArray(o.members) ? o.members : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 64))].slice(0, MAX_MEMBERS);
   const out = o.out === true && typeof o.loader === 'string' && members.includes(o.loader);
-  return { on: o.on === true && members.length > 0, members, ...(out ? { out: true as const, loader: o.loader as string } : o.part === true ? { part: true as const } : {}) };
+  return { on: o.on === true && members.length > 0, members, ...(out ? { out: true as const, loader: o.loader as string } : o.part === true ? { part: true as const } : {}), ...(o.plain === true ? { plain: true as const } : {}) };
 }
+
+/** The set with its links Not encrypted (`plain` true) or Encrypted (false, the default): the host's one choice. */
+export const withPlain = (c: ClusterSet, plain: boolean): ClusterSet => cleanCluster({ ...c, plain });
+
+/**
+ * Old saved data (2.3.45 and before): each linked PC carried its own "Unencrypted cluster link" tick. Read once, then
+ * dropped: the cluster starts Not encrypted only when it has members and every one of them had the tick (`ticked`: the
+ * ids that had it); otherwise Encrypted. A PC outside the cluster with the tick changes nothing.
+ */
+export const plainFromOld = (c: ClusterSet, ticked: string[]): ClusterSet => withPlain(c, c.plain === true || (c.members.length > 0 && c.members.every(id => ticked.includes(id))));
 
 /** The set with `ids` as its members: only PCs still linked, kept in the order given; off when it is left empty. */
 export function withMembers(c: ClusterSet, ids: unknown, linked: string[]): ClusterSet {

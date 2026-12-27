@@ -127,6 +127,12 @@ export interface FinderRun {
   drift: boolean;
   /** The recommended setup started again the way a chat starts it (null: the test did not get that far). */
   check: CheckRun | null;
+  /**
+   * Seconds the first load took, the one that reads the file into memory before any row (often most of a big model's
+   * test when it comes off a disk: about 15 minutes for Flash Next and DeepSeek on the Z820, 25 Dec 2026). Absent
+   * until it is done, and when it did not load.
+   */
+  firstLoad?: number;
 }
 
 /** How a model's file is read (RunOptions.load; 'auto': not set). */
@@ -195,6 +201,13 @@ export function request(kind: 'warm' | 'write' | 'read' | 'code') {
     chat_template_kwargs: { enable_thinking: false },
   };
 }
+
+/**
+ * The runner a chosen row's saved setup was found with: the row's own (a row held to a runner), else what the last
+ * start ran on (a row on Auto).
+ */
+export const foundRunner = (row: { runner?: string }, last: { runner?: string; device: string } | null): string =>
+  row.runner || last?.runner || last?.device || 'cpu';
 
 /** llama-server's answer and timings: the text, writing and reading speed, seconds to the first word, guesses kept. */
 export function timingsOf(json: unknown): { text: string; write: number; read: number; firstWord: number; accepted: number | null } {
@@ -329,7 +342,10 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
   // Why row a (the setup saved now) did not load; '' when it did.
   let lost = '';
   try {
-    // The file read into memory once, so no row pays for reading it from disk.
+    // The file read into memory once, so no row pays for reading it from disk. Told first, so the page (and a linked PC
+    // asking for the state) says so for those minutes, not only that the test is starting.
+    tell();
+    const loadFrom = clock();
     let warm = await d.load(a.run);
     // A fault that may pass (the runner stopped by itself, memory not yet handed back) is tried once more after a
     // moment; one that fails the same way every time (out of memory, a damaged file) is not, as a load can take minutes.
@@ -339,6 +355,7 @@ export async function runFinder(o: { rows: Setup[]; plan?: (mem: { cardBytes: nu
       await sleep(RETRY_MS);
       if (!stopped()) warm = await d.load(a.run);
     }
+    if (!('error' in warm)) run.firstLoad = Math.round((clock() - loadFrom) / 100) / 10;
     if ('error' in warm) {
       if (stopped()) throw new Error(warm.error);
       // The saved setup does not load now (sized before the PC changed: a second card that Auto now spreads it over ran

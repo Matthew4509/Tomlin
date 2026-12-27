@@ -130,17 +130,23 @@ export function linuxSide(d: LinuxNodeDeps) {
         const path = safePath(b.path);
         const bytes = int(b.bytes);
         if (!path || bytes <= 0 || !piece) return no(400, 'that file is not one of Debian\'s lists or packages.');
-        // A package only while a plan names it, with the size the plan says; a list only before a plan is made.
+        // A package only while a plan names it, with the size and SHA-256 the plan says; a list only before a plan is made.
+        let want = typeof b.sha256 === 'string' ? b.sha256 : '';
         if (path.includes('/pool/')) {
           const f = v.plan.find(x => x.path === path);
           if (!f || f.bytes !== bytes) return no(409, 'that package is not in the plan here: press Check again.');
+          want = f.sha256;
         } else if (v.state === 'planning' || v.state === 'installing') return no(409, `"${d.pcName()}" is busy with its Linux updates now.`);
         const dest = join(d.mirror, path);
         if (int(b.from) === 0) {
           const why = roomWhy(bytes, await room(d.mirror), `"${d.pcName()}"`, 512 * 2 ** 20);
           if (why) return no(507, why);
         }
-        if ((await sizeOf(dest)) === bytes && int(b.from) === 0) return { status: 200, json: { at: bytes, done: true } };
+        if ((await sizeOf(dest)) === bytes && int(b.from) === 0) {
+          // Already here: done only when its SHA-256 is the one expected; a damaged copy is sent again.
+          if (!want || (await sha256(dest)) === want) return { status: 200, json: { at: bytes, done: true } };
+          await rm(dest, { force: true });
+        }
         const r = await addPiece(partOf(dest), int(b.from), piece);
         if ('error' in r) return { status: 409, json: r };
         if (r.at > bytes) {
@@ -148,7 +154,7 @@ export function linuxSide(d: LinuxNodeDeps) {
           return no(400, 'more came than the file holds, so it was thrown away. Send it again.');
         }
         const done = r.at === bytes && (await finish(partOf(dest), dest, bytes));
-        if (done && typeof b.sha256 === 'string' && (await sha256(dest)) !== b.sha256) {
+        if (done && want && (await sha256(dest)) !== want) {
           await rm(dest, { force: true });
           return no(409, 'that file changed on the way (its SHA-256 did not match), so it was thrown away. Send it again.');
         }
@@ -231,16 +237,21 @@ export async function fetchToCache(cache: string, path: string, o: { sha256?: st
 /** Sends one file from the cache to a stick's local copy, carrying on from what it has. */
 export async function pushFile(w: Wire, file: string, path: string, bytes: number, sum: string, signal: AbortSignal, step?: (done: number) => void): Promise<void> {
   let at = 0;
+  // A stick that answers the same place three times in a row is not taking the file: stopped, not sent for ever.
+  let still = 0;
   for (;;) {
     if (signal.aborted) {
       await afterStop(() => w.ask('/worker/linux-drop', {})).catch(() => undefined);
       throw new Error('Stopped.');
     }
-    const r = await w.putPiece('/worker/linux-put', { path, bytes, sha256: sum, from: at }, await readPiece(file, at));
+    const from = at;
+    const r = await w.putPiece('/worker/linux-put', { path, bytes, sha256: sum, from }, await readPiece(file, at));
     at = int(r.at);
     step?.(Math.max(0, at));
     if (r.done === true || at >= bytes) return;
     if (at < 0) throw new Error('that PC did not say how much it has.');
+    still = at === from ? still + 1 : 0;
+    if (still >= 3) throw new Error(`that PC did not take any more of ${path} (it stayed at byte ${at}).`);
   }
 }
 

@@ -23,6 +23,8 @@ interface Check {
   published: string;
   offer: Partial<Record<Device, RuntimePin>>;
   error: string;
+  /** A failed look: until when the refusal's pointer takes it as the answer, not asking GitHub again (failKeptMs). */
+  keptUntil?: number;
 }
 let last: Check | null = null;
 let asking: Promise<Check> | null = null;
@@ -30,12 +32,31 @@ let asking: Promise<Check> | null = null;
 /** How long a look at GitHub is kept: Check now asks again after a minute, the refusal's pointer after an hour. */
 const CHECK_KEPT_MS = 60_000;
 const HINT_KEPT_MS = 60 * 60_000;
+/** A failed look is kept for the refusal's pointer this long, so each refused load does not wait on GitHub again. */
+const FAIL_KEPT_MS = 5 * 60_000;
+
+/**
+ * How long a failed look is kept (ms): FAIL_KEPT_MS, or until GitHub's own rate limit lifts when it turned this PC away
+ * (Retry-After in seconds, else X-RateLimit-Reset as a time in seconds), never more than an hour.
+ */
+export function failKeptMs(status: number, headers: Pick<Headers, 'get'> | null, now = Date.now()): number {
+  let wait = 0;
+  if (headers && (status === 403 || status === 429)) {
+    const after = Number(headers.get('retry-after'));
+    const reset = Number(headers.get('x-ratelimit-reset'));
+    if (Number.isFinite(after) && after > 0) wait = after * 1000;
+    else if (Number.isFinite(reset) && reset > 0) wait = reset * 1000 - now;
+  }
+  return Math.min(HINT_KEPT_MS, Math.max(FAIL_KEPT_MS, wait));
+}
 
 /** Asks llama.cpp's GitHub for its newest build, and what of it this PC can use. Never throws: a fault is kept as `error`. */
 export function checkLatest(fetchList: typeof fetch = fetch, timeoutMs = 20_000): Promise<Check> {
   asking ??= (async (): Promise<Check> => {
+    let kept = FAIL_KEPT_MS;
     try {
       const r = await fetchList(RELEASES_URL, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'TOMLIN' }, signal: AbortSignal.timeout(timeoutMs) });
+      if (!r.ok) kept = failKeptMs(r.status, r.headers);
       if (!r.ok) throw new Error(r.status === 403 || r.status === 429 ? 'GitHub is turning this PC away for asking too often just now: try again in an hour' : `GitHub answered ${r.status}`);
       const rel = newestRelease(await r.json());
       if (!rel) throw new Error('llama.cpp\'s GitHub lists no build just now');
@@ -43,7 +64,7 @@ export function checkLatest(fetchList: typeof fetch = fetch, timeoutMs = 20_000)
       last = { at: Date.now(), build: rel.build, published: rel.published, offer, error: '' };
     } catch (e) {
       const why = (e as Error).name === 'TimeoutError' ? 'GitHub took too long to answer' : (e as Error).message;
-      last = { at: Date.now(), build: last?.build ?? '', published: last?.published ?? '', offer: last?.offer ?? {}, error: `${why.replace(/\.$/, '')}. Check the internet connection, then press Check now again.` };
+      last = { at: Date.now(), build: last?.build ?? '', published: last?.published ?? '', offer: last?.offer ?? {}, error: `${why.replace(/\.$/, '')}. Check the internet connection, then press Check now again.`, keptUntil: Date.now() + kept };
     }
     return last;
   })().finally(() => {
@@ -127,12 +148,13 @@ async function install(device: Device): Promise<{ status: number; body: Record<s
   };
   void (async () => {
     // Its files are downloaded under its own id (each checked by SHA-256); an older latest one's files go only once the
-    // new ones are all here, and never under a model that is answering.
-    runtimes.pins[id] = offer;
+    // new ones are all here, and never under a model that is answering. The pin is handed to the download and set only
+    // to unpack it: while it downloads, the build installed under that id still reads as installed (and is used).
     try {
-      const zips = await runtimes.fetchZipsPin(id, (p: Progress) => Object.assign(job, p), job.stop.signal);
+      const zips = await runtimes.fetchZipsPin(id, (p: Progress) => Object.assign(job, p), job.stop.signal, offer);
       const no = await letGoOf(id);
       if (no) throw new Error(`Downloaded, but not unpacked: ${no} The download is kept, so Install again is quick.`);
+      runtimes.pins[id] = offer;
       await runtimes.unpackPin(id, zips);
       latest.pins[id] = offer;
       await save();
@@ -221,7 +243,9 @@ export const latestPost: Routes = {
 // The "newer kind of model" refusal: a newer runner on GitHub at least as new as the model needs, newer than any here.
 latestHint.reads = async (need: string) => {
   if (process.platform !== 'win32') return false;
-  const c = last && !last.error && Date.now() - last.at < HINT_KEPT_MS ? last : await checkLatest(fetch, 6000);
+  // A look that failed a moment ago (GitHub's rate limit, no internet) is the answer for a while too: no new wait.
+  const kept = last && (last.error ? Date.now() < (last.keptUntil ?? 0) : Date.now() - last.at < HINT_KEPT_MS);
+  const c = last && kept ? last : await checkLatest(fetch, 6000);
   if (c.error || !c.build || Number(c.build.slice(1)) < Number(need.slice(1))) return false;
   return DEVICES.some(d => c.offer[d] && newerThan(c.build, [newestHere(d)]));
 };

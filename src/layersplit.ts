@@ -47,6 +47,12 @@ export interface SplitPlan {
   dev: string[];
   split: number[];
   ngl: number;
+  /**
+   * -ot pins. The output layer is the last one, so it lands on the last device listed: a lender when one is last. Then
+   * the whole row of word scores (vocabulary x 4 bytes, 0.6 to 1 MB) crosses the network back for every word (review
+   * C6); it is pinned to this PC's card when one in use has room, or to its processor when the lender held it in RAM.
+   */
+  override: string[];
   /** Plain words for the load note and the log. */
   words: string;
   notes: string[];
@@ -237,7 +243,22 @@ export function planLayers(m: WholeModel, listed: Listed[], lenders: Lender[], h
   if (keep < LEND_AIM_KEEP) notes.push(`Memory is tight: the PCs in use are left with about ${gbText(LEND_REFUSE_KEEP)} free, not ${gbText(LEND_AIM_KEEP)}.`);
   const ramHeld: Record<string, number> = {};
   for (const h of holders) if (!h.host && h.ram && h.count > 0) ramHeld[h.who] = (ramHeld[h.who] ?? 0) + h.count * per;
-  return { dev: used.map(h => h.name), split: used.map(h => h.count), ngl: lastLayers, words, notes, ramHeld, how: perWord !== undefined ? 'speed' : 'room', ...(byRoom ? { byRoom } : {}), ...(perWord !== undefined ? { perWord } : {}) };
+  const override = outputPin(used, here);
+  if (override.length) notes.push(`The output layer stays on ${override[0].endsWith('=CPU') ? 'this PC\'s processor' : 'this PC\'s card'}, so its results are not sent back over the network for every word.`);
+  return { dev: used.map(h => h.name), split: used.map(h => h.count), ngl: lastLayers, override, words, notes, ramHeld, how: perWord !== undefined ? 'speed' : 'room', ...(byRoom ? { byRoom } : {}), ...(perWord !== undefined ? { perWord } : {}) };
+}
+
+/**
+ * Where the output layer is pinned (review C6), as -ot entries: none when the last device listed is this PC's own. A
+ * card of this PC's in use with room for one more layer takes it; else this PC's processor, when it has room and the
+ * lender held it in RAM (a processor's work either way, without the network). A lender's card keeps it otherwise.
+ */
+function outputPin(used: Holder[], here: Holder): string[] {
+  const last = used[used.length - 1];
+  if (!last || last.host) return [];
+  const card = used.find(h => h.host && h.name && h.count < h.max);
+  const to = card ? card.name : last.ram && here.count < here.max ? 'CPU' : '';
+  return to ? [`^output\\.weight=${to}`] : [];
 }
 
 /**

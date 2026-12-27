@@ -284,7 +284,8 @@ function watchSamples() {
     const q = await api('/api/queue').catch(() => null);
     await stylePick.load(true);
     drawStyleTiles();
-    if (!(q?.items ?? []).some(i => i.sample && (i.state === 'waiting' || i.state === 'running'))) clearInterval(sampleWatch);
+    // A failed read says nothing about the queue: watched on until a read shows none left.
+    if (q && !(q.items ?? []).some(i => i.sample && (i.state === 'waiting' || i.state === 'running'))) clearInterval(sampleWatch);
   }, 20000);
 }
 app.styleSamplesChanged = () => { drawStyleTiles(); };
@@ -489,6 +490,8 @@ function drawResults(j) {
 
 /** The picture in the viewer (a server shape, open here). @type {any} */
 let mainPic = null;
+/** The open picture's ⋯ menu listener for a press elsewhere (one at a time). */
+let mainMoreAway = /** @type {((e: any) => void) | null} */ (null);
 const mpImg = $('#mp-img');
 
 /** Add to the gallery, or take back out to Drafts. */
@@ -527,6 +530,9 @@ function showMain(p) {
   // Escape, or a press anywhere else, closes it too.
   const more = el('details', { class: 'mp-more', onkeydown: e => { if (e.key === 'Escape' && more.open) { more.open = false; /** @type {HTMLElement} */ (more.querySelector('summary')).focus(); } } }, el('summary', { 'aria-label': 'More for this picture', title: 'Set as profile photo, Make a clip, Delete', text: '…' }));
   const away = e => { if (!more.isConnected) document.removeEventListener('pointerdown', away); else if (more.open && !more.contains(e.target)) more.open = false; };
+  // One listener at a time: the last picture's goes when the next is shown.
+  if (mainMoreAway) document.removeEventListener('pointerdown', mainMoreAway);
+  mainMoreAway = away;
   document.addEventListener('pointerdown', away);
   const item = (text, title, go) => el('button', { class: 'btn quiet', type: 'button', text, title, onclick: e => { more.open = false; go(e); } });
   more.append(el('span', { class: 'mp-more-list' },
@@ -645,7 +651,12 @@ $('#mp-frame').addEventListener('keydown', e => {
 // ---- Viewer ----
 
 const viewer = $('#viewer');
+/** The picture the viewer shows (openViewer). */
+let viewerPic = /** @type {any} */ (null);
+/** A late answer for a picture (saved, alt text written, moved): drawn only while the viewer is still open on it. */
+const viewerAgain = np => { if (viewer.open && viewerPic?.id === np.id) openViewer(np); };
 function openViewer(p) {
+  viewerPic = p;
   $('#viewer-img').src = fileUrl(p.output);
   $('#viewer-img').alt = p.altText ?? p.prompt;
   const meta = $('#viewer-meta');
@@ -667,7 +678,7 @@ function openViewer(p) {
   row('Saved to', (p.savedTo ?? []).map(s => s.name).join(', '));
   const actions = $('#viewer-actions');
   const save = saveToProject(p, false, async np => {
-    openViewer(np);
+    viewerAgain(np);
     await drawGallery().catch(() => undefined);
     if (mainPic?.id === np.id) showMain(np);
   });
@@ -682,7 +693,7 @@ function openViewer(p) {
     el('button', { class: 'btn', type: 'button', text: 'Ask about this picture', title: 'A chat opens with this picture on your next message, for a model that can look at pictures', onclick: () => { viewer.close(); app.askAboutPicture?.(fileUrl(p.output), p.prompt); } }),
     el('button', { class: 'btn', type: 'button', text: 'Make a clip from this picture', title: 'A Videographer\'s chat opens with this picture as the start of the clip', onclick: () => { viewer.close(); app.clipFromPicture?.(fileUrl(p.output), { gallery: p.id }, p.prompt); } }),
     el('button', { class: 'btn', type: 'button', text: 'Set as profile photo', title: 'Choose whose photo it becomes', onclick: e => { viewer.close(); app.pickFace(p, e.target); } }),
-    el('button', { class: 'btn', type: 'button', text: p.kept === false ? 'Add to gallery' : 'Move to drafts', onclick: async () => { try { openViewer(await setKept(p, p.kept === false)); } catch (error) { showFault(fault, error.message); } } }),
+    el('button', { class: 'btn', type: 'button', text: p.kept === false ? 'Add to gallery' : 'Move to drafts', onclick: async () => { try { viewerAgain(await setKept(p, p.kept === false)); } catch (error) { showFault(fault, error.message); } } }),
   );
   const chatOn = app.status?.panes.chat.state === 'connected';
   const alt = el('button', { class: 'btn', type: 'button', text: p.altText ? 'Write alt text again' : 'Write alt text', title: 'The chat model writes it from the prompt', onclick: async e => {
@@ -695,7 +706,7 @@ function openViewer(p) {
     e.target.textContent = 'Writing…';
     try {
       const np = await api('/api/images/alt', { id: p.id });
-      openViewer(np);
+      viewerAgain(np);
     } catch (error) {
       e.target.textContent = error.message;
     }
@@ -765,6 +776,14 @@ function drawTools() {
   $('#g-all').textContent = shown.length && shown.every(id => picking.ids.has(id)) ? 'Untick all' : 'Tick all';
   $('#gallery-box').classList.toggle('editing', picking.on);
 }
+/**
+ * What the gallery shows changed (another shelf, This chat or All chats, a search, another chat): the ticks go and so
+ * does an open delete question, so a delete only ever takes pictures on screen, of the chat named in its words.
+ */
+function shownChanged() {
+  picking.ids.clear();
+  askStrip(null);
+}
 function setPicking(on) {
   picking.on = on;
   picking.ids.clear();
@@ -782,20 +801,31 @@ function askStrip(text, go) {
     del.disabled = true;
     await go();
   });
-  box.replaceChildren(el('span', { text }), del, el('button', { class: 'btn quiet', type: 'button', text: 'Keep them', onclick: () => askStrip(null) }));
+  const keep = el('button', { class: 'btn quiet', type: 'button', text: 'Keep them', onclick: () => askStrip(null) });
+  box.replaceChildren(el('span', { text }), del, keep);
   box.hidden = false;
-  del.focus();
+  // Keep first: Enter held down from the press before (or pressed again) must never delete for good.
+  keep.focus();
 }
 
 /** The × on one picture: the picture itself asks "Delete this picture?" until Delete or Keep is pressed. */
 function askTile(p, t) {
   t.querySelector('.tile-ask')?.remove();
+  // Off while the delete goes, so a double click sends one.
+  const yes = el('button', { class: 'btn danger', type: 'button', text: 'Delete' });
+  yes.addEventListener('click', async () => {
+    yes.disabled = true;
+    await removePictures({ ids: [p.id] });
+    yes.disabled = false;
+  });
+  const keep = el('button', { class: 'btn quiet', type: 'button', text: 'Keep', onclick: () => ask.remove() });
   const ask = el('div', { class: 'tile-ask', role: 'alert' },
     el('span', { text: 'Delete this picture for good?' }),
-    el('button', { class: 'btn danger', type: 'button', text: 'Delete', onclick: () => removePictures({ ids: [p.id] }) }),
-    el('button', { class: 'btn quiet', type: 'button', text: 'Keep', onclick: () => ask.remove() }));
+    yes,
+    keep);
   t.append(ask);
-  ask.querySelector('.btn.danger').focus();
+  // Keep first, as above.
+  keep.focus();
 }
 
 async function removePictures(body) {
@@ -847,8 +877,13 @@ $('#g-del').addEventListener('click', () => {
   if (!picking.ids.size) return void ($('#g-picked-n').textContent = 'Nothing is ticked yet: tick the pictures to delete first, or press × on one.');
   deletePictures({ ids: [...picking.ids] }, `the ${picking.ids.size} ticked picture${picking.ids.size === 1 ? '' : 's'}`);
 });
-$('#g-clear-recent').addEventListener('click', () => deletePictures({ chat: app.chatId, which: 'recent' }, "every picture this chat drew today"));
-$('#g-clear-all').addEventListener('click', () => deletePictures({ chat: app.chatId, which: 'all' }, 'every picture in this chat'));
+/** The open chat's title, for the words of a delete that takes a whole chat's pictures. */
+const picturesChatNamed = () => {
+  const t = String($('#chat-title')?.textContent ?? '').trim();
+  return t ? `the chat "${t}"` : 'this chat';
+};
+$('#g-clear-recent').addEventListener('click', () => deletePictures({ chat: app.chatId, which: 'recent' }, `every picture ${picturesChatNamed()} drew today`));
+$('#g-clear-all').addEventListener('click', () => deletePictures({ chat: app.chatId, which: 'all' }, `every picture in ${picturesChatNamed()}`));
 
 // Each draw is numbered: an answer that comes back after a newer draw started (another chat opened meanwhile) is dropped.
 let galleryTurn = 0;
@@ -879,6 +914,8 @@ async function drawGallery(more = false) {
   try {
     const g = await api(`/api/images/gallery?shelf=${shelf}&offset=${more ? galleryList.length : 0}&limit=${PAGE}${q ? `&q=${encodeURIComponent(q)}` : ''}${inChat}`);
     if (turn !== galleryTurn) return;
+    // A See more that failed before said so under the list: gone now.
+    box.querySelector('.g-more-fault')?.remove();
     if (!more) {
       box.replaceChildren();
       galleryList = [];
@@ -901,6 +938,13 @@ async function drawGallery(more = false) {
     galleryDirty = false;
     if (!mainPic && !more && galleryList[0]) showMain(galleryList[0]);
   } catch (error) {
+    // A newer read (another shelf, a search, another chat) is drawing: this fault is not its.
+    if (turn !== galleryTurn) return;
+    // See more failed: the pictures already shown stay, the fault under them (See more can be pressed again).
+    if (more) {
+      box.querySelector('.g-more-fault')?.remove();
+      return void box.append(el('p', { class: 'fault-line g-more-fault', role: 'alert', text: `The older pictures could not be read: ${error.message}` }));
+    }
     box.replaceChildren(el('p', { class: 'hint', text: error.message }));
   }
 }
@@ -908,6 +952,7 @@ for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAl
   b.addEventListener('click', () => {
     shelf = /** @type {string} */ (b.dataset.shelf);
     try { localStorage.setItem('app-shelf2', shelf); } catch { /* not kept */ }
+    shownChanged();
     drawGallery();
   });
 }
@@ -915,6 +960,7 @@ for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAl
   b.addEventListener('click', () => {
     scope = b.dataset.scope === 'all' ? 'all' : 'chat';
     showMain(null);
+    shownChanged();
     drawGallery();
   });
 }
@@ -924,6 +970,7 @@ app.chatChanged = () => {
   results.replaceChildren();
   scope = 'chat';
   showMain(null);
+  shownChanged();
   galleryDirty = true;
   drawGallery();
 };
@@ -931,7 +978,10 @@ app.chatChanged = () => {
 let searchTimer = null;
 $('#g-search').addEventListener('input', () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => drawGallery(), 300);
+  searchTimer = setTimeout(() => {
+    shownChanged();
+    drawGallery();
+  }, 300);
 });
 $('#g-more').addEventListener('click', () => drawGallery(true));
 drawGallery();
@@ -952,6 +1002,8 @@ draftDays.addEventListener('change', async () => {
     app.gearSaved?.('image', false);
     drawGallery();
   } catch (error) {
+    // Not saved: the list shows what is kept, not the refused choice.
+    draftDays.value = draftDays.dataset.was ?? '0';
     showFault(fault, error.message);
   }
 });
@@ -969,9 +1021,12 @@ enhanceBtn.addEventListener('click', async () => {
   enhanceBtn.disabled = true;
   const was = enhanceBtn.textContent;
   enhanceBtn.textContent = 'Enhancing…';
+  // The words sent: the longer prompt goes in only if the box still holds them (typed over meanwhile, the person's words stay).
+  const sent = promptBox.value;
   try {
-    const { size } = await api(`/api/images/plan?${new URLSearchParams({ prompt: promptBox.value })}`);
-    const r = await api('/api/images/enhance', { prompt: promptBox.value });
+    const { size } = await api(`/api/images/plan?${new URLSearchParams({ prompt: sent })}`);
+    const r = await api('/api/images/enhance', { prompt: sent });
+    if (promptBox.value !== sent) return showFault(fault, 'The prompt was changed while it was enhanced, so your words were kept. Press Enhance prompt again to enhance them.');
     // A size typed in the prompt is kept (the chat model is told to leave sizes out).
     promptBox.value = size ? `${r.prompt} ${size.width}x${size.height}` : r.prompt;
     updatePlan();

@@ -3,6 +3,9 @@
 // picture tools are included; models, the data folder, git and other platforms' files are not. The graphics builds
 // (Vulkan) are included when this PC has them. Every zip is signed with the release key (tools/sign.ts): a missing or
 // different key stops the pack before anything is made, and a private key anywhere in what would ship stops it too.
+// Of a part git tracks only the tracked files ship, and the public copy's disclosure pass on what was staged must find
+// nothing (tools/packstage.ts, T9-12). A tracked file that ships with changes not committed stops the pack, and the
+// commit it was made from is kept beside the zip (build/tomlin-<version>.commit.txt).
 //   npm run pack                 (npm run pack -- --new-key: the release key is lost, make a new one)
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -11,10 +14,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stagedMissing } from '../src/installer.ts';
 import { repoOf } from '../src/release.ts';
-import { SHIPPED_PARTS, SKIP } from '../src/update.ts';
-import { checkStickList, signStickList, STICK_FILES, stickFiles } from '../src/stickupdate.ts';
+import { appFiles, SHIPPED_PARTS, SKIP } from '../src/update.ts';
+import { checkAppList, checkStickList, signAppList, signStickList, STICK_FILES, stickFiles } from '../src/stickupdate.ts';
 import { carried, ensureKey, keyHits, nativeGaps, nextSteps, signZip } from './sign.ts';
 import { buildSetupExe } from './setupexe.ts';
+import { gitExe } from './backup-source.ts';
+import { commitNote, disclosureStops, headOf, projectFolder, trackedParts, uncommittedShipped } from './packstage.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
@@ -45,8 +50,39 @@ if (key.said) console.log(key.said);
 await rm(stage, { recursive: true, force: true });
 await rm(zip, { force: true });
 await rm(`${zip}.sig`, { force: true });
-// stick-files.json is made below, for the stage only.
-for (const p of SHIPPED_PARTS.filter(x => x !== STICK_FILES)) await cp(join(ROOT, p), join(stage, name, p), { recursive: true, filter: src => !SKIP.test(src.slice(ROOT.length)) });
+// stick-files.json is made below, for the stage only. A part git tracks ships only its tracked files (a scratch file
+// or an ignored folder left in tools\ never goes in); one git does not track (runners, node_modules) is copied whole.
+let tracked: Map<string, string[]>;
+try {
+  tracked = trackedParts(ROOT, SHIPPED_PARTS, gitExe());
+} catch (e) {
+  console.error(`Pack stopped: git could not list the files it tracks here (${(e as Error).message.split('\n')[0]}). Pack from the git checkout.`);
+  process.exit(1);
+}
+// The zip is made from the disk: a shipped file changed since the last commit would ship as it is now, under a commit
+// that does not hold it. Commit it (or put it back) first.
+const head = headOf(ROOT, gitExe());
+const dirty = uncommittedShipped(ROOT, SHIPPED_PARTS.filter(p => tracked.has(p)), gitExe());
+if (dirty.length) {
+  console.error(`Pack stopped: ${dirty.length} file(s) that ship have changes not committed. Commit them (or put them back), then pack again:\n  ${dirty.slice(0, 40).join('\n  ')}${dirty.length > 40 ? `\n  ...and ${dirty.length - 40} more` : ''}`);
+  process.exit(1);
+}
+console.log(`Packing commit ${head.commit.slice(0, 12)}${head.branch ? ` on ${head.branch}` : ''}: no shipped file has changes not committed.`);
+const staged: string[] = [];
+for (const p of SHIPPED_PARTS.filter(x => x !== STICK_FILES)) {
+  const files = tracked.get(p);
+  if (!files) {
+    await cp(join(ROOT, p), join(stage, name, p), { recursive: true, filter: src => !SKIP.test(src.slice(ROOT.length)) });
+    continue;
+  }
+  // A file deleted here but not yet in git's index is not shipped.
+  for (const f of files) {
+    if (SKIP.test(`/${f}`) || !existsSync(join(ROOT, ...f.split('/')))) continue;
+    await mkdir(dirname(join(stage, name, ...f.split('/'))), { recursive: true });
+    await cp(join(ROOT, ...f.split('/')), join(stage, name, ...f.split('/')));
+    staged.push(f);
+  }
+}
 for (const d of ['models/chat', 'models/image/loras']) await mkdir(join(stage, name, ...d.split('/')), { recursive: true });
 // The Windows builds of sharp and onnxruntime landed (npm install --include=optional puts them there).
 const gaps = nativeGaps(join(stage, name));
@@ -64,8 +100,16 @@ if (typeof checkStickList(stickList, version, carried()) === 'string') {
   console.error(`Pack stopped: the stick file list did not check out against the key src/release.ts carries.`);
   process.exit(1);
 }
-await writeFile(join(stage, name, STICK_FILES), `${JSON.stringify(stickList)}\n`);
-console.log(`Signed the stick file list: ${stickList.files.length} files.`);
+// The whole app's file list, signed the same way and carried in the same file as `app` (deep audit SEC-01): a PC that is
+// a guest on a network takes TOMLIN from there only by it, so a guest network can pass on only this release's files.
+const appList = signAppList(key.pem, version, (await appFiles(join(stage, name))).filter(f => f.path !== STICK_FILES));
+if (typeof checkAppList(appList, version, carried()) === 'string') {
+  await rm(stage, { recursive: true, force: true });
+  console.error(`Pack stopped: the app file list did not check out against the key src/release.ts carries.`);
+  process.exit(1);
+}
+await writeFile(join(stage, name, STICK_FILES), `${JSON.stringify({ ...stickList, app: appList })}\n`);
+console.log(`Signed the stick file list: ${stickList.files.length} files, and the app file list: ${appList.files.length} files.`);
 // A private key (the release key above all) never ships: a .pem / .key / .p12 / .pfx file, or a key block in any file.
 const keys = keyHits(join(stage, name));
 if (keys.length) {
@@ -73,6 +117,16 @@ if (keys.length) {
   console.error(`Pack stopped: a private key would ship in ${keys.length} file(s). Take it out, then pack again:\n  ${keys.join('\n  ')}`);
   process.exit(1);
 }
+// The public copy's disclosure pass on what was staged (this PC's details, the private list, other projects' names, AI
+// trails, local paths) and GitHub's key shapes: any finding stops the pack, as it stops a publish.
+const told = await disclosureStops(join(stage, name), projectFolder(ROOT, gitExe()), staged);
+for (const n of told.notes) console.log(`  disclosure note: ${n}`);
+if (told.stops.length) {
+  await rm(stage, { recursive: true, force: true });
+  console.error(`Pack stopped: ${told.stops.length} finding(s) in what would ship. Take each out (or add it to ACCEPTED in tools/publish-public.ts when it is meant to be public), then pack again:\n  ${told.stops.join('\n  ')}`);
+  process.exit(1);
+}
+console.log(`Disclosure pass: ${told.read} files read, nothing found.`);
 // Every key file a copy cannot start without (src/installer.ts KEY_FILES) is in what was staged: a launcher or runner
 // left out by PARTS or SKIP stops the pack here, not on the PC it is installed on.
 const missing = stagedMissing(join(stage, name));
@@ -86,6 +140,8 @@ const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\W
 execFileSync(tar, ['-a', '-c', '-f', zip, '-C', stage, name], { stdio: 'inherit' });
 await rm(stage, { recursive: true, force: true });
 console.log(`Made ${zip}`);
+await writeFile(join(ROOT, 'build', `${name}.commit.txt`), commitNote({ name, commit: head.commit, branch: head.branch, at: new Date(), files: staged.length }));
+console.log(`Kept the commit it was made from: build\\${name}.commit.txt (${head.commit.slice(0, 12)}).`);
 try {
   console.log(signZip(zip, version, key.pem));
 } catch (e) {

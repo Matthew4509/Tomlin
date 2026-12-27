@@ -29,6 +29,8 @@ export const MARK = Buffer.from('TMLNDSK1');
 const ALIGN = 65536;
 /** A helper left with no range asked of it this long is ended. */
 const IDLE_MS = 30_000;
+/** A helper that gives nothing for this long while a range waits on it is ended, and the rest is read the usual way. */
+export const STALL = { ms: 60_000 };
 
 /**
  * A helper that reads `file` from byte `start` to its end, with the cache bypassed: its output is MARK, then the bytes.
@@ -196,7 +198,19 @@ class Reader {
         continue;
       }
       if (this.done) break;
-      await new Promise<void>(r => (this.wake = r));
+      let t: NodeJS.Timeout | undefined;
+      const woke = await new Promise<boolean>(r => {
+        this.wake = () => r(true);
+        t = setTimeout(() => r(false), STALL.ms);
+      });
+      clearTimeout(t);
+      if (!woke) {
+        // Stalled: the helper is ended, so the check is not held for ever (the caller reads the rest the usual way).
+        this.wake = null;
+        this.done = true;
+        this.h.kill();
+        break;
+      }
     }
     return got;
   }

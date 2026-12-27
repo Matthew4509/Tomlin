@@ -5,6 +5,8 @@
 // Keep save points switch: a button opens it. Read again when another chat opens or the chat moves to another project,
 // after an answer that made a save point (chatview.js calls app.onSavePoint), after a Put back here, and on Refresh.
 // Nothing is read while the part is folded or the Tools tab is not the one shown: it is read when it comes into view.
+// A chat in no project has no save points: its part lists the files changed in its own folder in the last 3 days
+// instead (/api/chat/tree/newest), each opening in Files (filesside.js app.peekFile), read again when it saves one.
 // Uses app.js's helpers ($, el, api, app), chats.js's chatUi and lib/putbackwords.js's POINTS_OFF_WORDS.
 // Everything here sits in one block: page scripts share one global scope, so no name of this file can clash.
 'use strict';
@@ -18,6 +20,8 @@
   const toolsHome = $('#home-panel-tools');
   /** `project` is the one read (or being read), `recent` the route's answer, `stale` says it must be read again. */
   const ui = { project: '', name: '', recent: /** @type {any} */ (null), fault: '', said: '', stale: true, drawn: false, reading: 0 };
+  /** A chat in no project: `chat` is the one read, `got` what its folder's newest files are. */
+  const alone = { chat: '', got: /** @type {any} */ (null), fault: '', stale: true, reading: 0 };
 
   const ago = at => {
     const s = Math.max(0, (Date.now() - at) / 1000);
@@ -89,12 +93,65 @@
     ];
   }
 
+  /** The open chat when it is in no project (and the tools are not on Home), or ''. */
+  const lonelyChat = () => (toolsHome.contains(fold) || chatUi.open?.project ? '' : String(app.chatId ?? ''));
+
+  async function readAlone() {
+    const chat = alone.chat;
+    const turn = ++alone.reading;
+    alone.stale = false;
+    let got = null;
+    let fault = '';
+    try {
+      got = await api('/api/chat/tree/newest', { chatId: chat });
+    } catch (e) {
+      fault = e.message;
+    }
+    if (alone.chat !== chat || alone.reading !== turn) return;
+    alone.got = got ?? alone.got;
+    alone.fault = fault;
+    drawAlone();
+  }
+
+  /** Recent changes for a chat in no project: the newest files in its folder, as it has no save points. */
+  function drawAlone() {
+    const chat = lonelyChat();
+    if (chat !== alone.chat) Object.assign(alone, { chat, got: null, fault: '', stale: true });
+    if (!chat) return void body.replaceChildren(el('p', { class: 'hint', text: 'Open a chat in a project to see its recent changes.' }));
+    if (alone.stale && inView()) void readAlone();
+    const g = alone.got;
+    const open = el('button', { class: 'btn quiet', type: 'button', text: 'Open folder', title: g?.top ? `Show ${g.top} in File Explorer` : "Show this chat's folder in File Explorer", onclick: async () => {
+      try {
+        await api('/api/chat/tree/open', { chatId: chat, path: '' });
+      } catch (e) {
+        alone.fault = e.message;
+        drawAlone();
+      }
+    } });
+    const again = el('button', { class: 'btn quiet', type: 'button', text: 'Refresh', title: 'Look at the folder again', onclick: () => void readAlone() });
+    const btns = el('div', { class: 'snippet-btns' }, open, again);
+    const fault = alone.fault ? el('p', { class: 'hint fault-line', text: alone.fault }) : null;
+    if (!g) return void body.replaceChildren(fault ?? el('p', { class: 'hint', text: 'Reading this chat\'s folder…' }), btns);
+    const file = f => el('li', { class: 'pp-point' },
+      el('div', { class: 'pp-point-line' },
+        el('button', { class: 'side-file-link', type: 'button', text: f.path, title: `Show ${f.path} in Files above`, onclick: () => app.peekFile?.(f.path) }),
+        el('span', { class: 'pp-file-at', text: ago(new Date(f.at).getTime()) })));
+    body.replaceChildren(.../** @type {Node[]} */ ([
+      fault,
+      el('p', { class: 'hint', text: `This chat is in no project, so TOMLIN keeps no save points for it. Its files are kept in ${g.top}.` }),
+      g.files.length ? el('ul', { class: 'pp-points' }, ...g.files.map(file))
+        : el('p', { class: 'hint', text: `No file changed there in the last ${g.days} days.` }),
+      g.more ? el('p', { class: 'hint', text: 'Files shows the rest.' }) : null,
+      btns,
+    ].filter(x => x)));
+  }
+
   function draw() {
     const p = openProject();
     if ((p?.id ?? '') !== ui.project) Object.assign(ui, { project: p?.id ?? '', recent: null, fault: '', said: '', stale: true, drawn: false });
     ui.name = p?.name ?? '';
     $('#changes-state').textContent = ui.name;
-    if (!p) return void body.replaceChildren(el('p', { class: 'hint', text: 'Open a chat in a project to see its recent changes.' }));
+    if (!p) return void drawAlone();
     if (ui.stale && inView()) void read();
     // Drawn only when what it shows is new: a list on screen stays (and an open What changed with it) meanwhile.
     if (ui.drawn) return;
@@ -127,6 +184,16 @@
   };
   // An answer made a save point: it is the newest one now.
   app.onSavePoint = readAgain;
+  // An answer saved a file with no save point (a chat in no project): its folder's newest files are read again.
+  const savedBefore = app.onFilesSaved;
+  app.onFilesSaved = () => {
+    try {
+      savedBefore?.();
+    } finally {
+      alone.stale = true;
+      draw();
+    }
+  };
   // The Tools tab picked (either place): what was waiting to be read is read.
   const seen = new MutationObserver(() => draw());
   for (const panel of [$('#panel-tools'), toolsHome]) seen.observe(panel, { attributes: true, attributeFilter: ['hidden'] });

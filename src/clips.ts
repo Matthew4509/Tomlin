@@ -3,6 +3,7 @@
 // The engine is any VideoRunner (src/videotypes.ts), given by the server: this file never runs one itself, and nothing
 // here goes over the network. Tested in test/clips.test.ts with the fake runner in test/fakeclip.ts.
 import { randomBytes, randomInt } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import { access, copyFile, link, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { firstWords, stamp, stampOf } from './folders.ts';
@@ -138,8 +139,10 @@ export async function keepStart(plan: StartPlan, now = new Date(), fsx: { link: 
     await fsx.link(plan.file, to);
     return { path: plan.file, project: rel };
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-    await copyFile(plan.file, to);
+    // Any drive that will not link (another drive: EXDEV; an exFAT or FAT stick, a network share: EPERM, ENOTSUP and
+    // others) gets a copy; a copy that is refused too throws its own error. A name taken meanwhile is not copied over.
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw e;
+    await copyFile(plan.file, to, fsConstants.COPYFILE_EXCL);
     return { path: plan.file, project: rel, copied: true };
   }
 }
@@ -157,7 +160,7 @@ export async function picturesIn(dir: string, rel: string): Promise<{ path: stri
 }
 
 /** The clip line's words when the start picture had to be copied into the project. */
-export const copiedLine = (rel: string): string => `The start picture was copied into ${rel.split('/').slice(0, -1).join('\\')} (not linked): that folder is on another drive.`;
+export const copiedLine = (rel: string): string => `The start picture was copied into ${rel.split('/').slice(0, -1).join('\\')} (not linked): that folder is on another drive, or on one that cannot link files.`;
 
 export interface ClipView {
   id: string;
@@ -309,9 +312,11 @@ export function startFromPage(v: unknown): Buffer | null | { error: string } {
 
 /** "2 min 5 s", "40 s". */
 export function secondsWords(s: number): string {
-  if (s < 60) return `${Math.max(1, Math.round(s))} s`;
-  const m = Math.floor(s / 60);
-  const r = Math.round(s % 60);
+  // Rounded first, so 59.7 s reads "1 min" and 119.7 s "2 min", never "60 s" or "1 min 60 s".
+  const whole = Math.max(1, Math.round(s));
+  if (whole < 60) return `${whole} s`;
+  const m = Math.floor(whole / 60);
+  const r = whole % 60;
   return `${m} min${r ? ` ${r} s` : ''}`;
 }
 
@@ -501,10 +506,10 @@ export class Clips {
       try {
         await this.deps.shelf.add(record);
       } catch (e) {
-        // The clip was made, but the shelf's list could not take it: its file is not left behind on no list, and the
-        // line says it is the shelf that failed (not the runner).
-        await rm(join(this.deps.shelf.dir, file), { force: true }).catch(() => undefined);
-        throw new VideoFault('crashed', `The clip was made, but it could not be put on the Videos shelf (${(e as Error).message.replace(/\.$/, '')}), so it was not kept. Check there is room where clips are kept, then ask again.`);
+        // The clip was made, but the shelf's list could not take it (after waiting for a program that held it): the
+        // clip's file is kept, never deleted for a list fault, and the line says where it is and that the shelf does not
+        // show it (it is the shelf that failed, not the runner).
+        throw new VideoFault('crashed', `The clip was made and kept as ${join(this.deps.shelf.dir, file)}, but it could not be put on the Videos shelf's list (${(e as Error).message.replace(/\.$/, '')}), so the shelf does not show it. Open it from that folder, or ask again once the list can be written.`);
       }
       // Never a fault: the clip is on the shelf either way.
       await this.deps.made?.(record, join(this.deps.shelf.dir, file)).catch(error => console.warn(`A clip could not be copied to its project: ${(error as Error).message}`));

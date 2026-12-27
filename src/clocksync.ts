@@ -144,6 +144,19 @@ export function linuxSetTimeArgs(t: number): string[] {
   return ['--no-ask-password', 'set-time', `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`];
 }
 
+/**
+ * A time zone name as an admin PC's hello sends it (L5): an IANA name this Node.js knows ("Asia/Tokyo", "UTC"),
+ * letters, digits and _ + - in up to three parts; else null.
+ */
+export function cleanZone(v: unknown): string | null {
+  if (typeof v !== 'string' || !v || v.length > 64 || !/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/.test(v)) return null;
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: v }).resolvedOptions().timeZone ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The polkit rule the start script writes for K3: TOMLIN's service may set the time with timedated, and nothing else. */
 export const POLKIT_CLOCK_ACTION = 'org.freedesktop.timedate1.set-time';
 

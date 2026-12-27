@@ -9,9 +9,10 @@ export const KEEP_BAKS = 5;
 /**
  * Keeps the newest KEEP_BAKS time-stamped copies of `full`. May delete: only files beside it named exactly as save()
  * names them, "<its name>.<14 digits>.bak", the oldest by that time stamp first. Never the file itself, never its plain
- * "<name>.bak", never anything else. Never throws. Gives how many went.
+ * "<name>.bak", never anything else. Never throws. Gives how many went. `spare`: names (in lower case) never let go
+ * either, such as the copy an answer's Undo puts back (files round 2, F3).
  */
-export async function trimBaks(full: string, keep = KEEP_BAKS): Promise<number> {
+export async function trimBaks(full: string, keep = KEEP_BAKS, spare: ReadonlySet<string> = new Set()): Promise<number> {
   try {
     const name = basename(full).toLowerCase();
     const stamped = (await readdir(dirname(full))).filter(n => {
@@ -21,7 +22,7 @@ export async function trimBaks(full: string, keep = KEEP_BAKS): Promise<number> 
     let gone = 0;
     // Newest first: the names differ only in their time stamp (capitals aside).
     stamped.sort((a, b) => b.toLowerCase().localeCompare(a.toLowerCase()));
-    for (const n of stamped.slice(keep)) if (await rm(join(dirname(full), n), { force: true }).then(() => true, () => false)) gone++;
+    for (const n of stamped.slice(keep).filter(x => !spare.has(x.toLowerCase()))) if (await rm(join(dirname(full), n), { force: true }).then(() => true, () => false)) gone++;
     return gone;
   } catch {
     return 0;

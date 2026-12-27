@@ -188,10 +188,10 @@ export const HELD_FOR_MS = 30_000;
 
 /**
  * The text of `file`, or null when it is not there. A file held by another program is tried again, 40 ms, 80 ms, ... at
- * most a second apart, for HELD_FOR_MS; still held, the read fails (and nothing is saved over it).
+ * most a second apart, for HELD_FOR_MS (or `forMs`); still held, the read fails (and nothing is saved over it).
  */
-export async function readHeld(file: string): Promise<string | null> {
-  const until = Date.now() + HELD_FOR_MS;
+export async function readHeld(file: string, forMs = HELD_FOR_MS): Promise<string | null> {
+  const until = Date.now() + forMs;
   for (let i = 1; ; i++) {
     try {
       return await readFile(file, 'utf8');

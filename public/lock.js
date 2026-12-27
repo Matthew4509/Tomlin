@@ -28,6 +28,7 @@ app.fitSecret = fitSecret;
 function kindSwitch(box, kind, pick) {
   const set = k => {
     for (const b of box.querySelectorAll('[data-kind]')) b.setAttribute('aria-checked', String(b.dataset.kind === k));
+    radioRove(box);
     pick(k);
   };
   for (const b of box.querySelectorAll('[data-kind]')) b.onclick = () => set(b.dataset.kind);
@@ -80,8 +81,11 @@ function showAppLock(view, keepPages = false) {
   // Straight after "Save PIN and lock" (and its recovery codes) the lock screen says why it is there, so a lock that
   // shuts at once, as that button says, is not a surprise.
   const justSet = store('applock-just-set') === '1';
+  // Turning this PC on as a node made the lock: the screen is headed as that step, not as a locked app.
+  const nodeNext = justSet && store('node-on-after-lock') === '1';
+  $('#applock-title').textContent = nodeNext ? 'NODE SETUP' : 'Access is restricted.';
   const about = wait ? `Too many wrong tries. Wait ${wait} minute${wait > 1 ? 's' : ''}, then try again.`
-    : justSet ? `The app lock is on. Type the ${lockWord(kind)} you just made to open TOMLIN.${store('node-on-after-lock') === '1' ? ' Then this PC turns on as a node.' : ''}`
+    : justSet ? `Type the ${lockWord(kind)} you just made to open TOMLIN.${nodeNext ? ' Then this PC turns on as a node.' : ''}`
     : '';
   $('#applock-about').hidden = !about;
   $('#applock-about').textContent = about;
@@ -91,6 +95,10 @@ function showAppLock(view, keepPages = false) {
   box.setAttribute('aria-label', kind === 'password' ? 'Password' : 'PIN');
   drawPad(kind);
   $('#applock-recover-open').hidden = !view?.codes?.left;
+  // Unlock (and Set it and open) are off while one is sent; a lock shown again on a page kept through the last one finds
+  // them still off, and Enter does not send a form whose button is off.
+  $('#applock-open').disabled = false;
+  $('#applock-recover-go').disabled = false;
   drawLockNode(view);
   box.focus();
 }
@@ -112,8 +120,8 @@ function drawPad(kind) {
 const clock = iso => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /**
- * On a node, the lock screen carries "Send host": whoever sits at this PC asks the main PC to log out for 1, 2 or 4
- * hours, no PIN needed. The main PC decides (it may be running work there); nothing stops here until it says yes.
+ * On a node, the lock screen carries "Send now": whoever sits at this PC asks the admin PC to halt all use for 1, 2, 4
+ * or 8 hours, no PIN needed. The main PC decides (it may be running work there); nothing stops here until it says yes.
  */
 function drawLockNode(view) {
   const n = view?.node;
@@ -123,8 +131,8 @@ function drawLockNode(view) {
   const a = n.ask;
   $('#applock-ask-row').hidden = !!n.away;
   $('#applock-node-line').textContent = n.away && n.until
-    ? `Logged out until ${clock(n.until)}${a?.answer === 'yes' && a.by ? ` ("${a.by}" said yes)` : ''}. The PC is yours until then; TOMLIN starts again by itself.`
-    : n.away ? `Logged out since ${clock(n.away)}. The main PC can start it again.`
+    ? `All use halted until ${clock(n.until)}${a?.answer === 'yes' && a.by ? ` ("${a.by}" said yes)` : ''}. The PC is yours until then; TOMLIN starts again by itself.`
+    : n.away ? `All use halted since ${clock(n.away)}. The admin PC can start it again.`
     : a && !a.answer ? `Sent at ${clock(a.at)}: waiting for the host to answer.`
     : a?.answer === 'no' ? `The host said not now (${clock(a.answeredAt)}).`
     : '';
@@ -169,7 +177,11 @@ setInterval(async () => {
     const v = await api('/api/applock');
     const said = v.node?.version ? { version: v.node.version, build: v.node.build || '' } : null;
     lockSeen ??= said;
-    if (said && lockSeen && (said.version !== lockSeen.version || (said.build && lockSeen.build && said.build !== lockSeen.build))) return location.reload();
+    if (said && lockSeen && (said.version !== lockSeen.version || (said.build && lockSeen.build && said.build !== lockSeen.build))) {
+      // TOMLIN started again as another version: words typed and not sent are kept for the page that loads, as a lock keeps them.
+      app.keepDraft?.();
+      return location.reload();
+    }
     if (said?.build && lockSeen && !lockSeen.build) lockSeen = said;
     appLockUi.view = { ...was, ...v };
     if (app.lockShown) drawLockNode(v);
@@ -253,10 +265,13 @@ $('#applock-btn').addEventListener('click', async () => {
   if (!keep) app.keepDraft?.();
   try {
     await api('/api/applock', { action: 'lock' });
-  } finally {
-    if (keep) await lockKeepingWork();
-    else location.reload();
+  } catch (e) {
+    // Not locked by the server: the page stays as it is and says so (a reload would open it unlocked, and the lock
+    // screen would stand over a lock the server never set).
+    return sayHere(barBox(), `Not locked: ${e.message}`);
   }
+  if (keep) await lockKeepingWork();
+  else location.reload();
 });
 
 // ---- The new lock window: Create a new PIN, Confirm PIN, the tick, the warning, Save PIN and lock ----
@@ -313,11 +328,22 @@ $('#applock-new-form').addEventListener('submit', async e => {
     const r = await api('/api/applock', { action: 'set', kind: newKind(), pin: $('#applock-pin').value, pin2: $('#applock-pin2').value, agree: true, idleMinutes: Number($('#applock-idle').value) });
     $('#applock-pin').value = '';
     $('#applock-pin2').value = '';
+    // A PIN set: the window's close is not a Cancel, so a node waiting for the PIN keeps waiting (nodes.js).
+    app.lockSetJustNow = true;
     appNew.close();
     // A2: the first lock's recovery codes, shown once; the page locks once I've saved them is pressed, and the lock screen then
     // says the lock is on and which PIN opens it.
     store('applock-just-set', '1');
     if (r.recoveryCodes) await showCodes(r.recoveryCodes, newKind());
+    // As the padlock does: work on this page keeps the page through the lock; otherwise the boxes' words are kept over
+    // the reload (cold audit of 9f9ea427).
+    if (app.workHere.some(held => held())) {
+      appLockUi.showingCodes = false;
+      // The page stays: its Save PIN button is ready again for the next time the window is opened.
+      $('#applock-save').disabled = false;
+      return void (await lockKeepingWork());
+    }
+    app.keepDraft?.();
     location.reload();
   } catch (err) {
     appLockUi.showingCodes = false;
@@ -335,12 +361,17 @@ $('#applock-form').addEventListener('submit', async e => {
   try {
     const pin = $('#applock-open-pin').value;
     await api('/api/applock', { action: 'unlock', pin });
-    // Opened after the PIN was made for "Use this PC as a node": the node is switched on now, with the PIN just typed,
-    // so it is not asked a third time after the page opens again (it is never kept). The page then says it is done.
+    // The server is open now: the page's own guard (api() refuses every door but the lock's while the lock screen is up)
+    // must not refuse the node's switch below, or the node stays off and its PIN is asked again after the reload.
+    app.lockShown = false;
+    // Opened after the PIN was made for picking Node on This PC: the node is switched on now, as the role picked,
+    // with the PIN just typed, so it is not asked a third time after the page opens again (it is never kept). The page
+    // then says it is done.
     if (store('node-on-after-lock') === '1') {
-      const on = await api('/api/share', { on: true, appPin: pin }).then(() => true, () => false);
+      const on = await api('/api/share', { on: true, ...nodeOnAfterLockBody(store), appPin: pin }).then(() => true, () => false);
       if (on) {
         store('node-on-after-lock', '');
+        store('node-allow-after-lock', '');
         store('node-on-done', '1');
       }
     }
@@ -510,8 +541,9 @@ for (const type of ['pointerdown', 'keydown', 'wheel']) {
 const PICTURE_WORDS = 'Picture models: while TOMLIN is locked, a picture model you loaded is unloaded once it has had nothing to draw for 2 minutes (a linked PC drawing here loads one for its pictures, kept 10 minutes after its last one). While TOMLIN is open, a loaded picture model can be used by any program on this PC: its runner takes no key, so TOMLIN cannot lock it. Chat models take a key.';
 
 /**
- * Lock, on Data and lock: the App lock row (On or Off, and the recovery codes left), its change, recovery codes and
- * turn-off folded under it; then Lock by itself on a row of its own. Off: one row with Set a PIN.
+ * Lock, on Data and lock: the App lock row (On or Off, and the recovery codes left), with Change PIN…, New recovery
+ * codes… and Disable PIN lock… folded under it, each opening its own card; then Lock by itself on a row of its own.
+ * Off: one row with Set a PIN.
  */
 app.appLockBox = (said = '') => {
   const v = appLockUi.view;
@@ -519,11 +551,6 @@ app.appLockBox = (said = '') => {
   const note = app.setSaid();
   const say = text => {
     note.textContent = text;
-  };
-  // What Change, New recovery codes and Turn off answer is shown right under their buttons, not below the card.
-  const answer = app.setSaid();
-  const tell = text => {
-    answer.textContent = text;
   };
   const tag = on => el('span', { class: `set-tag${on ? '' : ' off'}`, text: on ? 'On' : 'Off' });
   if (!v.on) {
@@ -545,29 +572,141 @@ app.appLockBox = (said = '') => {
     }
   });
   const w = lockWord(v.kind);
-  const pinBox = (label, auto, kind) => {
-    const i = el('input', { type: 'password', autocomplete: auto, 'aria-label': label });
-    fitSecret(i, kind);
-    return i;
+  note.textContent = said;
+  // A2: the recovery codes: how many are left, a nudge below 3, and New set (the current lock or a current code).
+  const c = v.codes;
+  const codesWords = v.codesDamaged ? 'the recovery codes file is damaged' : !c ? 'no recovery codes yet' : `${c.left} of ${c.total} recovery codes left`;
+  const nudge = v.codesDamaged ? 'The recovery codes file is damaged, so no code works. Make a new set.'
+    : !c ? 'No recovery codes yet. Make a set: each code can set a new PIN or password once if you forget yours.'
+    : c.left < 3 ? (c.left ? `Only ${c.left} recovery code${c.left > 1 ? 's' : ''} left. Make a new set.` : 'No recovery codes left. Make a new set.') : '';
+  const lock = app.setRow({ icon: 'lock', name: 'App lock', about: `Opens with a ${w} · ${codesWords}`, side: tag(true), open: !!nudge, inside: [
+    nudge ? el('p', { class: 'applock-warn', role: 'note', text: nudge }) : null,
+    el('div', { class: 'set-line' },
+      app.setButton(`Change ${w}…`, () => changeCard(v), { main: true }),
+      app.setButton(c ? 'New recovery codes…' : 'Make recovery codes…', () => codesCard(v)),
+      app.setButton(`Disable ${w} lock…`, () => offCard(v), { danger: true })),
+    el('details', { class: 'set-more' }, el('summary', { text: 'What the lock does and does not cover' }),
+      el('p', { class: 'set-note', text: 'The padlock in the top bar locks TOMLIN at once; a restart or a new browser also starts locked. It locks the app, not the files on disk.' }),
+      el('p', { class: 'set-note', text: PICTURE_WORDS })),
+  ] });
+  return app.setPart('Lock', app.setCard(lock, app.setRow({ icon: 'timer', name: 'Lock by itself', about: 'After this long with nothing done', side: idle })), note);
+};
+
+/** The App lock row drawn again (after a card changed the lock), with `said` under it. */
+const redrawLockRow = (said = '') => $('#settings-lock').replaceChildren(app.appLockBox(said) ?? '');
+
+/**
+ * A card over Settings for one App lock action, one step at a time. Escape and its X close it at any step; nothing was
+ * changed unless the server said yes (then `card.didChange()`: closing it redraws the row, or it is redrawn at once when
+ * the card was closed while the server was still answering).
+ * `step(heading, parts, buttons)`: each step is a form, so Enter in a box presses its one submit button (the step's main
+ * one); the focus goes to the step's first box, or else its first button.
+ */
+function lockCard() {
+  const title = el('h2', { id: 'lock-card-title' });
+  const body = el('div', { class: 'lock-card-body' });
+  const dlg = /** @type {HTMLDialogElement} */ (el('dialog', { class: 'small-dlg lock-card', 'aria-labelledby': 'lock-card-title' },
+    el('div', { class: 'dlg-top' }, title, closeX(() => dlg.close())), body));
+  const card = {
+    dlg,
+    changed: false,
+    after: () => redrawLockRow(),
+    didChange() {
+      card.changed = true;
+      if (!dlg.open) card.after();
+    },
+    /** The server's words for a refusal, in the card (wrong PIN, too many tries, a node must keep its lock). */
+    fault: el('p', { class: 'fault', role: 'alert', hidden: true }),
+    tell(text) {
+      card.fault.textContent = text;
+      card.fault.hidden = !text;
+    },
+    step(heading, parts, buttons, go) {
+      title.textContent = heading;
+      card.tell('');
+      const form = el('form', { class: 'lock-card-step', novalidate: true }, ...parts, card.fault, el('div', { class: 'team-actions' }, ...buttons));
+      // One press at a time: Enter pressed again while the server answers sends nothing more.
+      let busy = false;
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (busy) return;
+        busy = true;
+        try {
+          await go?.();
+        } finally {
+          busy = false;
+        }
+      });
+      body.replaceChildren(form);
+      (/** @type {HTMLElement | null} */ (form.querySelector('input')) ?? form.querySelector('.team-actions button'))?.focus();
+    },
   };
-  const current = pinBox(`Current app lock ${w}`, 'current-password', v.kind);
-  const pin = pinBox('New PIN or password', 'new-password', v.kind);
-  const pin2 = pinBox('The new one again', 'new-password', v.kind);
-  const field = (label, input) => el('label', { class: 'field' }, label, input);
-  answer.textContent = said;
-  /** Current PIN is for all three actions: when it is empty, say so, and put the cursor in it. */
-  const needCurrent = () => {
-    if (current.value) return false;
-    tell(`Type your current ${w} (or a recovery code) above first`);
-    current.focus();
-    return true;
+  dlg.addEventListener('close', () => {
+    dlg.remove();
+    if (card.changed) card.after();
+  });
+  document.body.append(dlg);
+  dlg.showModal();
+  return card;
+}
+
+/** A card's button: with no `onclick` it is the step's submit (its main button, pressed by Enter in a box too). */
+const cardButton = (text, onclick, kind = '') => el('button', { class: `btn${kind ? ` ${kind}` : ''}`, type: onclick ? 'button' : 'submit', text, ...(onclick ? { onclick } : {}) });
+const cardField = (label, input) => el('label', { class: 'field' }, el('span', { text: label }), input);
+/** A box for the current PIN or password (or a recovery code: the card's form does not check the box's pattern). */
+function currentBox(kind) {
+  const i = /** @type {HTMLInputElement} */ (el('input', { type: 'password', autocomplete: 'current-password' }));
+  fitSecret(i, kind);
+  return i;
+}
+/** A wrong PIN keeps the box for another go, with the server's words in the card. */
+function wrongAgain(card, box, err) {
+  card.tell(err?.message || 'That did not work. Try again.');
+  box.focus();
+  box.select();
+}
+
+/** Disable PIN lock…: Turn off the PIN lock? (Cancel, Continue), the current PIN (Back, Disable PIN lock), then PIN lock is now off (Done). */
+function offCard(v) {
+  const w = lockWord(v.kind);
+  const card = lockCard();
+  card.after = () => {
+    drawPadlock();
+    redrawLockRow();
   };
-  /** The server's words for a refusal (wrong PIN, too many tries, a node must keep its lock); the field is kept for another go. */
-  const refused = err => {
-    tell(err?.message || 'That did not work. Try again.');
-    current.focus();
-    current.select();
+  const askFirst = () => card.step(`Turn off the ${w} lock?`, [
+    el('p', { text: `TOMLIN then opens without a ${w} on this PC. Your recovery codes are kept for when you set one again.` }),
+  ], [cardButton('Cancel', () => card.dlg.close()), cardButton('Continue', null, 'primary')], typePin);
+  const typePin = () => {
+    const box = currentBox(v.kind);
+    card.step(`Disable ${w} lock`, [
+      cardField(`Current ${w}`, box),
+      el('p', { class: 'hint', text: `Type your current ${w} (or a recovery code) to turn the lock off.` }),
+    ], [cardButton('Back', askFirst), cardButton(`Disable ${w} lock`, null, 'danger')], async () => {
+      if (!box.value) return wrongAgain(card, box, new Error(`Type your current ${w} (or a recovery code) first.`));
+      try {
+        appLockUi.view = await api('/api/applock', { action: 'off', current: box.value });
+        box.value = '';
+        card.didChange();
+        card.step(`${w === 'PIN' ? 'PIN' : 'Password'} lock is now off.`, [
+          el('p', { text: `TOMLIN opens without a ${w} on this PC. Your recovery codes are kept for when you set one again.` }),
+        ], [cardButton('Done', null, 'primary')], () => card.dlg.close());
+      } catch (err) {
+        wrongAgain(card, box, err);
+      }
+    });
   };
+  askFirst();
+}
+
+/** Change PIN…: the current PIN, Open TOMLIN with (A1), the new one twice, Change PIN; then Your PIN is changed (Done). */
+function changeCard(v) {
+  const w = lockWord(v.kind);
+  const card = lockCard();
+  const current = currentBox(v.kind);
+  const newBox = () => /** @type {HTMLInputElement} */ (el('input', { type: 'password', autocomplete: 'new-password' }));
+  const pin = newBox();
+  const pin2 = newBox();
   // A1: the new one may be the other kind (PIN to password or back).
   const kindBox = el('div', { class: 'lock-kind', role: 'radiogroup', 'aria-label': 'Open TOMLIN with' },
     el('button', { type: 'button', role: 'radio', 'aria-checked': 'false', 'data-kind': 'pin', text: 'PIN' }),
@@ -589,61 +728,56 @@ app.appLockBox = (said = '') => {
     strong.hidden = true;
   });
   const draw = strengthLine(pin, strong, kindNow);
-  genRow.append(app.setButton('Generate', () => generateInto(pin, pin2, genWords, draw)), genWords);
-  const change = app.setButton(`Change ${w}`, async () => {
-    if (needCurrent()) return;
+  genRow.append(cardButton('Generate', () => generateInto(pin, pin2, genWords, draw)), genWords);
+  card.step(`Change ${w}`, [
+    cardField(`Current ${w}`, current),
+    el('p', { class: 'hint', text: `Or a recovery code in place of the current ${w}.` }),
+    el('div', { class: 'field' }, el('span', { text: 'Open TOMLIN with' }), kindBox),
+    el('label', { class: 'field' }, pinLabel, pin),
+    strong,
+    el('label', { class: 'field' }, pin2Label, pin2),
+    genRow,
+  ], [cardButton('Cancel', () => card.dlg.close()), cardButton(`Change ${w}`, null, 'primary')], async () => {
+    if (!current.value) return wrongAgain(card, current, new Error(`Type your current ${w} (or a recovery code) first.`));
     try {
       appLockUi.view = await api('/api/applock', { action: 'change', current: current.value, kind: kindNow(), pin: pin.value, pin2: pin2.value });
       current.value = pin.value = pin2.value = '';
-      $('#settings-lock').replaceChildren(app.appLockBox(`The app lock ${lockWord(appLockUi.view.kind)} is set. Any other browser that had TOMLIN open is locked now.`) ?? '');
+      card.didChange();
+      card.step(`Your ${lockWord(appLockUi.view.kind)} is changed.`, [
+        el('p', { text: 'Any other browser that had TOMLIN open is locked now.' }),
+      ], [cardButton('Done', null, 'primary')], () => card.dlg.close());
     } catch (err) {
-      refused(err);
-    }
-  }, { main: true });
-  // A2: the recovery codes: how many are left, a nudge below 3, and New set (the current lock or a current code).
-  const c = v.codes;
-  const codesWords = v.codesDamaged ? 'the recovery codes file is damaged' : !c ? 'no recovery codes yet' : `${c.left} of ${c.total} recovery codes left`;
-  const nudge = v.codesDamaged ? 'The recovery codes file is damaged, so no code works. Make a new set.'
-    : !c ? 'No recovery codes yet. Make a set: each code can set a new PIN or password once if you forget yours.'
-    : c.left < 3 ? (c.left ? `Only ${c.left} recovery code${c.left > 1 ? 's' : ''} left. Make a new set.` : 'No recovery codes left. Make a new set.') : '';
-  const newSet = app.setButton(c ? 'New recovery codes…' : 'Make recovery codes…', async () => {
-    if (needCurrent()) return;
-    try {
-      const { recoveryCodes, ...view } = await api('/api/applock', { action: 'codes-new', current: current.value });
-      current.value = '';
-      appLockUi.view = view;
-      await showCodes(recoveryCodes);
-      $('#settings-lock').replaceChildren(app.appLockBox('New recovery codes are made. The old ones no longer work.') ?? '');
-    } catch (err) {
-      refused(err);
+      // A wrong current PIN keeps the cursor there; the rest (two new ones that differ, too short) goes to the new one.
+      if (err?.status === 403 || err?.status === 429) return wrongAgain(card, current, err);
+      card.tell(err?.message || 'That did not work. Try again.');
+      pin.focus();
     }
   });
-  const off = app.setButton('Turn the app lock off', async () => {
-    if (needCurrent()) return;
+}
+
+/** New recovery codes…: the current PIN, then the codes shown as on the first lock (showCodes), then the row redrawn. */
+function codesCard(v) {
+  const w = lockWord(v.kind);
+  const made = !!v.codes;
+  const card = lockCard();
+  const box = currentBox(v.kind);
+  card.step(made ? 'New recovery codes' : 'Make recovery codes', [
+    el('p', { text: made ? 'A new set of 10 codes: the old ones stop working.' : 'A set of 10 codes: each one can set a new PIN or password once if you forget yours.' }),
+    cardField(`Current ${w}`, box),
+    el('p', { class: 'hint', text: `Or one of your recovery codes in place of the current ${w}.` }),
+  ], [cardButton('Cancel', () => card.dlg.close()), cardButton(made ? 'Make new codes' : 'Make codes', null, 'primary')], async () => {
+    if (!box.value) return wrongAgain(card, box, new Error(`Type your current ${w} (or a recovery code) first.`));
     try {
-      appLockUi.view = await api('/api/applock', { action: 'off', current: current.value });
-      current.value = pin.value = pin2.value = '';
-      drawPadlock();
-      $('#settings-lock').replaceChildren(app.appLockBox('The app lock is off: TOMLIN opens without a PIN or password. Your recovery codes are kept for when you set one again.') ?? '');
+      const { recoveryCodes, ...view } = await api('/api/applock', { action: 'codes-new', current: box.value });
+      box.value = '';
+      appLockUi.view = view;
+      card.dlg.close();
+      await showCodes(recoveryCodes);
+      redrawLockRow(made ? 'New recovery codes are made. The old ones no longer work.' : 'Recovery codes are made.');
     } catch (err) {
-      refused(err);
+      wrongAgain(card, box, err);
     }
-  }, { danger: true });
-  const lock = app.setRow({ icon: 'lock', name: 'App lock', about: `Opens with a ${w} · ${codesWords}`, side: tag(true), open: !!nudge, inside: [
-    nudge ? el('p', { class: 'applock-warn', role: 'note', text: nudge }) : null,
-    el('div', { class: 'set-line' }, field(el('span', { text: `Current ${w}` }), current)),
-    el('p', { class: 'set-note', text: `Changing it, new recovery codes and turning it off each need the current ${w} (or a recovery code).` }),
-    el('div', { class: 'set-line' }, el('div', { class: 'field' }, el('span', { text: 'Open TOMLIN with' }), kindBox)),
-    el('div', { class: 'set-line' }, field(pinLabel, pin), field(pin2Label, pin2), change),
-    strong,
-    genRow,
-    el('div', { class: 'set-line' }, newSet, off),
-    answer,
-    el('details', { class: 'set-more' }, el('summary', { text: 'What the lock does and does not cover' }),
-      el('p', { class: 'set-note', text: 'The padlock in the top bar locks TOMLIN at once; a restart or a new browser also starts locked. It locks the app, not the files on disk.' }),
-      el('p', { class: 'set-note', text: PICTURE_WORDS })),
-  ] });
-  return app.setPart('Lock', app.setCard(lock, app.setRow({ icon: 'timer', name: 'Lock by itself', about: 'After this long with nothing done', side: idle })), note);
-};
+  });
+}
 
 void appLockBoot();

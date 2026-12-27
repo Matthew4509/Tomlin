@@ -54,7 +54,7 @@ function drawNetMap() {
   const nodes = pcs.filter(p => p.role !== 'guest');
   const roleTags = [nodes.length ? 'Admin' : null, isNode ? 'Node' : null];
   // The node switch is on This PC only (one switch, one way to the app lock when there is no PIN): the card links there.
-  const settings = el('button', { class: 'link', type: 'button', text: 'This PC settings \u203a', title: 'Opens This PC, where "Use this PC as a node" is', onclick: () => app.netSection('node') });
+  const settings = el('button', { class: 'link', type: 'button', text: 'This PC settings \u203a', title: 'Opens This PC, where its role (Admin or Node) is picked', onclick: () => app.netSection('node') });
   const here = netMapBox({
     name: app.pcLabel('here'), tags: ['This PC', ...roleTags], specs: netMapSpecs(mine), here: true, quiet: !isNode || !admins.length,
     state: isNode ? (admins.length ? `A node for ${admins.map(a => `"${a.name}"`).join(', ')}` : 'A node: no admin has linked to it yet. Type its setup code on the admin PC.') : nodes.length ? '' : 'Not linked to any PC yet.',
@@ -65,8 +65,8 @@ function drawNetMap() {
   const below = pcs.map(p => {
     const seen = (homeUi.pcs ?? []).find(x => x.id === p.id) ?? p;
     const m = { ram: seen.memory?.ram?.total ?? homeUi.pcMem?.[p.id]?.ram ?? 0, vram: seen.memory?.cards?.total ?? seen.memory?.gpu?.total ?? homeUi.pcMem?.[p.id]?.vram ?? 0, card: seen.memory?.gpu?.name ?? '', cores: (seen.cpu ?? p.cpu)?.cores ?? 0 };
-    const state = p.light ? p.text : !p.ok ? (p.relink || p.answered ? 'Not linked any more: find it again and link again' : 'Not answering now')
-      : p.away ? 'Its owner is using it for now' : p.backupsOnly ? 'Keeps backups' : p.model ? `On: ${p.model}` : 'Asleep: no model loaded';
+    // The left panel's words before the full list is read and after it (lib/pcwords.js).
+    const state = netMapState(p);
     return netMapBox({
       name: app.pcLabel?.(p.id) || p.name, tags: [p.role === 'guest' ? 'Guest here' : 'Node'], specs: netMapSpecs(m), state, off: !p.ok,
       actions: [netMapBtn('Open', () => {

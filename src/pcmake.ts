@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 /** What may be in a PC's name here (as a link cleans a node's name, src/jobrun/linking.ts). */
-const clean = (s: unknown, max = 60) => String(s ?? '').replace(/[^\w .'-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+const clean = (s: unknown, max = 60) => [...String(s ?? '').normalize('NFC').replace(/[^\p{L}\p{M}\p{N}_ .'-]/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, max).join('').trim();
 
 /** A maker's placeholder, or a word that says nothing on its own. */
 const EMPTY = /^(to be filled( by o\.?e\.?m\.?)?|system (product name|manufacturer|version)|default string|not applicable|none|n\/?a|o\.?e\.?m\.?|x\.x|0|123456789|unknown|.*\bto be filled\b.*)$/i;

@@ -2,19 +2,20 @@
 // long it takes, the test itself (one at a time), its last result per model in data/speed-finder.json, and Go with this
 // config / Undo. A linked PC asks for the same through the node doors /worker/tune-* (src/jobrun/node.ts), only when
 // this PC's owner ticked "Allow host to test and change model run settings".
+import { stat } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { readData, updateData } from '../atomic.ts';
 import { cacheBytes, expertWeights, modelShape, tensorParts } from '../gguf.ts';
 import { cardRestOf } from '../moeplace.ts';
-import { ANSWER_LIMIT_MS, LOAD_WAIT_MS, answerLimit, finderHolds, runFinder, request, settleFree, stillLoading, timingsOf, type FinderDeps, type FinderRun } from '../finderrun.ts';
+import { ANSWER_LIMIT_MS, LOAD_WAIT_MS, answerLimit, finderHolds, foundRunner, runFinder, request, settleFree, stillLoading, timingsOf, type FinderDeps, type FinderRun } from '../finderrun.ts';
 import { cardsNow, estimateMinutes, finderCards, hddWords, rescueRows, setupsFor, type ModelFacts, type NowFacts, type PcFacts, type Setup } from '../speedfinder.ts';
 import { guessersFor, type Listed } from '../runset.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
 import { contextOf, runnerFetch, streamChat } from '../engine.ts';
 import { FILE_TOOLS } from '../filetools.ts';
 import { testLineOf } from '../speedline.ts';
-import { log } from '../log.ts';
+import { log, notSaved } from '../log.ts';
 import { hereKey } from '../speed.ts';
 import { shortBuild } from '../update.ts';
 import type { RunOptions } from '../store.ts';
@@ -32,6 +33,7 @@ import { diskFacts } from './slowdisk.ts';
 import { COLD } from '../loadwarm.ts';
 import { tune, tuneChoices, type TuneSetup } from '../speedrecords.ts';
 import { lentTo } from '../jobrun/maxnode.ts';
+import { visionPathFor } from '../capabilities.ts';
 
 const GB = 2 ** 30;
 const FILE = join(HOME.data, 'speed-finder.json');
@@ -86,6 +88,9 @@ async function factsFor(id: string, run: RunOptions): Promise<{ pc: PcFacts; mod
   // What of it goes to the card besides the experts: not the token table or a lookup table, which stay in RAM (a chat
   // start's own sum, src/moeplace.ts; Qwen 4's 10.7 GB table counted as on the card left no room for a sweep at all).
   const parts = moe ? await tensorParts(path) : null;
+  // The vision add-on every start puts on the card beside it (MAX-P2-1), as the chat start finds it (beside the copy it loads).
+  const vision = moe ? visionPathFor(chatModels.loadPath(id) ?? path) : null;
+  const cardExtra = vision ? await stat(vision).then(x => x.size, () => 0) : 0;
   const layers = w?.layers || shape?.layers || 0;
   // Sizes from the file's tensor list; without it, most of a mixture-of-experts file is its experts.
   const perLayer = moe && layers ? w?.perLayer || Math.round((m.bytes * 0.9) / layers) : 0;
@@ -103,7 +108,7 @@ async function factsFor(id: string, run: RunOptions): Promise<{ pc: PcFacts; mod
   const otherBuilds = newEnough.filter(pin => pin !== startsOn).map(pin => ({ id: pin, name: runtimes.pins[pin].name }));
   return {
     pc: { cards: finderCards(known, card, runnersForCard), cores: hardware.cores, logical: hardware.threads, threads: s.chat.threads, models: list, runners: cardRunners(), ramFree: freemem() },
-    model: { ...m, moe, ...(otherBuilds.length ? { otherBuilds } : {}), ...(parts ? { cardRest: cardRestOf(parts) } : {}), ...((shape?.mtp ?? 0) > 0 ? { mtp: true } : {}), layers, expertsPerLayer: perLayer, rest, ctxBytes: shape ? cacheBytes(shape, run.ctx, run.cache) : 0, guesser: g ? { ...g, ctxBytes: gShape ? cacheBytes(gShape, run.ctx, 'f16') : 0 } : null },
+    model: { ...m, moe, ...(otherBuilds.length ? { otherBuilds } : {}), ...(parts ? { cardRest: cardRestOf(parts) } : {}), ...(cardExtra > 0 ? { cardExtra } : {}), ...((shape?.mtp ?? 0) > 0 ? { mtp: true } : {}), layers, expertsPerLayer: perLayer, rest, ctxBytes: shape ? cacheBytes(shape, run.ctx, run.cache) : 0, guesser: g ? { ...g, ctxBytes: gShape ? cacheBytes(gShape, run.ctx, 'f16') : 0 } : null },
   };
 }
 
@@ -359,20 +364,35 @@ function finderDeps(id: string, me: { stop: boolean }, asked: Awaited<ReturnType
 /** Starts a test of `id` (one at a time on a PC). `by`: this PC, or the linked PC that asked. */
 export async function start(id: string, size: 'quick' | 'full', contexts: number[], by: string): Promise<{ status: number; body: Record<string, unknown> }> {
   if (job && (!job.run || job.run.state === 'running')) return { status: 409, body: { error: `Busy: a speed test of ${job.name} is running here already${job.by !== 'this PC' ? ` (asked by "${job.by}")` : ''}. Wait for it, or stop it.` } };
-  const s = await store.settings();
-  const saved0 = runOf(s, id);
-  const f = await factsFor(id, saved0);
-  if (!f) return { status: 404, body: { error: 'That model is not on this PC any more (deleted or moved?).' } };
+  // Claimed before the first wait (the settings, the model's facts): a second press, or a linked PC's ask, in between is
+  // refused above instead of starting a second test. Given back (to the last test's result) when this one does not start.
+  const before = job;
+  const me = { model: id, name: listed().find(m => m.id === id)?.name ?? id, size, by, started: new Date().toISOString(), run: null as FinderRun | null, stop: false };
+  job = me;
+  const giveBack = <T,>(r: T): T => {
+    if (job === me) job = before;
+    return r;
+  };
+  let s: Awaited<ReturnType<typeof store.settings>>;
+  let saved0: RunOptions;
+  let f: Awaited<ReturnType<typeof factsFor>>;
+  try {
+    s = await store.settings();
+    saved0 = runOf(s, id);
+    f = await factsFor(id, saved0);
+  } catch (e) {
+    throw giveBack(e);
+  }
+  if (!f) return giveBack({ status: 404, body: { error: 'That model is not on this PC any more (deleted or moved?).' } });
+  me.name = f.model.name;
   const holder = runnerFor(id);
-  if (holder && answeringBusy(holder)) return { status: 409, body: { error: `${f.model.name} is answering something now. Wait for it to finish, then start the test.` } };
+  if (holder && answeringBusy(holder)) return giveBack({ status: 409, body: { error: `${f.model.name} is answering something now. Wait for it to finish, then start the test.` } });
   const wasLoaded = holder?.view.state === 'connected';
   // The context it was loaded with, so it is put back with that one (not one picked again from what is free then).
   const ctxBefore = wasLoaded && holder ? runOn(holder).ctx : undefined;
   const asked = s.chat.asked;
   const threads = s.chat.threads;
   const ctxs = contexts.filter(n => CONTEXTS.includes(n));
-  const me = { model: id, name: f.model.name, size, by, started: new Date().toISOString(), run: null as FinderRun | null, stop: false };
-  job = me;
   const stopped = () => me.stop;
   void runFinder({
     rows: setupsFor(f.pc, f.model, nowFacts(f, saved0, null), size, ctxs).rows,
@@ -423,13 +443,13 @@ export async function apply(id: string, rowId: string): Promise<{ status: number
   // How many cards the setup ran on (its own card choice, else every card chat uses), so src/cardpin.ts holds only a setup
   // found on one card to that card when more are fitted later.
   const cards = card ? (row.run.cards?.length ? Math.max(1, (await readCards()).filter(c => c.ids.some(i => row.run.cards!.includes(i))).length) : Math.max(1, chatCards().length)) : 0;
-  const chosen = cleanRun({ ...row.run, ...(before.force ? { force: true } : {}), found: { at: k.at, build: shortBuild(BUILD), runner: lastStart?.runner ?? lastStart?.device ?? 'cpu', card: card ? `${card.name} ${Math.round(card.total / GB)} GB` : 'CPU', cards, write: honestWrite(row), read: row.read ?? 0 } }, id);
+  const chosen = cleanRun({ ...row.run, ...(before.force ? { force: true } : {}), found: { at: k.at, build: shortBuild(BUILD), runner: foundRunner(row.run, lastStart), card: card ? `${card.name} ${Math.round(card.total / GB)} GB` : 'CPU', cards, write: honestWrite(row), read: row.read ?? 0 } }, id);
   await store.saveSettings({ run: { [id]: chosen } });
   if (row.write) speeds.add(hereKey(id), nameOf(chatModels.list().find(m => m.id === id)?.file ?? id), 'this PC', { write: honestWrite(row), tokens: 220, ...(row.read ? { read: row.read } : {}), ...(row.firstWord ? { first: row.firstWord } : {}) }, 'test');
   await keep(id, { ...k, before, appliedAt: new Date().toISOString(), applied: rowId });
   const loaded = await reload(id);
   // Its speed record under the setup now saved (src/speedrecords.ts): kept until a part of its fingerprint changes.
-  if (row.write) await keepRecord(id, { name: nameOf(chatModels.list().find(m => m.id === id)?.file ?? id), write: honestWrite(row), read: row.read ?? 0, pin: pinOfRunner(chosen.runner) || runnerFor(id)?.view.pin || (lastStart ? runtimes.id('llama', lastStart.device) : ''), device: card ? 'card' : 'cpu', by: 'finder' }).catch(() => null);
+  if (row.write) await keepRecord(id, { name: nameOf(chatModels.list().find(m => m.id === id)?.file ?? id), write: honestWrite(row), read: row.read ?? 0, pin: pinOfRunner(chosen.runner) || runnerFor(id)?.view.pin || (lastStart ? runtimes.id('llama', lastStart.device) : ''), device: card ? 'card' : 'cpu', by: 'finder' }).catch(notSaved('finder', 'the speed record'));
   return { status: 200, body: { said: `Saved: ${row.name}.${loaded}`, run: chosen } };
 }
 
@@ -518,10 +538,7 @@ export async function tuneModel(id: string, by = 'this PC'): Promise<{ status: n
   if (!entry) return { status: 404, body: { error: 'That model is not on this PC any more (deleted or moved?).' } };
   const holder = runnerFor(id);
   if (answeringBusy()) return { status: 409, body: { error: `${holder && answeringBusy(holder) ? entry.name : 'A model'} is answering something now. Wait for it to finish, then tune it.` } };
-  const s = await store.settings();
-  const saved0 = runOf(s, id);
-  const wasLoaded = holder?.view.state === 'connected';
-  const ctxBefore = wasLoaded && holder ? runOn(holder).ctx : undefined;
+  // Claimed before the first wait (the settings): a second press in between is refused above, not a second tune.
   const before = job;
   const me = { model: id, name: entry.name, size: 'quick' as const, by, started: new Date().toISOString(), run: null as FinderRun | null, stop: false };
   job = me;
@@ -530,6 +547,10 @@ export async function tuneModel(id: string, by = 'this PC'): Promise<{ status: n
   let cut: NodeJS.Timeout | null = null;
   const ran = new Map<string, { pin: string; device: string; read: number }>();
   try {
+    const s = await store.settings();
+    const saved0 = runOf(s, id);
+    const wasLoaded = holder?.view.state === 'connected';
+    const ctxBefore = wasLoaded && holder ? runOn(holder).ctx : undefined;
     const deps = finderDeps(id, me, s.chat.asked, s.chat.threads, wasLoaded, ctxBefore);
     const start: TuneSetup = { threads: saved0.threads || s.chat.threads || 0, batch: saved0.batch || 0, cache: saved0.cache };
     const result = await tune({
@@ -596,7 +617,7 @@ export async function useTuned(id: string): Promise<{ status: number; body: Reco
   tuned.delete(id);
   const name = listed().find(m => m.id === id)?.name ?? id;
   // The same measurement, under the settings as saved now.
-  await keepRecord(id, { name, write: t.write, read: t.read, pin: t.pin, device: t.device, by: 'tuner' }).catch(() => null);
+  await keepRecord(id, { name, write: t.write, read: t.read, pin: t.pin, device: t.device, by: 'tuner' }).catch(notSaved('finder', 'the speed record'));
   const loaded = await reload(id);
   return { status: 200, body: { said: `Saved: ${tuneWords(t.best)}.${loaded}`, record: recordNow(id) } };
 }

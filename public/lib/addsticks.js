@@ -43,29 +43,35 @@ const addrOf = (/** @type {any} */ f) => String(f.url).replace('http://', '');
 const fromOf = (/** @type {any} */ f) => f.from || (f.install?.stick ? `installed from your stick "${f.install.stick}"` : f.mine ? 'started from a stick minted here' : '');
 
 /**
- * The confirm before Add all: every PC it will add (its name, its address, and which stick it came from), and the one
- * button that adds them.
+ * The confirm before Add all, in few words (manage.js shows it in a floating window): what was found ("USB key found.",
+ * "3 USB keys found.", "Installed PC found.", "2 new PCs found." when both kinds), one line a PC (its name and address),
+ * and the one button that adds them all, or Cancel. An installed PC's line says which install stick it came from, as Add
+ * approves it first; a stick minted again on a linked PC says which PC it is put back as, so the press is the person's
+ * pick of it.
  * @param {{ f: any; way: string }[]} list
  */
 function addAllAsk(list) {
   const n = list.length;
+  const kind = list.every(x => x.way === 'stick') ? ['USB key', 'USB keys'] : list.every(x => x.way === 'install') ? ['Installed PC', 'installed PCs'] : ['new PC', 'new PCs'];
   return {
-    text: `Add ${n === 1 ? 'this PC' : `these ${n} PCs`} to your network? Each is linked with this PC's admin key, with no code, one after another.${list.some(x => x.way === 'install') ? ' A PC installed from one of your install sticks is approved first: it joins your list by its own key.' : ''}`,
-    items: list.map(x => `"${x.f.name}" at ${addrOf(x.f)}: ${fromOf(x.f) || 'made with your admin key'}`),
-    yes: n === 1 ? 'Add this PC' : `Add these ${n} PCs`,
-    no: 'Not now',
+    text: n === 1 ? `${kind[0].replace(/^./, c => c.toUpperCase())} found.` : `${n} ${kind[1]} found.`,
+    items: list.map(x => `${x.f.name} (${addrOf(x.f)})${x.way === 'install' ? `, ${fromOf(x.f)}` : ''}${x.f.heals ? `: ${String(x.f.heals.text).replace(/: press Add .*$/, '').replace(/^./, c => c.toLowerCase())}` : ''}`),
+    yes: 'Add',
+    no: 'Cancel',
   };
 }
 
 /**
- * @typedef {{ pc: string; status: string; kind: 'linked' | 'added' | 'again' | 'approved' | 'failed' | 'missing' | 'waiting' | 'skipped'; id?: string; oldCards?: { id: string; name: string; url: string }[]; done?: string[] }} AddRow
+ * @typedef {{ pc: string; status: string; kind: 'linked' | 'added' | 'again' | 'approved' | 'failed' | 'missing' | 'waiting' | 'skipped'; id?: string; oldCards?: { id: string; name: string; url: string }[]; moved?: string; done?: string[] }} AddRow
  */
 
 /**
  * Adds one found PC with the admin key (an installed PC waiting is approved first), names it after its hardware when it
  * still has a stock name (a name taken already gets a number), and gives its result row: added, approved and added,
- * minted again, or failed and why. `names`: the names in use, lower case (the new one is added to it). The row's `done`
- * lists the card ids this PC is now (the new one, and the old cards it took over).
+ * minted again, or failed and why, in one short line. `names`: the names in use, lower case (the new one is added to it).
+ * The row's `done` lists the card ids this PC is now (the new one, and the old cards it took over); `moved` says what came
+ * over from a card it took over (shown folded); `oldCards` are the cards of the other kind on the same box (kept until
+ * the owner removes them: manage.js asks).
  * @param {any} p
  * @param {{ f: any; way: string }} x
  * @param {Set<string>} names
@@ -80,18 +86,20 @@ async function addFound(p, x, names) {
       await p.api('/api/usb', { action: 'install-approve', pc: f.install.waiting });
       approved = true;
     }
-    const { linked } = await p.api('/api/remotes', { action: 'add', url: f.url, adminKey: true });
+    // The linked PC its row (or the confirm) offered to put back: sent only from a page that shows it (`p.ask`, the
+    // confirm), as Add takes a PC over by its address alone only when the person picked it (src/jobrun/linking.ts).
+    const { linked } = await p.api('/api/remotes', { action: 'add', url: f.url, adminKey: true, ...(p.ask && f.heals?.id ? { heal: f.heals.id } : {}) });
     const done = [linked.id, ...(linked.healed?.from ? [linked.healed.from] : []), ...(linked.cards ?? []).map(c => c.id)];
     // Old cards it took over (a stick minted again says so in its own words), and a Windows card on the same box, kept.
     const took = (linked.cards ?? []).filter(c => c.id !== linked.healed?.from);
-    const tookWords = took.length ? ` Took over the old card${took.length === 1 ? '' : 's'} ${took.map(c => `"${c.name}"`).join(' and ')}: its staff, settings and cluster place moved to it.` : '';
+    const moved = took.length ? `Its staff, settings and cluster place came over from ${took.map(c => `"${c.name}"`).join(' and ')}.` : '';
     const oldCards = linked.otherKind ?? [];
-    const keptWords = oldCards.length ? ` The old Windows card${oldCards.length === 1 ? '' : 's'} ${oldCards.map(c => `"${c.name}"`).join(' and ')} at the same address ${oldCards.length === 1 ? 'is' : 'are'} kept: remove ${oldCards.length === 1 ? 'it' : 'them'} if Windows no longer runs on that PC.` : '';
+    const more = { oldCards, ...(moved ? { moved } : {}), done };
     // Minted again on a PC this one knows: it is that PC again, under its own name, with its staff.
     if (linked.healed) {
       const back = f.heals?.name ?? linked.name;
       names.add(back.toLowerCase());
-      return { pc: back, status: `Minted again: linked under its new key, with its name and staff${tookWords ? `.${tookWords}` : ''}${keptWords}`, kind: 'again', id: linked.id, oldCards, done };
+      return { pc: back, status: 'Minted again: linked under its new key, with its name and staff.', kind: 'again', id: linked.id, ...more };
     }
     // Named after its hardware when it has a stock name (src/pcmake.ts), numbered when that name is taken. A card it took
     // over keeps its name (moved with it), so that is the name.
@@ -102,8 +110,8 @@ async function addFound(p, x, names) {
       if (name !== linked.name) await p.api('/api/pc/profile', { id: linked.id, name }).catch(() => (name = linked.name));
     }
     names.add(name.toLowerCase());
-    const status = x.way === 'install' ? `${fromOf(f).replace(/^./, c => c.toUpperCase())}: approved and added (${at}).` : `New PC found: added (${at})`;
-    return { pc: name, status: `${status}${tookWords}${keptWords}`, kind: x.way === 'install' ? 'approved' : 'added', id: linked.id, oldCards, done };
+    const status = x.way === 'install' ? `${fromOf(f).replace(/^./, c => c.toUpperCase())}: approved and added (${at}).` : 'New PC added.';
+    return { pc: name, status, kind: x.way === 'install' ? 'approved' : 'added', id: linked.id, ...more };
   } catch (e) {
     return { pc: f.name, status: approved ? `Approved, but not added: ${e.message} Press Add beside it under Find PCs.` : `Not added: ${e.message}`, kind: 'failed' };
   }

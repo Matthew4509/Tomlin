@@ -67,7 +67,8 @@
     }
     draw();
     // Linked PCs are asked after (each may take a few seconds, or be off).
-    api('/api/agents/others').then(r => { ag.others = r.pcs; if (!ag.edit && !ag.report) draw(); }, () => undefined);
+    // Not drawn over an open recipe, report or Settings (Settings' phone and calendar boxes would be built anew).
+    api('/api/agents/others').then(r => { ag.others = r.pcs; if (!ag.edit && !ag.report && !ag.settings) draw(); }, () => undefined);
   }
 
   function drawTools() {
@@ -93,6 +94,12 @@
 
   // ---- The page ----
 
+  /**
+   * A linked PC's name as every page shows it (app.pcLabel, public/home.js; UI walk P1-1), not the name it gave itself;
+   * before Home has read that PC (app.pcLabel would say "A linked PC"), the name the server sent.
+   */
+  const pcNameOf = pc => (pc.pc && app.pcLabel && (homeUi.pcs ?? []).some(x => x.id === pc.pc) ? app.pcLabel(pc.pc) : pc.name);
+
   function draw() {
     const d = ag.data;
     $('#agents-clock').textContent = d ? `Times are this PC's own clock: now ${d.time}.${d.node ? ' This PC is a node: its jobs are set from the admin PC.' : ''}` : '';
@@ -107,11 +114,15 @@
         el('div', { class: 'ag-actions' }, el('button', { class: 'btn primary', type: 'button', text: 'Hire an Agent', onclick: () => app.openHire?.({ role: 'agent' }) })));
     const parts = [!d.jobs.length && ag.help?.starters?.length ? startersPart() : '', el('section', { class: 'ag-part', 'aria-labelledby': 'ag-here' }, el('h3', { id: 'ag-here', text: 'On this PC' }),
       d.jobs.length ? el('ul', { class: 'ag-list' }, ...d.jobs.map(j => jobCard(j, null))) : empty)];
-    for (const pc of ag.others) {
+    // The off system of a box whose other system answers now is that PC: one heading for it, not two.
+    for (const pc of ag.others.filter(x => !app.pcIsTwin?.(x.pc))) {
       const body = pc.state === 'on' ? (pc.jobs?.length ? el('ul', { class: 'ag-list' }, ...pc.jobs.map(j => jobCard(j, pc))) : el('p', { class: 'hint', text: 'No standing jobs there.' }))
         : el('p', { class: 'hint', text: pc.state === 'old' ? 'Its TOMLIN is older and has no agents: update it first.' : 'Off or not answering: its jobs carry on there, and its reports are collected when it is on.' });
-      parts.push(el('section', { class: 'ag-part' }, el('h3', { text: `On ${pc.name}${pc.time ? ` (its clock: ${pc.time})` : ''}` }), body,
-        pc.state === 'on' ? el('div', { class: 'ag-actions' }, el('button', { class: 'btn', type: 'button', text: `New standing job on ${pc.name}`, onclick: () => openEdit(null, pc) })) : ''));
+      parts.push(el('section', { class: 'ag-part' }, el('h3', { text: `On ${pcNameOf(pc)}${pc.time ? ` (its clock: ${pc.time})` : ''}` }),
+        pc.zoneNote ? el('p', { class: 'hint', text: pc.zoneNote }) : '', body,
+        // Its other system (folded into it, no heading of its own): its standing jobs are said here, not lost from sight.
+        ...ag.others.filter(t => app.pcTwinOf?.(t.pc) === pc.pc).map(t => el('p', { class: 'hint', text: `"${t.name}", its other system, is off while this one runs: its own standing jobs stay there and carry on when it is started again.` })),
+        pc.state === 'on' ? el('div', { class: 'ag-actions' }, el('button', { class: 'btn', type: 'button', text: `New standing job on ${pcNameOf(pc)}`, onclick: () => openEdit(null, pc) })) : ''));
     }
     parts.push(runsPart(d.runs));
     main.replaceChildren(...parts);
@@ -120,11 +131,11 @@
   function jobCard(j, pc) {
     const last = j.last;
     const go = (action, extra = {}) => act({ action, job: j.id, ...extra }, pc);
-    const held = (j.held ?? []).length ? el('div', {}, el('span', { class: 'hint', text: 'Held since it was approved (not done):' }), el('ul', { class: 'ag-held' }, ...j.held.map(h => el('li', {}, `Wanted to ${h.what}. `, h.tool && !h.never ? el('button', { class: 'link', type: 'button', text: 'Allow next time', title: 'Adds this tool to the recipe; your press approves it', onclick: () => go('allow', { tool: h.tool }) }) : '')))) : '';
+    const held = (j.held ?? []).length ? el('div', {}, el('span', { class: 'hint', text: 'Held since it was approved (not done):' }), el('ul', { class: 'ag-held' }, ...j.held.map(h => el('li', {}, `Wanted to ${h.what}. `, h.tool && !h.never && j.approved ? el('button', { class: 'link', type: 'button', text: 'Allow next time', title: 'Adds this tool to the recipe; your press approves it', onclick: () => go('allow', { tool: h.tool }) }) : '')))) : '';
     const running = j.running === 'running' || j.running === 'waiting';
     return el('li', { class: 'ag-job' },
       el('div', { class: 'ag-job-head' }, spy(), el('strong', { text: j.recipe.name }), el('span', { class: 'hint', text: `by ${j.agentName}` }),
-        el('span', { class: `ag-state${!j.approved || j.agentGone ? ' bad' : ''}`, text: j.agentGone ? 'Agent not on the team' : !j.approved ? 'Needs approving' : j.paused ? 'Paused' : running ? STATE[j.running] : 'On' })),
+        el('span', { class: `ag-state${!j.approved || j.agentGone || j.linkGone ? ' bad' : ''}`, text: j.linkGone ? 'Its admin PC is not linked' : j.agentGone ? 'Agent not on the team' : !j.approved ? 'Needs approving' : j.paused ? 'Paused' : running ? STATE[j.running] : 'On' })),
       el('div', { class: 'ag-meta' }, el('span', { text: `When: ${j.when.join('; ')}` }), el('span', { text: `Next: ${j.next}` }),
         last ? el('span', { text: `Last: ${STATE[last.state] ?? last.state}, ${when(last.at)}: ${last.line}` }) : el('span', { text: 'Not run yet' })),
       j.warning ? el('p', { class: 'hint', text: j.warning }) : '',
@@ -171,6 +182,8 @@
       draw();
       app.refreshHome?.();
     } catch (e) {
+      // Drawn again from what was last read, so a switch pressed shows the state it really has.
+      draw();
       say(e.message, true);
     }
   }
@@ -225,7 +238,7 @@
     const tools = fieldGet(e.text, 'Tools');
     return el('div', { class: 'ag-form' },
       field('Name', name),
-      field('Agent', who, names.length ? (e.pc ? `Hired on ${e.pc.name} if it has no Agent of that name.` : '') : 'Hire one first: Hire staff, role Agent.'),
+      field('Agent', who, names.length ? (e.pc ? `Hired on ${pcNameOf(e.pc)} if it has no Agent of that name.` : '') : 'Hire one first: Hire staff, role Agent.'),
       !names.length ? el('div', { class: 'ag-actions' }, el('button', { class: 'btn', type: 'button', text: 'Hire an Agent', onclick: () => app.openHire?.({ role: 'agent' }) })) : '',
       field('When', when, 'For example: Every weekday at 07:00; Every 6 hours; When a file lands in inbox; By hand. Several, with ; between them.'),
       el('datalist', { id: 'ag-when-list' }, ...WHEN_EXAMPLES.map(w => el('option', { value: w }))),
@@ -244,15 +257,20 @@
     const flip = el('button', { class: 'link', type: 'button', text: e.form ? 'Edit as text' : 'Back to the short form', onclick: () => { e.form = !e.form; drawEdit(main); } });
     const check = async () => {
       say('');
+      // The words checked: an answer for words typed over since (or for a recipe closed with Cancel) is dropped, so
+      // Approve and save never sends words that were not the ones checked.
+      const sent = e.text;
       try {
-        e.checked = e.pc ? await localCheck(e.text) : await api('/api/agents', { action: 'check', text: e.text });
+        const r = e.pc ? await localCheck(e.pc, sent) : await api('/api/agents', { action: 'check', text: sent });
+        if (ag.edit !== e || e.text !== sent) return;
+        e.checked = r;
         drawCard(card);
       } catch (err) {
-        say(err.message, true);
+        if (ag.edit === e) say(err.message, true);
       }
     };
     main.replaceChildren(el('section', { class: 'ag-part ag-edit' },
-      el('h3', { text: `${e.id ? 'Edit' : 'New'} standing job${e.pc ? ` on ${e.pc.name}` : ''}` }),
+      el('h3', { text: `${e.id ? 'Edit' : 'New'} standing job${e.pc ? ` on ${pcNameOf(e.pc)}` : ''}` }),
       el('p', { class: 'hint', text: e.form ? 'Fill in these four; the rest of the recipe keeps its usual tools and limits. Check reads it and names anything it could not; nothing runs until you approve its tools.' : 'The whole recipe: one "Field: value" per line. A line with no field carries on the one above (a long task). Check reads it and names anything it could not; nothing runs until you approve its tools.' }),
       e.form ? formPart(e, changed) : box,
       el('div', { class: 'ag-actions' }, flip),
@@ -262,8 +280,8 @@
   }
 
   /** A recipe for a linked PC is checked on that PC (its Agents), as it will be when saved there. */
-  async function localCheck(text) {
-    return api('/api/agents/remote', { pc: ag.edit.pc.pc, action: 'check', text });
+  async function localCheck(pc, text) {
+    return api('/api/agents/remote', { pc: pc.pc, action: 'check', text });
   }
 
   function drawCard(card) {
@@ -275,7 +293,7 @@
     if (c.notes?.length) parts.push(el('div', { class: 'ag-card' }, el('strong', { text: 'Read with these notes' }), el('ul', {}, ...c.notes.map(p => el('li', { text: p })))));
     const r = c.recipe;
     parts.push(el('div', { class: 'ag-card' }, el('strong', { text: 'As TOMLIN read it' }), el('ul', {},
-      el('li', { text: `Name: ${r.name || '(none)'}` }), el('li', { text: `Agent: ${(ag.data?.agents ?? []).find(x => x.id === r.agent)?.name ?? r.agent}${e.pc ? ` (hired on ${e.pc.name} if it has no Agent of that name)` : ''}` }), el('li', { text: `When: ${c.text.split('\n').find(l => l.startsWith('When:'))?.slice(5).trim() ?? ''}` }),
+      el('li', { text: `Name: ${r.name || '(none)'}` }), el('li', { text: `Agent: ${(ag.data?.agents ?? []).find(x => x.id === r.agent)?.name ?? r.agent}${e.pc ? ` (hired on ${pcNameOf(e.pc)} if it has no Agent of that name)` : ''}` }), el('li', { text: `When: ${c.text.split('\n').find(l => l.startsWith('When:'))?.slice(5).trim() ?? ''}` }),
       el('li', { text: `Pages: ${r.pages.length ? r.pages.join(', ') : 'none'}` }), el('li', { text: `Results: folder "${r.results.folder}", the last ${r.results.keep} runs kept` }),
       el('li', { text: `Stops after ${r.stop.rounds} rounds, ${r.stop.minutes} minutes or ${r.stop.words.toLocaleString('en-GB')} words read; waits at most ${r.waitMinutes} minutes for its PC` }))));
     if (!c.problems.length) {
@@ -393,8 +411,9 @@
    */
   app.askAboutReport = async ({ agent, path, at, text }) => {
     try {
+      const turn = app.openTurn?.();
       const r = await api('/api/chats/new', { who: `staff:${agent}` });
-      await app.showOpened(r);
+      await app.showOpened(r, turn);
       const d = new Date(at);
       const when = Number.isNaN(d.getTime()) ? '' : ` from ${d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
       const name = `report ${when.replace(/^ from /, '').replace(/[^\w ]+/g, '').trim() || 'agent'}.md`;
@@ -422,12 +441,20 @@
     draw();
   }
 
-  async function saveSettings(body, said = 'Saved.') {
+  /**
+   * Saves a settings change. Refused: `back` puts the control pressed back to what was last read (a switch, the minutes),
+   * so it never shows what was not saved; typed words (phone, calendar) stay in their boxes, so they are not lost.
+   * @param {any} body
+   * @param {string} [said]
+   * @param {() => void} [back]
+   */
+  async function saveSettings(body, said = 'Saved.', back) {
     try {
       ag.settings = await api('/api/agents/settings', body);
       say(said);
       draw();
     } catch (e) {
+      back?.();
       say(e.message, true);
     }
   }
@@ -437,9 +464,9 @@
     const u = st.inUse;
     const allow = el('input', { type: 'checkbox', id: 'ag-while-use' });
     allow.checked = u.whileInUse;
-    allow.addEventListener('change', () => saveSettings({ inUse: { whileInUse: allow.checked } }));
+    allow.addEventListener('change', () => saveSettings({ inUse: { whileInUse: allow.checked } }, 'Saved.', () => { allow.checked = u.whileInUse; }));
     const mins = el('input', { type: 'number', min: '1', max: '120', step: '1', id: 'ag-key-minutes', value: String(u.keyMinutes), disabled: u.whileInUse });
-    mins.addEventListener('change', () => saveSettings({ inUse: { keyMinutes: Number(mins.value) } }));
+    mins.addEventListener('change', () => saveSettings({ inUse: { keyMinutes: Number(mins.value) } }, 'Saved.', () => { mins.value = String(u.keyMinutes); }));
     const inUse = el('section', { class: 'ag-part ag-set', 'aria-labelledby': 'ag-set-use' }, el('h3', { id: 'ag-set-use', text: 'While you use this PC' }),
       el('label', { class: 'ag-check' }, allow, ' Agents may run while I use this PC'),
       el('p', { class: 'hint', text: u.whileInUse
@@ -447,14 +474,15 @@
         : 'A timed run waits while a game or another full-screen program is in front, while another program keeps the graphics card busy, or after a key press. Lock Windows and it stops waiting for the key press at once. It is skipped, with the reason, after its "Wait at most". Chats and pictures you start yourself never wait for this.' }),
       el('label', { class: 'field ag-field' }, el('span', { text: 'Count me as using it for this many minutes after a key press' }), mins),
       el('p', { class: 'hint', text: `${u.chosen ? '' : `Not set yet: ${st.node ? 'on, as this PC is a node' : 'off, as this PC is not a node'}. `}TOMLIN reads only whether a full-screen program is in front, how busy the graphics card is and when a key was last pressed, never a window's or program's name.${u.now ? ` Now: ${u.now.replace(/ was /, ' is ')}.` : ''}` }));
-    main.replaceChildren(el('div', { class: 'ag-actions' }, el('button', { class: 'btn', type: 'button', text: '‹ All jobs', onclick: () => { ag.settings = null; draw(); } })), inUse, phonePart(st.phone), calendarPart(st.calendars ?? []));
+    main.replaceChildren(el('div', { class: 'ag-actions' }, el('button', { class: 'btn', type: 'button', text: '‹ All jobs', onclick: () => { ag.settings = null; draw(); } })), inUse, phonePart(st.phone), calendarPart(st.calendars ?? [], st.calendarKeys ?? []));
   }
 
-  function calendarPart(list) {
+  function calendarPart(list, keys) {
     const add = el('textarea', { rows: '2', id: 'ag-cal-add', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Calendar addresses to add, one per line', placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics' });
     return el('section', { class: 'ag-part ag-set', 'aria-labelledby': 'ag-set-cal' }, el('h3', { id: 'ag-set-cal', text: 'Calendar' }),
-      el('p', { class: 'hint', text: 'For a job with the Calendar tool: give your calendar\'s secret iCal address (Google: Settings, your calendar, Secret address in iCal format; Outlook: Shared calendars, Publish a calendar, ICS; Apple: Public calendar). TOMLIN fetches it itself and gives the job only the events; the agent never sees the address and can never add, change or answer anything. Kept secret: shown shortened, never in a backup sent to another PC.' }),
-      list.length ? el('ul', { class: 'ag-held' }, ...list.map((c, i) => el('li', {}, `${c} `, el('button', { class: 'link', type: 'button', text: 'Take it off', onclick: () => saveSettings({ dropCalendar: i }, 'Taken off.') })))) : el('p', { class: 'hint', text: 'No calendar is set.' }),
+      el('p', { class: 'hint', text: 'For a job with the Calendar tool: your calendar\'s secret iCal address. The agent gets only the events, never the address, and cannot change anything. Kept secret: never in a backup sent to another PC.' }),
+      el('details', { class: 'manage-more' }, el('summary', { text: 'More' }), el('p', { class: 'hint', text: 'Where to find it: Google: Settings, your calendar, Secret address in iCal format. Outlook: Shared calendars, Publish a calendar, ICS. Apple: Public calendar. TOMLIN fetches it itself; it is shown shortened.' })),
+      list.length ? el('ul', { class: 'ag-held' }, ...list.map((c, i) => el('li', {}, `${c} `, el('button', { class: 'link', type: 'button', text: 'Take it off', onclick: () => saveSettings({ dropCalendar: i, shown: c, key: keys[i] ?? '' }, 'Taken off.') })))) : el('p', { class: 'hint', text: 'No calendar is set.' }),
       el('label', { class: 'field ag-field' }, el('span', { text: 'Add (one address per line)' }), add),
       el('div', { class: 'ag-actions' },
         el('button', { class: 'btn primary', type: 'button', text: 'Add', onclick: () => saveSettings({ addCalendars: add.value }, 'Kept.') }),
@@ -469,11 +497,12 @@
     const changed = el('input', { type: 'checkbox', id: 'ag-phone-changed' });
     changed.checked = p.onlyChanged;
     const body = () => ({ phone: { on: on.checked, server: server.value, onlyChanged: changed.checked, ...(topic.value.trim() ? { topic: topic.value.trim() } : {}) } });
-    on.addEventListener('change', () => saveSettings(body()));
-    changed.addEventListener('change', () => saveSettings(body()));
+    on.addEventListener('change', () => saveSettings(body(), 'Saved.', () => { on.checked = p.on; }));
+    changed.addEventListener('change', () => saveSettings(body(), 'Saved.', () => { changed.checked = p.onlyChanged; }));
     return el('section', { class: 'ag-part ag-set', 'aria-labelledby': 'ag-set-phone' }, el('h3', { id: 'ag-set-phone', text: 'Agent summaries to my phone' }),
       el('label', { class: 'ag-check' }, on, ' Send a finished run\'s one-line summary to my phone'),
-      el('p', { class: 'hint', text: 'Through ntfy: install the ntfy app on your phone and subscribe to a topic. TOMLIN sends only the summary line with the agent\'s and the job\'s names, never the report, a page, a file or memory, and only for jobs you tick. On ntfy.sh that line goes through a public server; your own ntfy server keeps it on your network.' }),
+      el('p', { class: 'hint', text: 'Through the ntfy app on your phone. Only the summary line is sent, for jobs you tick; on ntfy.sh it goes through a public server.' }),
+      el('details', { class: 'manage-more' }, el('summary', { text: 'More' }), el('p', { class: 'hint', text: 'Install the ntfy app and subscribe to a topic. The line has the agent\'s and the job\'s names, never the report, a page, a file or memory. Your own ntfy server keeps it on your network.' })),
       el('label', { class: 'field ag-field' }, el('span', { text: 'Server' }), server),
       el('label', { class: 'field ag-field' }, el('span', { text: 'Topic (kept secret: shown masked, never in a backup sent to another PC)' }), topic),
       el('label', { class: 'ag-check' }, changed, ' Only when something changed (a run that found nothing new is not sent)'),

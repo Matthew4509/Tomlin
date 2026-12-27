@@ -134,6 +134,8 @@ export const HOME_CODE_MS = 10 * 60_000;
 export const REMOTE_CHATS_MOST = 2;
 /** Requests answered at once (one whole poll's worth); more than this in hand are dropped. */
 export const REMOTE_BUSY_MOST = 20;
+/** Said to a request refused because that many are being answered already. */
+export const REMOTE_BUSY_SAID = 'The home PC is busy with other requests. Try again in a moment.';
 /** A piece of a chat answer is sent no more often than this, and no longer than this (it must fit an answer box). */
 const TEXT_EVERY_MS = 400;
 const TEXT_MOST = 8000;
@@ -664,6 +666,8 @@ export class RemoteRunner {
             if (!('error' in opened)) good = true;
             if (this.busy >= REMOTE_BUSY_MOST) {
               this.noted('refused', false);
+              // Told so, not left waiting until the page gives up.
+              if (opened.id) void this.send(link, opened.id, 0, 'error', { message: REMOTE_BUSY_SAID }, true).catch(() => undefined);
               continue;
             }
             this.busy++;
@@ -763,7 +767,9 @@ export class RemoteRunner {
       }
       if (r.door === 'status') return await result(await homeStatus(this.deps));
       if (r.door === 'stop') {
-        const chat = this.chats.get(typeof r.body.id === 'string' ? r.body.id : '');
+        // Only a chat this opened app asked for (as the remote door's own Stop).
+        const found = this.chats.get(typeof r.body.id === 'string' ? r.body.id : '');
+        const chat = found && found.session === session ? found : null;
         if (chat) {
           chat.stopped = true;
           chat.ac.abort();

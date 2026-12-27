@@ -9,6 +9,7 @@ import { levelOfHire, makesVideo, roleOf, type StaffMember } from '../staff.ts';
 import { isFaceKey, visibleFaces } from '../faces.ts';
 import { LOOK_OPTIONS, cleanLook } from '../look.ts';
 import * as mute from '../mute.ts';
+import { inFileTurn } from '../atomic.ts';
 import { cleanTitle, recentEntries, subjectFor, whoKind, type ChatInfo } from '../chats.ts';
 import * as nodestaff from '../nodestaff.ts';
 import { HOME, HOST_NAME, HOST_ON, SECURITY_HEADERS, type Route, type Routes, chatLogs, chats, decoded, faces, json, mutes, publicSettings, shortName, withQuant, staff, staffId, store, workspaceDir } from './core.ts';
@@ -18,12 +19,13 @@ import { VIDEO_MODELS, isHdModel, shortVideoName, takesStartPicture, wordsOnlyLi
 import { videoList } from './videomodels.ts';
 import { leftPerson } from '../leavers.ts';
 import { chatWork, stopChats } from './answering.ts';
-import { askPics, docStore, liveAnswers } from './chat.ts';
+import { liveAnswers } from './chat.ts';
 import { jobRoutes } from './jobs.ts';
 import { moveChatFiles, projectFolder, saveToOf } from './places.ts';
 import { bridgePictures } from './bridge.ts';
 import { Previews } from '../previews.ts';
 import * as chatFolders from '../chatfolders.ts';
+import { pageLines } from '../lastwork.ts';
 
 export const whoList = () => [...WHO.map(({ id, name, hint }) => ({ id, name, hint })), ...staff.list().filter(m => !roleOf(m.role).kind).map(m => ({ id: 'staff:' + m.id, name: m.name + ' (' + roleOf(m.role).name + ', ' + levelOfHire(m).name + ')', hint: roleOf(m.role).hint, staff: true }))];
 export const whoId = (v: unknown) => staffId(v) ?? whoOf(v).id;
@@ -64,7 +66,8 @@ export async function sendTarget(named: { id: string } | { who: string }, plain?
 export async function chatToSend(t: SendTarget): Promise<ChatInfo> {
   if (t.chat) return t.chat;
   const made = await chats.create(whoKind(t.who));
-  await store.saveSettings({ who: whoId(t.who), chatId: made.id });
+  // In the same turn as a person picked (setWho), so a pick at that moment and this chat never mix (third audit CR18).
+  await inFileTurn('people:setWho', () => store.saveSettings({ who: whoId(t.who), chatId: made.id }));
   return made;
 }
 
@@ -90,13 +93,17 @@ export async function offHost(): Promise<string | null> {
  * Gives that chat's id ('' for none), so the window that chose reads it by id, not whichever chat another window opens
  * in between.
  */
-export async function setWho(to: string): Promise<string> {
-  // An artist's chat is the pictures pane: they become the one who draws there.
-  const s = await store.saveSettings({ who: to, ...(isArtistWho(to) ? { imageAs: to.startsWith('staff:') ? to.slice(6) : to } : {}) });
-  const open = await chats.get(s.chatId);
-  const opened = !open || open.who !== whoKind(to) ? (await store.saveSettings({ chatId: (await chats.latestFor(whoKind(to)))?.id ?? '' })).chatId : s.chatId;
-  // The host is off: the host chosen (firing the one chosen does that) hands over to the first hire who chats.
-  return (await offHost()) ?? opened;
+export function setWho(to: string): Promise<string> {
+  // One pick at a time: two picks at once saved one's person and the other's chat, so the chat left open was none of
+  // them (third audit CR18).
+  return inFileTurn('people:setWho', async () => {
+    // An artist's chat is the pictures pane: they become the one who draws there.
+    const s = await store.saveSettings({ who: to, ...(isArtistWho(to) ? { imageAs: to.startsWith('staff:') ? to.slice(6) : to } : {}) });
+    const open = await chats.get(s.chatId);
+    const opened = !open || open.who !== whoKind(to) ? (await store.saveSettings({ chatId: (await chats.latestFor(whoKind(to)))?.id ?? '' })).chatId : s.chatId;
+    // The host is off: the host chosen (firing the one chosen does that) hands over to the first hire who chats.
+    return (await offHost()) ?? opened;
+  });
 }
 
 /**
@@ -239,23 +246,41 @@ async function facesView() {
  */
 export const chatGone: Array<(chat: string) => Promise<void> | void> = [];
 
-/** Deletes one chat: its answer stops, its documents, log and the pictures sent in it go; its drawn pictures are kept in the gallery unless `pictures`. */
+/**
+ * Deletes one chat: its answer stops and its log goes. The work stays: the pictures and documents sent in it, the
+ * pictures MCP tools sent, a Videographer's start pictures and frames, and its folder's files; its drawn pictures are
+ * kept in the gallery unless `pictures`.
+ */
 async function dropChat(c: ChatInfo, pictures: boolean) {
   // Marked first: an answer still running for it saves nothing after this, so its file is never written again, and an
   // answer stopped here before its first word sees the mark and says the chat was deleted, not that the message is kept.
   store.chatEmptied(chats.file(c.id));
   stopChats(a => a.chatId === c.id);
   for (const gone of chatGone) await Promise.resolve(gone(c.id)).catch(error => console.warn(`Work for a deleted chat could not be stopped: ${(error as Error).message}`));
-  // A folder given to it (Folder in the chat box) is forgotten with it; the folder itself is never touched.
-  await chatFolders.set(c.id, '');
-  if ((await store.settings()).chatId === c.id) await store.saveSettings({ chatId: '' });
-  const n = await images.gallery.forgetChat(c.id, pictures);
+  // The chat goes first, then what points at it: a remove that fails (a full disk) left its pictures let go or deleted,
+  // its folder forgotten and it no longer the open chat, while the chat stayed (L10, after audit W-F06-2).
   await chats.remove(c.id);
-  await docStore.drop(c.id);
-  await askPics.drop(c.id);
-  await chatLogs.drop(c.id);
-  const m = await mutes.get();
-  if (m.items[`chat:${c.id}`]) await mutes.save(mute.set(m, `chat:${c.id}`, 'off'));
+  // The chat is gone now: each tidy-up after it runs whatever the one before did, and one that fails is logged, never
+  // said as the delete failing (jobs round 3).
+  const tidy = async <T>(what: string, job: () => Promise<T>, none: T): Promise<T> => {
+    try {
+      return await job();
+    } catch (error) {
+      console.warn(`Deleted chat ${c.id}: ${what} could not be tidied (${(error as Error).message})`);
+      return none;
+    }
+  };
+  // A folder given to it (Folder in the chat box) is forgotten with it; the folder itself is never touched.
+  await tidy('its folder', () => chatFolders.set(c.id, ''), undefined);
+  await tidy('the open chat', () => inFileTurn('people:setWho', async () => {
+    if ((await store.settings()).chatId === c.id) await store.saveSettings({ chatId: '' });
+  }), undefined);
+  const n = await tidy('its pictures', () => images.gallery.forgetChat(c.id, pictures), 0);
+  // The documents and pictures sent in it are the person's work, kept as their files are.
+  await tidy('its log', () => chatLogs.drop(c.id), undefined);
+  await tidy('its mute', async () => {
+    if ((await mutes.get()).items[`chat:${c.id}`]) await mutes.change(m => mute.set(m, `chat:${c.id}`, 'off'));
+  }, undefined);
   return n;
 }
 
@@ -393,20 +418,25 @@ const openOrNew: Route = async ({ res, p, b }) => {
   // {chatId}: the chat on that window's screen, the only one that may take the name (the server's open chat is
   // whichever window opened one last). None sent: a new chat is made.
   const onScreen = typeof b.chatId === 'string' ? b.chatId : '';
-  const found = title ? subjectFor(await chats.list(), kind, title, onScreen, project) : null;
-  const made = target ?? found?.chat ?? (await chats.create(kind));
-  const named = title && !found?.existed ? (await chats.rename(made.id, title)) ?? made : made;
-  // A new subject (or the empty chat that took its name) goes into that project at once; one found is in it already.
-  const c = p === '/api/chats/new' && !found?.existed && (named.project ?? '') !== project ? (await chats.setProject(named.id, project)) ?? named : named;
+  // One new chat or subject at a time: two Creates at once (a double click, two windows) both read the list before
+  // either was made, so a subject came twice (third audit CR17).
+  const making = async () => {
+    const found = title ? subjectFor(await chats.list(), kind, title, onScreen, project) : null;
+    const made = target ?? found?.chat ?? (await chats.create(kind));
+    const named = title && !found?.existed ? (await chats.rename(made.id, title)) ?? made : made;
+    // A new subject (or the empty chat that took its name) goes into that project at once; one found is in it already.
+    return { found, c: p === '/api/chats/new' && !found?.existed && (named.project ?? '') !== project ? (await chats.setProject(named.id, project)) ?? named : named };
+  };
+  const { found, c } = target ? await making() : await inFileTurn('people:newChat', making);
   // Opening another chat leaves an answer running (Working now and "Open the chat" bring it back); opening the chat
   // being answered shows it carrying on.
   const busyHere = [...chatWork.values()].some(w => w.chatId === c.id);
-  if (chatPersonHere(c.who)) await store.saveSettings({ who: whoId(to) });
-  await store.saveSettings({ chatId: c.id });
   const member = c.who.startsWith('staff:') ? staff.get(c.who.slice(6)) : undefined;
   const artist = !!member && !!roleOf(member.role).kind;
-  if (chatPersonHere(c.who) && isArtistWho(c.who)) await store.saveSettings({ imageAs: member ? member.id : c.who });
-  return json(res, 200, { chat: { ...c, here: chatPersonHere(c.who), live: liveAnswers.has(c.id) }, existed: !!found?.existed, answering: busyHere, lines: await chats.lines(c.id), model: artist ? null : member?.model ?? (c.who === 'manager' ? (await store.settings()).hostModel || null : null), imageModel: artist ? member!.model ?? null : null, settings: publicSettings(await store.settings()) });
+  // Who answers and the open chat in one save, in the same turn as a person picked (setWho): a pick between the two
+  // saves left the person of one and the chat of the other (third audit CR18).
+  await inFileTurn('people:setWho', () => store.saveSettings({ ...(chatPersonHere(c.who) ? { who: whoId(to) } : {}), chatId: c.id, ...(chatPersonHere(c.who) && isArtistWho(c.who) ? { imageAs: member ? member.id : c.who } : {}) }));
+  return json(res, 200, { chat: { ...c, here: chatPersonHere(c.who), live: liveAnswers.has(c.id) }, existed: !!found?.existed, answering: busyHere, lines: pageLines(await chats.lines(c.id)), model: artist ? null : member?.model ?? (c.who === 'manager' ? (await store.settings()).hostModel || null : null), imageModel: artist ? member!.model ?? null : null, settings: publicSettings(await store.settings()) });
 };
 
 /** POST requests answered here, by path (the body is read already). */

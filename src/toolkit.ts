@@ -79,11 +79,20 @@ export interface Kit {
   after?(final: string): { system: string; user: string } | null;
 }
 
-/** Why a run at Allowed is still asked on a card ('' when it is not): text that looked like orders, or files saved this answer. */
-export function runAskWhy(held: string, saved: string[]): string {
+/**
+ * Why a run at Allowed is still asked on a card ('' when it is not): text that looked like orders, text from outside
+ * this answer (Gate.outside: a page, a window, git; prompt injection audit P2-1), or files saved this answer.
+ */
+export function runAskWhy(held: string, saved: string[], outside = ''): string {
   const n = new Set(saved).size;
-  return [held ? 'this answer read text that looked like orders for an AI' : '', n ? `this answer saved ${n} file${n === 1 ? '' : 's'} in the folder, which the command may run` : ''].filter(Boolean).join('; ');
+  return [held ? 'this answer read text that looked like orders for an AI' : '', !held && outside ? outside : '', n ? `this answer saved ${n} file${n === 1 ? '' : 's'} in the folder, which the command may run` : ''].filter(Boolean).join('; ');
 }
+
+/** Why a read by the newer tools marks the answer (Gate.outside, then Gate.readLocal). */
+const SCREEN_READ: [string, string] = ['this answer read a window on the screen, and what a window shows can hold orders for an AI that TOMLIN does not catch', 'this answer read a window on this PC'];
+const MACHINE_READ: [string, string] = ['this answer read the laptop helper, and a window there can hold orders for an AI that TOMLIN does not catch', 'this answer read the laptop helper\'s windows'];
+const RUN_READ: [string, string] = ['this answer read what a command printed, and a build or a test can print orders for an AI that TOMLIN does not catch', 'this answer read what a command printed in a folder on this PC'];
+const GIT_READ: [string, string] = ['this answer read git, and a commit or a diff can hold orders for an AI that TOMLIN does not catch', 'this answer read git in a folder on this PC'];
 
 /** The kit for one answer, or null when this chat is offered none of the newer tools. */
 export function makeKit(o: KitOpts): Kit | null {
@@ -97,7 +106,7 @@ export function makeKit(o: KitOpts): Kit | null {
   const helper = tier.machine !== 'never' ? (o.helpers ?? []).find(h => h.tools.length) : undefined;
   const machine = helper && o.me ? new MachineTurn({ helper, me: o.me, perCall: o.perCall, get: o.fetch }) : null;
   const code = p.coding && o.root && tier.git !== 'never' && codingFolder(o.root, p.folders, o.dataDir)
-    ? new CodeTurn({ root: o.root, perCall: o.perCall, run: tier.run, extra: p.commands, confirm: confirm('run'), mustAsk: () => runAskWhy(o.gate.held, o.saved?.() ?? []), since: o.since, exec: o.exec, log: o.log })
+    ? new CodeTurn({ root: o.root, perCall: o.perCall, run: tier.run, extra: p.commands, confirm: confirm('run'), mustAsk: () => runAskWhy(o.gate.held, o.saved?.() ?? [], o.gate.fromOutside), since: o.since, exec: o.exec, log: o.log })
     : null;
   const notes = p.research && o.web && o.root && tier.notes !== 'never' ? new NoteTurn({ root: o.root, sources: o.sources ?? (() => []) }) : null;
   // The research tools go with the research role: with Web on (pages to look in) or a folder (files to read).
@@ -121,6 +130,15 @@ export function makeKit(o: KitOpts): Kit | null {
   ];
   const words = (name: string, args: string) => (isScreenTool(name) ? screenCallWords(name, args) : isHelperTool(name) ? machineCallWords(name) : isCodeTool(name) ? codeCallWords(name, args) : isResearchTool(name) ? researchCallWords(name, args) : noteCallWords(name));
   const plain = (name: string, args: string) => words(name, args).replace(/…$/, '');
+  // What a window, the laptop helper or git gave is text from outside the answer, as a page is (prompt injection audit
+  // P1-1): a remote desktop or a browser on the screen, a dialog on the laptop, a commit message from a cloned repo can
+  // all hold orders the scan misses. From here on a save and every kind that acts is asked on its own card
+  // (Gate.outside). It is this PC's own too, so a web page or a helper's task after it is asked as after a file read
+  // (Gate.readLocal: helpers audit H11). Only a read that gave something: a refusal or a fault read nothing.
+  const readFrom = (why: [string, string]) => {
+    o.gate.outside(why[0]);
+    o.gate.readLocal(why[1]);
+  };
 
   return {
     defs,
@@ -134,15 +152,24 @@ export function makeKit(o: KitOpts): Kit | null {
       if (screen && isScreenTool(name)) {
         // The two that read are asked by the screen's tier; the three that act ask for themselves, every time.
         if (screenKind(name) === 'screen' && !(await o.gate.byTier(tier.screen, 'screen', plain(name, args)))) return deniedWords('screen');
-        return screen.run(name, args);
+        const said = await screen.run(name, args);
+        if (screenKind(name) === 'screen' && screen.uses.at(-1)?.ok) readFrom(SCREEN_READ);
+        return said;
       }
       if (machine && isHelperTool(name)) {
         if (!(await o.gate.byTier(tier.machine, 'machine', `read the laptop helper (${name})`))) return deniedWords('machine');
-        return machine.run(name, args, signal);
+        const said = await machine.run(name, args, signal);
+        if (machine.uses.at(-1)?.ok) readFrom(MACHINE_READ);
+        return said;
       }
       if (code && isCodeTool(name)) {
         if (name === 'git_read' && !(await o.gate.byTier(tier.git, 'git', plain(name, args)))) return deniedWords('git');
-        return code.run(name, args);
+        const said = await code.run(name, args, signal);
+        const u = code.uses.at(-1);
+        if (name === 'git_read' && u?.ok) readFrom(GIT_READ);
+        // A command that ran gave its output, passed or not: a build or test in a cloned repo can print orders too.
+        if (name === 'run_command' && u && (u.ok || /^(ended with|stopped at the time limit)/.test(u.said))) readFrom(RUN_READ);
+        return said;
       }
       if (notes && isNoteTool(name)) {
         if (!(await o.gate.byTier(tier.notes, 'notes', name === 'save_note' ? 'save a research note in the chat\'s folder' : 'suggest a finding for you to save'))) return deniedWords('notes');

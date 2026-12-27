@@ -20,12 +20,37 @@
   const clash = $('#scratch-clash');
 
   // ---- Loading: at the start, and again on the next status tick if it failed (the app lock was up, or the server) ----
+  // One sequence for the pad's loads and saves (padSeq), and a count of its edits: a load that a save or an edit
+  // came after (or that a save was still on its way at) does not put its older words in the pad (third audit UI17).
+  let padSeq = 0;
+  let padEdits = 0;
+  let padSaving = 0;
+  // One save at a time: a save asked for while one is on its way waits for its answer and then goes with the words
+  // that save stored as its base ('mine' for Keep mine). Two at once sent the same old base, so the second was refused.
+  /** @type {false | 'auto' | 'mine'} */
+  let padAgain = false;
   async function load() {
     if (notes.loading) return;
     notes.loading = true;
+    const seq = padSeq;
+    const edits = padEdits;
+    const saving = padSaving;
     try {
       notes.data = await api('/api/notes');
-      if (!padDirty && clash.hidden) { pad.value = notes.data.scratch; padBase = notes.data.scratch; }
+      const stored = notes.data.scratch;
+      if (padBase === null && padDirty) {
+        // Typed before the pad's first read came: nothing was saved (UI16). The same words, or none stored, are saved
+        // now; other words stored are a clash, and he picks which to keep.
+        padBase = stored;
+        if (stored && stored !== pad.value) {
+          $('#scratch-clash-said').textContent = "The scratch pad already held other words, saved before this page had read them, so the words typed here were not saved over them. Keep mine saves the words here; Use the other window's puts the saved words here instead.";
+          clash.hidden = false;
+          say('Not saved', true);
+        } else void savePad();
+      } else if (!padDirty && clash.hidden && seq === padSeq && edits === padEdits && !saving && !padSaving) {
+        pad.value = stored;
+        padBase = stored;
+      }
       drawSnippets();
     } catch {
       notes.data = null;
@@ -48,20 +73,34 @@
   };
   // While Keep mine / Use the other window's is showing, nothing is saved by itself (leaving the box would send the
   // same refused save again, and its answer could come back after his choice): only Keep mine saves.
-  let padSeq = 0;
   async function savePad(mine = false) {
     clearTimeout(padTimer);
     if (!padDirty || (!clash.hidden && mine !== true)) return;
+    // Not read yet: the words stay here, unsaved, until the first read says what the pad holds (third audit UI16).
+    if (padBase === null) return void say('Not saved yet: the scratch pad is still being read.');
+    if (padSaving) {
+      padAgain = mine === true ? 'mine' : padAgain || 'auto';
+      return;
+    }
+    padAgain = false;
     padDirty = false;
     const seq = ++padSeq;
     const words = pad.value;
+    padSaving++;
     try {
-      notes.data = { ...(await api('/api/notes', { scratch: words, ...(padBase !== null && mine !== true ? { was: padBase } : {}) })), id: undefined };
+      notes.data = { ...(await api('/api/notes', { scratch: words, ...(mine !== true ? { was: padBase } : {}) })), id: undefined };
+      padSaving--;
       if (seq !== padSeq) return;
       padBase = words;
       clash.hidden = true;
       say(padDirty ? 'Saving…' : 'Saved');
+      // Typed (or left the box) while this one was on its way: those words go now, checked against these.
+      const again = padAgain;
+      padAgain = false;
+      if (again && padDirty) void savePad(again === 'mine');
     } catch (e) {
+      padSaving--;
+      padAgain = false;
       if (seq !== padSeq) return;
       padDirty = true;
       // Another window saved the pad meanwhile: these words stay here, and he picks which to keep.
@@ -96,13 +135,15 @@
   });
   pad.addEventListener('input', () => {
     padDirty = true;
+    padEdits++;
     say(clash.hidden ? 'Saving…' : 'Not saved', !clash.hidden);
     clearTimeout(padTimer);
     padTimer = setTimeout(() => savePad(), 700);
   });
   pad.addEventListener('blur', () => savePad());
   addEventListener('pagehide', () => {
-    if (!padDirty) return;
+    // Not read yet: nothing is sent, so stored words are never replaced unchecked (third audit UI16).
+    if (!padDirty || padBase === null) return;
     fetch('/api/notes', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scratch: pad.value, ...(padBase !== null ? { was: padBase } : {}) }) }).catch(() => undefined);
   });
 
@@ -174,14 +215,25 @@
     return { id: r.id, existed: !!r.id && before.has(r.id) };
   }
 
+  /**
+   * The project the words in the project block's box were typed for, kept when the chat on screen moves to another
+   * project (null: none kept, they go to the open chat's project): they are saved where they were typed (third audit UI18).
+   * @type {string | null}
+   */
+  let psnippetFor = null;
   /** One block in the panel: its box saves into `place()` ('' global, or the open chat's project). */
   function block(form, box, said, place) {
+    box.addEventListener('input', () => {
+      if (!box.value.trim()) psnippetFor = null;
+    });
     form.addEventListener('submit', async e => {
       e.preventDefault();
       if (!box.value.trim()) return tell('Nothing to save: type the prompt or note first, then press Save.', true, said);
+      const project = place();
       try {
-        const r = await act({ add: box.value, project: place() });
-        tell(r.existed ? 'Already saved: moved to the top.' : 'Saved.', false, said);
+        const r = await act({ add: box.value, project });
+        tell(r.existed ? `Already saved${project ? ` in ${placeName(project)}` : ''}: moved to the top.` : project ? `Saved in ${placeName(project)}.` : 'Saved.', false, said);
+        if (project && psnippetFor === project) psnippetFor = null;
         box.value = '';
       } catch (err) {
         tell(err.message, true, said);
@@ -196,7 +248,15 @@
     });
   }
   block($('#snippet-form'), newBox, note, () => '');
-  block($('#psnippet-form'), $('#psnippet-new'), $('#psnippet-note'), () => openProject()?.id ?? '');
+  block($('#psnippet-form'), $('#psnippet-new'), $('#psnippet-note'), () => psnippetFor ?? openProject()?.id ?? '');
+  /** The chat on screen is in another project now: words typed in the project box keep the project they were typed for. */
+  function keepPsnippet() {
+    const now = openProject()?.id ?? '';
+    if (!$('#psnippet-new').value.trim() || !drawnProject || now === drawnProject) return;
+    if (psnippetFor === null) psnippetFor = drawnProject;
+    if (psnippetFor === now) psnippetFor = null;
+    else tell(`The words in this box were typed for ${placeName(psnippetFor)}: Save keeps them there.`, false, $('#psnippet-note'));
+  }
 
   /** Into the message box: on its own if the box is empty, else on a new line after what is there. */
   function use(text) {
@@ -265,11 +325,17 @@
     try {
       chatBefore?.(chat);
     } finally {
-      if ((chat?.project ?? '') !== drawnProject) drawSnippets();
+      if ((chat?.project ?? '') !== drawnProject) {
+        keepPsnippet();
+        drawSnippets();
+      }
     }
   };
   app.onStatus.push(() => {
-    if (notes.data && (openProject()?.id ?? '') !== drawnProject) drawSnippets();
+    if (notes.data && (openProject()?.id ?? '') !== drawnProject) {
+      keepPsnippet();
+      drawSnippets();
+    }
   });
 
   // ---- One set of tools, two places: the chat's Tools tab, and Home's when Home shows its Tools tab ----
@@ -365,7 +431,10 @@
   const saveDlg = $('#prompt-save-dlg');
   const saveFault = $('#prompt-save-fault');
   const saveWhere = $('#prompt-save-where');
+  /** Each opening of the save window counts one: a save answered after it was closed or opened again leaves it as it is (third audit UI19). */
+  let saveTurn = 0;
   $('#prompt-save').addEventListener('click', () => {
+    saveTurn++;
     saveFault.hidden = true;
     $('#prompt-save-text').value = $('#chat-input').value;
     $('#prompt-save-subject').value = '';
@@ -381,11 +450,14 @@
   $('#prompt-save-form').addEventListener('submit', async e => {
     e.preventDefault();
     const place = saveWhere.value;
+    const turn = saveTurn;
+    const here = () => turn === saveTurn && saveDlg.open;
     try {
       const r = await act({ add: $('#prompt-save-text').value, subject: $('#prompt-save-subject').value, project: place });
-      saveDlg.close();
+      if (here()) saveDlg.close();
       tell(r.existed ? 'Already saved: moved to the top.' : `Saved to ${placeName(place)}.`, false, place ? $('#psnippet-note') : note);
     } catch (err) {
+      if (!here()) return void tell(`Not saved: ${err.message}`, true, place ? $('#psnippet-note') : note);
       saveFault.textContent = err.message;
       saveFault.hidden = false;
     }

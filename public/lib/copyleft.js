@@ -12,6 +12,18 @@ function dlLeft(t) {
   return left < 90 ? 'about a minute left' : left < 5400 ? `about ${Math.round(left / 60)} min left` : `about ${(left / 3600).toFixed(1)} h left`;
 }
 
+/**
+ * How far a copy between PCs is, for the chip: "56%"; "finishing" once every byte is there and the other end checks,
+ * unpacks or starts it (an update waits up to 3 minutes for that PC to start again: the chip said "Downloading · 100%"
+ * all that time); "starting" before its size is known.
+ * @param {{ done?: number; bytes?: number; stage?: string }} t
+ */
+function dlCopyPct(t) {
+  if (!t.bytes) return 'starting';
+  if (t.stage === 'check' || t.stage === 'start' || (t.done ?? 0) >= t.bytes) return 'finishing';
+  return `${Math.floor(((t.done ?? 0) / t.bytes) * 100)}%`;
+}
+
 /** What keeps a PC on for each kind of copy between PCs (src/jobrun/copies.ts). */
 const DL_WHY = /** @type {Record<string, string>} */ ({ backup: 'backup in progress', projects: 'backup in progress', restore: 'backup in progress', update: 'update in progress', pull: 'update in progress', bring: 'update in progress' });
 /** @param {{ kind: string }} t */
@@ -37,4 +49,4 @@ function dlStayOn(copies, open) {
   return [...why].map(([name, w]) => `${name} (${w})`);
 }
 
-if (typeof globalThis !== 'undefined') Object.assign(globalThis, { dlLeft, dlWhy, dlStayOn });
+if (typeof globalThis !== 'undefined') Object.assign(globalThis, { dlLeft, dlCopyPct, dlWhy, dlStayOn });

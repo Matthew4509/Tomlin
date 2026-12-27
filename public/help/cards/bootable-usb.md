@@ -10,7 +10,7 @@ Bootable USB makes a USB stick (a live USB with Linux Mint) that boots a PC into
 4. Select the stick on the page, name it and press Mint.
 
 ## Start a PC from the stick
-Put the stick in with a network cable and pick it in the PC's boot menu (F9, F12 or Esc on most PCs). The first start takes a few minutes. With an NVIDIA card, turn Secure Boot off once.
+Put the stick in with a network cable and pick it in the PC's boot menu (F9, F12 or Esc on most PCs). The first start needs the network cable: it installs the firewall and, with an NVIDIA card, builds its driver (10-20 minutes). Started without a cable, TOMLIN runs on the processor and only TOMLIN guards its ports until a start that has one. With an NVIDIA card, turn Secure Boot off once.
 
 ## Add it
 Place: Settings > Add another PC > Find PCs on my network

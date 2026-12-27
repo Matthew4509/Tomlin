@@ -11,6 +11,8 @@ function itemCard(x, key) {
   // An agent's run came back (Read the report, Seen): agents.js draws it.
   if (x.agent && app.agentCard) return app.agentCard(x, key);
   if (x.kind === 'pcask') return pcAskCard(x, key);
+  if (x.kind === 'backupask') return backupAskCard(x, key);
+  if (x.kind === 'helper-reply') return helperReplyCard(x, key);
   const go = el('button', { class: `btn${x.kind === 'result' ? ' primary' : ''}`, type: 'button', text: x.action, 'data-key': key });
   go.addEventListener('click', () => app.openJob(x.job));
   return el('article', { class: `home-item k-${x.kind}` },
@@ -22,7 +24,49 @@ function itemCard(x, key) {
 }
 
 /**
- * Someone at a linked PC sent "I need to use the pc, please log out for N hours" from its lock screen. Log out: no new
+ * A helper answered after its chat's answer had ended, while the person was not in that chat: its answer is in the chat.
+ * Reply and answer opens the chat and has the lead answer again with it; Seen takes the line off with no answer.
+ */
+function helperReplyCard(x, key) {
+  const go = el('button', { class: 'btn primary', type: 'button', text: x.action, 'data-key': key });
+  go.addEventListener('click', async () => {
+    go.disabled = true;
+    await app.openChat(x.chat);
+    await app.helperReply?.(x.chat);
+    await refresh();
+  });
+  const off = el('button', { class: 'btn quiet', type: 'button', text: 'Seen', title: 'Take this line off Urgent: the answer stays in the chat, with no reply', 'data-key': `${key}:seen` });
+  off.addEventListener('click', async () => {
+    off.disabled = true;
+    await api('/api/chat/helpers/seen', { chatId: x.chat }).catch(() => undefined);
+    await refresh();
+  });
+  return el('article', { class: 'home-item k-q-reply' },
+    el('div', { class: 'home-item-text' }, el('strong', { text: x.text }), el('span', { class: 'hint', text: x.detail })),
+    el('div', { class: 'home-item-actions' }, go, off));
+}
+
+/** After the update that made project backups start off: they are off, and this asks once whether to turn them back on. */
+function backupAskCard(x, key) {
+  const answer = on => async e => {
+    for (const b of e.target.parentElement.querySelectorAll('button')) b.disabled = true;
+    try {
+      const r = await api('/api/backup-ask', { on });
+      sayHere($('#home-ask-say'), r.text);
+    } catch (err) {
+      sayHere($('#home-ask-say'), err.message);
+    }
+    await refresh();
+  };
+  return el('article', { class: 'home-item k-pcask' },
+    el('div', { class: 'home-item-text' }, el('strong', { text: x.text }), el('span', { class: 'hint', text: x.detail })),
+    el('div', { class: 'home-item-actions' },
+      el('button', { class: 'btn', type: 'button', text: 'Turn them back on', 'data-key': `${key}:on`, onclick: answer(true) }),
+      el('button', { class: 'btn primary', type: 'button', text: 'Keep them off', 'data-key': `${key}:off`, onclick: answer(false) })));
+}
+
+/**
+ * Someone at a linked PC sent "I need to use this PC, halt all use for N hours" from its lock screen. Log out: no new
  * work goes there for those hours (it starts again by itself after); Not now: they are told so on that screen.
  */
 function pcAskCard(x, key) {
@@ -41,9 +85,9 @@ function pcAskCard(x, key) {
   return el('article', { class: 'home-item k-pcask' },
     el('div', { class: 'home-item-text' },
       el('strong', { text: x.text }),
-      el('span', { class: 'hint', text: `Sent at ${sent} from the lock screen on "${x.name}". Log out: no new work goes there for ${hours}, and its models are unloaded once the work running there finishes; it starts again by itself after that.` })),
+      el('span', { class: 'hint', text: `Sent at ${sent} from the lock screen on "${x.name}". Stop all use: no new work goes there for ${hours}, and its models are unloaded once the work running there finishes; it starts again by itself after that.` })),
     el('div', { class: 'home-item-actions' },
-      el('button', { class: 'btn primary', type: 'button', text: `Log out for ${hours}`, 'data-key': `${key}:yes`, onclick: answer(true) }),
+      el('button', { class: 'btn primary', type: 'button', text: `Stop all use for ${hours}`, 'data-key': `${key}:yes`, onclick: answer(true) }),
       el('button', { class: 'btn quiet', type: 'button', text: 'Not now', 'data-key': `${key}:no`, onclick: answer(false) })));
 }
 
@@ -83,8 +127,9 @@ app.drawProjectTiles = drawProjectTiles;
 function recentCard(x, key) {
   const go = el('button', { class: 'btn', type: 'button', text: x.action, 'data-key': key });
   go.addEventListener('click', () => (x.chat ? app.openChat(x.chat) : x.plan ? app.planProject(x.job, x.goal) : app.openJob(x.job)));
-  // Its name drags onto the To Do (todo.js).
-  return el('article', { class: 'home-item k-recent', draggable: 'true', 'data-todo-project': `job:${x.job}`, 'data-todo-name': x.name, title: `Drag ${x.name} onto the To Do (right panel) to plan it in` },
+  // Its name drags onto the To Do (todo.js), while the To Do is shown: hidden, nothing promises it (planner audit H1).
+  const todo = !$('#tab-home-todo').hidden;
+  return el('article', { class: 'home-item k-recent', draggable: todo ? 'true' : null, 'data-todo-project': `job:${x.job}`, 'data-todo-name': x.name, title: todo ? `Drag ${x.name} onto the To Do (right panel) to plan it in` : null },
     el('div', { class: 'home-item-text' },
       el('strong', { text: x.name }),
       el('span', { class: 'hint', text: x.detail }),
@@ -139,7 +184,8 @@ function workingCards() {
     const frac = j.state === 'drawing' ? done / Math.max(1, total) : j.state === 'queued' || j.state === 'starting' ? 0 : 1;
     const see = el('button', { class: 'btn', type: 'button', text: 'See it', 'data-key': 'working-picture' });
     see.addEventListener('click', () => $('#job-chip').click());
-    const artist = d.staff.find(x => x.kind === 'image' && x.active);
+    // The artist the job is drawn as (its staff id, `as`); a job that names none: the artist at work, as before.
+    const artist = (j.as ? d.staff.find(x => x.id === j.as) : null) ?? d.staff.find(x => x.kind === 'image' && x.active);
     out.push(el('article', { class: 'home-item k-working' },
       el('div', { class: 'home-item-text' },
         el('strong', { text: `${artist ? `${artist.name} is drawing` : 'Drawing'} a picture${j.count > 1 ? ` (${j.count} drafts)` : ''}.` }),
@@ -348,6 +394,7 @@ for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAl
     else if (b.dataset.setup === 'data') app.openDataLock?.();
     else if (b.dataset.setup === 'perms') app.openPermissions?.();
     else if (b.dataset.setup === 'api') app.openApps?.();
+    else if (b.dataset.setup === 'mcp') app.openMcp?.();
     else if (b.dataset.setup === 'colours') app.openColours?.();
     else if (b.dataset.setup === 'storage') app.openStorage?.();
     else if (b.dataset.setup === 'modelstore') app.openModelStore?.();
@@ -393,6 +440,45 @@ for (const li of /** @type {NodeListOf<HTMLLIElement>} */ (document.querySelecto
 }
 $('#settings-tiles').replaceChildren(...settingsGroups.map(g => el('section', { class: 'settings-group', 'aria-labelledby': g.id },
   el('h3', { id: g.id, text: g.words }), el('div', { class: 'settings-tiles' }, ...g.tiles))));
+// Search settings, in the title row: every word typed must be in a tile's name, its line or its group's heading.
+// A group with no tile left is hidden; Enter opens the first tile left (New on a two-button tile); Esc clears.
+const settingsFind = /** @type {HTMLInputElement} */ ($('#settings-find'));
+function findSettings() {
+  const words = settingsFind.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  for (const g of /** @type {NodeListOf<HTMLElement>} */ ($('#settings-tiles').querySelectorAll('.settings-group'))) {
+    const head = g.querySelector('h3')?.textContent ?? '';
+    let left = 0;
+    for (const t of /** @type {NodeListOf<HTMLElement>} */ (g.querySelectorAll('.settings-tile'))) {
+      const text = `${head} ${t.querySelector('strong')?.textContent ?? ''} ${t.querySelector('.hint')?.textContent ?? ''}`.toLowerCase();
+      t.hidden = !words.every(w => text.includes(w));
+      if (!t.hidden) left++;
+    }
+    g.hidden = !left;
+    shown += left;
+  }
+  const none = $('#settings-none');
+  none.hidden = shown > 0;
+  none.textContent = shown ? '' : `No setting has "${settingsFind.value.trim()}". Try one word, such as models, PC or backup.`;
+}
+settingsFind.addEventListener('input', findSettings);
+settingsFind.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && settingsFind.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    settingsFind.value = '';
+    findSettings();
+  } else if (e.key === 'Enter') {
+    const first = $('#settings-tiles').querySelector('.settings-tile:not([hidden])');
+    const press = first?.matches('button') ? first : first?.querySelector('.tile-act');
+    if (press && !(/** @type {HTMLButtonElement} */ (press)).disabled) { e.preventDefault(); /** @type {HTMLButtonElement} */ (press).click(); }
+  }
+});
+/** Settings opens with every tile shown and the search box empty. */
+app.clearSettingsFind = () => {
+  settingsFind.value = '';
+  findSettings();
+};
 // Hiring, letting go, pairing a PC or sharing this one changes the lists: redraw when those windows close.
 for (const id of ['#team', '#jobs']) $(id)?.addEventListener('close', () => {
   refresh();
@@ -493,6 +579,11 @@ $('#home-ask').addEventListener('submit', async e => {
     // is one picture step, drawn by the artist) and runs its steps.
     const r = await api('/api/projects/create', { name: $('#home-name').value, about, prompt, pm: homeAsk.pm, go: true, plan: true, ...homeExisting() });
     say.hidden = true;
+    // Made: its folder is its own, so the next project starts in the workspace again unless it is ticked again (planner audit PR10).
+    (/** @type {HTMLInputElement} */ ($('#home-existing'))).checked = false;
+    (/** @type {HTMLInputElement} */ ($('#home-existing-path'))).value = '';
+    $('#home-existing-field').hidden = true;
+    $('#home-existing-say').textContent = '';
     // A TOMLIN still running older code (started before an update) makes the project but does not plan it.
     if (!r.plan) {
       sayHere(say, 'The project was made (it is in the Project planner), but TOMLIN is still running an older version that does not plan it. Close TOMLIN and open it again, then press Lets go! again.');

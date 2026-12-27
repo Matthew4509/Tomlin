@@ -18,10 +18,11 @@
     /** @type {string} */ said: '',
     /** @type {boolean} */ fetching: false,
     /** @type {number | null} */ timer: null,
+    /** @type {string} The file Download was pressed for, followed until it is listed, fails or is stopped. */ getting: '',
   };
 
   const head = el('h3', { text: 'Ask Help' });
-  const intro = el('p', { class: 'hint', text: 'Ask how to do something in TOMLIN. Help answers from these help pages, and can show you where a setting is. It never clicks or changes anything.' });
+  const intro = el('p', { class: 'hint', text: 'Ask how to do something. Help answers from these pages and can show you where a setting is. It never clicks or changes anything.' });
   const pick = el('select', { 'aria-label': 'The model Help answers on' });
   const load = el('button', { class: 'btn', type: 'button', text: 'Load' });
   const state = el('span', { class: 'help-chat-state', role: 'status' });
@@ -38,9 +39,11 @@
   const form = el('form', { class: 'help-chat-form' }, input, el('div', { class: 'help-chat-row' }, send, stop, clear));
   box.append(head, intro, modelRow, askRow, note, log, form);
 
-  /** One line of Help's chat; an answer that showed a place says so under it. */
+  /** One line of Help's chat; an answer that showed a place says so under it. An answer's Markdown is drawn (lib/helpwords.js). */
   function line(/** @type {{ role: string, content: string, note?: string }} */ l) {
-    const out = [el('div', { class: `help-chat-line ${l.role === 'user' ? 'user' : 'assistant'}`, text: l.content })];
+    const out = [l.role === 'user'
+      ? el('div', { class: 'help-chat-line user', text: l.content })
+      : el('div', { class: 'help-chat-line assistant' }, helpWords(l.content))];
     if (l.note) out.push(el('div', { class: 'help-chat-shown', text: l.note }));
     return out;
   }
@@ -95,6 +98,13 @@
       ui.view = await api('/api/help');
       // A download that finished: the new model is in the list now.
       if (ui.said.startsWith('Downloading') && ui.view.models.length) ui.said = '';
+      // One that failed or was stopped: said, and no longer followed.
+      else if (ui.said.startsWith('Downloading')) {
+        const j = await api('/api/chatmodels/get').catch(() => null);
+        if (j?.name !== ui.getting) { /* another download's end: this one is still followed */ }
+        else if (j?.state === 'failed') ui.said = `The download failed: ${j.error}`;
+        else if (j?.state === 'stopped') ui.said = 'The download was stopped. Download it again to carry on from where it stopped.';
+      }
       draw();
     } catch (e) {
       note.textContent = e.message;
@@ -107,6 +117,7 @@
     btn.disabled = true;
     try {
       await api('/api/chatmodels/get', { repo: d.repo, rev: d.rev, name: d.name });
+      ui.getting = d.name;
       app.refreshDownloads?.();
       ui.said = 'Downloading. You can follow it on the Models page; Help lists it here once it is done.';
     } catch (e) {
@@ -204,18 +215,22 @@
           buf = buf.slice(i + 2);
           const ev = /^event: ([\w-]+)/m.exec(block)?.[1];
           const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? '{}');
-          if (ev === 'text') answer.textContent = data.text || 'Help is reading the help pages…';
+          if (ev === 'text') answer.replaceChildren(data.text ? helpWords(data.text) : 'Help is reading the help pages…');
           else if (ev === 'show') {
             // The one tool: the page opens at the place and it glows. Nothing is clicked.
             app.showMe?.(data.place);
             log.append(el('div', { class: 'help-chat-shown', text: `Showed you: ${data.place}` }));
-          } else if (ev === 'done' || ev === 'stopped') answer.textContent = data.text;
+          } else if (ev === 'done' || ev === 'stopped') answer.replaceChildren(helpWords(data.text));
           else if (ev === 'error') throw new Error(data.text);
           log.scrollTop = log.scrollHeight;
         }
       }
     } catch (err) {
-      if (!ac.signal.aborted) note.textContent = err.message;
+      if (!ac.signal.aborted) {
+        note.textContent = err.message;
+        // The question goes back in the box (the kept chat drawn next may not have it), unless something new is typed.
+        if (!input.value) input.value = message;
+      }
     } finally {
       ui.running = null;
       await refresh();

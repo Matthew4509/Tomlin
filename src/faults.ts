@@ -105,7 +105,7 @@ export function cleanDetail(tail: string, max = 1200): string {
   return String(tail ?? '').split(/\r?\n/).filter(l => l.trim() && !PROMPT_LINE.test(l)).map(l => l.slice(0, 300)).join('\n').slice(-max);
 }
 
-const DEVICE_WORDS: Record<Device, string> = { cuda: 'the NVIDIA card (CUDA)', vulkan: 'the graphics chip (Vulkan)', cpu: 'the CPU' };
+const DEVICE_WORDS: Record<Device, string> = { cuda: 'the NVIDIA card (CUDA)', vulkan: 'the graphics chip (Vulkan)', rocm: 'the AMD card (ROCm)', cpu: 'the CPU' };
 
 /**
  * The fault in plain words, from the runner's last lines: what happened and where, never a guess dressed as a fact.
@@ -114,7 +114,7 @@ const DEVICE_WORDS: Record<Device, string> = { cuda: 'the NVIDIA card (CUDA)', v
 export function faultWords(tail: string, o: { device: Device | ''; runnerName: string; kind: FaultKind; modelName: string }): string {
   const t = String(tail ?? '').toLowerCase();
   const build = /\bb\d{3,6}\b/.exec(o.runnerName)?.[0];
-  const runner = o.device ? `the ${o.device === 'cuda' ? 'CUDA' : o.device === 'vulkan' ? 'Vulkan' : 'CPU'} runner${build ? ` (llama.cpp ${build})` : ''}` : 'the model runner';
+  const runner = o.device ? `the ${o.device === 'cuda' ? 'CUDA' : o.device === 'vulkan' ? 'Vulkan' : o.device === 'rocm' ? 'ROCm' : 'CPU'} runner${build ? ` (llama.cpp ${build})` : ''}` : 'the model runner';
   const when = o.kind === 'crash' ? `while ${o.modelName || 'the model'} was loaded` : `while loading ${o.modelName || 'the model'}`;
   if (/illegal memory access|illegal address|cudaerrorillegaladdress/.test(t)) return `${runner} crashed ${when}: the NVIDIA card reported an illegal memory access. This is a fault in that runner build on this card, not in your chat; another runner version, or Vulkan, usually avoids it.`;
   if (/cuda error|cublas_status|ggml_cuda|cudamalloc/.test(t) && /out of memory|cudaerrormemoryallocation/.test(t)) return `${runner} ran out of memory on the NVIDIA card ${when}. A smaller context, or putting part of the model in RAM, frees room on the card.`;
@@ -148,7 +148,7 @@ export function modelFileGone(id: string, models: { path(id: string): string | n
 export function goneWords(o: { device: Device | ''; runnerName: string; kind: FaultKind; modelName: string }): string {
   const name = o.modelName || 'the model';
   const build = /\bb\d{3,6}\b/.exec(o.runnerName)?.[0];
-  const runner = o.device ? `the ${o.device === 'cuda' ? 'CUDA' : o.device === 'vulkan' ? 'Vulkan' : 'CPU'} runner${build ? ` (llama.cpp ${build})` : ''}` : 'the model runner';
+  const runner = o.device ? `the ${o.device === 'cuda' ? 'CUDA' : o.device === 'vulkan' ? 'Vulkan' : o.device === 'rocm' ? 'ROCm' : 'CPU'} runner${build ? ` (llama.cpp ${build})` : ''}` : 'the model runner';
   return `The file of ${name} is not there any more, so ${runner} stopped ${o.kind === 'crash' ? 'while it was loaded' : 'while loading it'}: the drive it is on may have been unplugged, or the file moved or deleted. This is not a fault in the runner. Plug the drive in again (or put the file back), then load the model again.`;
 }
 
@@ -168,7 +168,7 @@ const text = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) :
 const stamp = (v: unknown) => (typeof v === 'string' && v.length <= 40 && !Number.isNaN(Date.parse(v)) ? v : null);
 const count = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0);
 const PIN = /^(llama|sd)-[a-z0-9]{2,16}$/;
-const DEVICES: Device[] = ['cuda', 'vulkan', 'cpu'];
+const DEVICES: Device[] = ['cuda', 'vulkan', 'rocm', 'cpu'];
 
 /** A fault record that came over the link (or from a file), each field checked and cut short; null when it is not one. */
 export function cleanFault(raw: unknown): FaultRecord | null {

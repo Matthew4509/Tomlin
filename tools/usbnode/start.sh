@@ -14,10 +14,20 @@ MEDIUM=${TOMLIN_MEDIUM:-/run/live/medium/tomlin}
 OPT=${TOMLIN_OPT:-/opt/tomlin}
 APP=$OPT/app
 STATE=${TOMLIN_STATE:-/var/lib/tomlin-node}
-LOG=/var/log/tomlin-node-setup.log
+LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
 NODE_USER=tomlin-node
 MODE=${1:-}
 SELF_DIR=$(dirname "$0")
+
+# ---- The node's screen ----
+# tty1 is TOMLIN's screen only where no one else's console is: a stick booted as a node (hook.sh) and a drive installed
+# whole (install.sh's drive mode); both take tty1's login prompt away with this getty drop-in. On a Debian of the
+# owner's with TOMLIN installed beside it, tty1 is the owner's console: it is not cleared, written to or given to the
+# service user (who could then read what is typed there). There SCREEN is empty: no screen.
+# OWN_PC (yes or no) says the same: a PC that is TOMLIN's own, not a Debian of the owner's.
+SCREEN=
+OWN_PC=no
+if grep -qw 'tomlin.node=1' /proc/cmdline 2>/dev/null || [ -f /etc/systemd/system/getty@tty1.service.d/tomlin-node.conf ]; then SCREEN=/dev/tty1; OWN_PC=yes; fi
 
 # ---- TOMLIN's own folder, kept in the stick's persistence file ----
 # Debian's live system never takes persistence from the partition it started from (live-boot puts /run/live/medium on
@@ -45,7 +55,14 @@ keep_own() {
   fi
   mkdir -p "$KEEP/tomlin-node"
   # The first time: what this start has written to TOMLIN's folder so far goes with it.
-  if [ ! -e "$KEEP/tomlin-node/.kept" ]; then cp -a "$STATE/." "$KEEP/tomlin-node/" >> "$LOG" 2>&1; touch "$KEEP/tomlin-node/.kept"; fi
+  # Marked kept only once the copy went through: a failed copy is said in the log and the folder is not bound.
+  if [ ! -e "$KEEP/tomlin-node/.kept" ]; then
+    if ! cp -a "$STATE/." "$KEEP/tomlin-node/" >> "$LOG" 2>&1; then
+      echo "$(date -Is) Could not copy TOMLIN's folder into the stick's persistence file, so it is not kept this start." >> "$LOG"
+      echo none > "$KEPT_AS"; return 1
+    fi
+    touch "$KEEP/tomlin-node/.kept"
+  fi
   if ! mount --bind "$KEEP/tomlin-node" "$STATE" >> "$LOG" 2>&1; then echo none > "$KEPT_AS"; return 1; fi
   echo file > "$KEPT_AS"
   return 0
@@ -57,10 +74,36 @@ if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && grep -qw 'tomlin.node=1' /proc/c
 # Started first, before anything here can fail, so a start that never reaches TOMLIN is heard too. The watcher runs as
 # a unit of its own: what this step (the service's ExecStartPre) leaves behind is killed when it ends. Already watching
 # (a start again after a failure): the one running carries on. Copied to /run by a rename, never over a script running.
-if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && [ -f "$SELF_DIR/tune.sh" ] && grep -q '"melody": *true' "$MEDIUM/tomlin-node.json" 2>/dev/null; then
+# The admin PC's switch (src/melodyswitch.ts) comes first: on or off in TOMLIN's home in the persistent part (TOMLIN runs
+# as the plain user, and TOMLIN's folder itself is root's, so the switch could not be written there), read as a plain
+# file only, its first few bytes; anything else there, or no file, leaves Mint's tick.
+# tomlin:melody-switch (TOMLIN looks for this line: a start script without it cannot take the switch)
+MELODY_SET=$STATE/home/melody
+melody_wanted() {
+  set_to=''
+  if [ -f "$MELODY_SET" ] && [ ! -L "$MELODY_SET" ]; then set_to=$(head -c 8 "$MELODY_SET" 2>/dev/null | head -n1 | tr -d '\r ' || true); fi
+  case "$set_to" in
+    on|off) echo "$set_to" ;;
+    *) if grep -q '"melody": *true' "$MEDIUM/tomlin-node.json" 2>/dev/null; then echo on; else echo minted-off; fi ;;
+  esac
+}
+# A stick minted again starts on its new tick: the switch made for the mint before is dropped (its config is not the one
+# kept at the last start, .minted below). The home is the plain user's: nothing is removed through a link there.
+if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && [ -f "$STATE/.minted" ] && [ ! -L "$STATE/.minted" ] && [ -d "$STATE/home" ] && [ ! -L "$STATE/home" ] \
+  && ! cmp -s "$MEDIUM/tomlin-node.json" "$STATE/.minted"; then rm -f "$MELODY_SET"; fi
+melody_now=''
+[ "$MODE" = setup ] && melody_now=$(melody_wanted)
+# Switched off: a watcher an older minted start script started before handing over to this one is stopped.
+if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && [ "$melody_now" = off ]; then systemctl stop tomlin-node-tune >/dev/null 2>&1 || true; fi
+if [ "$MODE" = setup ] && [ "$(id -u)" = 0 ] && [ -f "$SELF_DIR/tune.sh" ] && [ "$melody_now" = on ]; then
   tune_unit=$(sed -n 's#^0::.*/\([^/]*\.service\)$#\1#p' /proc/self/cgroup 2>/dev/null | head -n1)
   tune_port=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$MEDIUM/tomlin-node.json" 2>/dev/null | head -n1)
-  if [ -n "$tune_unit" ] && tr -d '\r' < "$SELF_DIR/tune.sh" > /run/tomlin-node-tune.sh.new && mv -f /run/tomlin-node-tune.sh.new /run/tomlin-node-tune.sh; then
+  if [ -n "$tune_unit" ] && tr -d '\r' < "$SELF_DIR/tune.sh" > /run/tomlin-node-tune.sh.new; then
+    # A watcher an older start script started (the minted one, before it handed over to this one) runs its own tune.sh:
+    # it is stopped, and this one's started, so a fix to the tune travels with an update too. The same tune.sh running
+    # (a start again after a failure): it carries on.
+    if ! cmp -s /run/tomlin-node-tune.sh.new /run/tomlin-node-tune.sh; then systemctl stop tomlin-node-tune >/dev/null 2>&1 || true; fi
+    mv -f /run/tomlin-node-tune.sh.new /run/tomlin-node-tune.sh &&
     systemd-run --no-block --quiet --collect --unit=tomlin-node-tune --description='TOMLIN node: melody on startup' \
       /bin/sh /run/tomlin-node-tune.sh watch "$tune_unit" "${tune_port:-8741}" >/dev/null 2>&1 || true
   fi
@@ -71,17 +114,47 @@ fi
 # used in place of the minted ones. "setup" prepares them for this start (line ends made plain, in /run, gone at power
 # off) and runs them; "run" uses what setup prepared. Start files there that are the same as these, do not read as a
 # shell script, or fail their setup are not used: the minted ones carry on, as before.
+# The copies are the plain user's to write, and setup runs as root: so root first takes its own copy of each start
+# file, then the minted copy of TOMLIN (the stick's, which the plain user cannot change) checks those against the
+# release-signed list the copy came by (tools/usbnode/handed.ts). Not the release's as signed: not used.
 HANDED=${TOMLIN_HANDED:-/run/tomlin-node/start-files}
+HANDED_CHECK=${TOMLIN_HANDED_CHECK:-$MEDIUM/app/tools/usbnode/handed.ts}
+handed_node=$OPT/node/bin/node
+# The check runs on the Node.js the stick carries, unpacked by root into /opt (in RAM on a stick, so gone at every
+# power-off): unpacked here, before the check, the same way as below (its marker makes the step below skip it).
+handed_unpack_node() {
+  [ -x "$handed_node" ] && return 0
+  for f in "$MEDIUM"/downloads/node-v*-linux-x64.tar.xz; do
+    [ -f "$f" ] || continue
+    rm -rf "$OPT/node" && mkdir -p "$OPT/node" || return 1
+    tar --strip-components=1 -xJf "$f" -C "$OPT/node" >> "$LOG" 2>&1 && touch "$OPT/node/.from-$(basename "$f")"
+  done
+  [ -x "$handed_node" ]
+}
 if [ -z "${TOMLIN_START_HANDED:-}" ] && [ "$MODE" = setup ]; then
   rm -rf "$HANDED"
-  g=$(head -n1 "$STATE/apps/good" 2>/dev/null || true)
+  # A plain file only: the plain user could leave a link or a FIFO there (reading a FIFO would hold the start forever).
+  g=''
+  if [ -f "$STATE/apps/good" ] && [ ! -L "$STATE/apps/good" ]; then g=$(head -c 200 "$STATE/apps/good" 2>/dev/null | head -n1 || true); fi
   case "$g" in */*|*..*) g="" ;; tomlin-[0-9]*) ;; *) g="" ;; esac
   src="$STATE/apps/$g/tools/usbnode"
   if [ -n "$g" ] && [ -f "$src/start.sh" ] && [ -f "$src/pick.sh" ] && [ -f "$src/tomlin-node.service" ]; then
-    mkdir -p "$HANDED"
-    for f in start.sh pick.sh tomlin-node.service; do tr -d '\r' < "$src/$f" > "$HANDED/$f"; done
+    mkdir -p "$HANDED/signed" && chmod 0700 "$HANDED"
+    # Root's own copies, as they are (never through a link), then checked: what the plain user changes later is not read.
+    for f in start.sh pick.sh tomlin-node.service driveinstall.sh install.sh tune.sh; do
+      [ -f "$src/$f" ] && [ ! -L "$src/$f" ] && cp "$src/$f" "$HANDED/signed/$f"
+    done
+    [ -f "$STATE/apps/$g/stick-files.json" ] && [ ! -L "$STATE/apps/$g/stick-files.json" ] && cp "$STATE/apps/$g/stick-files.json" "$HANDED/signed/stick-files.json"
+    if ! handed_unpack_node || [ ! -f "$HANDED_CHECK" ] || ! why=$("$handed_node" "$HANDED_CHECK" "$HANDED/signed" "$g" 2>&1); then
+      echo "$(date -Is) The start files of $g are not used (${why:-the check could not run}): the minted ones are used." >> "$LOG"
+      rm -rf "$HANDED"
+    fi
+  fi
+  if [ -n "$g" ] && [ -f "$HANDED/signed/start.sh" ]; then
+    for f in start.sh pick.sh tomlin-node.service; do tr -d '\r' < "$HANDED/signed/$f" > "$HANDED/$f"; done
     # Install onto a drive's script, the installer it runs in the drive and the startup melody go with them, when the copy has them.
-    for f in driveinstall.sh install.sh tune.sh; do [ -f "$src/$f" ] && tr -d '\r' < "$src/$f" > "$HANDED/$f"; done
+    for f in driveinstall.sh install.sh tune.sh; do [ -f "$HANDED/signed/$f" ] && tr -d '\r' < "$HANDED/signed/$f" > "$HANDED/$f"; done
+    rm -rf "$HANDED/signed"
     chmod 0755 "$HANDED"; chmod 0644 "$HANDED"/*
     if cmp -s "$HANDED/start.sh" "$0" || ! sh -n "$HANDED/start.sh" 2>/dev/null; then
       rm -rf "$HANDED"
@@ -121,7 +194,7 @@ if [ "$MODE" = run ]; then
   fi
   cd "$dir" || exit 1
   # The models the stick carries are offered as a models folder (read where they are, never copied).
-  export TOMLIN_SCREEN=/dev/tty1
+  [ -n "$SCREEN" ] && export TOMLIN_SCREEN="$SCREEN"
   exec "$OPT/node/bin/node" src/server.ts
 fi
 if [ "$MODE" = unpack ]; then LOG=${TOMLIN_LOG:-$OPT/setup.log}
@@ -129,17 +202,56 @@ elif [ "$(id -u)" != 0 ]; then echo "start.sh setup needs root."; exit 1; fi
 mkdir -p "$OPT"
 [ "$MODE" = unpack ] || mkdir -p "$STATE"
 
-say() { echo "$*"; echo "$(date -Is) $*" >> "$LOG"; [ "$MODE" != unpack ] && [ -w /dev/tty1 ] && echo "$*" > /dev/tty1; return 0; }
-[ -w /dev/tty1 ] && printf '\033[2J\033[H' > /dev/tty1
+say() { echo "$*"; echo "$(date -Is) $*" >> "$LOG"; [ "$MODE" != unpack ] && [ -n "$SCREEN" ] && [ -w "$SCREEN" ] && echo "$*" > "$SCREEN"; return 0; }
+
+# ---- What root runs or unpacks from TOMLIN's folder is root's alone, before anything here reads it ----
+# The folder itself, the kept packages (debs, dpkg -i below), the kept NVIDIA driver (nvidia, unpacked over / below),
+# the NVIDIA fix's installer (nvidia-fix), the mint stamps and an installed PC's own config. A link in place of any of
+# its entries is taken away. Before 2.3.41 all of it was the plain user's to write: root's caches are dropped once (the
+# packages are fetched again with a network, NVIDIA's driver built again), so nothing planted then is unpacked as root,
+# and after that a link, or a file with more than one name (a hard link into the plain user's folders), is never kept.
+# root-own: begin
+if [ "$MODE" != unpack ]; then
+  chown -h root:root "$STATE" && chmod 0755 "$STATE"
+  for e in "$STATE"/* "$STATE"/.[!.]*; do [ -L "$e" ] && rm -f "$e"; done
+  if [ ! -f "$STATE/.root-own" ]; then
+    # The driver fix's mark that NVIDIA's own driver is in (read below: Debian's driver is never built over it) is made
+    # again, root's own, holding only a version: without it a driver that stops loading would get Debian's built on top.
+    nvfix_in=no nvfix_v=""
+    if [ -f "$STATE/nvidia-fix/installed" ] && [ ! -L "$STATE/nvidia-fix" ] && [ ! -L "$STATE/nvidia-fix/installed" ]; then
+      # Read for at most 5 s: the folder was the plain user's, and a pipe put in the file's place would never end.
+      nvfix_v=$(timeout 5 head -c 20 "$STATE/nvidia-fix/installed" 2>/dev/null | sed -n '1s/^\([0-9][0-9]*\.[0-9][0-9.]*\).*/\1/p')
+      # Only a mark holding a version is the driver fix's own (it writes NVIDIA's version there).
+      [ -n "$nvfix_v" ] && nvfix_in=yes
+    fi
+    rm -rf "$STATE/debs" "$STATE/nvidia" "$STATE/nvidia-fix"
+    if [ "$nvfix_in" = yes ]; then
+      { mkdir "$STATE/nvidia-fix" && chmod 0700 "$STATE/nvidia-fix" && printf '%s\n' "$nvfix_v" > "$STATE/nvidia-fix/installed"; }
+    fi
+    : > "$STATE/.root-own"
+    say "TOMLIN's kept packages and NVIDIA driver copy are made again once: they were not root's own before."
+  fi
+  for d in debs nvidia nvidia-fix; do
+    [ -d "$STATE/$d" ] || continue
+    find "$STATE/$d" \( -type l -o \( -type f -links +1 \) -o \( ! -type d ! -type f \) \) -delete 2>/dev/null
+    chown -hR root:root "$STATE/$d"
+  done
+  for f in .minted .minted-app tomlin-node.json .kept .root-own; do [ -e "$STATE/$f" ] && chown -h root:root "$STATE/$f"; done
+fi
+# root-own: end
+[ -n "$SCREEN" ] && [ -w "$SCREEN" ] && printf '\033[2J\033[H' > "$SCREEN"
 say "TOMLIN node: starting"
 
 # ---- Unpack: each archive once (a marker per file name, so a stick minted again with new files is unpacked again) ----
+# unpack-fns: begin
 unpack() { # $1 archive, $2 folder, $3 tar options
   name=$(basename "$1")
   [ -f "$2/.from-$name" ] && return 0
   say "Unpacking $name"
-  rm -rf "$2"; mkdir -p "$2"
-  if tar $3 "$1" -C "$2" >> "$LOG" 2>&1; then touch "$2/.from-$name"; else say "  could not unpack $name"; fi
+  # Beside the old folder first, then swapped (T66): an archive that cannot be read leaves the old folder as it was.
+  rm -rf "$2.new"; mkdir -p "$2.new"
+  if tar $3 "$1" -C "$2.new" >> "$LOG" 2>&1 && touch "$2.new/.from-$name"; then rm -rf "$2"; mv "$2.new" "$2"
+  else rm -rf "$2.new"; say "  could not unpack $name"; fi
 }
 # A llama.cpp build into TOMLIN's runtime/<id>: the folder holding llama-server is laid flat there, so TOMLIN finds it
 # as it finds the Windows builds (src/runtimes.ts looks in the folder and one folder inside it).
@@ -149,21 +261,36 @@ runner() { # $1 archive, $2 runtime id
   [ -f "$OPT/runners/.from-$2-$name" ] && [ -x "$dest/llama-server" ] && return 0
   say "Unpacking $name"
   tmp="$OPT/runners/tmp-$2"
-  rm -rf "$tmp" "$dest"; mkdir -p "$tmp" "$dest"
+  rm -rf "$tmp" "$dest.new"; mkdir -p "$tmp" "$dest.new"
   if tar -xzf "$1" -C "$tmp" >> "$LOG" 2>&1; then
     bin=$(dirname "$(find "$tmp" -name llama-server -type f | head -n1)")
     if [ -n "$bin" ] && [ "$bin" != "." ]; then
-      cp -a "$bin"/. "$dest"/ && touch "$OPT/runners/.from-$2-$name"
+      # Laid out beside the old build, then swapped (T66): a copy that fails leaves the old build working.
+      if cp -a "$bin"/. "$dest.new"/; then rm -rf "$dest"; mv "$dest.new" "$dest" && touch "$OPT/runners/.from-$2-$name"
+      else say "  could not unpack $name"; fi
     else say "  $name has no llama-server in it"; fi
   else say "  could not unpack $name"; fi
-  rm -rf "$tmp"
+  rm -rf "$tmp" "$dest.new"
 }
+# unpack-fns: end
 
-# TOMLIN itself, fresh from the stick each start (a stick minted again brings the new version).
-if [ ! -f "$OPT/.app-stamp" ] || ! cmp -s "$MEDIUM/tomlin-node.json" "$OPT/.app-stamp"; then
+# TOMLIN itself, fresh from the stick each start (a stick minted again brings the new version). Stamped by the stick's
+# config and its TOMLIN's package.json: on a PC with Debian installed the config stays the PC's own, so install.sh run
+# again with a newer stick is told by the new TOMLIN alone.
+# medium-app: begin
+app_stamp() { cat "$MEDIUM/tomlin-node.json" "$MEDIUM/app/package.json" 2>/dev/null; }
+if [ ! -f "$OPT/.app-stamp" ] || ! app_stamp | cmp -s - "$OPT/.app-stamp"; then
   say "Copying TOMLIN from the stick"
-  rm -rf "$APP"; cp -r "$MEDIUM/app" "$APP" && cp -f "$MEDIUM/tomlin-node.json" "$OPT/.app-stamp"
+  # Copied beside the old app, then swapped (T66): on a drive install a stick that cannot be read leaves the PC its
+  # old TOMLIN, not none.
+  rm -rf "$APP.new" "$APP.old"
+  if cp -r "$MEDIUM/app" "$APP.new"; then
+    { [ ! -e "$APP" ] || mv "$APP" "$APP.old"; } && mv "$APP.new" "$APP" && app_stamp > "$OPT/.app-stamp"
+    [ -e "$APP" ] || mv "$APP.old" "$APP"
+    rm -rf "$APP.new" "$APP.old"
+  else rm -rf "$APP.new"; say "Could not copy TOMLIN from the stick (the stick may be damaged or full): it is copied again at the next start."; fi
 fi
+# medium-app: end
 # A stick minted again starts on what was minted: copies sent from the admin PC before that are removed. Told by the
 # stamp kept in TOMLIN's folder, not the one in /opt (in RAM, gone at every start): with TOMLIN's folder kept, that one
 # would have removed every copy sent, at every start.
@@ -171,6 +298,19 @@ if [ "$MODE" != unpack ] && ! cmp -s "$MEDIUM/tomlin-node.json" "$STATE/.minted"
   rm -rf "$STATE/apps"
   cp -f "$MEDIUM/tomlin-node.json" "$STATE/.minted"
 fi
+# The same for install.sh run again with a stick carrying another TOMLIN (the config, so .minted, stays the PC's own):
+# the copies sent before are removed, so the stick's TOMLIN starts, as install.sh says. The first start that keeps this
+# stamp only writes it (nothing sent before it is removed then).
+# minted-app: begin
+minted_app=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$MEDIUM/app/package.json" 2>/dev/null | head -n1)
+if [ "$MODE" != unpack ] && [ -n "$minted_app" ]; then
+  if [ -f "$STATE/.minted-app" ] && [ "$(head -n1 "$STATE/.minted-app")" != "$minted_app" ] && [ -d "$STATE/apps" ]; then
+    rm -rf "$STATE/apps"
+    say "This PC's TOMLIN is now the stick's $minted_app: the copies the admin PC sent before are removed."
+  fi
+  printf '%s\n' "$minted_app" > "$STATE/.minted-app"
+fi
+# minted-app: end
 cp -f "$MEDIUM/tomlin-node.json" "$OPT/tomlin-node.json"
 mkdir -p "$OPT/runners"
 for f in "$MEDIUM"/downloads/node-v*-linux-x64.tar.xz; do [ -f "$f" ] && unpack "$f" "$OPT/node" "--strip-components=1 -xJf"; done
@@ -273,6 +413,17 @@ else
 fi
 
 # ---- Network: a wired card with DHCP ----
+# tomlin-wired: begin
+# An earlier start.sh wrote this file on every kind of PC when no address came (T9-03). On a Debian of the owner's
+# (not a stick node, not a drive installed whole) it is taken away again at this start, only when it is TOMLIN's own
+# (a plain file, word for word what start.sh wrote), and the log says so. systemd-networkd, if it runs, stops using it
+# at its next start; this PC's own network setup carries on as it was.
+if [ "$OWN_PC" = no ] && [ -f /etc/systemd/network/20-tomlin-wired.network ] && [ ! -L /etc/systemd/network/20-tomlin-wired.network ] \
+  && printf '[Match]\nName=en* eth*\n\n[Network]\nDHCP=yes\n' | cmp -s - /etc/systemd/network/20-tomlin-wired.network; then
+  rm -f /etc/systemd/network/20-tomlin-wired.network \
+    && echo "$(date -Is) Removed /etc/systemd/network/20-tomlin-wired.network, written by an earlier TOMLIN: this PC's own network setup looks after its network." >> "$LOG"
+fi
+# tomlin-wired: end
 have_ip() { ip -4 -o addr show scope global 2>/dev/null | grep -q inet; }
 # live-boot sets the wired cards to DHCP itself (ifupdown): give it time before starting a DHCP client of our own,
 # so two clients never fight over one card.
@@ -280,7 +431,12 @@ if ! have_ip; then
   say "Looking for a network (cable)..."
   for i in $(seq 1 45); do have_ip && break; sleep 1; done
 fi
-if ! have_ip; then
+# Only on a PC that is TOMLIN's own (OWN_PC: a stick booted as a node, or a drive installed whole). On a Debian of the
+# owner's the network is its own (NetworkManager or ifupdown, Wi-Fi perhaps): no networkd file is written and no
+# networkd or DHCP client is started beside them.
+if ! have_ip && [ "$OWN_PC" = no ]; then
+  echo "$(date -Is) No address in 45 s: this PC's own network setup is left to bring one (no networkd started)." >> "$LOG"
+elif ! have_ip; then
   mkdir -p /etc/systemd/network
   printf '[Match]\nName=en* eth*\n\n[Network]\nDHCP=yes\n' > /etc/systemd/network/20-tomlin-wired.network
   systemctl start systemd-networkd >> "$LOG" 2>&1 || true
@@ -385,6 +541,21 @@ fi
 #    to use the card;
 #  - Secure Boot on: the driver built here is unsigned and would not load, so nothing is tried.
 # Sticks minted from one Debian image share its kernel (held, never updated), so one copy fits them all.
+# nvidia-own: begin
+# NVIDIA's own driver, put in by the driver fix (below), is in: its mark, or the uninstaller NVIDIA's installer leaves (a
+# PC whose first 2.3.41 start dropped the mark). Says the driver's version when it is known; false when neither is there.
+NV_UNINSTALL=${NV_UNINSTALL:-/usr/bin/nvidia-uninstall}
+nvidia_own() {
+  if [ -f "$STATE/nvidia-fix/installed" ]; then
+    timeout 5 head -c 20 "$STATE/nvidia-fix/installed" 2>/dev/null | sed -n '1s/^\([0-9][0-9]*\.[0-9][0-9.]*\).*/\1/p'
+  elif [ -x "$NV_UNINSTALL" ]; then
+    modinfo -F version nvidia 2>/dev/null | sed -n '1s/^\([0-9][0-9]*\.[0-9][0-9.]*\).*/\1/p'
+  else
+    return 1
+  fi
+  return 0
+}
+# nvidia-own: end
 NV_KERNEL=$(uname -r)
 NV_NAME=nvidia-driver-$IMAGE.tar.gz
 NV_KEPT=$STATE/nvidia/$NV_NAME
@@ -412,6 +583,8 @@ nvidia_restore() { # $1 the kept copy
   tar -xzpf "$1" -C / >> "$LOG" 2>&1 || return 1
   depmod -a "$NV_KERNEL" >> "$LOG" 2>&1
   ldconfig >> "$LOG" 2>&1
+  # nouveau holds the card on an installed Debian; on a live stick it is not loaded and this does nothing.
+  modprobe -r nouveau >> "$LOG" 2>&1
   modprobe nvidia >> "$LOG" 2>&1 || return 1
   nvidia_nodes
   say "NVIDIA's driver loaded from the kept copy in $(( $(date +%s) - t0 )) s."
@@ -428,10 +601,12 @@ OUT=$1
 KEPT=$2
 # Where a failure is remembered (with KEPT file only: elsewhere it would be in RAM, gone at power-off anyway).
 FAILED=$3
+# The node's screen (start.sh's SCREEN), or empty for none (TOMLIN installed on a Debian of the owner's).
+SCREEN=${4:-}
 K=$(uname -r)
 LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
 R=/run/tomlin-node/nvidia
-say() { echo "$(date -Is) NVIDIA: $*" >> "$LOG"; [ -w /dev/tty1 ] && echo "NVIDIA: $*" > /dev/tty1; return 0; }
+say() { echo "$(date -Is) NVIDIA: $*" >> "$LOG"; [ -n "$SCREEN" ] && [ -w "$SCREEN" ] && echo "NVIDIA: $*" > "$SCREEN"; return 0; }
 fail() {
   echo failed > "$R/state"
   say "$*"
@@ -519,9 +694,23 @@ if nvidia_card && [ ! -e /proc/driver/nvidia/version ]; then
   sb=$(od -An -t u1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | awk '{print $NF}')
   found=""
   for f in "$NV_KEPT" "$MEDIUM/nvidia/$NV_NAME"; do [ -f "$f" ] && { found=$f; break; }; done
+  # nvidia-pick: begin
+  nv_own=""
   if [ "$sb" = "1" ]; then
     echo secureboot > "$NV_RUN/state"
     say "An NVIDIA card is in this PC, but Secure Boot is on: NVIDIA's driver built here is not signed and would not load. Turn Secure Boot off in this PC's firmware once; until then the card is not used (its processor and memory are lent)."
+  elif nv_v=$(nvidia_own); then
+    # NVIDIA's own driver, put in by the driver fix (below): neither a kept copy of Debian's driver (made before the fix)
+    # is unpacked over it, nor Debian's built.
+    nv_own=yes
+    # Installed but not loaded yet (the fix put it in without a restart, say): loaded once now.
+    if modprobe nvidia >> "$LOG" 2>&1; then
+      nvidia_nodes
+      echo loaded > "$NV_RUN/state"
+    else
+      echo failed > "$NV_RUN/state"
+      say "NVIDIA's own driver${nv_v:+ $nv_v} is installed here but did not load (a new kernel DKMS could not build it for, or Secure Boot). See $LOG; the admin PC's Graphics card check says more."
+    fi
   elif [ -n "$found" ]; then
     if nvidia_restore "$found"; then echo loaded > "$NV_RUN/state"
     else
@@ -530,19 +719,15 @@ if nvidia_card && [ ! -e /proc/driver/nvidia/version ]; then
       found=""
     fi
   fi
-  if [ "$sb" != "1" ] && [ -z "$found" ]; then
+  if [ "$sb" != "1" ] && [ -z "$found" ] && [ -z "$nv_own" ]; then
     if systemctl is-active --quiet tomlin-nvidia-build 2>/dev/null; then
       echo building > "$NV_RUN/state"
       say "NVIDIA's driver is still being built in the background."
     elif [ -f "$NV_FAILED" ] && [ -n "$(find "$NV_FAILED" -mtime -7 2>/dev/null)" ]; then
       echo failed > "$NV_RUN/state"
       say "An NVIDIA card is in this PC, but building its driver failed at an earlier start ($(head -c 300 "$NV_FAILED")). It is tried again after 7 days, or on a stick minted again."
-    elif [ -f "$STATE/nvidia-fix/installed" ]; then
-      # NVIDIA's own driver, put in by the driver fix (below): Debian's is not built over it.
-      echo failed > "$NV_RUN/state"
-      say "NVIDIA's driver $(head -c 20 "$STATE/nvidia-fix/installed") is installed here but did not load (a new kernel DKMS could not build it for, or Secure Boot). See $LOG; the admin PC's Graphics card check says more."
     elif online; then
-      if systemd-run --unit=tomlin-nvidia-build --collect --no-block --property=Nice=10 /bin/sh /run/tomlin-nvidia-build.sh "$NV_KEPT" "$(cat "$KEPT_AS" 2>/dev/null)" "$NV_FAILED" >> "$LOG" 2>&1; then
+      if systemd-run --unit=tomlin-nvidia-build --collect --no-block --property=Nice=10 /bin/sh /run/tomlin-nvidia-build.sh "$NV_KEPT" "$(cat "$KEPT_AS" 2>/dev/null)" "$NV_FAILED" "$SCREEN" >> "$LOG" 2>&1; then
         echo building > "$NV_RUN/state"
         say "An NVIDIA card is in this PC: its driver is being built once in the background (10-20 minutes). TOMLIN starts now on the CPU and restarts by itself to use the card when the driver is in."
       else
@@ -554,6 +739,7 @@ if nvidia_card && [ ! -e /proc/driver/nvidia/version ]; then
       say "An NVIDIA card is in this PC, but its driver is not here yet and there is no network to fetch it: plug in a cable and start again (once). Until then the card is not used."
     fi
   fi
+  # nvidia-pick: end
 elif [ -e /proc/driver/nvidia/version ]; then
   echo loaded > "$NV_RUN/state"
   nvidia_nodes
@@ -563,8 +749,18 @@ fi
 id -u "$NODE_USER" >/dev/null 2>&1 || useradd --system --no-create-home --home-dir "$STATE" --shell /usr/sbin/nologin "$NODE_USER" >> "$LOG" 2>&1
 # The graphics cards: Vulkan and CUDA open /dev/dri and /dev/nvidia*.
 for g in video render; do getent group "$g" >/dev/null 2>&1 && usermod -aG "$g" "$NODE_USER" >> "$LOG" 2>&1; done
-mkdir -p "$STATE/home"
-chown -R "$NODE_USER:$NODE_USER" "$STATE" "$APP"
+# TOMLIN's folder is root's, and so is what root runs or unpacks from it (made so near the start, "root-own" above).
+# Everything else in it is the plain user's: its home (chats, models, backups), the copies sent from the admin PC
+# (apps), the models copied in (models), Linux updates' copy (linux-mirror) and the caches the runners keep in its home
+# folder (Mesa's, CUDA's).
+# owned: begin
+mkdir -p "$STATE/home" "$STATE/apps" "$STATE/linux-mirror" "$STATE/.cache" "$STATE/.nv"
+for e in "$STATE"/* "$STATE"/.[!.]*; do
+  [ -e "$e" ] && [ ! -L "$e" ] || continue
+  case "${e##*/}" in debs|nvidia|nvidia-fix|.minted|.minted-app|tomlin-node.json|.kept|.root-own|lost+found) ;; *) chown -hR "$NODE_USER:$NODE_USER" "$e" ;; esac
+done
+chown -hR "$NODE_USER:$NODE_USER" "$APP"
+# owned: end
 # The admin key is read by TOMLIN only.
 chown "$NODE_USER:$NODE_USER" "$OPT/tomlin-node.json" && chmod 0600 "$OPT/tomlin-node.json"
 # "Allow host to turn this PC off": TOMLIN (the plain user) may power the PC off through logind, nothing else.
@@ -589,8 +785,9 @@ if systemctl daemon-reload >> "$LOG" 2>&1 && systemctl --no-block start tomlin-n
 else
   say "Turning this PC off from the admin PC may not work on this stick (see $LOG)."
 fi
-# The node's screen: tty1 (no login prompt there on the node entries), written by TOMLIN (src/usbscreen.ts).
-chown "$NODE_USER" /dev/tty1 2>/dev/null
+# The node's screen: tty1 (no login prompt there on the node entries), written by TOMLIN (src/usbscreen.ts). Only where
+# it is TOMLIN's (SCREEN, above): an owner's own tty1 is never given to the service user.
+[ -n "$SCREEN" ] && chown "$NODE_USER" "$SCREEN" 2>/dev/null
 mkdir -p /run/tomlin-node && chown "$NODE_USER:$NODE_USER" /run/tomlin-node
 # Models streamed here from the admin PC ("Stream on demand") are held in RAM, never written to the stick: a tmpfs of up
 # to 80% of the RAM (it takes memory only as files come; /dev/shm, the fallback in src/memmodels.ts, stops at half).
@@ -599,14 +796,38 @@ grep -q ' /run/tomlin-node/models tmpfs ' /proc/mounts || mount -t tmpfs -o size
 # dmidecode (the RAM's speed, for the hardware kind) needs root: read once here for TOMLIN.
 command -v dmidecode >/dev/null 2>&1 && dmidecode -t memory > /run/tomlin-node/dmi-memory.txt 2>> "$LOG"
 
+# ---- RAM errors the kernel reports, for TOMLIN's log (src/ramwatch.ts) ----
+# A plain user cannot read the kernel's log on Debian (dmesg_restrict), so root keeps the lines about memory errors for
+# TOMLIN: those of this boot so far (the early memory test when memtest is on the kernel line, EDAC's and the machine
+# check's reports) and each one after, as the kernel writes it. Only those lines, at most 2000, in a folder of root's
+# (/run/tomlin-node is the plain user's, who could put a link there for root to write through). Started once a boot.
+# Part of TOMLIN's service: it stops with it (uninstall.sh stops that), and the next start reads the boot's lines again.
+# ramwatch: begin
+RAMW=${TOMLIN_RAM_WATCH:-/run/tomlin-ram}
+mkdir -p "$RAMW" && chown root:root "$RAMW" && chmod 0755 "$RAMW"
+if ! systemctl is-active --quiet tomlin-node-ramwatch 2>/dev/null; then
+  rm -f "$RAMW/kernel.log" "$RAMW/watching"
+  if dmesg >/dev/null 2>&1 && systemd-run --no-block --quiet --collect --unit=tomlin-node-ramwatch --property=PartOf=tomlin-node.service --description='TOMLIN node: memory error lines of the kernel log' \
+      /bin/sh -c "dmesg -w 2>/dev/null | grep --line-buffered -E 'early_memtest|bad mem addr|EDAC|Hardware Error|[Mm]achine [Cc]heck|Memory failure' | head -n 2000 > $RAMW/kernel.log" >/dev/null 2>&1; then
+    date -Is > "$RAMW/watching"
+  else
+    echo "$(date -Is) The kernel's log could not be watched for memory errors (no dmesg, or no systemd-run): TOMLIN's log says so." >> "$LOG"
+  fi
+fi
+# ramwatch: end
+
 # ---- Linux updates, only when the admin PC's owner asks (src/linuxupdate.ts) ----
 # The stick never fetches them itself: the admin PC sends Debian's signed lists and packages into the local copy
 # ($STATE/linux-mirror). TOMLIN (a plain user) can only write files there and ask this root helper for one of two jobs
 # by writing "plan" or "install" to /run/tomlin-node/linux/ask. The helper reads the copy with apt, with its own list
 # folder (the system's own sources are left alone), trusting Debian's key only, the kernel and NVIDIA's driver held.
+# On a live stick only, as the drive helper is (and the NVIDIA fix the other way round): a PC with Debian installed keeps
+# its own updates (apt, its owner's), and holding every kernel and NVIDIA package there kept them from it for good (T9-01).
+# With no door, the stick's hello does not offer it, and the admin PC says so in words (src/jobrun/copies.ts linuxOn).
 LINUX_RUN=/run/tomlin-node/linux
-mkdir -p "$LINUX_RUN" && chown "$NODE_USER:$NODE_USER" "$LINUX_RUN"
 rm -f "$LINUX_RUN/ask" "$LINUX_RUN/door"
+if [ -d "${TOMLIN_STICK_ROOT:-/run/live/medium}" ]; then
+mkdir -p "$LINUX_RUN" && chown "$NODE_USER:$NODE_USER" "$LINUX_RUN"
 (. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}") > "$LINUX_RUN/codename"
 cat > /run/tomlin-node-linux.sh <<'LINUX'
 #!/bin/sh
@@ -615,9 +836,12 @@ MIR=${TOMLIN_LINUX_MIRROR:-/var/lib/tomlin-node/linux-mirror}
 L=${TOMLIN_LINUX_APT:-/var/lib/tomlin-apt}
 U=${TOMLIN_LINUX_USER:-tomlin-node}
 LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
+[ -d "$R" ] && [ ! -L "$R" ] || exit 0
 job=$(cat "$R/ask" 2>/dev/null)
 rm -f "$R/ask"
-put() { printf '%s\n' "$2" > "$R/$1"; chown "$U" "$R/$1" 2>/dev/null; }
+# Its folder is the plain user's: a link put in its place is not followed, and each file is made new under a name no one
+# knows yet (set -C: never opened through a link left there) and moved over the old name (mv -T: a link is replaced).
+put() { t=$(mktemp -u "$R/.put.XXXXXX") || return 1; (set -C; printf '%s\n' "$2" > "$t") 2>/dev/null || return 1; chown -h "$U" "$t" 2>/dev/null; mv -fT "$t" "$R/$1"; }
 said() { put said "$*"; echo "$(date -Is) Linux updates: $*" >> "$LOG"; }
 c=$(cat "$R/codename" 2>/dev/null)
 case "$c" in ''|*[!a-z]*) put state failed; said "This stick's Debian release could not be read."; exit 0 ;; esac
@@ -625,7 +849,9 @@ K=/usr/share/keyrings/debian-archive-keyring.gpg
 mkdir -p "$L/lists/partial" "$L/archives/partial"
 for s in "debian $c" "debian $c-updates" "debian-security $c-security"; do
   set -- $s
-  echo "deb [signed-by=$K] file:$MIR/$1 $2 main contrib non-free non-free-firmware"
+  # copy:, not file: the copy is the plain user's folder, so apt copies each list and package into its own folder
+  # ($L, root's) and checks that copy; a file swapped in the copy after apt's check is never the one dpkg unpacks.
+  echo "deb [signed-by=$K] copy:$MIR/$1 $2 main contrib non-free non-free-firmware"
 done > "$L/sources.list"
 A="-o Dir::Etc::sourcelist=$L/sources.list -o Dir::Etc::sourceparts=/nonexistent -o Dir::State::Lists=$L/lists -o Dir::Cache::Archives=$L/archives -o Acquire::Languages=none -o Acquire::By-Hash=no -o APT::Get::List-Cleanup=false -o APT::Sandbox::User=root"
 export DEBIAN_FRONTEND=noninteractive
@@ -636,14 +862,18 @@ case "$job" in
     if ! apt-get $A update >> "$LOG" 2>&1; then
       put state failed; said "Debian's lists could not be read here (their signature did not check, or a file is missing). Press Check again."; exit 0
     fi
-    apt-get $A -s upgrade 2>/dev/null | sed -n 's/^Inst \([^ ]*\) .*(\([^ ]*\) .*/\1 \2/p' | while read -r p v; do
+    # Written as put writes a file: new, under a name no one knows yet, then moved over the plan.
+    t=$(mktemp -u "$R/.plan.XXXXXX") || exit 0
+    (set -C; apt-get $A -s upgrade 2>/dev/null | sed -n 's/^Inst \([^ ]*\) .*(\([^ ]*\) .*/\1 \2/p' | while read -r p v; do
       apt-cache $A show "$p=$v" 2>/dev/null | awk -v pv="$p=$v" '/^Filename:/{f=$2} /^Size:/{s=$2} /^SHA256:/{h=$2} /^$/{if(f)exit} END{if(f)print f" "s" "h" "pv}'
-    done > "$R/plan.new"
-    mv -f "$R/plan.new" "$R/plan"; chown "$U" "$R/plan" 2>/dev/null
+    done > "$t") 2>/dev/null || { put state failed; said "The list of updates could not be written here. Press Check again."; exit 0; }
+    chown -h "$U" "$t" 2>/dev/null; mv -fT "$t" "$R/plan"
     put state planned; said "$(grep -c . "$R/plan") packages to update." ;;
   install)
     if apt-get $A -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade >> "$LOG" 2>&1; then
-      rm -rf "$MIR/debian/pool" "$MIR/debian-security/pool"
+      # The copy is the plain user's folder: a part of it that is a link is not followed.
+      # As the plain user, whose folder it is: a link left in it can lead root nowhere.
+      for m in debian debian-security; do [ -L "$MIR/$m" ] || [ -L "$MIR/$m/pool" ] || runuser -u "$U" -- rm -rf "$MIR/$m/pool" >> "$LOG" 2>&1; done
       apt-get $A clean >> "$LOG" 2>&1
       put state installed; said "Installed $(grep -c . "$R/plan" 2>/dev/null) packages. The kernel and NVIDIA's driver are held (a new kernel comes with a new Mint)."
     else
@@ -658,6 +888,34 @@ if systemctl daemon-reload >> "$LOG" 2>&1 && systemctl --no-block start tomlin-n
   : > "$LINUX_RUN/door"
 else
   say "Linux updates from the admin PC may not work on this stick (see $LOG)."
+fi
+else
+# Installed: a helper an earlier start set up this boot (TOMLIN started again) is taken off too.
+systemctl stop tomlin-node-linux.path >> "$LOG" 2>&1
+rm -f /run/systemd/system/tomlin-node-linux.path /run/systemd/system/tomlin-node-linux.service /run/tomlin-node-linux.sh
+# holds-release: begin
+# An older start set that helper up here as well, and it held every kernel, header and NVIDIA package at each job and
+# never let them go (T9-01). Only a PC with its folder ($OLD_APT) ever had those holds, and they covered any hold of the
+# owner's on the same packages. They are let go once: each name logged and kept in $OLD_APT/released (the graphics card
+# check reads it for the admin PC, src/nvfix.ts readReleased), then never again. A name that could not be let go now (apt
+# busy) is tried again at the next start, the ones let go kept meanwhile in released.part.
+OLD_APT=${TOMLIN_LINUX_APT:-/var/lib/tomlin-apt}
+if [ -d "$OLD_APT" ] && [ ! -L "$OLD_APT" ] && [ ! -e "$OLD_APT/released" ] && [ ! -L "$OLD_APT/released" ] && command -v apt-mark >/dev/null 2>&1 && all=$(apt-mark showhold 2>> "$LOG"); then
+  left=0
+  for p in $(printf '%s\n' "$all" | grep -E '^(linux-image-|linux-headers-|linux-kbuild-|nvidia-|libnvidia-|firmware-nvidia-)'); do
+    if apt-mark unhold "$p" >> "$LOG" 2>&1; then
+      echo "$(date -Is) Released TOMLIN's old hold on $p" >> "$LOG"
+      echo "$p" >> "$OLD_APT/released.part"
+    else
+      left=1
+      echo "$(date -Is) TOMLIN's old hold on $p could not be released now: tried again at the next start." >> "$LOG"
+    fi
+  done
+  if [ "$left" = 0 ] && touch "$OLD_APT/released.part" && chmod 0644 "$OLD_APT/released.part" && mv -f "$OLD_APT/released.part" "$OLD_APT/released"; then
+    [ -s "$OLD_APT/released" ] && say "TOMLIN released its old holds on: $(echo $(cat "$OLD_APT/released")). Hold any again with: sudo apt-mark hold <name>"
+  fi
+fi
+# holds-release: end
 fi
 
 # ---- NVIDIA driver fix, only when the admin PC's owner asks (src/nvfix.ts) ----
@@ -682,10 +940,16 @@ D=${TOMLIN_NVFIX_DIR:-/var/lib/tomlin-node/nvidia-fix}
 U=${TOMLIN_NVFIX_USER:-tomlin-node}
 LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
 NVR=${TOMLIN_NV_RUN:-/run/tomlin-node/nvidia}
+[ -d "$R" ] && [ ! -L "$R" ] || exit 0
 job=$(cat "$R/ask" 2>/dev/null)
 rm -f "$R/ask"
 [ "$job" = fix ] || exit 0
-put() { printf '%s\n' "$2" > "$R/$1"; chown "$U" "$R/$1" 2>/dev/null; }
+# Its folder is the plain user's: a link put in its place is not followed, and each file is made new under a name no one
+# knows yet (set -C: never opened through a link left there) and moved over the old name (mv -T: a link is replaced).
+put() { t=$(mktemp -u "$R/.put.XXXXXX") || return 1; (set -C; printf '%s\n' "$2" > "$t") 2>/dev/null || return 1; chown -h "$U" "$t" 2>/dev/null; mv -fT "$t" "$R/$1"; }
+# A file kept in another folder the plain user can write (TOMLIN's own, the driver's state): the same way, and never
+# in a folder that is a link.
+keep() { [ -L "$(dirname "$1")" ] && return 1; t=$(mktemp -u "$1.XXXXXX") || return 1; (set -C; printf '%s\n' "$2" > "$t") 2>/dev/null || return 1; mv -fT "$t" "$1"; }
 said() { put said "$*"; echo "$(date -Is) NVIDIA fix: $*" >> "$LOG"; }
 step() { put step "$1"; said "$2"; }
 tomlin_up() { for u in tomlin-node-installed tomlin-node; do systemctl cat "$u" >/dev/null 2>&1 && systemctl --no-block start "$u" >> "$LOG" 2>&1; done; }
@@ -695,18 +959,21 @@ put state running
 K=$(uname -r)
 sb=$(od -An -t u1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | awk '{print $NF}')
 [ "$sb" = 1 ] && fail "Secure Boot is on: a driver built here is not signed and would not load. Turn Secure Boot off in this PC's firmware, then try again."
+[ -L "$D" ] && fail "The driver fix's folder ($D) is a link, not a folder, so nothing was done."
 mkdir -p "$D" && chmod 0700 "$D"
 RUNF=$D/NVIDIA-Linux-x86_64-$NVFIX_V.run
 export DEBIAN_FRONTEND=noninteractive
 if ! { [ -f "$RUNF" ] && [ "$(sha256sum "$RUNF" | cut -d' ' -f1)" = "$NVFIX_SUM" ]; }; then
   step get "Downloading NVIDIA's driver $NVFIX_V (380 MB) from download.nvidia.com..."
   rm -f "$RUNF" "$RUNF.part"
+  # Downloaded under a name no one knows yet, so it is never written through a link left in the folder.
+  PART=$(mktemp -u "$D/.get.XXXXXX") || fail "No name could be made for the download. Nothing was changed."
   command -v wget >/dev/null 2>&1 || command -v curl >/dev/null 2>&1 || { apt-get update >> "$LOG" 2>&1; apt-get install -y --no-install-recommends wget >> "$LOG" 2>&1; }
-  if command -v wget >/dev/null 2>&1; then wget -q -O "$RUNF.part" "$NVFIX_URL" >> "$LOG" 2>&1
-  else curl -fsSL -o "$RUNF.part" "$NVFIX_URL" >> "$LOG" 2>&1; fi || { rm -f "$RUNF.part"; fail "NVIDIA's driver could not be downloaded (no internet on this PC, or download.nvidia.com did not answer). Nothing was changed."; }
-  got=$(sha256sum "$RUNF.part" | cut -d' ' -f1)
-  [ "$got" = "$NVFIX_SUM" ] || { rm -f "$RUNF.part"; fail "The downloaded driver did not match NVIDIA's SHA-256, so it was thrown away. Nothing was changed."; }
-  mv -f "$RUNF.part" "$RUNF"
+  if command -v wget >/dev/null 2>&1; then wget -q -O "$PART" "$NVFIX_URL" >> "$LOG" 2>&1
+  else curl -fsSL -o "$PART" "$NVFIX_URL" >> "$LOG" 2>&1; fi || { rm -f "$PART"; fail "NVIDIA's driver could not be downloaded (no internet on this PC, or download.nvidia.com did not answer). Nothing was changed."; }
+  got=$(sha256sum "$PART" | cut -d' ' -f1)
+  [ "$got" = "$NVFIX_SUM" ] || { rm -f "$PART"; fail "The downloaded driver did not match NVIDIA's SHA-256, so it was thrown away. Nothing was changed."; }
+  mv -fT "$PART" "$RUNF"
 fi
 step tools "Putting in what the installer needs from Debian (the kernel's headers, a compiler, DKMS)..."
 apt-get update >> "$LOG" 2>&1
@@ -723,8 +990,10 @@ step stop "Stopping TOMLIN on this PC while the driver changes (it starts again 
 stopped=yes
 for u in tomlin-node-installed tomlin-node; do systemctl stop "$u" >> "$LOG" 2>&1; done
 step remove "Taking out Debian's NVIDIA driver..."
-old=$(dpkg-query -W -f '${Package} ${db:Status-Status}\n' 2>/dev/null | awk '$2 == "installed" && $1 ~ /^(nvidia-|libnvidia-|libcuda1|libnvcuvid1|libnvidia|libgl1-nvidia|libegl-nvidia|libgles-nvidia|libglx-nvidia|xserver-xorg-video-nvidia|firmware-nvidia-)/ { print $1 }' | tr '\n' ' ')
-echo "$old" > "$D/debian-packages"
+# The driver's own packages only: the CUDA toolkit's (nvidia-cuda-toolkit, nvidia-cuda-dev, libnvidia-ml-dev, the
+# profilers), cuDNN's and the container toolkit's share the names' start but are not the driver, and stay.
+old=$(dpkg-query -W -f '${Package} ${db:Status-Status}\n' 2>/dev/null | awk '$2 == "installed" && $1 ~ /^(nvidia-|libnvidia-|libcuda1|libnvcuvid1|libnvidia|libgl1-nvidia|libegl-nvidia|libgles-nvidia|libglx-nvidia|xserver-xorg-video-nvidia|firmware-nvidia-)/ && $1 !~ /(-dev|-doc)$|cuda-toolkit|cuda-gdb|profiler|nsight|openjdk|container|cudnn/ { print $1 }' | tr '\n' ' ')
+keep "$D/debian-packages" "$old"
 put_back() {
   [ -n "$old" ] || return 0
   say_back="Debian's driver was put back"
@@ -738,17 +1007,17 @@ if ! sh "$RUNF" $opts >> "$LOG" 2>&1; then
   put_back
   fail "NVIDIA's installer failed (see /var/log/nvidia-installer.log on this PC). $say_back."
 fi
-echo "$NVFIX_V" > "$D/installed"
+keep "$D/installed" "$NVFIX_V"
 mkdir -p "$NVR"
 if modprobe nvidia >> "$LOG" 2>&1; then
   modprobe nvidia_uvm >> "$LOG" 2>&1
   command -v nvidia-modprobe >/dev/null 2>&1 && nvidia-modprobe -u -c=0 >> "$LOG" 2>&1
   nvidia-smi -L >> "$LOG" 2>&1
-  echo loaded > "$NVR/state"
+  keep "$NVR/state" loaded
   put state done
   said "NVIDIA's driver $NVFIX_V is in and loaded: TOMLIN can use CUDA on this card."
 else
-  echo restart > "$NVR/state"
+  keep "$NVR/state" restart
   put state restart
   said "NVIDIA's driver $NVFIX_V is installed: restart this PC once to load it."
 fi
@@ -792,10 +1061,12 @@ U=${TOMLIN_DRIVE_USER:-tomlin-node}
 LOG=${TOMLIN_SETUP_LOG:-/var/log/tomlin-node-setup.log}
 MEDIUM=${TOMLIN_DRIVE_MEDIUM:-/run/live/medium}
 EFI=${TOMLIN_DRIVE_EFI:-/sys/firmware/efi}
+[ -d "$R" ] && [ ! -L "$R" ] || exit 0
 job=$(cat "$R/ask" 2>/dev/null)
 rm -f "$R/ask"
-# Each file is written new (mktemp) and moved into place: a link left in the folder by its plain user is replaced, never written through.
-put() { t=$(mktemp "$R/.put.XXXXXX") || return 1; printf '%s\n' "$2" > "$t"; chown "$U" "$t" 2>/dev/null; mv -f "$t" "$R/$1"; }
+# Its folder is the plain user's: a link put in its place is not followed, and each file is made new under a name no one
+# knows yet (set -C: never opened through a link left there) and moved over the old name (mv -T: a link is replaced).
+put() { t=$(mktemp -u "$R/.put.XXXXXX") || return 1; (set -C; printf '%s\n' "$2" > "$t") 2>/dev/null || return 1; chown -h "$U" "$t" 2>/dev/null; mv -fT "$t" "$R/$1"; }
 said() { put said "$*"; echo "$(date -Is) Install onto a drive: $*" >> "$LOG"; }
 case "$job" in
   list)
@@ -808,7 +1079,7 @@ case "$job" in
     stick=$(findmnt -n -o SOURCE "$MEDIUM" 2>/dev/null | head -n 1 | sed 's/\[.*\]$//')
     case "$stick" in *[!A-Za-z0-9/_.:-]*) stick= ;; esac
     if tree=$(lsblk -J -b -o NAME,PATH,PKNAME,TYPE,FSTYPE,SIZE,LABEL,UUID,MODEL,SERIAL,TRAN,RM,HOTPLUG,MOUNTPOINTS 2>> "$LOG") && [ -n "$tree" ]; then
-      t=$(mktemp "$R/.list.XXXXXX") && printf '{"uefi":%s,"secureBoot":%s,"stick":"%s","lsblk":%s}\n' "$uefi" "$sb" "$stick" "$tree" > "$t" && chown "$U" "$t" 2>/dev/null; mv -f "$t" "$R/list.json"
+      t=$(mktemp -u "$R/.list.XXXXXX") && (set -C; printf '{"uefi":%s,"secureBoot":%s,"stick":"%s","lsblk":%s}\n' "$uefi" "$sb" "$stick" "$tree" > "$t") 2>/dev/null && { chown -h "$U" "$t" 2>/dev/null; mv -fT "$t" "$R/list.json"; }
       put said ''; put state listed
     else
       said "This PC's drives could not be read (lsblk failed, see $LOG)."; put state failed

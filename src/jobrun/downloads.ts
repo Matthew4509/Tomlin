@@ -10,6 +10,7 @@ import { d } from './shared.ts';
 import { remoteStatus, seen } from './links.ts';
 import { wireFor } from './copies.ts';
 import { storageView } from './storage.ts';
+import { cardName } from '../pclog.ts';
 
 export interface PcDownloads {
   pc: string;
@@ -27,7 +28,12 @@ const lastSaid = new Map<string, DlLine[]>();
 /** A list asked for takes this long at most: the window is drawn without the PCs that are slow to answer. */
 const ASK_MS = 4000;
 
-const inTime = <T>(p: Promise<T>): Promise<T> => Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error('did not answer in time')), ASK_MS))]);
+/** The ask, or a refusal after ASK_MS; its timer is cleared once the ask settles (J2-33). */
+const inTime = <T>(p: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((_, no) => (timer = setTimeout(() => no(new Error('did not answer in time')), ASK_MS)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+};
 /** What a PC's hello says when it has the Remove door (/worker/dl-remove). */
 export const REMOVE_CAN = 'dl-remove';
 /**
@@ -50,13 +56,13 @@ export async function downloadsView(): Promise<{ pcs: PcDownloads[] }> {
       try {
         const lines = linesOf(await inTime(wireFor(remote).ask('/worker/dl-queue', {})));
         lastSaid.set(r.id, lines);
-        return { pc: r.id, pcName: r.name, ok: true, why: '', canRemove: can.includes(REMOVE_CAN), lines };
+        return { pc: r.id, pcName: cardName(remote ?? { id: r.id, name: r.name, url: '' }), ok: true, why: '', canRemove: can.includes(REMOVE_CAN), lines };
       } catch {
         // Said below as not answering, with its last list.
       }
     }
     const why = r.ok && can && !can.includes('dl-queue') ? 'Runs an older TOMLIN with no downloads list: update it to see one here.' : 'Not answering now: its list as it was last seen. It carries on by itself while it is on.';
-    return { pc: r.id, pcName: r.name, ok: false, why, canRemove: false, lines: lastSaid.get(r.id) ?? [] };
+    return { pc: r.id, pcName: cardName(remote ?? { id: r.id, name: r.name, url: '' }), ok: false, why, canRemove: false, lines: lastSaid.get(r.id) ?? [] };
   }));
   return { pcs: [mine, ...others.filter(p => p.lines.length || p.ok)] };
 }

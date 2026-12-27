@@ -10,8 +10,6 @@ const crypto = require('crypto');
 const APP = path.resolve(__dirname, '..', '..'); // TOMLIN's own folder
 const VERSION = JSON.parse(fs.readFileSync(path.join(APP, 'package.json'), 'utf8')).version;
 const argPort = (process.argv.find(a => /^--port=\d+$/.test(a)) || '').slice(7);
-// The demo mode of the stand-alone Myia Bridge is not part of TOMLIN: always off here.
-const DEMO = false;
 // Tests and trying things out: report windows, browsers and stops instead of doing them.
 const DRY = process.env.BRIDGE_DRYRUN === '1' || process.argv.includes('--dry-run');
 const PORT = Number(argPort || process.env.BRIDGE_PORT || 8485); // TOMLIN always sets its own
@@ -24,7 +22,7 @@ const HERE = path.resolve(process.env.BRIDGE_SELF || DATA);
 const PUBLIC = path.join(APP, 'public', 'bridge');
 
 module.exports = {
-  APP, HERE, PUBLIC, VERSION, PORT, DEMO, DRY, DEFAULT_ROOT, DATA,
+  APP, HERE, PUBLIC, VERSION, PORT, DRY, DEFAULT_ROOT, DATA,
   SETTINGS_FILE: path.join(DATA, 'settings.json'),
   RUN_FILE: path.join(DATA, 'run.json'),
   LIVE_FILE: path.join(DATA, 'live.json'),

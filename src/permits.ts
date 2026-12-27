@@ -10,13 +10,14 @@
 
 import { cleanPermitWait } from './permitwait.ts';
 import { PERMIT_WAIT_MS } from './toolsnotice.ts';
+import type { HelperCard, Picks } from './helpers.ts';
 
 /** The two first kinds: Manual or Auto, as they always were. */
 export type OldKind = 'files' | 'web';
 /** Kinds that only read. */
 export type LookKind = 'screen' | 'machine' | 'git' | 'notes' | 'subagent';
 /** Kinds that change something or run something. */
-export type ActKind = 'focus' | 'input' | 'run' | 'edit' | 'download';
+export type ActKind = 'focus' | 'input' | 'run' | 'edit' | 'download' | 'mcp';
 export type TierKind = LookKind | ActKind;
 /** What a model may be allowed to do. More kinds go here (and in KINDS) as tools are added. */
 export type Kind = OldKind | TierKind;
@@ -43,6 +44,11 @@ export interface Permissions {
   coding: boolean;
   /** How long a card waits for an answer before the answer carries on without it (ms; 0: Wait for me). src/permitwait.ts. */
   permitWait: number;
+  /**
+   * A helper whose model is loaded and whose PC is free may be waited for in the answer, up to a minute, before it goes
+   * on alone (src/helpers.ts HelperDeps.background). Off (absent) by default.
+   */
+  helperWait?: boolean;
 }
 
 export const KINDS: Array<{ kind: OldKind; name: string; what: string }> = [
@@ -56,12 +62,16 @@ export const TIER_KINDS: Array<{ kind: TierKind; name: string; what: string; act
   { kind: 'machine', name: 'Laptop helper', what: 'read a linked helper\'s menus and window state as text', acts: false, safe: 'look', tiers: ['never', 'look', 'each', 'allowed'] },
   { kind: 'git', name: 'Git (read)', what: 'read status, diff, log and history in a folder on your coding list', acts: false, safe: 'look', tiers: ['never', 'look', 'each', 'allowed'] },
   { kind: 'notes', name: 'Notes', what: 'save a research note, working notes and checked quotes in the chat\'s folder, and suggest a finding for you to save', acts: false, safe: 'look', tiers: ['never', 'look', 'each', 'allowed'] },
-  { kind: 'subagent', name: 'Subagent', what: 'have a second model check a draft against its quotes: on an available node, or queued to run on this PC after the answer', acts: false, safe: 'look', tiers: ['never', 'look', 'each', 'allowed'] },
+  { kind: 'subagent', name: 'Subagent', what: 'give tasks in words to other staff on your PCs (they can go on after the answer and read the web), and have a second model check a draft against its quotes: on an available node, or queued to run on this PC after the answer', acts: false, safe: 'look', tiers: ['never', 'look', 'each', 'allowed'] },
   { kind: 'focus', name: 'Bring a window to the front', what: 'bring a window on your list to the front (it can take the keyboard from what you are doing)', acts: true, safe: 'never', tiers: ['never', 'each'] },
   { kind: 'input', name: 'Click and type', what: 'click and press keys in a window on your list, one card for each action', acts: true, safe: 'never', tiers: ['never', 'each'] },
   { kind: 'run', name: 'Run a named command', what: 'run test, build, lint or typecheck in a folder on your coding list', acts: true, safe: 'never', tiers: ['never', 'each', 'allowed'] },
   { kind: 'edit', name: 'Edit with a diff', what: 'change a file by a patch you see first', acts: true, safe: 'never', tiers: ['never', 'each', 'allowed'] },
   { kind: 'download', name: 'Download a file', what: 'save a file from the web into the chat\'s folder (never opened or run)', acts: true, safe: 'never', tiers: ['never', 'each'] },
+  // MCP servers (Settings, MCP servers; src/mcp/kit.ts): a tool that runs code, or can change things (MCP's default for
+  // one not marked otherwise) and was not let run without a card, is asked each time whatever is chosen here; Look only
+  // offers only the tools a server marks read only.
+  { kind: 'mcp', name: 'MCP tools', what: 'use the ticked tools of the MCP servers set in Settings, MCP servers (programs on this PC, such as Blender)', acts: true, safe: 'never', tiers: ['never', 'look', 'each', 'allowed'] },
 ];
 
 /** The kinds that act (run, edit, click and type, bring to front, download). */
@@ -99,6 +109,8 @@ export function cleanPermissions(raw: unknown, was: Permissions = DEFAULT_PERMIS
     research: typeof o.research === 'boolean' ? o.research : was.research === true,
     coding: typeof o.coding === 'boolean' ? o.coding : was.coding === true,
     permitWait: cleanPermitWait(o.permitWait, was.permitWait),
+    // Kept only when on, so permissions saved before it read the same.
+    ...((typeof o.helperWait === 'boolean' ? o.helperWait : was.helperWait === true) ? { helperWait: true } : {}),
   };
 }
 
@@ -128,6 +140,20 @@ export interface CardExtra {
   detail?: string;
   /** Asked although it is allowed: the answer read text that looked like orders for an AI (Gate.hold). */
   held?: string;
+  /**
+   * The exact call the card is for (a hash of its arguments, src/mcp/kit.ts): a late Allow then covers only that same
+   * call, never another one with the same words (other code for the same tool). Never sent to the page.
+   */
+  exact?: string;
+  /** A helper card's data (src/helpers.ts HelperCard): who, where, the task and who else could do it. */
+  helper?: HelperCard;
+  /** Given the person's picks of another helper on a helper card, before its yes comes back. Never sent to the page. */
+  pick?: (picks: Picks) => void;
+  /**
+   * A background helper's web, asked once as its task is handed out (Gate.grantWeb): its yes covers that task's own
+   * searches and pages until the task ends, after the answer has ended too. The card says so ("Allow for this task").
+   */
+  grant?: boolean;
 }
 
 export interface GateOpts {
@@ -145,6 +171,12 @@ export interface GateOpts {
  */
 /** The card's reason when a file and the web were both read in one answer (SEC-01). */
 export const LOCAL_AND_WEB = 'this answer read a file on this PC and text from the web, so each new page and search is asked on its own: a page could send the file\'s words away';
+
+/**
+ * The card's reason when a helper's task is handed out with the web after this answer read a file here: its yes covers
+ * the task's searches and pages, and the helper sees only the task's words, so the person judges those words.
+ */
+export const LOCAL_FOR_HELPER = 'this answer read a file on this PC. The helper sees only the words of its task, but a web page could trick it into sending them out: allow only if the task holds nothing private';
 
 export class Gate {
   private readonly said = new Map<string, Promise<boolean>>();
@@ -203,6 +235,11 @@ export class Gate {
     if (!this.localWhy) this.localWhy = why;
   }
 
+  /** Whether the answer has read a file on this PC (readLocal): its words may hold orders the scan does not catch. */
+  get readHere(): boolean {
+    return !!this.localWhy;
+  }
+
   /** A web call. `fresh`: a search, or a page this answer has not read yet (another part of a read page is not fresh). */
   web(what: string, fresh: boolean): Promise<boolean> {
     if (this.heldWhy) return this.heldAsk('web', what);
@@ -210,9 +247,36 @@ export class Gate {
     return this.permitted('web', what);
   }
 
+  /**
+   * A background helper's web (src/helpers.ts webFirst), asked as its task is handed out, while a card can be shown.
+   * `grant`: the yes may cover the task's own later searches and pages, after this answer has ended too (src/helpers.ts
+   * webAsk), so its helper is not refused every page once nobody can be asked.
+   * - Held (text that looked like orders for an AI was read): its own card, this one use only, no grant.
+   * - After a file here was read: its own card for each task, Auto included, with LOCAL_FOR_HELPER, so the person
+   *   judges the task's words (all the helper sees) knowing why; nothing is kept.
+   * - Neither: the answer's one web yes, as before. No file was read in this answer before the task was written (a
+   *   chat's documents count as read: chat.ts), and a file read later never reaches the helper, which has only its
+   *   task's words and the web: its yes covers the task. Earlier answers' words in the chat are not counted, as for the
+   *   chat's own web calls.
+   */
+  async grantWeb(what: string, extra?: CardExtra): Promise<{ ok: boolean; grant: boolean }> {
+    if (this.heldWhy) return { ok: await this.heldAsk('web', what, extra), grant: false };
+    if (this.localWhy) {
+      const ok = await this.heldAsk('web', what, { ...extra, grant: true }, LOCAL_FOR_HELPER);
+      return { ok, grant: ok && !this.heldWhy };
+    }
+    const ok = await this.permitted('web', what, 'web', extra);
+    return { ok, grant: ok && !this.heldWhy };
+  }
+
   /** A held answer's card: any yes is for this one use only. */
   private heldAsk(kind: Kind, what: string, extra?: CardExtra, why = this.heldWhy): Promise<boolean> {
-    const p = this.queue.then(async () => (await this.o.ask(kind, what, true, { ...extra, held: why }).catch((): Permit => 'no')) !== 'no');
+    const p = this.queue.then(async () => {
+      // Orders read while a task's card waited its turn: it is shown as held, with that reason, and grants nothing.
+      const late = extra?.grant && this.heldWhy;
+      const shown: CardExtra = late ? { ...extra, grant: undefined, held: this.heldWhy } : { ...extra, held: why };
+      return (await this.o.ask(kind, what, true, shown).catch((): Permit => 'no')) !== 'no';
+    });
     this.queue = p.catch(() => false);
     return p;
   }
@@ -263,7 +327,8 @@ export class Gate {
     if (this.heldWhy) return this.heldAsk(kind, what, extra);
     if (this.outsideWhy && ACTS.has(kind)) return this.heldAsk(kind, what, extra, this.outsideWhy);
     if (tier === 'allowed') return Promise.resolve(true);
-    return tier === 'each' ? this.each(kind, what, extra) : this.permitted(kind, what);
+    // Look only: the card's own data goes with it (a helper card's choices), the yes kept for the answer as before.
+    return tier === 'each' ? this.each(kind, what, extra) : this.permitted(kind, what, kind, extra);
   }
 }
 
@@ -278,6 +343,7 @@ const DENIED_NAME: Record<TierKind, [string, string]> = {
   run: ['running a command', 'command'],
   edit: ['editing a file', 'file'],
   download: ['downloading a file', 'file'],
+  mcp: ['an MCP tool', 'program'],
 };
 
 /** What the model is told when a kind was not allowed. */

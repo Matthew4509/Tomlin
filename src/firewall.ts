@@ -115,6 +115,12 @@ export function judge(f: FirewallFacts, port: number, exe: string): FirewallChec
     problems.push(`Windows has a rule blocking Node.js (made when its "allow access" box was cancelled).`);
     fix.push(`Get-NetFirewallApplicationFilter -Program ${q(exe)} | Get-NetFirewallRule | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Disable-NetFirewallRule`);
   }
+  // A block rule on the port beats any allow rule too.
+  const portBlocks = f.portRules.filter(r => r.action.toLowerCase() === 'block');
+  if (portBlocks.length) {
+    problems.push(`Windows has a rule blocking port ${port}: ${portBlocks.map(r => r.name).join(', ')}.`);
+    for (const r of portBlocks) fix.push(`Get-NetFirewallRule -DisplayName ${q(r.name)} | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Disable-NetFirewallRule`);
+  }
   // After the fix every network is Private (or a work domain), so an allow rule must cover those.
   const after = nets.length ? nets.map(n => (n.category.toLowerCase() === 'public' ? 'Private' : n.category)) : ['Private'];
   const allowed = after.every(c => all.some(r => r.action.toLowerCase() === 'allow' && covers(r, c)));

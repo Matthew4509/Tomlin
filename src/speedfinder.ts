@@ -53,6 +53,11 @@ export interface ModelFacts extends Listed {
   cardRest?: number;
   /** Its context cache at the context it is set to. */
   ctxBytes: number;
+  /**
+   * Bytes every start puts on the card beside it (its vision add-on, an mmproj file): the chat start's own expert sum
+   * counts them (src/server/panes.ts moeFor), so the sweep does too. Not known: 0.
+   */
+  cardExtra?: number;
   /** The smallest model of the same family on this PC, with its own cache at this context; null: none here. */
   guesser: (Listed & { ctxBytes: number }) | null;
   /** Its file has its own built-in guesser (an MTP head, src/gguf.ts). */
@@ -107,7 +112,14 @@ const family = (name: string) => name.toLowerCase().split('-')[0];
 export function firstSweep(pc: PcFacts, m: ModelFacts, now: NowFacts): number {
   const card = biggest(pc);
   if (!card || !m.moe || !m.expertsPerLayer || !m.layers) return 0;
-  const fit = moeSplit({ layers: m.layers, expertLayer: m.expertsPerLayer, cardRest: m.cardRest ?? m.rest }, { cardFree: card.free + now.cardBytes, cache: now.run.kvRam ? 0 : m.ctxBytes, ubatch: 2048 });
+  // The vision add-on too (MAX-P2-1): left out, N came out short of the start's own by its size, and the step nearer the edge went over it.
+  // A saved guessing model on this card too (D-MAX b): its file, its cache and about 0.3 GB working, as the chat start counts it.
+  const r = now.run;
+  const draftHere = !!r.draft && r.draftOn !== 'ram' && (!r.draftCard?.length || r.draftCard.some(i => card.ids?.includes(i)));
+  const g: { bytes: number; ctxBytes?: number } | null = !draftHere ? null : m.guesser?.id === r.draft ? m.guesser : pc.models.find(x => x.id === r.draft) ?? null;
+  const gCache = (g?.ctxBytes ?? 0) * ((r.draftCache ?? r.cache) === 'f16' ? 1 : 17 / 32);
+  const draft = g ? g.bytes + gCache + DRAFT_WORKING : 0;
+  const fit = moeSplit({ layers: m.layers, expertLayer: m.expertsPerLayer, cardRest: m.cardRest ?? m.rest }, { cardFree: card.free + now.cardBytes, cache: r.kvRam ? 0 : m.ctxBytes, ubatch: 2048, extra: (m.cardExtra ?? 0) + draft });
   return !fit || fit.n >= m.layers ? 0 : Math.max(1, fit.n);
 }
 
@@ -150,7 +162,7 @@ export function finderCards(known: { label: string; total: number; ids: string[]
   return cards;
 }
 
-const RUNNER_NAME: Record<RunnerName, string> = { cuda: 'CUDA 12', cuda13: 'CUDA 13', vulkan: 'Vulkan' };
+const RUNNER_NAME: Record<RunnerName, string> = { cuda: 'CUDA 12', cuda13: 'CUDA 13', vulkan: 'Vulkan', rocm: 'ROCm' };
 
 /** A setup in plain words. */
 export function describeRun(run: RunOptions, names: (id: string) => string = id => id, cardNames: (ids: string[]) => string = ids => ids.join(' + ')): string {
@@ -314,7 +326,7 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
       const can = using.filter(c => !c.runners || c.runners.includes(other));
       const cannot = using.filter(c => !can.includes(c));
       const name = `${RUNNER_NAME[other]} runner (instead of ${RUNNER_NAME[inUse]})`;
-      const why = other === 'vulkan' || inUse === 'vulkan' ? 'This PC has more than one runner for its card: a model can write faster on one and read faster on the other.' : 'Two CUDA builds can run this card: the newer one may have code made for it, the older one is the one measured before.';
+      const why = other === 'vulkan' || inUse === 'vulkan' || other === 'rocm' || inUse === 'rocm' ? 'This PC has more than one runner for its card: a model can write faster on one and read faster on the other.' : 'Two CUDA builds can run this card: the newer one may have code made for it, the older one is the one measured before.';
       if (!cannot.length) rows.push({ id: `runner-${other}`, name, why, run: { ...r, runner: other }, quick: true });
       else if (can.length && can.every(c => c.ids?.length)) rows.push({ id: `runner-${other}`, name: `${name}, only on the ${names(can)}`, why: `${why} It has no code for the ${names(cannot)}, so it is tried on the rest.`, run: { ...r, runner: other, cards: can.flatMap(c => c.ids!) }, quick: true });
       else left.push({ name: `${RUNNER_NAME[other]} runner`, why: `it has no code for the ${names(cannot)}: not tried` });

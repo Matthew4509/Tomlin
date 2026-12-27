@@ -11,7 +11,8 @@ export const RELEASES_URL = 'https://api.github.com/repos/ggml-org/llama.cpp/rel
 /** Every file of a latest runner must come from here. */
 export const DOWNLOAD_FROM = 'https://github.com/ggml-org/llama.cpp/releases/download/';
 
-export const LATEST_IDS: Record<Device, string> = { cpu: 'llama-latest-cpu', vulkan: 'llama-latest-vulkan', cuda: 'llama-latest-cuda' };
+// No latest ROCm runner is offered (DEVICES below leaves it out): its id is here only so every device has one.
+export const LATEST_IDS: Record<Device, string> = { cpu: 'llama-latest-cpu', vulkan: 'llama-latest-vulkan', cuda: 'llama-latest-cuda', rocm: 'llama-latest-rocm' };
 export const LATEST_ID = /^llama-latest-(cpu|vulkan|cuda)$/;
 export const isLatestId = (id: string): boolean => LATEST_ID.test(id);
 export const DEVICES: Device[] = ['cpu', 'vulkan', 'cuda'];

@@ -3,6 +3,7 @@
 // the picture file itself is gone. Git leaves these files out (the finished work holds only the pictures), so they go
 // with the folder when it is copied. Relative names only: no folder paths, no people, no addresses.
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { writeAtomic } from './atomic.ts';
 import { join } from 'node:path';
 import type { Picture } from './gallery.ts';
 import { MODES, type Mode } from './modes.ts';
@@ -135,7 +136,8 @@ export function cleanSource(v: unknown): ImageSource | null {
 /** Writes the source beside its picture (`dir` is the picture's folder). */
 export async function writeSource(dir: string, s: ImageSource): Promise<string> {
   const name = sourceName(s.file);
-  await writeFile(join(dir, name), `${JSON.stringify(s, null, 2)}\n`);
+  // Whole or not at all: a crash part way never leaves a cut source that reads as none (stable review D3).
+  await writeAtomic(join(dir, name), `${JSON.stringify(s, null, 2)}\n`);
   return name;
 }
 

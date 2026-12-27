@@ -15,6 +15,7 @@ import { images } from './panes.ts';
 import { jobRoutes } from './jobs.ts';
 import type { Drawn } from './pictures.ts';
 import { seenNow, styleFits } from './pairing.ts';
+import { notSaved } from '../log.ts';
 
 const DIR = join(HOME.data, 'stylesamples');
 
@@ -48,7 +49,7 @@ export async function keepSample(styleId: string, pic: Picture, drawn: Drawn): P
   await writeAtomic(join(dir, r.file), data);
   await writeAtomic(join(dir, `${r.style}.json`), JSON.stringify(r, null, 1));
   // The gallery picture says its style too, as its record does, so a clip started from it knows (src/pairing.ts).
-  await images.gallery.update(pic.id, { style: r.style }).catch(() => undefined);
+  await images.gallery.update(pic.id, { style: r.style }).catch(notSaved('pictures', 'the picture record'));
   return { record: r, styleName: pickedStyle(r.style)!.name };
 }
 

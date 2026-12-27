@@ -2,10 +2,11 @@
 // touched, nothing is run, nothing is deleted. The plain functions are tested in test/workspace.test.ts.
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, realpathSync } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { writeAtomic } from './atomic.ts';
 import { trimBaks } from './bakcopies.ts';
+import { isInside } from './isinside.ts';
 
 /** Text files only. */
 // Code in more languages (an answer's code block saved from the chat): source files only, nothing Windows runs on a
@@ -16,6 +17,10 @@ export const MAX_BYTES = 1 << 20;
 const MAX_LISTED = 500;
 /** How many files list_files looks at to pick the newest MAX_LISTED: past it the walk stops and says there are more (FILES-S13). */
 const MAX_SEEN = 25_000;
+/** How many names (files and folders of any kind) list_files reads before it stops and says there are more: a drive of photos holds no text files to count (files audit F14). */
+const MAX_VISITED = 200_000;
+/** Windows' own folders at the top of a drive: deleted files and restore points, never a chat's to list or read (files audit F14). */
+const SYSTEM_DIRS = /^(\$recycle\.bin|system volume information|\$windows\.~bt|\$windows\.~ws)$/i;
 // A project three folders deep keeps its specialists' work two deeper (src/folders.ts): clients/acme/site/specialists/writer,
 // and a character's pictures three deeper: clients/acme/site/specialists/characters/Ember/card.json (seven parts).
 const MAX_DEPTH = 6;
@@ -30,10 +35,13 @@ export interface Entry {
   path: string;
   bytes: number;
   at: string;
+  /** Set when it is not a text file (listAll with anyKind): a picture, a .blend file and the like, listed but not read as text. */
+  other?: true;
 }
 
 /** A relative path inside the workspace, or null when it is not one (absolute, "..", hidden, odd characters, not a text file). */
-const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i;
+// Spaces before the dot count too: Windows 10 takes "con .txt" for the console itself (files audit F18).
+const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(\..*)?$/i;
 /** Whether this is one of Windows' device names (CON, NUL, COM1 ...), which can never be a file or a folder. */
 export const isDeviceName = (name: string): boolean => RESERVED.test(name.trim());
 
@@ -47,7 +55,7 @@ export function cleanPath(input: unknown, mustBeText = true): string | null {
   if (parts.length > MAX_DEPTH + 1 || parts.some(p => p.length > 255)) return null;
   // Windows' device names (CON, AUX, NUL, COM1, LPT1 ...), with or without an extension, are not files: a save made a file
   // that Explorer could not open or delete (found by the flows soak, aux.md and CON.txt).
-  if (parts.some(p => RESERVED.test(p))) return null;
+  if (parts.some(p => RESERVED.test(p) || SYSTEM_DIRS.test(p))) return null;
   if (mustBeText && !TEXT_EXT.has(extname(raw).toLowerCase())) return null;
   return parts.join('/');
 }
@@ -186,7 +194,7 @@ export async function inside(root: string, rel: unknown, mustBeText = true, env:
   const base = await realpath(root).catch(() => null);
   if (!base) return null;
   const full = resolve(base, ...clean.split('/'));
-  if (relative(base, full).startsWith('..')) return null;
+  if (!isInside(full, base)) return null;
   // The top of a drive ("D:\") already ends in the separator: a file under it is "D:\x", not "D:\\x".
   const under = base.endsWith(sep) ? base : base + sep;
   const isIn = (real: string) => real === base || real.startsWith(under);
@@ -234,9 +242,18 @@ export async function filesUnder(root: string, rel: string): Promise<{ files: st
   return out;
 }
 
-/** The text files in the workspace, newest first. */
+/** The text files in the workspace, newest first: at most MAX_LISTED, for browsing (use listEvery to find files). */
 export async function list(root: string): Promise<Entry[]> {
   return (await listAll(root)).files;
+}
+
+/**
+ * Every text file the walk sees (up to MAX_SEEN, newest first), not only the newest MAX_LISTED: for a page or a check
+ * that looks for files by name (a project's plan, the pages to preview, what a project's specialists handed in), where a
+ * code project's 500 newest files left the rest out with no word. `folder`: only that folder, as listAll.
+ */
+export async function listEvery(root: string, folder = ''): Promise<Entry[]> {
+  return (await listAll(root, folder, true)).files;
 }
 
 /**
@@ -245,17 +262,24 @@ export async function list(root: string): Promise<Entry[]> {
  * not a folder there. A model asked about one folder had to pick it out of the whole list, and most counted wrong
  * (tool sweep, 5 Dec 2026).
  */
-export async function listAll(root: string, folder = ''): Promise<{ files: Entry[]; more: boolean; missing?: boolean }> {
+// `anyKind`: files that are not text are listed too, marked `other` (list_files: a chat folder holding only a render
+// read "(empty)", and the model told the person its render had failed). The page's lists keep to text files.
+export async function listAll(root: string, folder = '', every = false, anyKind = false): Promise<{ files: Entry[]; more: boolean; missing?: boolean }> {
   const out: Entry[] = [];
   const want = folder.replace(/\\/g, '/').replace(/^(?:\.?\/)+|\/+$/g, '');
   let start = root;
+  // Paths are given from where the walk's top is: the folder as named, or its real place when one folder of it is walked
+  // (inside() gives that), so a chat folder reached through a junction or subst drive lists paths it can open (CHAT-P2-7).
+  let from = root;
   if (want && want !== '.') {
     const probe = await inside(root, `${want}/x`, false);
     const s = probe ? await stat(dirname(probe)).catch(() => null) : null;
     if (!probe || !s?.isDirectory() || want.split('/').some(p => p.startsWith('.') || p === 'node_modules')) return { files: [], more: false, missing: true };
     start = dirname(probe);
+    from = await realpath(root).catch(() => root);
   }
   let more = false;
+  let visited = 0;
   const walk = async (dir: string, depth: number): Promise<void> => {
     let names: import('node:fs').Dirent[];
     try {
@@ -265,11 +289,12 @@ export async function listAll(root: string, folder = ''): Promise<{ files: Entry
     }
     for (const d of names) {
       if (more) return;
-      if (d.name.startsWith('.') || d.name === 'node_modules') continue;
+      if (++visited > MAX_VISITED) return void (more = true);
+      if (d.name.startsWith('.') || d.name === 'node_modules' || SYSTEM_DIRS.test(d.name)) continue;
       const full = join(dir, d.name);
       if (d.isDirectory()) {
         if (depth < MAX_DEPTH) await walk(full, depth + 1);
-      } else if (d.isFile() && TEXT_EXT.has(extname(d.name).toLowerCase())) {
+      } else if (d.isFile() && (anyKind || TEXT_EXT.has(extname(d.name).toLowerCase()))) {
         // Up to MAX_SEEN are looked at, so the newest MAX_LISTED of them are listed (the first 500 found were not the
         // newest); past it, one more file is enough to say there are more.
         if (out.length >= MAX_SEEN) {
@@ -277,23 +302,78 @@ export async function listAll(root: string, folder = ''): Promise<{ files: Entry
           return;
         }
         const s = await stat(full).catch(() => null);
-        if (s) out.push({ path: relative(root, full).split(sep).join('/'), bytes: s.size, at: s.mtime.toISOString() });
+        if (s) out.push({ path: relative(from, full).split(sep).join('/'), bytes: s.size, at: s.mtime.toISOString(), ...(TEXT_EXT.has(extname(d.name).toLowerCase()) ? {} : { other: true as const }) });
       }
     }
   };
-  await walk(start, 0);
+  // Depth is counted from the top, as cleanPath counts it, so nothing is listed that read_file cannot open.
+  await walk(start, want && want !== '.' ? want.split('/').filter(Boolean).length : 0);
   const sorted = out.sort((a, b) => b.at.localeCompare(a.at));
+  if (every) return { files: sorted, more };
   return { files: sorted.slice(0, MAX_LISTED), more: more || sorted.length > MAX_LISTED };
 }
 
-export async function read(root: string, given: unknown): Promise<{ path: string; text: string } | { error: string; big?: true }> {
+/**
+ * How a file's letters are written down: UTF-8 (most files), UTF-16 with its mark at the start (Windows PowerShell 5.1's
+ * `>` writes it), the old Windows code ("ANSI", Windows-1252: Excel's CSV, old notes and .ini files), or 'mixed': bytes
+ * that are partly UTF-8 and partly not, which no one code reads right. Read as UTF-8 alone, an ANSI file's é and £ came
+ * back as "�", and any edit wrote that over every one of them in the whole file (files audit F2, F12).
+ */
+export type TextCode = 'utf8' | 'utf16le' | 'utf16be' | 'ansi' | 'mixed';
+
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const ANSI = new TextDecoder('windows-1252');
+/** Each of the 256 bytes as Windows-1252 reads it (every byte its own letter, so a file read so is written back byte for byte). */
+const ANSI_BYTE = new Map([...ANSI.decode(Uint8Array.from({ length: 256 }, (_, i) => i))].map((ch, i) => [ch, i]));
+/** A UTF-8 letter of two to four bytes, read as single bytes: in an ANSI file such a run is all but never there by chance. */
+// Only the runs UTF-8 writes for Western letters and signs: é and the like (C3 xx), the non-breaking space, £ and «
+// (C2 xx), Œ and Š (C5 xx), and curly quotes, dashes and € (E2 80 to 82 xx). Any lead byte then any follow byte took
+// real ANSI text such as "é« " for mixed (files round 2, P3).
+const UTF8_RUN = /[\xc2\xc3\xc5][\x80-\xbf]|\xe2[\x80-\x82][\x80-\xbf]/;
+
+/** A file's bytes as text, and how they were written (TextCode). UTF-8's mark at the start, when there is one, is kept in the text as before. */
+export function decodeText(buf: Buffer): { text: string; code: TextCode } {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe && buf.length % 2 === 0) return { text: buf.subarray(2).toString('utf16le'), code: 'utf16le' };
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff && buf.length % 2 === 0) return { text: Buffer.from(buf.subarray(2)).swap16().toString('utf16le'), code: 'utf16be' };
+  try {
+    return { text: UTF8.decode(buf), code: 'utf8' };
+  } catch {
+    // Not UTF-8 throughout.
+  }
+  if (UTF8_RUN.test(buf.toString('latin1'))) return { text: buf.toString('utf8'), code: 'mixed' };
+  return { text: ANSI.decode(buf), code: 'ansi' };
+}
+
+/** `text` written in `code`, or the first letter that code cannot hold. 'mixed' is never written. */
+export function encodeText(text: string, code: TextCode): Buffer | { cannot: string } {
+  if (code === 'utf16le') return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+  if (code === 'utf16be') return Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()]);
+  if (code === 'ansi') {
+    const out = Buffer.alloc(text.length);
+    let n = 0;
+    for (const ch of text) {
+      const b = ANSI_BYTE.get(ch);
+      if (b === undefined) return { cannot: ch };
+      out[n++] = b;
+    }
+    return out.subarray(0, n);
+  }
+  if (code === 'mixed') return { cannot: '' };
+  return Buffer.from(text, 'utf8');
+}
+
+/** Said when a file whose bytes are partly UTF-8 and partly not would be saved: no one way of writing it keeps its letters. */
+const MIXED_WHY = (path: string) => `Not saved: ${path} is written partly in UTF-8 and partly in another code, so saving it here could garble its letters. Change it in the program that made it.`;
+
+export async function read(root: string, given: unknown): Promise<{ path: string; text: string; code?: TextCode } | { error: string; big?: true }> {
   const rel = await longRel(root, given);
   const full = await inside(root, rel);
   if (!full) return { error: 'That is not a text file in the workspace.' };
   const s = await stat(full).catch(() => null);
   if (!s?.isFile()) return { error: 'There is no such file.' };
   if (s.size > MAX_BYTES) return { error: 'That file is over 1 MB, too big to edit here.', big: true };
-  return { path: cleanPath(rel)!, text: await readFile(full, 'utf8') };
+  const { text, code } = decodeText(await readFile(full));
+  return { path: cleanPath(rel)!, text, ...(code === 'utf8' ? {} : { code }) };
 }
 
 /**
@@ -332,20 +412,94 @@ async function keepOriginal(full: string): Promise<void> {
   if (!now || (was !== undefined && hashOf(now) === was)) return;
   const copy = `${full}.original.bak`;
   if (was === undefined && (await stat(copy).then(s => s.isFile(), () => false))) return;
-  await copyFile(full, copy).catch(() => undefined);
+  await copyAside(full, copy).catch(() => undefined);
 }
 
 /**
- * Undo, pressed under an answer for a file a model changed: the file as it was (its .bak) is put back. Nothing is lost:
- * the model's version becomes the .bak, and the .bak before it is kept under a time stamp (save with keepOlder).
+ * The copies of `full` that saves keep beside it, newest first: its .bak, its time-stamped .bak copies and its
+ * .original.bak.
  */
-export async function undoSave(root: string, rel: unknown): Promise<{ path: string } | { error: string }> {
+async function copiesOf(full: string): Promise<string[]> {
+  const name = basename(full).toLowerCase();
+  const stamped = (await readdir(dirname(full)).catch(() => [] as string[]))
+    .filter(n => n.toLowerCase().startsWith(`${name}.`) && /^\.\d{14}\.bak$/.test(n.slice(name.length).toLowerCase()))
+    .sort((a, b) => b.toLowerCase().localeCompare(a.toLowerCase()));
+  return [`${full}.bak`, ...stamped.map(n => join(dirname(full), n)), `${full}.original.bak`];
+}
+
+/**
+ * Undo, pressed under an answer for a file its model changed. `was`: the hash of the file's bytes before that answer
+ * first changed it; `now`: after its last change (FileTurn.undoList). Only when the file still holds what the answer
+ * left is anything put back, and then the bytes it started from, found by their hash among the copies kept beside it:
+ * never simply the .bak, which a later save (the answer's own second one, the person's in Files, another chat's) has
+ * moved on (files audit F3: Undo gave the model's first version, or took another chat's work out). Nothing is lost: the
+ * file as it is becomes the .bak, and the .bak before it is kept under a time stamp.
+ */
+export async function undoSave(root: string, rel: unknown, want: { was: string; now: string }): Promise<{ path: string } | { error: string }> {
   const full = await inside(root, rel);
   if (!full) return { error: 'That is not a file in this chat\'s folder.' };
-  const bak = await readFile(`${full}.bak`, 'utf8').catch(() => null);
-  if (bak === null) return { error: 'There is no earlier copy of that file to put back.' };
-  const r = await save(root, rel, bak, false, true, true);
-  return 'error' in r ? r : { path: r.path };
+  const path = cleanPath(rel)!;
+  const there = await readFile(full).catch(() => null);
+  if (!there) return { error: `${path} is not there any more, so nothing was put back.` };
+  if (hashOf(there) !== want.now) return { error: `${path} has changed since that answer (by you, another chat or a later answer), so Undo would take those changes out too. Nothing was put back. Its earlier versions are beside it as .bak copies, and in the project's save points.` };
+  let before: Buffer | null = null;
+  for (const copy of await copiesOf(full)) {
+    const b = await readFile(copy).catch(() => null);
+    if (b && hashOf(b) === want.was) {
+      before = b;
+      break;
+    }
+  }
+  if (!before) return { error: `The copy of ${path} from before that answer is gone (only the newest copies are kept), so nothing was put back.` };
+  await keepCopies(full, true, true);
+  await writeAtomic(full, before);
+  lastWritten.delete(full.toLowerCase());
+  return { path };
+}
+
+/**
+ * Before a file is written over: the person's own text kept as .original.bak (a model's save, keepOriginal), the .bak
+ * the last save left kept under a time stamp (keepOlder), and the file as it is now made the .bak.
+ */
+async function keepCopies(full: string, keepOlder: boolean, person: boolean, pin?: string): Promise<void> {
+  if (keepOlder && !person) await keepOriginal(full);
+  // keepOlder (a model's save): the .bak the last save left is not lost to this one, it is kept under a time stamp.
+  if (keepOlder && (await stat(`${full}.bak`).then(s => s.isFile(), () => false))) {
+    // Two saves in one second (one answer can hold both) would share a stamp and lose the older copy: the next free
+    // second is taken instead, so the stamps stay 14 digits and in order.
+    // Later than the newest stamp there too, so a clock set back never makes the new copy the first to be let go.
+    let at = Math.max(Date.now(), (await newestStamp(full)) + 1000);
+    const stamped = () => `${full}.${new Date(at).toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}.bak`;
+    while (await stat(stamped()).then(() => true, () => false)) at += 1000;
+    await copyFile(`${full}.bak`, stamped(), fsConstants.COPYFILE_EXCL);
+    await trimBaks(full, undefined, pin ? await copiesHolding(full, pin) : undefined);
+  }
+  await copyAside(full, `${full}.bak`);
+}
+
+/** The newest time stamp among `full`'s stamped .bak copies, in ms (0 when none). */
+async function newestStamp(full: string): Promise<number> {
+  const stamped = (await copiesOf(full)).slice(1, -1);
+  const m = stamped.length ? /\.(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\.bak$/.exec(stamped[0]) : null;
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0;
+}
+
+/** The names (in lower case) of `full`'s stamped copies whose bytes have this hash: kept by trimBaks (files round 2, F3). */
+async function copiesHolding(full: string, hash: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const copy of (await copiesOf(full)).slice(1, -1)) {
+    const b = await readFile(copy).catch(() => null);
+    if (b && hashOf(b) === hash) out.add(basename(copy).toLowerCase());
+  }
+  return out;
+}
+
+/**
+ * A copy of `full` beside it, written as a new file swapped in (writeAtomic), never through the one there: a .bak that is
+ * a hard link to a file outside the folder had that file written over by the next save (files audit F9).
+ */
+async function copyAside(full: string, copy: string): Promise<void> {
+  await writeAtomic(copy, await readFile(full));
 }
 
 /** Saves a file (new or changed). The file as it was is kept once as "name.ext.bak" next to it. */
@@ -354,6 +508,13 @@ export async function undoSave(root: string, rel: unknown): Promise<{ path: stri
  * (outside audit DATA-04, 17 Dec 2026).
  */
 export async function save(root: string, given: unknown, text: unknown, mayCreate = true, keepOlder = false, person = false, onlyNew = false): Promise<{ path: string; created: boolean } | { error: string }> {
+  const r = await saveHashed(root, given, text, mayCreate, keepOlder, person, onlyNew);
+  return 'error' in r ? r : { path: r.path, created: r.created };
+}
+
+/** save, also giving the hash of the file's bytes before (`was`, when it was there) and after (`now`): for Undo (FileTurn). */
+/** `pin`: the hash of a copy never to let go (the answer's start, which its Undo puts back). */
+export async function saveHashed(root: string, given: unknown, text: unknown, mayCreate = true, keepOlder = false, person = false, onlyNew = false, pin?: string): Promise<{ path: string; created: boolean; was?: string; now: string } | { error: string }> {
   const rel = await longRel(root, given);
   const full = await inside(root, rel);
   if (!full) return { error: 'Use a plain file name with a text or code ending (.md, .txt, .html, .css, .js, .ts, .py, .php, .sql, .json, .java, .cs, .go and the like), inside the workspace.' };
@@ -363,22 +524,121 @@ export async function save(root: string, given: unknown, text: unknown, mayCreat
   const exists = await stat(full).then(s => s.isFile(), () => false);
   if (!exists && !mayCreate) return { error: 'There is no such file.' };
   if (exists && onlyNew) return { error: `There is already a file called ${cleanPath(rel)}. Open it from the list, or type another name.` };
+  // A changed file is written back the way it was written (UTF-8, UTF-16 or the old Windows code), never turned into
+  // another: read as UTF-8, an ANSI file's every é became "�" (files audit F2, F12).
+  const old = exists ? await readFile(full).catch(() => Buffer.alloc(0)) : null;
+  const code = old ? decodeText(old).code : 'utf8';
+  if (code === 'mixed') return { error: MIXED_WHY(cleanPath(rel)!) };
+  // UTF-8's mark at the start, when the file had one, is put back: a model sends the text without it (files round 2).
+  const bom = code === 'utf8' && !!old && old.length >= 3 && old[0] === 0xef && old[1] === 0xbb && old[2] === 0xbf && !text.startsWith('\ufeff');
+  const bytes = encodeText(bom ? `\ufeff${text}` : text, code);
+  if (!Buffer.isBuffer(bytes)) return { error: `Not saved: ${cleanPath(rel)} is written in the old Windows code (ANSI), which cannot hold "${bytes.cannot}". Leave that letter out, or save the file as UTF-8 in the program that made it.` };
+  if (bytes.length > MAX_BYTES) return { error: 'That is over 1 MB, too big to save here.' };
   await mkdir(dirname(full), { recursive: true });
-  if (exists && keepOlder && !person) await keepOriginal(full);
-  // keepOlder (a model's save): the .bak the last save left is not lost to this one, it is kept under a time stamp.
-  if (exists && keepOlder && (await stat(`${full}.bak`).then(s => s.isFile(), () => false))) {
-    // Two saves in one second (one answer can hold both) would share a stamp and lose the older copy: the next free
-    // second is taken instead, so the stamps stay 14 digits and in order.
-    let at = Date.now();
-    const stamped = () => `${full}.${new Date(at).toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}.bak`;
-    while (await stat(stamped()).then(() => true, () => false)) at += 1000;
-    await copyFile(`${full}.bak`, stamped(), fsConstants.COPYFILE_EXCL);
-    await trimBaks(full);
-  }
-  if (exists) await copyFile(full, `${full}.bak`);
-  await writeAtomic(full, text);
+  if (exists) await keepCopies(full, keepOlder, person, pin);
+  await writeAtomic(full, bytes);
   if (person) lastWritten.delete(full.toLowerCase());
-  else lastWritten.set(full.toLowerCase(), hashOf(text));
+  else lastWritten.set(full.toLowerCase(), hashOf(bytes));
   if (!person) onSaved?.(full);
-  return { path: cleanPath(rel)!, created: !exists };
+  return { path: cleanPath(rel)!, created: !exists, ...(old ? { was: hashOf(old) } : {}), now: hashOf(bytes) };
+}
+
+/**
+ * Copies the file `from` into the workspace as `rel` (any kind of file), never over one there: a name taken goes to
+ * "<name> 2.<ending>", "<name> 3.<ending>" ... The path it got, or null when no name inside the workspace is free. The blog
+ * writer's picture went over a same-named file beside the post, with no copy kept (files audit F15).
+ */
+export async function copyInNew(root: string, rel: string, from: string): Promise<string | null> {
+  const ext = extname(rel);
+  const stem = rel.slice(0, rel.length - ext.length);
+  for (let n = 1; n <= 99; n++) {
+    const name = n === 1 ? rel : `${stem} ${n}${ext}`;
+    const dest = await inside(root, name, false);
+    if (!dest) return null;
+    await mkdir(dirname(dest), { recursive: true });
+    try {
+      await copyFile(from, dest, fsConstants.COPYFILE_EXCL);
+      return name;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
+  return null;
+}
+
+/** The most " 2", " 3" ... names saveNew tries. */
+export const MAX_NEW_NAMES = 999;
+
+/**
+ * `base` numbered: "<name> <n>.<ending>", its name cut short when the number would make it too long for a file name.
+ * Null when it cannot be cut short enough.
+ */
+function numbered(base: string, n: number): string | null {
+  const slash = base.lastIndexOf('/') + 1;
+  const ext = extname(base);
+  const folder = base.slice(0, slash);
+  const tail = ` ${n}${ext}`;
+  // 255 is the most a name may have; 25 of it are kept for the copy writeAtomic writes beside it (".<pid>-<hex>.tmp").
+  const room = Math.min(255 - 25 - tail.length, MAX_PATH_CHARS - folder.length - tail.length);
+  // Never half a character, never a name ending in a space or a dot (cleanPath refuses those).
+  const stem = base.slice(slash, base.length - ext.length).slice(0, Math.max(0, room)).replace(/[\uD800-\uDBFF]$/, '').replace(/[ .]+$/, '');
+  return stem ? cleanPath(`${folder}${stem}${tail}`) : null;
+}
+
+/** Removes a file, tried again while a virus scanner or the indexer holds it (as writeAtomic's swap is). */
+async function removeHeld(full: string): Promise<void> {
+  for (let i = 1; ; i++) {
+    try {
+      return await rm(full, { force: true });
+    } catch (e) {
+      if (i >= 15 || !['EPERM', 'EBUSY', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      await new Promise(r => setTimeout(r, 40 * i));
+    }
+  }
+}
+
+/**
+ * Saves TOMLIN's own new file (a note, a whole chat, a first answer) and never over another: a name already there, of
+ * any size or one that cannot be read, is taken, and " 2", " 3" ... goes before the ending instead (the name cut short
+ * when the number would make it too long; a numbered name that is a link out of the folder is passed by). The name is
+ * claimed by making an empty file only if it is not there, so two saves at once never share one; the words are then
+ * written whole or not at all (writeAtomic), and a failed write takes the claim away. A file there with the very same
+ * words is this save already made (a second press), and its name comes back. The same checks as save.
+ */
+export async function saveNew(root: string, given: unknown, text: unknown): Promise<{ path: string; created: boolean } | { error: string }> {
+  const base = cleanPath(await longRel(root, given));
+  const where = 'Use a plain file name with a text or code ending (.md, .txt, .html, .css, .js, .ts, .py, .php, .sql, .json, .java, .cs, .go and the like), inside the workspace.';
+  if (!base) return { error: where };
+  if (isProfileScript(base)) return { error: 'A PowerShell profile is not saved here: PowerShell runs it by itself each time it opens. Save the script under another name.' };
+  if (typeof text !== 'string') return { error: 'There is no text to save.' };
+  if (Buffer.byteLength(text) > MAX_BYTES) return { error: 'That is over 1 MB, too big to save here.' };
+  for (let n = 1; n <= MAX_NEW_NAMES; n++) {
+    const rel = n === 1 ? base : numbered(base, n);
+    // A longer number only makes it longer.
+    if (!rel) return { error: 'That name is taken and too long to number.' };
+    const full = await inside(root, rel);
+    if (!full) {
+      if (n === 1) return { error: where };
+      continue;
+    }
+    await mkdir(dirname(full), { recursive: true });
+    try {
+      await (await open(full, 'wx')).close();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST' && !(await stat(full).then(() => true, () => false))) throw e;
+      const there = await stat(full).catch(() => null);
+      if (there?.isFile() && there.size === Buffer.byteLength(text) && (await readFile(full, 'utf8').catch(() => null)) === text) return { path: rel, created: false };
+      continue;
+    }
+    try {
+      await writeAtomic(full, text);
+    } catch (e) {
+      await removeHeld(full).catch(() => undefined);
+      throw e;
+    }
+    lastWritten.set(full.toLowerCase(), hashOf(text));
+    onSaved?.(full);
+    return { path: rel, created: true };
+  }
+  return { error: `There are already ${MAX_NEW_NAMES} files called ${base} here. Move some, then save again.` };
 }

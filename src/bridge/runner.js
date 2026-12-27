@@ -46,14 +46,9 @@ async function startNow(p, entry, open, place) {
     return { ok: false, portInUse: all[0], url: localUrl(entry), error: (all.length > 1 ? 'Ports ' + all.join(', ') + ' are all in use' : 'Port ' + all[0] + ' is already in use') + ', so ' + p.name + ' was not started. If it is already running, use Open in browser; otherwise stop whatever holds the port.' };
   }
   if (cmd.port !== entry.port) note = 'Port ' + entry.port + ' was busy, so it started on ' + cmd.port + '.';
-  // The project's Local secrets (Push live, Secrets) reach the local copy as environment variables, so its code reads
-  // them with getenv() the same way the live site does. They are never written into the project. A launch file's own
-  // env (a PORT for a React dev server) goes under them: the person's Local secrets win.
-  let env = cmd.env ? { ...process.env, ...cmd.env } : process.env;
-  try {
-    const local = await require('./hosting/secrets').values(p.dir, 'local');
-    if (Object.keys(local).length) env = { ...process.env, ...(cmd.env || {}), ...local };
-  } catch (e) { note = (note ? note + ' ' : '') + 'Its Local secrets could not be opened (' + e.message + '), so it started without them.'; }
+  // A launch file's own env (a PORT for a React dev server) goes over this PC's. (Push live and its Secrets, which
+  // added a project's Local secrets here, were taken out on 27 Dec 2026.)
+  const env = cmd.env ? { ...process.env, ...cmd.env } : process.env;
   if (running.get(p.id) !== place) return { ok: false, error: p.name + ' was stopped before it started.' }; // Stop pressed during the checks
   const log = path.join(cfg.DATA, 'logs', p.id + '.log');
   const out = fs.openSync(log, 'w');
@@ -62,19 +57,20 @@ async function startNow(p, entry, open, place) {
   // them into node + the tool's own script, or refuses arguments a shell would read as commands.
   const run = os.runnable(cmd.exe, cmd.args, cmd.cwd || p.dir);
   if (run.error) { fs.closeSync(out); return { ok: false, error: 'Could not start "' + cmd.exe + '": ' + run.error + ' Check the entry in ' + cmd.from + '.' }; }
+  // The child gets its own copy of the log handle at the start, so TOMLIN's is closed straight after, once.
   try {
     child = spawn(run.exe, run.args, { cwd: cmd.cwd || p.dir, env, stdio: ['ignore', out, out], windowsHide: true, shell: false, windowsVerbatimArguments: !!run.windowsVerbatimArguments });
   } catch (e) {
-    fs.closeSync(out);
     return { ok: false, error: 'Could not start "' + cmd.exe + '": ' + e.message + '. Check the path in ' + cmd.from + '.' };
+  } finally {
+    fs.closeSync(out);
   }
   const url = localUrl(cmd);
   const rec = { child, pid: child.pid, port: cmd.port, name: cmd.name, started: new Date().toISOString(), log, url };
   running.set(p.id, rec);
   let spawnError = null, exited = false;
-  // A program that cannot start fires "error" and never "exit", so the log handle is closed in both places.
-  child.on('error', e => { spawnError = e; try { fs.closeSync(out); } catch {} });
-  child.on('exit', code => { exited = true; rec.exitCode = code; if (running.get(p.id) === rec) running.delete(p.id); try { fs.closeSync(out); } catch {} });
+  child.on('error', e => { spawnError = e; });
+  child.on('exit', code => { exited = true; rec.exitCode = code; if (running.get(p.id) === rec) running.delete(p.id); });
   // Stops waiting as soon as the program fails to start, exits, or is stopped from the page. A React dev server
   // takes about 20 s to open its port on a busy PC, so a program that is still running gets a minute.
   const up = await waitForPort(cmd.port, START_WAIT,() => !!spawnError || exited || running.get(p.id) !== rec);
@@ -125,7 +121,7 @@ function protectedWhy(o) {
   if (o.pid === process.pid || o.pid === process.ppid) return 'it is TOMLIN itself';
   const sys = os.systemProcessWhy(o);
   if (sys) return sys;
-  if (/myia bridge[\\/]+server\.js|\bserver\.js\b/i.test(o.cmd || '') && /myia bridge/i.test(o.cmd || '')) return 'it is another Myia Bridge';
+  if (/\bserver\.js\b/i.test(o.cmd || '') && /myia bridge/i.test(o.cmd || '')) return 'it is another Myia Bridge';
   return null;
 }
 // Project start ports that something other than the Bridge is holding, with the project(s) each belongs to.

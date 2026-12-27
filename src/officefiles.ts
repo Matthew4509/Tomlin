@@ -153,8 +153,11 @@ export function docxText(bytes: Uint8Array, ms = OFFICE_TIME_MS): string {
   let inText = false;
   // Tables may sit inside tables: each level keeps its own row and cell.
   const tables: Array<{ row: string[]; cell: string[] }> = [];
+  // The tags' prefix is the one the file binds to WordprocessingML: Word, LibreOffice and Google Docs write w:, other
+  // tools another, or none (a default namespace). Read from the start of the file, where the root element is (R15).
+  const px = wordPrefix(xml);
   // A tag's inside never holds "<", so a tag left open is given up at the next one, not read to the end of the file.
-  const tag = /<(\/?)w:(tbl|tr|tc|tab|br|cr|p|t)\b[^<>]*?(\/?)>|([^<]+)/g;
+  const tag = new RegExp(`<(\\/?)${px}(tbl|tr|tc|tab|br|cr|p|t)\\b[^<>]*?(\\/?)>|([^<]+)`, 'g');
   for (let m = tag.exec(xml); m; m = tag.exec(xml)) {
     tick();
     if (m[4] !== undefined) {
@@ -188,7 +191,38 @@ export function docxText(bytes: Uint8Array, ms = OFFICE_TIME_MS): string {
       if (t) { t.row.push(cell(t.cell.join(' '))); t.cell = []; }
     }
   }
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  // Said, not an empty answer that reads as an empty file (third audit R15).
+  return text || '[No text was found in this document: it may hold only pictures, or be written in a way TOMLIN does not read.]';
+}
+
+const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+
+/** The tag prefix (with its colon) bound to WordprocessingML in a document's root element; 'w:' when none is named. */
+export function wordPrefix(xml: string): string {
+  const head = xml.slice(0, 8192);
+  const ns = WORD_NS.replace(/[.]/g, '\\.');
+  const named = new RegExp(`\\sxmlns:([A-Za-z_][\\w.-]*)\\s*=\\s*(["'])${ns}\\2`).exec(head)?.[1];
+  if (named) return `${named.replace(/[.]/g, '\\.')}:`;
+  return new RegExp(`\\sxmlns\\s*=\\s*(["'])${ns}\\1`).test(head) ? '' : 'w:';
+}
+
+/**
+ * A sheet's part in the package from its Target in workbook.xml.rels: relative to xl/ ("worksheets/sheet1.xml",
+ * "./worksheets/sheet1.xml", "../xl/worksheets/sheet1.xml") or from the package's top ("/xl/worksheets/sheet1.xml").
+ * Null for one that goes above the package (third audit R14).
+ */
+export function sheetPart(target: string): string | null {
+  const parts = (target.startsWith('/') ? target.slice(1) : `xl/${target}`).split('/');
+  const out: string[] = [];
+  for (const p of parts) {
+    if (p === '' || p === '.') continue;
+    if (p === '..') {
+      if (!out.length) return null;
+      out.pop();
+    } else out.push(p);
+  }
+  return out.length ? out.join('/') : null;
 }
 
 /** A1, B7, AA3: the column's place, 0 for A. */
@@ -201,18 +235,32 @@ const colOf = (ref: string): number => {
 /** An Excel file's sheets, each as rows of "a | b | c" (the cells' values as stored: a date is its number, a sum its last result). */
 export function xlsxSheets(bytes: Uint8Array, ms = OFFICE_TIME_MS): DocPiece[] {
   const tick = clock(ms);
-  const files = unzip(bytes, n => n === 'xl/workbook.xml' || n === 'xl/_rels/workbook.xml.rels' || n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/[^/]+\.xml$/.test(n));
-  const book = utf8(files.get('xl/workbook.xml'));
+  const head = unzip(bytes, n => n === 'xl/workbook.xml' || n === 'xl/_rels/workbook.xml.rels' || n === 'xl/sharedStrings.xml');
+  const book = utf8(head.get('xl/workbook.xml'));
   if (!book) throw new Error('it has no workbook in it (is it an Excel .xlsx file?)');
-  const shared = [...elements(utf8(files.get('xl/sharedStrings.xml')), 'si', tick)].map(si => tTexts(withoutRph(si.inner), tick));
-  const attr = (tagText: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(tagText)?.[1] ?? '';
-  const rels = new Map([...elements(utf8(files.get('xl/_rels/workbook.xml.rels')), 'Relationship', tick)].map(m => [attr(m.attrs, 'Id'), attr(m.attrs, 'Target')] as const));
+  const shared = [...elements(utf8(head.get('xl/sharedStrings.xml')), 'si', tick)].map(si => tTexts(withoutRph(si.inner), tick));
+  // Either quote: Excel and LibreOffice write double ones, other tools single (third audit R13).
+  const attr = (tagText: string, name: string) => new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`).exec(tagText)?.[2] ?? '';
+  const rels = new Map([...elements(utf8(head.get('xl/_rels/workbook.xml.rels')), 'Relationship', tick)].map(m => [attr(m.attrs, 'Id'), attr(m.attrs, 'Target')] as const));
+  // A Target as from xl/ first; then, as some tools write it ("xl/worksheets/sheet1.xml"), from the package's top.
+  const sheets = [...elements(book, 'sheet', tick)].map((s, i) => {
+    const target = rels.get(attr(s.attrs, 'r:id')) ?? `worksheets/sheet${i + 1}.xml`;
+    return { s, parts: [sheetPart(target), sheetPart(`/${target}`)].filter((p): p is string => !!p) };
+  });
+  const wanted = new Set(sheets.flatMap(x => x.parts));
+  const files = unzip(bytes, n => wanted.has(n));
   const out: DocPiece[] = [];
   let rowsLeft = ROWS_MOST;
   let charsLeft = TEXT_MOST;
-  for (const [i, s] of [...elements(book, 'sheet', tick)].entries()) {
-    const target = rels.get(attr(s.attrs, 'r:id')) ?? `worksheets/sheet${i + 1}.xml`;
-    const xml = utf8(files.get(`xl/${target.replace(/^\/?xl\//, '').replace(/^\//, '')}`));
+  for (const [i, { s, parts }] of sheets.entries()) {
+    const part = parts.find(p => files.has(p));
+    const label = `sheet "${xmlText(attr(s.attrs, 'name')) || `Sheet ${i + 1}`}"`;
+    // A sheet whose part is not in the file is said, not given as an empty sheet (third audit R14).
+    if (!part || !files.has(part)) {
+      out.push({ label, text: '[This sheet\'s part is not in the file, so it could not be read.]' });
+      continue;
+    }
+    const xml = utf8(files.get(part));
     const lines: string[] = [];
     let cut = false;
     for (const r of elements(xml, 'row', tick)) {
@@ -224,8 +272,9 @@ export function xlsxSheets(bytes: Uint8Array, ms = OFFICE_TIME_MS): DocPiece[] {
         const at = colOf(attr(c.attrs, 'r'));
         if (at >= COLUMNS_MOST) throw new Error(`it names a column past Excel's last one (${attr(c.attrs, 'r').slice(0, 12)}), so it is not a real workbook`);
         const type = attr(c.attrs, 't');
-        const v = /<v\b[^<>]*>([^<]*)<\/v>/.exec(c.inner)?.[1] ?? '';
-        const text = type === 's' ? shared[Number(v)] ?? '' : type === 'inlineStr' ? tTexts(c.inner, tick) : type === 'b' ? (v === '1' ? 'TRUE' : 'FALSE') : xmlText(v);
+        const v = /<v\b[^<>]*>([^<]*)<\/v>/.exec(c.inner)?.[1];
+        // No value is an empty cell, whatever its type: not shared word 0, nor FALSE (third audit R12).
+        const text = type === 'inlineStr' ? tTexts(c.inner, tick) : v === undefined || v === '' ? '' : type === 's' ? shared[Number(v)] ?? '' : type === 'b' ? (v === '1' ? 'TRUE' : 'FALSE') : xmlText(v);
         const place = at >= 0 ? at : cells.length;
         rowChars += Math.max(0, place - cells.length) * 3 + text.length + 3;
         if (rowChars > charsLeft) {
@@ -242,7 +291,7 @@ export function xlsxSheets(bytes: Uint8Array, ms = OFFICE_TIME_MS): DocPiece[] {
       }
     }
     const said = charsLeft <= 0 ? `\n[cut here: only the first ${(TEXT_MOST / 2 ** 20).toFixed(0)} million characters are read]` : `\n[cut here: only the first ${ROWS_MOST.toLocaleString('en-GB')} rows are read]`;
-    out.push({ label: `sheet "${xmlText(attr(s.attrs, 'name')) || `Sheet ${i + 1}`}"`, text: lines.join('\n') + (cut || charsLeft <= 0 ? said : '') });
+    out.push({ label, text: lines.join('\n') + (cut || charsLeft <= 0 ? said : '') });
   }
   return out;
 }

@@ -9,7 +9,21 @@
 'use strict';
 {
   // top: the chat's project is kept at the top of the workspace (no folder for cards); recent: the Add rows (addRows).
-  const ui = { tab: 'blog', project: '', top: false, cards: /** @type {any[]} */ ([]), open: /** @type {any} */ (null), fresh: false, recent: /** @type {any[]} */ ([]) };
+  const ui = { tab: 'blog', project: '', top: false, cards: /** @type {any[]} */ ([]), open: /** @type {any} */ (null), fresh: false, recent: /** @type {any[]} */ ([]), drawn: /** @type {any} */ (null) };
+  /**
+   * The two question boxes (askHere): made once and put back in each draw, so a question open in one (Sheets for all,
+   * Stop keeping it) keeps its words and buttons over a redraw, and its answer still comes. `cardFor`: the card the
+   * editor's box was last drawn for; another card (or none) answers its open question no.
+   */
+  const asks = { all: /** @type {HTMLElement & { askOpen?: (() => void) | null }} */ (el('div', { id: 'cs-all-ask', hidden: true })), card: /** @type {HTMLElement & { askOpen?: (() => void) | null }} */ (el('div', { id: 'cs-ask', hidden: true })), cardFor: '' };
+  /** A question box no longer drawn: emptied, and its open question answered no. */
+  function dropAsk(box) {
+    const settle = box.askOpen;
+    box.askOpen = null;
+    box.replaceChildren();
+    box.hidden = true;
+    settle?.();
+  }
   const fileUrl = rel => `/api/files/picture?path=${encodeURIComponent(rel)}`;
   const galleryUrl = rel => `/api/images/file/${rel.split('/').map(encodeURIComponent).join('/')}`;
   const projectOf = () => chatUi.list?.find(c => c.id === app.chatId)?.project ?? '';
@@ -38,6 +52,8 @@
     const was = ui.project;
     ui.project = projectOf();
     ui.top = false;
+    // Another project: a question about the last one's cards is answered no.
+    if (was !== ui.project) dropAsk(asks.all);
     if (!ui.project) {
       ui.cards = [];
       draw();
@@ -50,11 +66,15 @@
       $('#cs-head').replaceChildren(el('p', { class: 'hint', text: 'Reading the characters and locations…' }));
       $('#cs-list').replaceChildren();
     }
+    // Two loads can answer out of order (another chat opened meanwhile): an answer for a project no longer shown is dropped.
+    const asked = ui.project;
     try {
-      const r = await api(`/api/cards?project=${encodeURIComponent(ui.project)}`);
+      const r = await api(`/api/cards?project=${encodeURIComponent(asked)}`);
+      if (ui.project !== asked) return;
       ui.cards = r.cards;
       say('');
     } catch (e) {
+      if (ui.project !== asked) return;
       ui.cards = [];
       // 409: the project is kept at the top of the workspace, with no folder for cards: the head offers a new project.
       ui.top = e.status === 409;
@@ -67,6 +87,8 @@
 
   let chipsOpen = false;
   let chipsFor = '';
+  /** The project the cast list box was last drawn in (its words are kept over a draw only in that one). */
+  let castFor = '';
   /** The cards as chips under What to draw: a press puts @Name in the prompt. */
   function drawChips() {
     const box = $('#img-cards');
@@ -98,7 +120,7 @@
           el('button', { class: 'btn quiet', type: 'button', text: kind === 'character' ? '+ Character' : '+ Location', onclick: () => edit({ kind, name: '', words: '', avoid: '', refs: [], pictures: [] }, true) }),
           kind === 'character' ? el('button', { class: 'btn quiet', type: 'button', text: '+ Cast list', title: 'Add many characters at once: one a line, Name: what they look like', onclick: () => { ui.castOpen = !ui.castOpen; draw(); } }) : null,
           kind === 'character' && mine.length ? el('button', { class: 'btn quiet', type: 'button', text: 'Sheets for all', title: 'Makes a sheet for every character with no pictures yet, in the style and quality picked', onclick: sheetsForAll }) : null),
-        kind === 'character' ? el('div', { id: 'cs-all-ask', hidden: true }) : null,
+        kind === 'character' ? asks.all : null,
         kind === 'character' && ui.castOpen ? el('div', { class: 'cs-castform' },
           el('label', { class: 'field' }, el('span', { text: 'One character a line: Name: what they look like' }),
             el('textarea', { id: 'cs-cast', rows: '6', maxlength: '20000', placeholder: 'Lin Mei: woman in her 30s, short black hair, green coat\nNok: teenage boy, store uniform, red cap' })),
@@ -201,7 +223,7 @@
     const ch = sheetChoice();
     const style = sheetStyles().find(([v]) => v === ch.mode)?.[1] ?? ch.mode;
     const q = ch.quality === 'draft' ? 'Draft' : ch.quality === 'high' ? 'High' : 'Mid';
-    if (!(await askHere($('#cs-all-ask'), `Make a sheet for ${todo.length} character${todo.length === 1 ? '' : 's'} with no pictures (${todo.map(c => c.name).join(', ')})? That is ${todo.length * 5} pictures, ${style} style, ${q}.`, 'Make the sheets', 'Not now'))) return;
+    if (!(await askHere(asks.all, `Make a sheet for ${todo.length} character${todo.length === 1 ? '' : 's'} with no pictures (${todo.map(c => c.name).join(', ')})? That is ${todo.length * 5} pictures, ${style} style, ${q}.`, 'Make the sheets', 'Not now'))) return;
     const items = todo.flatMap(c => sheetItems(c, c.words, c.avoid, { seed: Math.floor(Math.random() * 2 ** 31), ...ch }));
     try {
       await api('/api/queue/add', { items });
@@ -216,6 +238,9 @@
     const list = parseCast(/** @type {HTMLTextAreaElement} */ ($('#cs-cast')).value);
     if (!list.length) return say('Write one character a line: Name: what they look like.', true);
     const have = new Set(ui.cards.filter(c => c.kind === 'character').map(c => c.name.toLowerCase()));
+    // The project the list was typed in, taken once: another chat opened while they save (which reads its own project's
+    // cards) must not get the rest of them.
+    const project = ui.project;
     const made = [];
     const skipped = [];
     for (const x of list) {
@@ -224,8 +249,8 @@
         continue;
       }
       try {
-        const r = await api('/api/cards/save', { project: ui.project, card: { kind: 'character', name: x.name, words: x.words, avoid: '', refs: [] } });
-        ui.cards = r.cards;
+        const r = await api('/api/cards/save', { project, card: { kind: 'character', name: x.name, words: x.words, avoid: '', refs: [] } });
+        if (ui.project === project) ui.cards = r.cards;
         have.add(x.name.toLowerCase());
         made.push(r.saved);
       } catch (e) {
@@ -243,12 +268,16 @@
   function watchSheet(c) {
     clearInterval(watching);
     const since = new Date(Date.now() - 60000).toISOString();
+    // PC-09: the sheet's own project, kept from when it was asked (the chat may move to another project meanwhile).
+    const project = ui.project;
     watching = setInterval(async () => {
       const q = await api('/api/queue').catch(() => null);
-      const mine = (q?.items ?? []).filter(i => i.project === ui.project && i.card?.kind === c.kind && i.card?.name === c.name && i.added >= since);
-      const left = mine.filter(i => i.state === 'waiting' || i.state === 'running');
+      // The queue not read this time (lib/cast.js sheetLeft): asked again in 10 s, never taken for "drawn".
+      const got = sheetLeft(q, project, c, since);
+      if (!got) return;
+      const { mine, left } = got;
       const run = left.find(i => i.state === 'running');
-      if (ui.tab === 'sets' && ui.project) {
+      if (ui.tab === 'sets' && ui.project === project && project) {
         // load() clears the line, so it goes first.
         await load();
         say(left.length ? `${c.name}: ${mine.length - left.length} of ${mine.length} views drawn${run ? `, one drawing on ${run.pc || 'its PC'}${run.steps ? ` (step ${run.step ?? 0} of ${run.steps})` : ''}` : ''}.` : `${c.name}'s views are drawn. Tick the best as references.`);
@@ -259,7 +288,7 @@
 
   async function remove() {
     const c = ui.open;
-    if (!(await askHere($('#cs-ask'), `Stop keeping ${c.name} as a ${c.kind}? Its pictures stay in its folder, and @${c.name} no longer adds its words.`, 'Stop keeping it', 'Keep it'))) return;
+    if (!(await askHere(asks.card, `Stop keeping ${c.name} as a ${c.kind}? Its pictures stay in its folder, and @${c.name} no longer adds its words.`, 'Stop keeping it', 'Keep it'))) return;
     try {
       const r = await api('/api/cards/remove', { project: ui.project, kind: c.kind, name: c.name });
       ui.cards = r.cards;
@@ -284,21 +313,40 @@
     const box = $('#cs-editor');
     const c = ui.open;
     box.hidden = !c;
-    if (!c) return box.replaceChildren();
+    if (!c) {
+      ui.drawn = null;
+      dropAsk(asks.card);
+      asks.cardFor = '';
+      return box.replaceChildren();
+    }
+    // PC-01: drawn again over the same card (a sheet's views every 10 s, Add, the every-project tick), what was typed or
+    // ticked and not saved stays (lib/cast.js keepTyped); the views that came in are added.
+    const key = `${c.kind}\n${ui.fresh ? '' : c.name}`;
+    if (asks.cardFor !== key) dropAsk(asks.card);
+    asks.cardFor = key;
+    const nameBox = /** @type {HTMLInputElement | null} */ ($('#cs-name'));
+    const typed = ui.drawn?.key === key && nameBox ? {
+      name: nameBox.value,
+      words: /** @type {HTMLTextAreaElement} */ ($('#cs-words')).value,
+      avoid: /** @type {HTMLInputElement} */ ($('#cs-avoid')).value,
+      ticks: Object.fromEntries([.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#cs-pics input[type=checkbox]'))].map(x => [x.value, x.checked])),
+    } : null;
+    const v = keepTyped(ui.drawn, typed, c);
+    ui.drawn = { key, name: c.name, words: c.words, avoid: c.avoid, refs: [...c.refs] };
     const kindWord = c.kind === 'character' ? 'character' : 'location';
     const picks = c.pictures.map(path => {
       const file = path.split('/').pop();
       return el('label', { class: 'cs-pic', title: `${file}\nTick to give it to a reference-picture model as ${c.name}` },
         el('img', { src: fileUrl(path), alt: file, loading: 'lazy' }),
-        el('span', {}, el('input', { type: 'checkbox', value: file, checked: c.refs.includes(file) }), ' Reference'));
+        el('span', {}, el('input', { type: 'checkbox', value: file, checked: v.refs.includes(file) }), ' Reference'));
     });
     // Parts left out are null: replaceChildren would write them as the word "null".
     box.replaceChildren(...[
       el('h4', { text: ui.fresh ? `New ${kindWord}` : c.name }),
-      el('label', { class: 'field' }, el('span', { text: 'Name (used as @Name)' }), el('input', { id: 'cs-name', type: 'text', maxlength: '40', value: c.name, placeholder: c.kind === 'character' ? 'e.g. Ember' : 'e.g. Pine forest' })),
+      el('label', { class: 'field' }, el('span', { text: 'Name (used as @Name)' }), el('input', { id: 'cs-name', type: 'text', maxlength: '40', value: v.name, placeholder: c.kind === 'character' ? 'e.g. Ember' : 'e.g. Pine forest' })),
       el('label', { class: 'field' }, el('span', { text: c.kind === 'character' ? 'What they look like, always the same words' : 'What it looks like, always the same words' }),
-        el('textarea', { id: 'cs-words', rows: '3', maxlength: '600', placeholder: c.kind === 'character' ? 'e.g. a young red fox, bright orange coat, white chest, black legs, amber eyes, slim build' : 'e.g. tall pines in deep snow, soft morning light, light mist, no path' }, c.words)),
-      el('label', { class: 'field' }, el('span', { text: 'Leave out' }), el('input', { id: 'cs-avoid', type: 'text', maxlength: '300', value: c.avoid, placeholder: 'e.g. extra legs, collar' })),
+        el('textarea', { id: 'cs-words', rows: '3', maxlength: '600', placeholder: c.kind === 'character' ? 'e.g. a young red fox, bright orange coat, white chest, black legs, amber eyes, slim build' : 'e.g. tall pines in deep snow, soft morning light, light mist, no path' }, v.words)),
+      el('label', { class: 'field' }, el('span', { text: 'Leave out' }), el('input', { id: 'cs-avoid', type: 'text', maxlength: '300', value: v.avoid, placeholder: 'e.g. extra legs, collar' })),
       ui.fresh ? null : el('div', { class: 'cs-pics-head' }, el('strong', { text: 'Pictures' }), el('span', { class: 'hint', text: `Tick up to 4 best views as references. Kept in ${c.folder}` })),
       ui.fresh ? null : (picks.length ? el('div', { class: 'cs-pics', id: 'cs-pics' }, ...picks) : el('p', { class: 'hint', id: 'cs-pics', text: 'No pictures yet: press Make a sheet, and its views come in here as they are drawn.' })),
       ui.fresh ? null : el('div', { class: 'cs-sheet-opts' },
@@ -320,7 +368,7 @@
         ui.fresh ? null : el('button', { class: 'btn', type: 'button', text: 'Make a sheet', title: c.kind === 'character' ? 'Queues 5 views (front, three-quarter, side, back, close-up) with one seed, on a plain background' : 'Queues 3 plates (wide, middle, close) with one seed', onclick: sheet }),
         ui.fresh ? null : el('button', { class: 'btn quiet', type: 'button', text: 'Stop keeping it', onclick: remove }),
         el('button', { class: 'btn quiet', type: 'button', text: 'Close', onclick: () => { ui.open = null; ui.fresh = false; draw(); } })),
-      el('div', { id: 'cs-ask', hidden: true })].filter(Boolean));
+      asks.card].filter(Boolean));
   }
 
   /** A new project with its own folder, and this chat put in it (chats.js putInProject, as New project does). */
@@ -369,10 +417,37 @@
       return;
     }
     head.replaceChildren(el('p', { class: 'hint', text: `In ${projectName(ui.project)}. Write @Name in What to draw, a clip or a shot, and its words are added each time.` }));
+    // The cast list typed and not added yet stays over a draw (a sheet's views every 10 s), with its cursor, as the
+    // editor keeps its boxes; only in the project it was typed for.
+    const cast = /** @type {HTMLTextAreaElement | null} */ ($('#cs-cast'));
+    const typed = cast && castFor === ui.project ? { value: cast.value, focus: document.activeElement === cast, start: cast.selectionStart, end: cast.selectionEnd } : null;
     $('#cs-list').replaceChildren(...list());
+    castFor = ui.project;
+    const again = /** @type {HTMLTextAreaElement | null} */ ($('#cs-cast'));
+    if (again && typed) {
+      again.value = typed.value;
+      if (typed.focus) {
+        again.focus();
+        again.setSelectionRange(typed.start, typed.end);
+      }
+    }
     drawEditor();
   }
 
-  for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#img-kinds [role=tab]'))) b.addEventListener('click', () => setTab(b.dataset.kind));
+  // Pictures | Character sets: one tab is in the Tab order (setTab), the arrow keys, Home and End move between them, as
+  // the chat's side tabs do (chats.js).
+  const kindTabs = [.../** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#img-kinds [role=tab]'))];
+  for (const b of kindTabs) {
+    b.addEventListener('click', () => setTab(b.dataset.kind));
+    b.addEventListener('keydown', e => {
+      const i = kindTabs.indexOf(b);
+      const n = kindTabs.length;
+      const to = e.key === 'ArrowRight' ? kindTabs[(i + 1) % n] : e.key === 'ArrowLeft' ? kindTabs[(i + n - 1) % n] : e.key === 'Home' ? kindTabs[0] : e.key === 'End' ? kindTabs[n - 1] : null;
+      if (!to) return;
+      e.preventDefault();
+      setTab(to.dataset.kind);
+      to.focus();
+    });
+  }
   app.charSets = { load, setTab };
 }

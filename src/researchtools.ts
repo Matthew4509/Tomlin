@@ -21,6 +21,7 @@ import { pdfPages, MAX_DOC_BYTES } from './docs.ts';
 import { csvTable, docxText, officeKind, xlsxSheets, type DocPiece } from './officefiles.ts';
 import { calculate, csvRows, parseWhere, tableStats } from './sums.ts';
 import { RESEARCH_DIR } from './notetools.ts';
+import { wsReadForChange } from './readforchange.ts';
 
 const str = { type: 'string' } as const;
 export const RESEARCH_TOOLS: ToolDef[] = [
@@ -57,6 +58,8 @@ export const QUOTE_MAX = 600;
 export const QUOTES_MOST = 60;
 export const PASSAGES_MOST = 5;
 export const NOTES_FILE = `${RESEARCH_DIR}/working-notes.md`;
+/** The heading TOMLIN writes at the top of the notes file (not a person's own lines). */
+const NOTES_HEAD = ['# Working notes', 'Kept by TOMLIN as the model works. The newest is last.'];
 export const QUOTES_FILE = `${RESEARCH_DIR}/quotes.md`;
 
 export function researchCallWords(name: string, args: string): string {
@@ -191,6 +194,10 @@ export class ResearchTurn {
   /** Files this answer changed (the notes and the quotes), for the line under the answer. */
   readonly saved = new Set<string>();
   private loaded = false;
+  /** Why the notes file could not be read ('' when it was, or was not there): keep_note then saves nothing over it. */
+  private notesUnread = '';
+  /** The notes file's own lines that are not notes (a person's text in it), kept when it is written again. */
+  private notesOther = '';
   /** A subagent was allowed but no node was free: the finished answer is to be read on this PC (afterAnswer). */
   private queued = false;
   private readonly docs = new Map<string, DocPiece[] | { error: string }>();
@@ -205,8 +212,17 @@ export class ResearchTurn {
     if (this.loaded) return;
     this.loaded = true;
     if (!this.o.root) return;
-    const was = await ws.read(this.o.root, NOTES_FILE);
-    if (!('error' in was)) this.notes = was.text.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).trim()).filter(Boolean).slice(-NOTES_MOST);
+    // One there but unreadable (over 1 MB, held) is not "no notes": it was once written over with the new note alone (S6-07).
+    const was = await wsReadForChange(this.o.root, NOTES_FILE);
+    if ('error' in was) {
+      this.notesUnread = was.error;
+      return;
+    }
+    if (was.text === null) return;
+    const lines = was.text.replace(/\r/g, '').split('\n');
+    this.notes = lines.filter(l => l.startsWith('- ')).map(l => l.slice(2).trim()).filter(Boolean).slice(-NOTES_MOST);
+    // Lines a person added that are not notes (and not TOMLIN's own heading) are kept, not dropped at the next write.
+    this.notesOther = lines.filter(l => !l.startsWith('- ') && !NOTES_HEAD.includes(l.trim())).join('\n').trim();
   }
 
   /** A file in the folder as pieces of text (a PDF's pages, an Excel file's sheets, anything else whole). Read once an answer. */
@@ -278,7 +294,7 @@ export class ResearchTurn {
   }
 
   private notesFile(): string {
-    return `# Working notes\n\nKept by TOMLIN as the model works. The newest is last.\n\n${this.notes.map(n => `- ${n}`).join('\n')}\n`;
+    return `${NOTES_HEAD[0]}\n\n${NOTES_HEAD[1]}\n\n${this.notesOther ? `${this.notesOther}\n\n` : ''}${this.notes.map(n => `- ${n}`).join('\n')}\n`;
   }
 
   /**
@@ -433,6 +449,7 @@ export class ResearchTurn {
       const plain = plainText(text);
       const had = this.notes.findIndex(n => plainText(n) === plain);
       if (had >= 0) return done(true, text, 'already kept', `That note is already kept (note ${had + 1} of ${this.notes.length}). Do not keep it again: go on to the next step.`);
+      if (this.notesUnread) return done(false, text, 'not saved', `Not kept: ${NOTES_FILE} is there but could not be read (${this.notesUnread}), so it was left as it is. Tell the person: moving it or renaming it starts a new one.`);
       const before = this.notes;
       this.notes = [...this.notes, text].slice(-NOTES_MOST);
       const why = await this.write(NOTES_FILE, this.notesFile());

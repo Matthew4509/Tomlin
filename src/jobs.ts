@@ -474,16 +474,53 @@ export function crossCheck(files: Record<string, string>): string[] {
 }
 
 /** The steps the person edited, merged with the job: finished steps stay as they were, in front; the rest take the edited order. */
-export function applyEdit(job: Job, edited: unknown): Step[] | { error: string } {
+export function applyEdit(job: Job, edited: unknown, seen?: unknown): Step[] | { error: string; stale?: true } {
+  const r = editPlan(job, edited, seen);
+  return 'error' in r ? r : r.steps;
+}
+
+/** Said when an edit was made on a page that read the plan before a step finished or the plan was changed elsewhere. */
+export const STALE_EDIT = 'The plan changed after this page read it (a step finished, or it was changed in another window), so nothing was saved: saving it would have run a finished step again. The plan is read again: make the change again.';
+
+// A plan from an older TOMLIN (or written by hand) may lack a field: missing counts as empty.
+const sameWork = (a: Step, b: Step) => a.title === b.title && a.role === b.role && (a.brief ?? '') === b.brief && (a.check ?? '') === b.check && (a.files ?? []).join('\n') === b.files.join('\n');
+
+/**
+ * An edit as applyEdit makes it, with where each old step went (`moved`: old index to new; a step taken out is not in
+ * it, nor a step whose work was changed), so what is kept by step number (a picture line in the queue) can follow it.
+ * `seen`: the steps still to do when the page read the plan (their indexes); an edit is refused (`stale`) when the plan's steps to do are not those now,
+ * because the page's list would put a step that finished since back to do (planner audit PQ1). Each edited step may
+ * name its index (`n`); one not changed is kept whole, with what the final check said of it (its fault, redos and
+ * rejections), rather than made again from its fields. No `seen` (an older caller): every step is made again, as before.
+ */
+export function editPlan(job: Job, edited: unknown, seen?: unknown): { steps: Step[]; moved: Map<number, number> } | { error: string; stale?: true } {
   if (!Array.isArray(edited)) return { error: 'There are no steps to save.' };
-  const kept = job.steps.filter(s => s.status !== 'todo');
+  const todoNow = job.steps.flatMap((s, i) => (s.status === 'todo' ? [i] : []));
+  if (seen !== undefined) {
+    const was = Array.isArray(seen) ? [...new Set(seen.map(Number))].sort((a, b) => a - b) : null;
+    if (!was || was.join(',') !== todoNow.join(',')) return { error: STALE_EDIT, stale: true };
+  }
+  const moved = new Map<number, number>();
+  const kept: Step[] = [];
+  job.steps.forEach((s, i) => {
+    if (s.status !== 'todo') moved.set(i, kept.push(s) - 1);
+  });
   const rest: Step[] = [];
+  const named = new Set<number>();
   for (const e of edited.slice(0, MAX_STEPS)) {
     const step = e && typeof e === 'object' ? cleanStep(e as Record<string, unknown>) : null;
-    if (step) rest.push(step);
+    if (!step) continue;
+    const n = seen !== undefined ? Number((e as { n?: unknown }).n) : NaN;
+    const old = Number.isInteger(n) && todoNow.includes(n) && !named.has(n) ? job.steps[n] : undefined;
+    if (old) named.add(n);
+    const whole = !!old && sameWork(old, step);
+    // Only a step kept whole is followed: one whose work he changed ("a cat" made "a dog") is a new step, and what was
+    // drawn or done for the old one belongs to no step now (planner audit PQ2, round 2).
+    if (whole) moved.set(n, kept.length + rest.length);
+    rest.push(whole ? structuredClone(old) : step);
   }
   if (kept.length + rest.length > MAX_STEPS) return { error: `A job has at most ${MAX_STEPS} steps.` };
-  return [...kept, ...rest];
+  return { steps: [...kept, ...rest], moved };
 }
 
 /** The index of the next step to do, or -1. */
@@ -624,9 +661,18 @@ export function parseEdits(answer: string, allowed: string[]): { edits: { path: 
 }
 
 /**
+ * A step's new text for a file with Windows line ends (CRLF), given back with them: a model writes plain ones, and saved
+ * so every line of the file showed as changed (in git, and in a diff), where edit_file keeps them. A file with none, or
+ * new text that already has them, is left as it is.
+ */
+export function sameLineEnds(was: string | null | undefined, text: string): string {
+  return was?.includes('\r\n') && !text.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
+}
+
+/**
  * The file after its edit blocks, in order, or what is wrong. A SEARCH must match one place only: exactly, else line by
  * line ignoring spaces at the ends of lines. A SEARCH that matches nothing, or more than one place, is refused, and so
- * nothing of that file is changed.
+ * nothing of that file is changed. Matched with plain line ends; a file with Windows ones (CRLF) gets them back.
  */
 export function applyEdits(path: string, text: string, edits: { find: string; replace: string }[]): { text: string } | { problems: string[] } {
   const problems: string[] = [];
@@ -651,7 +697,10 @@ export function applyEdits(path: string, text: string, edits: { find: string; re
       ? `${label}: the SEARCH lines are in ${hits.length} places. Copy more lines around the change so they match one place only.`
       : `${label}: the SEARCH lines are not in ${path} (the first is "${first.trim().slice(0, 80)}"). Copy them exactly from the current file, same spaces and words.`);
   });
-  return problems.length ? { problems } : { text: out.endsWith('\n') ? out : `${out}\n` };
+  if (problems.length) return { problems };
+  const done = out.endsWith('\n') ? out : `${out}\n`;
+  // Windows line ends in the file: every line has them again, the replaced ones too.
+  return { text: text.includes('\r\n') ? done.replace(/\r?\n/g, '\r\n') : done };
 }
 
 function indexesOf(text: string, find: string): number[] {

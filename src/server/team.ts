@@ -1,8 +1,9 @@
 // The staff: the roster, Home, waking someone, speed tests and auditions.
+import { backupAsk, everyWords } from '../backupask.ts';
 import { readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import type { Asked } from '../worker.ts';
-import { log } from '../log.ts';
+import { log, notSaved } from '../log.ts';
 import { exists } from './disk.ts';
 import { askText } from '../share.ts';
 import { join } from 'node:path';
@@ -19,11 +20,11 @@ import * as nodestaff from '../nodestaff.ts';
 import * as memory from '../memory.ts';
 import { hereKey, pcKey, quantOf, TEST_PROMPT, TEST_TOKENS, type ModelInfo, type Sample, type Snap, type Summary as SpeedSummary } from '../speed.ts';
 import { onShow, sameFiles } from '../models.ts';
-import { HOME, HOST_ON, type Routes, chatModels, byStaff, chats, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, withQuant, staff, staffId, store } from './core.ts';
+import { HOME, HOST_ON, type Routes, chatModels, byStaff, chats, chats as chatStore, faultWords, hardware, hidden, json, mutes, notifier, pcProfiles, publicSettings, shortName, speeds, withQuant, staff, staffId, store } from './core.ts';
 import { gbShort as gb } from '../bytes.ts';
 import { shownName } from '../pcprofile.ts';
 import { toolGroupOf, chat, chatList, chatLetGo, chatPlace, chatPlaceWith, connectChat, images, lastUsed, main, runOf, runnerFor, runners } from './panes.ts';
-import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats, stopOn, takeChat } from './answering.ts';
+import { answerPhases, answeringBusy, endAnswer, lastWorked, reserve, stopChats, takeChat } from './answering.ts';
 import { answeringNow, hireModelOf, offHost, setWho, whoList } from './people.ts';
 import { fileStem, hireModelShort, sameFileHere } from '../hiremodel.ts';
 import { jobRoutes } from './jobs.ts';
@@ -46,7 +47,7 @@ async function pictureLeft(left: string | null, who: string): Promise<void> {
 }
 import { freeOn, letGoOn, loadOn } from '../jobrun/copies.ts';
 import { MAX_RUNNERS } from '../runners.ts';
-import { runsOf } from '../helpers.ts';
+import { replyLine, replyWaiting, runsOf } from '../helpers.ts';
 import * as day from '../startday.ts';
 import { officeFeed } from './notices.ts';
 import { queueHome } from './queue.ts';
@@ -61,6 +62,7 @@ import { drawingStaff } from './pictures.ts';
 import { sampleStyles } from '../styles.ts';
 import { helloRecordFor, type HelloRecord, type RecordView } from '../speedrecords.ts';
 import { keepRecord, recordNow } from './speedrecs.ts';
+import { holdSpeedTest, stopSpeedTest } from '../speedstop.ts';
 
 // ---- Staff ----
 
@@ -228,30 +230,32 @@ function remoteState(ref: string | null | undefined, image: boolean, video = fal
   const nm = (n: string) => (image ? shortName(n) : withQuant(n));
   const r = store.peek()?.remotes.find(x => x.id === b.pc);
   if (!r) return { state: 'none', text: 'Its PC is no longer paired', modelName: '', pc: '' };
+  // The PC as its card names it, never its own name (src/brains.ts pcShown).
+  const pcName = brains.pcShown(r, store.peek()?.remotes ?? []);
   // On a PC this one is a guest on: said where and as what; once the pass ended, kept to read, with the way on.
-  if (r.role === 'guest' && r.passEnd) return { state: 'off', text: r.passEnd.state === 'expired' ? `On "${r.name}", guest: the guest pass there ended. Kept to read; ask its host for more time (Network, Find PCs on my network)` : `On "${r.name}", guest: that PC no longer lets this one in. Kept to read`, modelName: b.model ? nm(jobRoutes.sharedName(r.id, b.model)) : '', pc: `${r.name}, guest` };
+  if (r.role === 'guest' && r.passEnd) return { state: 'off', text: r.passEnd.state === 'expired' ? `On "${pcName}", guest: the guest pass there ended. Kept to read; ask its host for more time (Settings, Add another PC, Find PCs on my network)` : `On "${pcName}", guest: that PC no longer lets this one in. Kept to read`, modelName: b.model ? nm(jobRoutes.sharedName(r.id, b.model)) : '', pc: `${pcName}, guest` };
   const h = jobRoutes.lastHello(r.id);
   const loaded = image ? h?.image?.name : h?.model;
-  if (!h || Date.now() - h.at > 5 * 60_000) return { state: 'off', text: `On "${r.name}": not heard from lately`, modelName: b.model ? nm(jobRoutes.sharedName(r.id, b.model)) : '', pc: r.name };
+  if (!h || Date.now() - h.at > 5 * 60_000) return { state: 'off', text: `On "${pcName}": not heard from lately`, modelName: b.model ? nm(jobRoutes.sharedName(r.id, b.model)) : '', pc: pcName };
   // A Videographer's model is no chat or picture model there: its own list says it (a TOMLIN before 2.1.34 does not,
   // and the clip itself finds out), and it loads when a clip is made.
   if (video && b.model) {
     const meta = VIDEO_MODELS.find(x => x.id === b.model);
     const name = meta ? shortVideoName(meta) : b.model;
-    if (h.away) return { state: 'off', text: `"${r.name}": its owner is using it for now`, modelName: name, pc: r.name, owner: true };
-    if (h.videos && !h.videos.includes(b.model)) return { state: 'none', text: `${name} is not on "${r.name}": send it there (Models, Send to)`, modelName: name, pc: r.name };
-    return { state: 'asleep', text: `Asleep: ${name} loads on "${r.name}" when a clip is made`, modelName: name, pc: r.name };
+    if (h.away) return { state: 'off', text: `"${pcName}": its owner is using it for now`, modelName: name, pc: pcName, owner: true };
+    if (h.videos && !h.videos.includes(b.model)) return { state: 'none', text: `${name} is not on "${pcName}": send it there (Models, Send to)`, modelName: name, pc: pcName };
+    return { state: 'asleep', text: `Asleep: ${name} loads on "${pcName}" when a clip is made`, modelName: name, pc: pcName };
   }
   if (b.model) {
     const name = nm(jobRoutes.sharedName(r.id, b.model));
     const sh = h.models.find(x => x.id === b.model && (x.kind === 'image') === image);
-    if (h.away) return { state: 'off', text: `"${r.name}": its owner is using it for now`, modelName: name, pc: r.name, owner: true };
-    if (!sh) return { state: 'none', text: `${name} is no longer on "${r.name}"`, modelName: name, pc: r.name };
-    if (sh.busy) return { state: 'on', text: `${name} on "${r.name}" is ${image ? 'drawing' : 'answering'} for someone else now: yours waits for it`, modelName: name, pc: r.name, busy: true };
+    if (h.away) return { state: 'off', text: `"${pcName}": its owner is using it for now`, modelName: name, pc: pcName, owner: true };
+    if (!sh) return { state: 'none', text: `${name} is no longer on "${pcName}"`, modelName: name, pc: pcName };
+    if (sh.busy) return { state: 'on', text: `${name} on "${pcName}" is ${image ? 'drawing' : 'answering'} for someone else now: yours waits for it`, modelName: name, pc: pcName, busy: true };
     const as = r.role === 'guest' ? ', guest' : '';
-    return sh.loaded ? { state: 'on', text: `On, on "${r.name}"${as}`, modelName: name, pc: `${r.name}${as}` } : { state: 'asleep', text: `Asleep: ${name} loads on "${r.name}"${as} when asked`, modelName: name, pc: `${r.name}${as}` };
+    return sh.loaded ? { state: 'on', text: `On, on "${pcName}"${as}`, modelName: name, pc: `${pcName}${as}` } : { state: 'asleep', text: `Asleep: ${name} loads on "${pcName}"${as} when asked`, modelName: name, pc: `${pcName}${as}` };
   }
-  return loaded ? { state: 'on', text: `On, on "${r.name}"`, modelName: nm(loaded), pc: r.name } : { state: 'asleep', text: `Asleep: "${r.name}" has no model loaded`, modelName: '', pc: r.name };
+  return loaded ? { state: 'on', text: `On, on "${pcName}"`, modelName: nm(loaded), pc: pcName } : { state: 'asleep', text: `Asleep: "${pcName}" has no model loaded`, modelName: '', pc: pcName };
 }
 
 /** A summary with the model's speed record on the PC the hire works on (src/speedrecords.ts) beside it. */
@@ -322,6 +326,8 @@ async function speedTest(b: Record<string, unknown>): Promise<{ status: number; 
   if (answeringBusy()) return { status: 409, body: { error: 'A model is answering something now. Wait for it to finish (or press Stop), then press Test speed again.' } };
   speedTesting = true;
   const ac = new AbortController();
+  // Held for the test window's Stop (POST /api/speed/stop): it ends the load and the example prompt (P8-97).
+  const letGo = holdSpeedTest(ac);
   // Listed as work (no runner yet): Stop reaches it, and once its model is known it holds that runner (below).
   takeChat(ac, null, '', '', 'A speed test');
   let late = false;
@@ -354,24 +360,20 @@ async function speedTest(b: Record<string, unknown>): Promise<{ status: number; 
     // A model the test has to load is unloaded again when it is done; one that was already loaded (someone's choice) stays.
     // A linked PC that has not said what it holds is left alone.
     const hello = rb.kind === 'remote' ? jobRoutes.lastHello(rb.pc) : null;
-    const loadedBefore = rb.kind === 'here' ? runnerFor(rb.id)?.view.state === 'connected' : rb.kind === 'remote' ? !hello || !!hello.model : true;
+    // A model loading already (someone's own load) counts as loaded before: the test never ends that load.
+    const loadedBefore = rb.kind === 'here' ? !!runnerFor(rb.id) : rb.kind === 'remote' ? !hello || !!hello.model : true;
     speedLive = { who, model: '', node: rb.kind === 'remote' ? jobRoutes.lastHello(rb.pc)?.name ?? 'a linked PC' : 'this PC', startedAt: Date.now(), loaded: false, firstAt: 0, tokens: 0, tps: 0 };
     if (rb.kind === 'remote') speeds.testing.add(`pc:${rb.pc}|`);
     if (rb.kind === 'here') speeds.testing.add(hereKey(rb.id));
-    const got = await jobRoutes.hireBrain(as, () => undefined, ac.signal, ref);
-    const id = got.here ? got.pane?.view.model ?? chat.view.model ?? '' : '';
-    if (id) speeds.testing.add(hereKey(id));
-    // A chat started meanwhile on the same runner waits for the test, so the figure is the model's alone. Reserved, not
-    // taken: the model's own answer takes the runner (and stops what answers on it), and taken it was the test itself.
-    if (got.here) reserve(ac, got.pane ?? main());
-    // The first word is timed from here: loading the model first is not part of it.
-    t0 = Date.now();
-    if (speedLive) Object.assign(speedLive, { model: shortName(got.model), node: got.pc === 'this PC' ? 'this PC' : got.pc, loaded: true, startedAt: t0 });
+    // How the model is let go again, worked out before it loads: Stop (or the 15 minutes) while the test loads it ends
+    // that load too, never leaving the model loaded (S10).
+    let got: Awaited<ReturnType<typeof jobRoutes.hireBrain>> | null = null;
+    let id = rb.kind === 'here' ? rb.id : '';
     release = async () => {
       if (loadedBefore) return '';
-      if (got.here) {
+      if (got ? got.here : rb.kind === 'here') {
         const held = runnerFor(id);
-        if (!held || held.view.state !== 'connected' || held.busy()) return '';
+        if (!held || held.view.state === 'unloading' || (held.view.state === 'connected' && held.busy())) return '';
         await held.disconnect();
         return 'The model was unloaded again after the test.';
       }
@@ -380,6 +382,15 @@ async function speedTest(b: Record<string, unknown>): Promise<{ status: number; 
       const freed = (r.body as { freed?: unknown[]; said?: string }).freed;
       return r.status === 200 && freed?.length ? 'The model was unloaded from that PC after the test.' : '';
     };
+    got = await jobRoutes.hireBrain(as, () => undefined, ac.signal, ref);
+    id = got.here ? got.pane?.view.model ?? chat.view.model ?? '' : '';
+    if (id) speeds.testing.add(hereKey(id));
+    // A chat started meanwhile on the same runner waits for the test, so the figure is the model's alone. Reserved, not
+    // taken: the model's own answer takes the runner (and stops what answers on it), and taken it was the test itself.
+    if (got.here) reserve(ac, got.pane ?? main());
+    // The first word is timed from here: loading the model first is not part of it.
+    t0 = Date.now();
+    if (speedLive) Object.assign(speedLive, { model: shortName(got.model), node: got.pc === 'this PC' ? 'this PC' : got.pc, loaded: true, startedAt: t0 });
     try { await got.brain.chat(turns, TEST_TOKENS, onText, ac.signal); } catch (e) { await release().catch(() => undefined); release = null; throw e; }
     const total = (Date.now() - t0) / 1000;
     // The runner and device it ran on, read before the model may be let go: the speed record's fingerprint.
@@ -391,14 +402,18 @@ async function speedTest(b: Record<string, unknown>): Promise<{ status: number; 
     const extra = await snapshotOf(rb, where, shortName(got.model), got.here ? got.pane?.view ?? null : null).catch(() => null);
     const kept = keepTest(got.here ? hereKey(id) : pcKey(pc, got.model), shortName(got.model), where, got.brain.last ?? null, first, total, extra, unloaded);
     // A model here: kept as its speed record too, until a part of its fingerprint changes (src/speedrecords.ts).
-    if (ran && kept.status === 200 && got.brain.last) await keepRecord(id, { name: shortName(got.model), write: got.brain.last.write, read: got.brain.last.read, ...ran, by: 'test' }).catch(() => null);
+    if (ran && kept.status === 200 && got.brain.last) await keepRecord(id, { name: shortName(got.model), write: got.brain.last.write, read: got.brain.last.read, ...ran, by: 'test' }).catch(notSaved('test', 'the speed record'));
     return kept;
   } catch (e) {
+    // Stopped (or failed) while it loaded the model: the load it started is let go (S10).
+    if (release) await (release as () => Promise<string>)().catch(() => undefined);
+    release = null;
     // A model that cannot answer now says why in plain words (not as a hire's backup question).
     const reasons = (e as { reasons?: string[] }).reasons;
     if (reasons?.length) return { status: 409, body: { error: `Nothing to test now: ${reasons.join('; ')}.` } };
-    return { status: 500, body: { error: late ? 'The test took over 15 minutes and was stopped.' : ac.signal.aborted ? 'The test was stopped.' : `The test stopped: ${(e as Error).message}` } };
+    return { status: 500, body: { error: late ? 'The test took over 15 minutes and was stopped.' : ac.signal.aborted ? 'The test was stopped. Nothing was kept.' : `The test stopped: ${(e as Error).message}` } };
   } finally {
+    letGo();
     clearTimeout(timer);
     endAnswer(ac);
     speeds.testing.clear();
@@ -422,7 +437,8 @@ const WORKING: ReadonlySet<string> = new Set(['arriving', 'waiting', 'researchin
 /**
  * Whether any chat has had a real answer from a model (not failed, refused or still waiting), for Home's Getting
  * started: it goes once there is a hire, a model and one such answer. Looked for newest chat first, at most 20 files
- * a call; a chat is looked at again when its count of lines changes; once found it stays true.
+ * a call; a chat is looked at again when its count of lines changes, and while it has a failed or waiting answer (a
+ * retried answer replaces that line, so the count stays: S1-27); once found it stays true.
  */
 let answered = false;
 const lookedAt = new Set<string>();
@@ -430,9 +446,9 @@ async function answeredOnce(): Promise<boolean> {
   if (answered) return true;
   const list = (await chats.list()).filter(c => c.messages >= 2 && !lookedAt.has(`${c.id}:${c.messages}`)).sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 20);
   for (const c of list) {
-    lookedAt.add(`${c.id}:${c.messages}`);
     const lines = await chats.lines(c.id).catch(() => []);
     if (lines.some(l => l.role === 'assistant' && !l.failed && !l.refused && !l.waiting && !!l.content.trim())) return (answered = true);
+    if (!lines.some(l => l.role === 'assistant' && (l.failed || l.waiting))) lookedAt.add(`${c.id}:${c.messages}`);
   }
   return false;
 }
@@ -490,11 +506,12 @@ async function homeView() {
       modelFile: where.kind === 'remote' && where.model && !video ? (image ? pictures.find(x => x.id === where.model)?.name.replace(/\s*\(.*\)$/, '') ?? where.model : withQuant(fileStem(where.model))) : '',
       sendId: video ? '' : sameFileHere(m.model, image ? pictures.filter(x => x.installed) : chats),
       pcGone: where.kind === 'remote' && !s.remotes.some(x => x.id === where.pc),
-      // Two linked PCs with one name ("Worker PC") are told apart (src/brains.ts pcLabels).
-      pc: away?.pc ? (where.kind === 'remote' ? shownName(profiles[where.pc], brains.pcLabels(s.remotes)[where.pc] ?? away.pc) : away.pc) : null,
       // On a PC set to Backups only: it takes no work, so nobody offers this hire a task (Home's pickers).
       backupsOnly: where.kind === 'remote' && s.remotes.some(x => x.id === where.pc && x.backupsOnly === true),
       ...st,
+      // Two linked PCs with one name ("Worker PC") are told apart (src/brains.ts pcLabels). After ...st, whose own pc
+      // (a linked PC's state) would otherwise take its place.
+      pc: away?.pc ? (where.kind === 'remote' ? shownName(profiles[where.pc], brains.pcLabels(s.remotes)[where.pc] ?? away.pc) : away.pc) : null,
       busy: busy ? jobs.working!.text : null,
       // The dot on their icon, and the PC they sit on in the left panel ('' = this PC).
       activity: activityOf({ state: st.state, busy: busy || talking.has(`staff:${m.id}`) || drawingFor(m.id) || drawingNow.has(m.id) || !!away?.busy, away: !!away?.owner }),
@@ -525,15 +542,26 @@ async function homeView() {
   const inQueue = new Set(queue.projects);
   // Said once: a project the queue finished is "Review documents for …", not also the job's own line.
   for (const l of queue.lines) if (l.kind === 'documents' && l.job) inQueue.add(l.job);
-  const queueItems = [...agentHome().map(l => ({ ...l, goal: '', staffId: null, job: null })), ...queue.lines.map(l => ({ ...l, queue: true, goal: '', staffId: null }))];
+  // A helper that answered after its chat's answer had ended, while the person was not in that chat: Reply and answer.
+  // A chat deleted since has none (src/helpers.ts replyWaiting, replyLine).
+  const helperLines: Array<ReturnType<typeof replyLine>> = [];
+  for (const g of replyWaiting()) {
+    const c = await chatStore.get(g.chat).catch(() => null);
+    if (c) helperLines.push(replyLine(g, c.title ?? ''));
+  }
+  const helperItems = helperLines.map(l => ({ ...l, helper: true, goal: '', staffId: null, job: null }));
+  const queueItems = [...helperItems, ...agentHome().map(l => ({ ...l, goal: '', staffId: null, job: null })), ...queue.lines.map(l => ({ ...l, queue: true, goal: '', staffId: null }))];
+  // After the update that made project backups start off: they are off now, and Home asks once whether to turn them back on.
+  const ask = await backupAsk(store).catch(() => null);
+  const backupItems = ask && !ask.answered ? [{ kind: 'backupask', was: ask.was, text: 'Project backups to linked PCs are now off.', detail: `They were ${everyWords(ask.was)}. New installs start with them off too. You can change it any time in Settings, Data and lock.`, job: null, goal: '', staffId: null }] : [];
   return {
     // The host is off for now: no row for it.
     manager: HOST_ON ? manager : null,
     staff: rows,
     answering,
     ...jobs,
-    // A linked PC's lock screen asked "I need to use the pc, please log out for N hours": first, it is someone waiting.
-    waiting: [...jobRoutes.pcAsks().map(x => ({ kind: 'pcask', pc: x.pc, name: x.name, hours: x.hours, at: x.at, text: `"${x.name}": ${askText(x.hours)}.`, job: null, goal: '', staffId: null })), ...queueItems, ...jobs.waiting.filter(x => !inQueue.has(x.job))],
+    // A linked PC's lock screen asked "I need to use this PC, halt all use for N hours": first, it is someone waiting.
+    waiting: [...backupItems, ...jobRoutes.pcAsks().map(x => ({ kind: 'pcask', pc: x.pc, name: x.name, hours: x.hours, at: x.at, text: `"${x.name}": ${askText(x.hours)}.`, job: null, goal: '', staffId: null })), ...queueItems, ...jobs.waiting.filter(x => !inQueue.has(x.job))],
     paused: jobs.paused.filter(x => !inQueue.has(x.job)),
     queue: { count: queue.count, paused: queue.paused, waiting: queue.waiting, running: queue.running },
     setup: { answered: await answeredOnce(), chatModels: chats.length, imageModels: pictures.filter(x => x.installed).length, staff: rows.length, ...(await jobRoutes.linkCount().then(c => ({ pcs: c.working, pcsBroken: c.broken }))), node: jobRoutes.shareView().on },
@@ -716,12 +744,21 @@ async function dayQueue(run: { rows: day.RunRow[]; stopped: boolean }, pc: strin
   day.mirrorSame(run.rows);
 }
 
+/** A Start the day being planned (its plan asks linked PCs): held from the check, so a second press is refused, not a second run. */
+let dayStarting = false;
+
 async function startDay(b: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(String))].slice(0, 200) : [];
   if (b.dry === true) return { status: 200, body: await dayPlan(ids, false) };
   if (!ids.length) return { status: 400, body: { error: 'Tick someone first.' } };
-  if ([...dayRuns.values()].some(r => !day.runView(r.rows, Date.now()).done)) return { status: 409, body: { error: 'Start the day is loading already: wait for it to finish, or press Stop following.' } };
-  const plan = await dayPlan(ids, true);
+  if (dayStarting || [...dayRuns.values()].some(r => !day.runView(r.rows, Date.now()).done)) return { status: 409, body: { error: 'Start the day is loading already: wait for it to finish, or press Stop following.' } };
+  dayStarting = true;
+  let plan: Awaited<ReturnType<typeof dayPlan>>;
+  try {
+    plan = await dayPlan(ids, true);
+  } finally {
+    dayStarting = false;
+  }
   const id = randomUUID().slice(0, 8);
   const run = { at: Date.now(), rows: day.startRows(plan.rows), stopped: false };
   dayRuns.set(id, run);
@@ -732,6 +769,7 @@ async function startDay(b: Record<string, unknown>): Promise<{ status: number; b
 }
 
 let auditing = false;
+const AUDITION_BUSY = 'The model is answering in a chat or a job step now. Wait for it to finish (or press Stop there), then audition again.';
 /** Three fixed jobs for the role, asked of the connected model; shows the answers and plain checks, and keeps the score. */
 async function audition(id: string, ref?: unknown) {
   const member = staff.get(id);
@@ -741,10 +779,10 @@ async function audition(id: string, ref?: unknown) {
   if (typeof ref === 'string' && ref) return brainAudition(member, ref);
   if (chat.view.state !== 'connected' || !chat.worker.base) return { status: 409, body: { error: 'Connect a chat model first: the audition runs on the model that is connected.' } };
   if (auditing) return { status: 409, body: { error: 'An audition is already running. Wait for it to finish.' } };
+  // A chat or a step answering on this runner is never stopped for it (S1-25), as Test speed refuses; Stop in a chat
+  // reaches the audition, and a chat started meanwhile waits for it.
+  if (answeringBusy(main())) return { status: 409, body: { error: AUDITION_BUSY } };
   auditing = true;
-  // Only what answers on this runner stops (other chats and other runners carry on); Stop in a chat reaches the
-  // audition too, and a chat started meanwhile waits for it.
-  stopOn(main());
   const ac = new AbortController();
   takeChat(ac, main(), '', '', 'An audition');
   const role = roleOf(member.role);
@@ -792,8 +830,9 @@ async function brainAudition(member: StaffMember, ref: string) {
   try {
     const t = await jobRoutes.hireBrain(member, () => undefined, ac.signal, ref);
     // Counted as answering on its runner (here) so Stop reaches it and a chat there waits; another PC's model: listed only.
+    // One answering on that runner already is never stopped for it (S1-25).
     const pane = t.here ? t.pane ?? main() : null;
-    if (pane) stopOn(pane);
+    if (pane && answeringBusy(pane)) return { status: 409, body: { error: AUDITION_BUSY } };
     takeChat(ac, pane, '', '', 'An audition');
     for (let i = 0; i < role.audition.length; i++) {
       if (ac.signal.aborted) return { status: 409, body: { error: 'The audition was stopped.' } };
@@ -1196,6 +1235,9 @@ export const teamPost: Routes = {
     const r = await speedTest(b);
     return json(res, r.status, r.body);
   },
+  // The test window's Stop: ends the speed test running now (its load, its prompt; a model it loaded is let go again).
+  // The test's own call answers "The test was stopped." once it has ended (P8-97).
+  '/api/speed/stop': async ({ res }) => json(res, 200, { stopped: stopSpeedTest() }),
   '/api/staff/audition': async ({ res, b }) => {
     const r = await audition(String(b.id), b.ref);
     return json(res, r.status, r.body);

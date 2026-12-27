@@ -40,10 +40,12 @@ const VERBS: Record<string, string> = {
 
 /**
  * The step a card asks about, as an action: "Reading notes.txt…" is "read notes.txt", "Searching the web: “x”" is
- * "search the web: “x”". Words that do not start with a known "-ing" word are only given a small first letter.
+ * "search the web: “x”". Words that do not start with a known "-ing" word are only given a small first letter. A
+ * card that asks a question ("Ask Rosa on office-pc to help?", a helper's) loses its question mark: "ask Rosa on office-pc
+ * to help".
  */
 export function actionOf(what: string): string {
-  const w = what.replace(/…$/, '').replace(/\.$/, '').trim();
+  const w = what.replace(/…$/, '').replace(/[.?]$/, '').trim();
   const m = /^(\S+)(.*)$/s.exec(w);
   if (!m) return 'do this step';
   const verb = VERBS[m[1].toLowerCase()];
@@ -96,6 +98,10 @@ export interface LateCard {
   id: string;
   kind: Kind;
   what: string;
+  /** The exact step a late Allow is for: `what`, and for a card that shows its arguments their hash (CardExtra.exact). */
+  key?: string;
+  /** A helper card's offers (staff ids for each task, in order): a late Allow may carry a pick among them. */
+  choices?: string[][];
   at: number;
 }
 
@@ -106,7 +112,7 @@ export interface LateCard {
  */
 export class LatePermits {
   private readonly cards = new Map<string, LateCard[]>();
-  private readonly grants = new Map<string, Array<{ kind: Kind; what: string; at: number }>>();
+  private readonly grants = new Map<string, Array<{ kind: Kind; what: string; picks?: Record<string, string>; at: number }>>();
   private readonly keepMs: number;
   private readonly now: () => number;
   constructor(keepMs = 60 * 60_000, now = () => Date.now()) {
@@ -134,24 +140,32 @@ export class LatePermits {
     return card;
   }
 
-  /** Allow pressed late: the next ask for exactly this step in this chat goes ahead without a card. */
-  allow(chatId: string, kind: Kind, what: string): void {
+  /**
+   * Allow pressed late: the next ask for exactly this step in this chat goes ahead without a card. `picks`: the helpers
+   * picked on a late helper card, kept with the yes so the follow-up uses them, not the first offers.
+   */
+  allow(chatId: string, kind: Kind, what: string, picks?: Record<string, string>): void {
     const list = this.fresh(this.grants.get(chatId));
-    list.push({ kind, what, at: this.now() });
+    list.push({ kind, what, ...(picks && Object.keys(picks).length ? { picks } : {}), at: this.now() });
     this.grants.set(chatId, list.slice(-20));
   }
 
   /** An ask for this step has a late Allow waiting: used up, and the answer is Once. */
   use(chatId: string, kind: Kind, what: string): Permit | null {
+    return this.useWith(chatId, kind, what)?.permit ?? null;
+  }
+
+  /** As use(), with the helpers picked on the late card (if any). */
+  useWith(chatId: string, kind: Kind, what: string): { permit: Permit; picks?: Record<string, string> } | null {
     const list = this.fresh(this.grants.get(chatId));
     const i = list.findIndex(g => g.kind === kind && g.what === what);
     if (i < 0) {
       this.grants.set(chatId, list);
       return null;
     }
-    list.splice(i, 1);
+    const [g] = list.splice(i, 1);
     this.grants.set(chatId, list);
-    return 'once';
+    return { permit: 'once', ...(g.picks ? { picks: g.picks } : {}) };
   }
 }
 

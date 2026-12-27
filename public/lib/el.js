@@ -19,7 +19,8 @@ const el = (/** @type {string} */ tag, /** @type {Record<string, any>} */ attrs 
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
   }
-  for (const k of kids) if (k != null) e.append(k);
+  // null, undefined and false are left out, so `cond && el(...)` never prints "false".
+  for (const k of kids) if (k != null && k !== false) e.append(k);
   return e;
 };
 

@@ -78,7 +78,11 @@ export function nickname(name: string): string {
 
 /** The nickname, made different from the names already on the team: "Qwen", then "Qwen 2", "Qwen 3". */
 export function freeNickname(name: string, taken: Iterable<string>): string {
-  const nick = nickname(name);
+  return freeName(nickname(name), taken);
+}
+
+/** Any short name made different from the names already on the team the same way: "Qwen 4B", then "Qwen 4B 2". */
+export function freeName(nick: string, taken: Iterable<string>): string {
   if (!nick) return '';
   const used = new Set([...taken].map(t => t.trim().toLowerCase()));
   if (!used.has(nick.toLowerCase())) return nick;

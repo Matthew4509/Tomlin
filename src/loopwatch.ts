@@ -7,6 +7,7 @@
 import { ChildProcess } from 'node:child_process';
 import { Server, type IncomingMessage } from 'node:http';
 import { freemem } from 'node:os';
+import { performance } from 'node:perf_hooks';
 import { log } from './log.ts';
 
 /** The timers as Node gives them, for the watch's own tick (a named one would note itself every second). */
@@ -199,3 +200,64 @@ function pageFaults(): number | null {
     return null;
   }
 }
+
+// ---- The wait for the thread, while Max mode relays (review C5) ----
+
+/** How often the wait is sampled while it is on. */
+export const LAG_EVERY_MS = 100;
+
+/**
+ * The wait for TOMLIN's one thread, sampled LAG_EVERY_MS apart while something asks for it (the Max relay): from a timer
+ * firing to the end of that turn of the event loop, so a frame that arrived then waited about as long. perf_hooks'
+ * monitorEventLoopDelay reads Windows' 15.6 ms timer tick on an idle PC (16 ms in the middle, 42 ms at 99%), so it would
+ * hide the waits that matter here. Counted in 0.05 ms steps up to 200 ms; a sample costs a clock read and an increment.
+ */
+export class LoopLag {
+  static readonly STEP_MS = 0.05;
+  static readonly STEPS = 4000;
+  private counts = new Uint32Array(LoopLag.STEPS + 1);
+  private users = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  n = 0;
+  max = 0;
+  /** One sample (ms): what the timer measures, or a test. */
+  add(ms: number): void {
+    this.counts[Math.min(LoopLag.STEPS, Math.floor(ms / LoopLag.STEP_MS))]++;
+    this.n++;
+    if (ms > this.max) this.max = ms;
+  }
+  /** Sampling on for one more user; the function returned takes it off again (once), and the last one off stops it. */
+  on(): () => void {
+    this.users++;
+    this.timer ??= plainInterval(() => {
+      const t = performance.now();
+      setImmediate(() => this.add(performance.now() - t));
+    }, LAG_EVERY_MS).unref();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      if (--this.users > 0 || !this.timer) return;
+      clearInterval(this.timer);
+      this.timer = null;
+    };
+  }
+  /** The middle wait, the one 99% stay under, and the longest (ms) since the last take, then starts again; null with none. */
+  take(): { samples: number; p50: number; p99: number; max: number } | null {
+    if (!this.n) return null;
+    const at = (q: number) => {
+      const want = Math.ceil(q * this.n);
+      let seen = 0;
+      for (let i = 0; i < this.counts.length; i++) if ((seen += this.counts[i]) >= want) return Math.min(this.max, (i + 1) * LoopLag.STEP_MS);
+      return this.max;
+    };
+    const out = { samples: this.n, p50: at(0.5), p99: at(0.99), max: this.max };
+    this.counts.fill(0);
+    this.n = 0;
+    this.max = 0;
+    return out;
+  }
+}
+
+/** The one sampler, for the Max relay. */
+export const loopLag = new LoopLag();

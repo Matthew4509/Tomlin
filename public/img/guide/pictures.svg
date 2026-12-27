@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" width="160" height="90" role="img"><title>Make pictures</title><rect width="160" height="90" rx="10" fill="#e8eefc"/>
+<rect x="36" y="16" width="88" height="58" rx="6" fill="#fff" stroke="#20252d" stroke-width="3"/>
+<circle cx="102" cy="32" r="7" fill="#f2b632"/>
+<path d="M42 68l22-26 14 16 10-10 30 20z" fill="#2457d6"/>
+<path d="M42 68l22-26 8 9" fill="#5a82e6"/>
+<path d="M132 18l2.5 6 6 2.5-6 2.5-2.5 6-2.5-6-6-2.5 6-2.5z" fill="#2457d6"/>
+<path d="M24 54l1.8 4.2 4.2 1.8-4.2 1.8-1.8 4.2-1.8-4.2-4.2-1.8 4.2-1.8z" fill="#f2b632"/>
+</svg>

@@ -32,6 +32,15 @@ export const FIX_DRIVER = {
   sha256: 'ffc99e852d31cc0d01d246a35374c8ff18035b4adb328ead4cd06ef878dac57e',
   mb: 380,
 } as const;
+/** Where start.sh keeps the names of the old holds it released, once (tools/usbnode/start.sh, holds-release). */
+export const RELEASED = '/var/lib/tomlin-apt/released';
+/** The six kinds of package the old Linux-updates helper held (start.sh, uninstall.sh). */
+const HELD_KIND = /^(?:linux-image-|linux-headers-|linux-kbuild-|nvidia-|libnvidia-|firmware-nvidia-)[a-z0-9.+-]{0,100}$/;
+
+/** RELEASED's text as package names: only names of those six kinds, each once, at most 64. */
+export const readReleased = (text: string): string[] =>
+  [...new Set(text.split(/\r?\n/).map(l => l.trim()).filter(l => HELD_KIND.test(l)))].slice(0, 64);
+
 /** The lowest driver whose PTX compiler takes the Linux CUDA build's code (src/runtimes.ts linuxDriverFor(LINUX_CUDA)). */
 export const PTX_DRIVER = '570.26';
 /** Maxwell (5.0) is the oldest the 580 driver's proprietary modules support; Kepler (3.x) is in NVIDIA's 470 legacy line. */
@@ -60,6 +69,11 @@ export interface CardFacts {
   arch: string;
   debian: string;
   kernel: string;
+  /**
+   * The kernel and NVIDIA packages whose old holds TOMLIN released on this installed PC (T9-01 follow-up), as its start
+   * script kept them (RELEASED); none when it had none. An older node sends no such field, and an older admin PC ignores it.
+   */
+  released?: string[];
   /** The root helper for the fix is there, and how its last fix went. */
   helper: boolean;
   fix: { state: FixState; step: string; said: string };
@@ -188,7 +202,7 @@ const run = (cmd: string, args: string[], ms = 8000): Promise<string> =>
   new Promise(res => execFile(cmd, args, { timeout: ms, windowsHide: true }, (e, out) => res(e ? '' : String(out))));
 
 /** This PC's card facts, read as TOMLIN's plain user (Linux only). */
-export async function readFacts(o: { nv: () => NvState | ''; cudaWhy: () => string; cudaCrash: () => string; kind: 'stick' | 'installed'; pci?: string }): Promise<Omit<CardFacts, 'helper' | 'fix'>> {
+export async function readFacts(o: { nv: () => NvState | ''; cudaWhy: () => string; cudaCrash: () => string; kind: 'stick' | 'installed'; pci?: string; released?: string }): Promise<Omit<CardFacts, 'helper' | 'fix'>> {
   const pciDir = o.pci ?? '/sys/bus/pci/devices';
   let pci = 0;
   for (const dev of await readdir(pciDir).catch(() => [] as string[])) {
@@ -200,6 +214,8 @@ export async function readFacts(o: { nv: () => NvState | ''; cudaWhy: () => stri
   const sbBytes = sbName ? await readFile(join('/sys/firmware/efi/efivars', sbName)).catch(() => null) : null;
   const os = await readFile('/etc/os-release', 'utf8').catch(() => '');
   const osv = (k: string) => new RegExp(`^${k}="?([^"\\n]*)"?$`, 'm').exec(os)?.[1] ?? '';
+  // Kept by start.sh on an installed PC only (a stick never had the hold there to release).
+  const released = o.kind === 'installed' ? readReleased(await readFile(o.released ?? RELEASED, 'utf8').catch(() => '')) : [];
   return {
     pci,
     cards: readCards(await run('nvidia-smi', ['--query-gpu=name,compute_cap', '--format=csv,noheader'])),
@@ -212,5 +228,6 @@ export async function readFacts(o: { nv: () => NvState | ''; cudaWhy: () => stri
     arch: process.arch,
     debian: [osv('VERSION_ID'), osv('VERSION_CODENAME')].filter(Boolean).join(' '),
     kernel: (await run('uname', ['-r'])).trim(),
+    ...(released.length ? { released } : {}),
   };
 }

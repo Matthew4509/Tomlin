@@ -9,22 +9,18 @@ import { dropStrayNotFound, findPassages, helpSystem, pickTopics, placeOfTitle, 
 import { parsePick, pickTurns, PICK_TOKENS } from '../helppick.ts';
 import { asksAboutPc, pcFactsText } from '../helppc.ts';
 import { helpPcFacts } from './helppc.ts';
-import { placeOf, SHOW_ME_TOOL, WORDS_AGAIN, WORDS_PLEASE, writtenShowMe } from '../helpplaces.ts';
+import { placeOf, SHOW_ME_TOOL, shownBefore, staleShow, WORDS_AGAIN, WORDS_PLEASE, writtenShowMe } from '../helpplaces.ts';
 import { GB, SECURITY_HEADERS, type Routes, json, store } from './core.ts';
+import { runnerHeaders } from '../runnerkeys.ts';
 import { chatLetGo, chatList, connectChat, runnerAsked, runnerFor, runnerUsed } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
-import { pcFacts } from './recommend.ts';
-import { helpOffer } from '../helpoffer.ts';
+import { pcFacts, starterView } from './recommend.ts';
+import { HELP_RECOMMENDED, HELP_SMALLER, helpOffer } from '../helpoffer.ts';
 
 /** "Small" for Help: a chat model file of this size or less (Gemma 4 E2B is 3.2 GB, a Qwen 4B about 2.5-5 GB). */
 export const HELP_MAX_BYTES = 6 * GB;
-/**
- * The recommended model's files: marked Recommended and listed first. Qwen3.5-4B since the audit of 17 Dec 2026
- * (benchmarks/help-audit/GRADES-2.md: 88.5% against Gemma 4 E2B's 80.5%, and 5 wrongful refusals against 43).
- */
-export const HELP_RECOMMENDED = /qwen3\.5-4b/i;
-/** The choice for a smaller PC: marked so and listed next (Gemma 4 E2B: 3.2 GB, answers in under a second on a card). */
-export const HELP_SMALLER = /gemma-4-E2B/i;
+/** Help's recommended and smaller-PC models: kept in src/helpoffer.ts, which the runner test reads too. */
+export { HELP_RECOMMENDED, HELP_SMALLER } from '../helpoffer.ts';
 /**
  * What Help offers to download when this PC has no small chat model (through the Models page's own download): one
  * file picked from this PC's card and RAM (src/helpoffer.ts), the other sizes under it.
@@ -113,7 +109,8 @@ export async function askPick(base: string, model: string, question: string, sig
   try {
     const r = await fetch(`${base}/v1/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // S1-48: every runner TOMLIN starts answers only requests that carry its key.
+      headers: { 'content-type': 'application/json', ...runnerHeaders(base) },
       body: JSON.stringify({ model, messages, ...style.sampling, temperature: 0, max_tokens: PICK_TOKENS, stream: false }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(PICK_WAIT_MS)]),
     });
@@ -146,14 +143,20 @@ async function helpAsk(res: ServerResponse, b: Record<string, unknown>): Promise
   if (!question) return json(res, 400, { error: 'Type a question first.' });
   if (question.length > HELP_ASK_MAX) return json(res, 400, { error: `That question is too long for Help: keep it under ${HELP_ASK_MAX.toLocaleString('en-GB')} characters.` });
   if (answering) return json(res, 409, { error: 'Help is still answering. Wait for it, or press Stop.' });
-  const s = await store.settings();
-  const pick = helpPick(helpModels(chatList()), s.helpModel);
-  if (!pick) return json(res, 409, { error: 'There is no small chat model on this PC for Help yet. Download the recommended one first.' });
-  const runner = runnerFor(pick);
-  if (!runner || runner.view.state !== 'connected' || !runner.worker.base) return json(res, 409, { error: 'Help is not loaded. Press Load first.' });
-  if (answeringBusy(runner)) return json(res, 409, { error: 'Something else is answering on this model now. Try again when it has finished.' });
+  // Claimed before the first wait (S1-49), so a second question in that gap is refused; each refusal lets it go.
   const ac = new AbortController();
   answering = ac;
+  const refuse = (error: string) => {
+    if (answering === ac) answering = null;
+    json(res, 409, { error });
+  };
+  const s = await store.settings().catch(() => null);
+  if (!s) return refuse('Help could not read the settings just now. Try again in a moment.');
+  const pick = helpPick(helpModels(chatList()), s.helpModel);
+  if (!pick) return refuse('There is no small chat model on this PC for Help yet. Download the recommended one first.');
+  const runner = runnerFor(pick);
+  if (!runner || runner.view.state !== 'connected' || !runner.worker.base) return refuse('Help is not loaded. Press Load first.');
+  if (answeringBusy(runner)) return refuse('Something else is answering on this model now. Try again when it has finished.');
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', ...SECURITY_HEADERS });
   const send = (event: string, data: unknown) => void (res.writableEnded || res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   res.once('close', () => ac.abort());
@@ -165,6 +168,8 @@ async function helpAsk(res: ServerResponse, b: Record<string, unknown>): Promise
   // Filled once the answer starts (the pick, then the passages); the tool reads them as they are then.
   const picked: string[] = [];
   const passages: Passage[] = [];
+  // The places earlier answers showed: one copied from the chat so far, for a question not about it, is not shown again.
+  let before = new Set<string>();
   let text = '';
   const tools: ToolBox = {
     defs: [SHOW_ME_TOOL],
@@ -172,6 +177,7 @@ async function helpAsk(res: ServerResponse, b: Record<string, unknown>): Promise
     run: async (name, args) => {
       if (name !== SHOW_ME_TOOL.function.name) return `There is no tool called "${name.slice(0, 60)}". You have show_me only.`;
       const r = showMeResult(args, passages);
+      if (r.place && staleShow(r.place, before, passages)) return `${r.place} was shown for an earlier question and is not in the passages for this one, so nothing was shown. Answer this question in words.`;
       if (r.place) {
         shown.push(r.place);
         send('show', { place: r.place });
@@ -182,21 +188,23 @@ async function helpAsk(res: ServerResponse, b: Record<string, unknown>): Promise
   const asked: ChatLine = { role: 'user', content: question, at: new Date().toISOString() };
   try {
     const history = await readLines();
+    before = shownBefore(history);
     // A question about this PC (slow, memory, drives, what fits, tools): the facts the PC window shows, read now.
     const pc = asksAboutPc(question) ? await helpPcFacts().then(pcFactsText, () => '') : '';
     // The topic first (src/helppick.ts): the model names the Help topics the question is about, in whatever words.
     picked.push(...(await askPick(runner.worker.base, runner.view.model ?? pick, question, ac.signal)));
     passages.push(...findPassages(question, 6, undefined, picked));
+    // Help asks for words itself below (with words for a place it showed), so the engine does not ask as well.
     const got = await streamChat(runner.worker.base, runner.view.model ?? pick, helpTurns(question, history, pc, passages), t => {
       text = t;
       send('text', { text: t });
-    }, ac.signal, HELP_ANSWER_TOKENS, { think: false, tools });
+    }, ac.signal, HELP_ANSWER_TOKENS, { think: false, tools, ownEmptyAgain: true });
     text = got.text || text;
     // A show_me written as words in the answer (small models do this) is taken as the call, and the line taken out.
     const written = writtenShowMe(text);
     for (const w of written.places) {
       const r = showMeResult(JSON.stringify({ place: w }), passages);
-      if (r.place && !shown.includes(r.place)) {
+      if (r.place && !shown.includes(r.place) && !staleShow(r.place, before, passages)) {
         shown.push(r.place);
         send('show', { place: r.place });
       }
@@ -241,6 +249,8 @@ async function helpAsk(res: ServerResponse, b: Record<string, unknown>): Promise
 export const helpGet: Routes = {
   // The panel: the small models of this PC (recommended first), the pick, whether it is loaded, and Help's chat.
   '/api/help': async ({ res }) => json(res, 200, await helpView()),
+  // The one small file offered when this PC has no chat model (Connect, the runner test): Help's pick, with what it is for.
+  '/api/starter-model': async ({ res }) => json(res, 200, starterView()),
 };
 
 export const helpPost: Routes = {

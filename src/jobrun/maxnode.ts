@@ -10,7 +10,8 @@ import * as carry from '../carry.ts';
 import * as maxlend from '../maxlend.ts';
 import * as peerlink from '../peerlink.ts';
 import { newNonce, plainPipe, sealedPipe, streamKeys } from '../linkstream.ts';
-import { log } from '../log.ts';
+import { log, notSaved } from '../log.ts';
+import { hostLog } from '../pclog.ts';
 import { loanEndWords } from '../runnerexit.ts';
 import { LOAN_END_CHARS, type LoanEnded } from '../loanend.ts';
 import { d } from './shared.ts';
@@ -25,6 +26,16 @@ let lender: maxlend.Lender | null = null;
 
 const idleMinutes = () => maxlend.cleanLendIdle(shareState.lendIdle);
 const facts = () => ({ on: shareState.on, allow: carry.cleanAllow(shareState.allow), away: !!shareState.away });
+
+/**
+ * The most a borrower's load may put on this PC (its `lend`, the model's bytes), never more than this PC's RAM and card
+ * can hold; null when it said none (an older TOMLIN: the weight cache is chosen as before).
+ */
+export function lendHere(said: unknown, ram = totalmem(), card = cardTotal()): number | null {
+  const n = maxlend.cleanLend(said);
+  return n === null ? null : Math.min(n, ram + card);
+}
+const cardTotal = (): number => Number((d.memory?.() as { gpu?: { total?: unknown } | null } | null)?.gpu?.total) || 0;
 
 /** What peerRefusal reads of this PC. */
 const peerState = (): peerlink.PeerState => ({ id: shareState.id, name: shareState.name, allowPeers: carry.cleanAllow(shareState.allow).peer === true, paired: shareState.paired, passes: shareState.passes });
@@ -42,7 +53,7 @@ export function loanLinks(state: peerlink.PeerState & { peers?: peerlink.PeerTab
 
 function theLender(): maxlend.Lender {
   // The lease is still there when onEnd is called: its start gives how long the loan (and its RPC server) ran.
-  lender ??= new maxlend.Lender(maxlend.cacheDirOf(d.store.dir), () => maxlend.loanEnds({ ...facts(), presence: presence.now(), lease: lender?.lease ?? null, paired: loanLinks({ ...peerState(), peers: shareState.peers }, h => peerAt.get(h)) }), e => (keepLoanEnd(lender?.lease?.hash, e), log.info('max', loanEndWords(e, lender?.lease?.since))), { read: () => ({ total: totalmem(), free: freemem() }), say: line => log.info('max', line) });
+  lender ??= new maxlend.Lender(maxlend.cacheDirOf(d.store.dir), () => maxlend.loanEnds({ ...facts(), presence: presence.now(), lease: lender?.lease ?? null, paired: loanLinks({ ...peerState(), peers: shareState.peers }, h => peerAt.get(h)) }), e => (keepLoanEnd(lender?.lease?.hash, e), log.info('max', loanEndWords(e, lender?.lease?.since, lender?.lease ? hostLog(lender.lease) : undefined))), { read: () => ({ total: totalmem(), free: freemem() }), say: line => log.info('max', line) });
   return lender;
 }
 
@@ -77,6 +88,15 @@ export function keepLoanEnd(hash: string | undefined, e: maxlend.LoanEnd): void 
 
 /** For a borrower's hello: how this PC's last loan to it ended (null: none ended since TOMLIN started here). */
 export const loanEndedFor = (hash: string | undefined): LoanEnded | null => (hash ? loanEnds.get(hash) ?? null : null);
+
+/**
+ * Whether the PC borrowing this one's card (if any) may still: by the same links the per-second check reads (loanLinks),
+ * the peers of a node-hosted cluster among them, which are never in the paired list (MX5).
+ */
+export const borrowerStillLinked = (): boolean => {
+  const h = lender?.lease?.hash;
+  return !h || loanLinks({ ...peerState(), peers: shareState.peers }, x => peerAt.get(x)).some(p => p.hash === h);
+};
 
 /** Whether the link with token fingerprint `hash` is the one borrowing this PC's card now. */
 export const lendingTo = (hash: string) => lender?.lease?.hash === hash;
@@ -128,7 +148,7 @@ export async function maxUpgrade(req: IncomingMessage, socket: Duplex, head: Buf
     // guest pass was checked against that pass above.
     const guestNo = paired ? guestpass.doorRefusal(shareState, paired, MAX_DOOR) : null;
     if (guestNo) return no(guestNo.status, guestNo.error);
-    if (peer && peerlink.touchPeer(peer)) void saveShare().catch(() => undefined);
+    if (peer && peerlink.touchPeer(peer)) void saveShare().catch(notSaved('max', 'the sharing settings'));
     if (peer) peerAt.set(peer.hash, ip);
     const hostNonce = Buffer.from(String(opened.body.nonce ?? ''), 'base64url');
     if (hostNonce.length !== 16) return no(400, 'a Max mode request was not in the expected form.');
@@ -150,30 +170,30 @@ export async function maxUpgrade(req: IncomingMessage, socket: Duplex, head: Buf
       lent = maxlend.lentWords(program, all);
       // The borrower's build, or none: another build cannot talk to it (the host picks one every PC can run, src/runnermatch.ts).
       if (want && !program) return no(409, `"${shareState.name}" does not have the llama.cpp ${want} runner unpacked (it lends with ${d.rpcBuilds?.().join(' or ') || 'none'}). Install it there (Network, Runner) and load the model again.`);
-      port = await l.open({ hash: who.hash, name: who.name }, program && all ? { ...program, all: true } : program);
+      port = await l.open({ hash: who.hash, name: who.name }, program && all ? { ...program, all: true } : program, { lend: lendHere(opened.body.lend) });
     } catch (e) {
       return no(409, `"${shareState.name}" cannot lend now: ${(e as Error).message}.`);
     }
-    if (fresh && l.lease) log.info('max', `Lending this PC's ${lent} to "${who.name}" (${p ? maxlend.presenceWords(p) : 'presence unknown'}).`);
+    if (fresh && l.lease) log.info('max', `Lending this PC's ${lent} to ${hostLog(who)} (${p ? maxlend.presenceWords(p) : 'presence unknown'}).`);
     const rpc = await maxlend.reachRpc(port, () => socket.destroyed);
     if (!rpc || socket.destroyed) {
       rpc?.destroy();
       return no(503, `"${shareState.name}" started lending, but its RPC server did not answer.`);
     }
     const nodeNonce = newNonce();
-    // Unsealed only when the borrower asks for it: the PC this node works for decides on its Cluster page, and a node has
-    // nothing to tick (share.NODE_PLAIN_LINKS). The answer says which, sealed, so the borrower never guesses (an older
-    // TOMLIN asking sends no `plain`: sealed, as before).
-    const plain = opened.body.plain === true && share.NODE_PLAIN_LINKS;
+    // Unsealed only when the borrower asks for it: the host decides (its Cluster page's Encrypted links switch, or its
+    // choice when Max mode starts), over a link already authenticated; a node has no permission for it. The answer says
+    // which, sealed, so the borrower never guesses (an older TOMLIN asking sends no `plain`: sealed, as before).
+    const plain = opened.body.plain === true;
     const answer = link.sealAnswer(keys, opened.id, 0, { nonce: nodeNonce.toString('base64url'), plain });
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: ${MAX_UPGRADE}\r\nconnection: Upgrade\r\nx-link: ${answer}\r\n\r\n`);
     // A borrower that loses power sends no close: keep-alive ends the stream, and the loan ends after SPARE_MS.
     keepWireAlive(socket as Duplex & { setKeepAlive?: (on: boolean, ms: number) => unknown });
     l.track(socket);
-    if (opened.body.plain === true) log.info('max', plain ? `The stream from "${who.name}" is NOT encrypted: "${who.name}" chose an unencrypted cluster link on its Cluster page.` : `"${who.name}" asked for an unencrypted cluster link; it is sealed, because this TOMLIN does not take unencrypted cluster links.`);
+    if (opened.body.plain === true) log.info('max', plain ? `The stream from ${hostLog(who)} is NOT encrypted: it chose Not encrypted for this load.` : `${hostLog(who)} asked for an unencrypted cluster link; it is sealed.`);
     void (plain ? plainPipe(rpc, socket, head) : sealedPipe(rpc, socket, streamKeys(keys, hostNonce, nodeNonce, 'node'), 'node', { head })).then(ended => {
       l.untrack(socket);
-      if (ended) log.info('max', `A stream from "${who.name}" ended: ${ended}`);
+      if (ended) log.info('max', `A stream from ${hostLog(who)} ended: ${ended}`);
     });
   } catch (e) {
     no(500, `Max mode failed here: ${(e as Error).message}`);

@@ -15,40 +15,48 @@ import { fileTime, oldRunnerNote, type StartedWith } from '../oldrunner.ts';
 import { ctxWarn as ctxWarnOf, gotOfProps, keptKey, type CtxWarn } from '../ctxgot.ts';
 import { log } from '../log.ts';
 import { step } from '../loopwatch.ts';
+import { PLACE_CAP_MS, PlaceLine } from '../placeline.ts';
+import { quietWatch } from '../quietwatch.ts';
 import { memBreakdown } from '../memlog.ts';
 import * as picmemory from '../picmemory.ts';
+import { videoBusy } from '../video.ts';
 import type { Gpu } from '../hardware.ts';
 import { buildFits, ccFromName, crashedHere, cudaOrder, type Device, type GpuFacts, firstStartNote, missingCardRunner, pinOfRunner, RUNNER_PINS, runnerDevice, runnerOfPin, type RunnerName, tccNote, testedHere } from '../runtimes.ts';
 import type { Option } from '../runnermatch.ts';
 import { noCardStart } from '../runnerpush.ts';
-import { chatArgs, fileFault, TEMPLATE_FAULT, VISION_FAULT, whyItFailed, type ChatRun } from '../llama.ts';
+import { chatArgs, fileFault, notePlainStart, TEMPLATE_FAULT, VISION_FAULT, whyItFailed, type ChatRun } from '../llama.ts';
 import { startSeconds } from '../loadlimit.ts';
 import { buildNeededFor, buildNo, latestHint, needWith, needWords, pinForNeed } from '../runnerneed.ts';
 import { Pane } from '../pane.ts';
 import * as runnersOf from '../runners.ts';
 import { readings, runnerFetch, runnerJson, streamChat } from '../engine.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
-import { earlyLetGo, holdPreload, REPEAT_LOADS, RepeatFaults } from '../preload.ts';
+import { earlyGivesWay, earlyLetGo, holdPreload, REPEAT_LOADS, RepeatFaults } from '../preload.ts';
 import type { Asked } from '../worker.ts';
 import { Images } from '../images.ts';
 import { TONES } from '../persona.ts';
 import { cacheBytes, knownLookupTables, lookupTables, modelShape, tensorParts, type ModelShape } from '../gguf.ts';
-import { cardRestOf, moeSplit, moeWords, placesMoe } from '../moeplace.ts';
+import { cardRestOf, computeBytes, MOE_MARGIN, moeSplit, moeWords, placesMoe } from '../moeplace.ts';
 import { modelCaps, visionPathFor, type Caps } from '../capabilities.ts';
 import { toolGroup } from '../toolgroups.ts';
-import { autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, hasLazyMode, lazyOffFor, loadWayLine, pickRoomyCtx, readInFor, withLendersRoomy } from '../runset.ts';
+import { asSaved, autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, hasLazyMode, lazyOffFor, loadWayLine, pickRoomyCtx, readInFor, withLendersRoomy } from '../runset.ts';
 import { cleanFoldWait } from '../layers.ts';
 import { plainModelName } from '../llama.ts';
 import { incompleteWords } from '../models.ts';
 import { DEFAULT_RUN, type RunOptions, type Settings } from '../store.ts';
 import { shortBuild } from '../update.ts';
-import { BUILD, GB, HOME, ROOT, type Routes, VERSION, apiError, body, cachedCopies, chatModels, decoded, gbText, hardware, hidden, hwKey, json, modelsHome, publicSettings, runnerChecks, runtimes, sampler, shortName, store, toolGroups } from './core.ts';
-import { answeringBusy, endAnswer, stopOn, takeChat } from './answering.ts';
+import { BUILD, GB, HOME, ROOT, type Routes, VERSION, apiError, body, cachedCopies, chatModels, gbText, hardware, hidden, hwKey, json, modelsHome, objectBody, publicSettings, runnerChecks, runtimes, sampler, shortName, store, toolGroups } from './core.ts';
+import { answeringBusy, answeringFor, endAnswer, stepHolds, stopOn, takeChat, takeTurn } from './answering.ts';
+import { askOf, cancelWords, cleanDecision, makeWay, waitWords, type Decision, type Held, type LoadAsk } from '../loadrules.ts';
+import { lendingFor, stickNode } from '../jobrun/node.ts';
+import { linkedModel, modelNamer } from '../v1model.ts';
 import { whoList } from './people.ts';
 import { alsoDrawing, paneJob } from './pictures.ts';
 import { readSpeedsNow } from './thispc.ts';
 import { jobRoutes } from './jobs.ts';
-import { labelOf, lenderEndOf, loanBusyWhy, maxCandidates, maxLent, maxLoad, optionsOf, shareAll } from '../jobrun/maxhost.ts';
+import { finderBusy } from './finder.ts';
+import { proofWaits } from '../copyproof.ts';
+import { labelOf, lenderEndOf, loanBusyWhy, maxCandidates, maxLent, maxLoad, optionsOf, plainStatus, shareAll } from '../jobrun/maxhost.ts';
 import { LENDER_NOT_CRASH, RPC_GONE } from '../loanend.ts';
 import { lastHello } from '../jobrun/links.ts';
 import { hasCluster } from '../cluster/members.ts';
@@ -92,6 +100,8 @@ export const runnerUsed = new Map<Pane, number>();
 export const runnerAsked = new Set<Pane>();
 /** Whether each runner's load now is warm (its model loaded since the PC started: src/loadwarm.ts). */
 const runnerWarm = new Map<Pane, boolean>();
+/** The file size of the model each runner is loading, kept with its load time (src/loadwarm.ts BYTES). */
+const runnerBytes = new Map<Pane, number>();
 function addRunner(): Pane {
   const p = new Pane('chat');
   // A crash with automatic fallback on for the model moves it to the next runner from its next answer (src/server/faults.ts):
@@ -107,7 +117,7 @@ function addRunner(): Pane {
       runnerAsked.delete(p);
       // Kept as a cold or a warm load (src/loadwarm.ts), with when it ended, so the next estimate takes the right kind.
       const warm = runnerWarm.get(p) ?? false;
-      if (view.model && view.loadSeconds) void store.saveSettings({ loadSeconds: keepLoad(`chat:${view.model}`, view.loadSeconds, warm) }).catch(e => console.error('Could not save the load time:', e));
+      if (view.model && view.loadSeconds) void store.saveSettings({ loadSeconds: keepLoad(`chat:${view.model}`, view.loadSeconds, warm, Date.now(), runnerBytes.get(p) ?? 0) }).catch(e => console.error('Could not save the load time:', e));
       // The speeds this load measured, kept for the next estimate (once: the track is let go).
       const t = p.worker.track;
       if (t && view.loadSeconds) loadSpeeds.keep(t.plan, learned(t.plan, view.loadSeconds, t.measuredRate(), t.driveBytes(), warm));
@@ -128,6 +138,9 @@ function addRunner(): Pane {
 addRunner();
 // While a chat or picture model loads, the hello's drive reading starts no program (src/modelhome.ts setLoadingNow).
 setLoadingNow(() => runners.some(p => p.view.state === 'loading') || images.pane.view.state === 'loading');
+// Proving another copy of a model the same as the listed one (src/copyproof.ts) waits while a model loads or answers
+// (a picture or video job too) and while a speed test runs: its reads would slow the answer and skew the figures.
+chatModels.proof.busy = () => proofWaits({ loading: runners.some(p => p.view.state === 'loading') || images.pane.view.state === 'loading', answering: answeringBusy() || images.busy() || videoBusy(), testing: !!finderBusy() });
 export const watchedPids = () => [...runners.map(p => p.worker.pid), images.pane.worker.pid].filter((p): p is number => !!p);
 /** Every runner as src/runners.ts sees it: the model, the memory it holds now, when it last answered, answering now. */
 /** A loaded model's file size, which it holds in RAM (src/runners.ts RunnerLook.file); 0 for one in the memory folder, already counted as used there. */
@@ -167,7 +180,6 @@ export function modelOnCard(): string {
 }
 /** The runner that answers a chat with no model of its own (the manager, enhance, alt text, /v1 without a model). */
 export const main = (): Pane => runners[runnersOf.mainIndex(runnerLooks(), store.peek()?.chat.model ?? null)];
-/** The runner holding model `id` (connected or loading), or null. */
 /** How many answers each runner was started to write together (src/slots.ts), and why fewer than asked, by model. */
 export const runnerSlots = new WeakMap<Pane, number>();
 export const slotNotes = new Map<string, string>();
@@ -176,6 +188,7 @@ export const slotsOf = (id: string) => {
   const p = runnerFor(id);
   return p ? runnerSlots.get(p) ?? 1 : 1;
 };
+/** The runner holding model `id` (connected or loading), or null. */
 export const runnerFor = (id: string | null | undefined): Pane | null => (id ? runners.find(p => p.view.model === id && (p.view.state === 'connected' || p.view.state === 'loading')) ?? null : null);
 /** What a runner's model was started with. */
 export const runOn = (p: Pane): RunOptions => runnerRun.get(p) ?? { ...DEFAULT_RUN };
@@ -186,7 +199,7 @@ export const chat = {
   disconnect: () => main().disconnect(),
   busy: () => main().busy(),
 };
-export const images = new Images({ root: ROOT, models: modelsHome.dir(), data: HOME.data, store, runtimes, hardware, sampler, chatPane: chat, devicesFor: (e, a) => devicesFor(e, a), sdDevice: d => sdDevice(d), fit: (b, p) => fit(b, p), version: VERSION });
+export const images = new Images({ root: ROOT, models: modelsHome.dir(), data: HOME.data, store, runtimes, hardware, sampler, chatPane: chat, devicesFor: (e, a) => devicesFor(e, a), sdDevice: d => sdDevice(d), fit: (b, p) => fit(b, p), version: VERSION, clipOnCard: () => videoBusy(), beforeLoad: () => earlyGivesWayTo('a picture model') });
 /**
  * The picture models' file sizes are kept 10 s and then read again in the background (src/registry.ts memoMs): the
  * model lists and every linked PC's hello look at each file several times, and on TOMLIN's thread each look waited
@@ -211,7 +224,7 @@ images.registry.inMemory = name => picmemory.heldPath(chatModels.memory, name);
 picmemory.sweep(chatModels.memory);
 export const pictureMemory = picmemory.watcher({
   mem: () => chatModels.memory,
-  loaded: () => (images.pane.view.state === 'connected' || images.pane.view.state === 'loading' ? images.pane.view.model ?? null : null),
+  loaded: () => images.holding(),
   letGo: (id, files) => log.info('models', `Picture model ${id} was let go from this PC's memory (${files.length} file${files.length === 1 ? '' : 's'}): it was streamed here, and is copied again when next needed.`),
 });
 setInterval(() => pictureMemory.tick(), 5000).unref();
@@ -343,7 +356,7 @@ let builtInHere = false;
  */
 const noCard = new Map<Device, string>();
 export function readCards(): Promise<Card[]> {
-  const exes = (['cuda', 'vulkan'] as const).map(d => ({ d, exe: hardware.gpus.length ? runtimes.exe('llama', d) : null })).filter((x): x is { d: 'cuda' | 'vulkan'; exe: string } => !!x.exe && (x.d !== 'cuda' || hardware.gpus.some(g => g.vendor === 'nvidia')));
+  const exes = (['cuda', 'vulkan', 'rocm'] as const).map(d => ({ d, exe: hardware.gpus.length ? runtimes.exe('llama', d) : null })).filter((x): x is { d: 'cuda' | 'vulkan' | 'rocm'; exe: string } => !!x.exe && (x.d === 'vulkan' || hardware.gpus.some(g => g.vendor === (x.d === 'cuda' ? 'nvidia' : 'amd'))));
   const key = exes.map(x => x.exe).join('|');
   if (cardsRead?.key !== key) {
     noCard.clear();
@@ -353,6 +366,9 @@ export function readCards(): Promise<Card[]> {
         // An NVIDIA card here that the CUDA runner does not list: that runner cannot use it.
         const at = exes.findIndex(x => x.d === 'cuda');
         if (at >= 0 && !lists[at].length && cardsRead?.key === key) noCard.set('cuda', `the CUDA runner (${runtimes.pins[runtimes.id('llama', 'cuda')]?.name ?? 'CUDA'}) lists no card it can use on this PC`);
+        // An AMD card the ROCm runner does not list (a card its build has no code for): Vulkan runs it.
+        const rocmAt = exes.findIndex(x => x.d === 'rocm');
+        if (rocmAt >= 0 && !lists[rocmAt].length && cardsRead?.key === key) noCard.set('rocm', `the ROCm runner (${runtimes.pins[runtimes.id('llama', 'rocm')]?.name ?? 'ROCm'}) lists no card it can use on this PC`);
         const integrated = hardware.gpus.filter(g => g.integrated).map(g => g.name);
         builtInHere = builtInListed(lists, integrated);
         return (cardList = cardsOf(lists, integrated));
@@ -506,14 +522,16 @@ function maxAlone(p: Pane, name: string): void {
 
 /**
  * For the page: why the Max switch is greyed now on the lenders' side ('' when it can run), and the PCs it would borrow.
- * Worked out at most every few seconds: every open window asks for the status each second.
+ * Worked out at most every few seconds: every open window asks for the status each second. `lock`: the padlock beside
+ * the switch (src/jobrun/maxhost.ts plainStatus), read fresh each time, so a choice just made shows at once.
  */
 let maxStatusKept: { at: number; v: { why: string; lenders: string[] } } | null = null;
-export function maxStatus(): { why: string; lenders: string[] } {
-  if (maxStatusKept && Date.now() - maxStatusKept.at < 5000) return maxStatusKept.v;
-  const g = maxGateNow();
-  maxStatusKept = { at: Date.now(), v: { why: g.why, lenders: g.names } };
-  return maxStatusKept.v;
+export function maxStatus(): { why: string; lenders: string[]; lock: ReturnType<typeof plainStatus> } {
+  if (!maxStatusKept || Date.now() - maxStatusKept.at >= 5000) {
+    const g = maxGateNow();
+    maxStatusKept = { at: Date.now(), v: { why: g.why, lenders: g.names } };
+  }
+  return { ...maxStatusKept.v, lock: plainStatus() };
 }
 
 /** The linked PCs the gate passed, as saved here (Max mode lends from exactly these, so its speeds are kept under their ids). */
@@ -551,11 +569,22 @@ const shapes = new Map<string, ModelShape | null>();
 const capsOf = new Map<string, Caps | null>();
 export async function loadShapes(): Promise<void> {
   for (const m of chatModels.list()) {
-    if (shapes.has(m.id) && capsOf.has(m.id)) continue;
-    const path = chatModels.path(m.id);
-    if (!shapes.has(m.id)) shapes.set(m.id, path ? await modelShape(path) : null);
-    capsOf.set(m.id, path ? await modelCaps(path) : null);
+    // A header that could not be read is read again next time (null is not kept for good): read while the file was still
+    // arriving from another PC, Qwen3-4B on the other Z240 counted its context cache as 0.0 GB all night, so 64K was
+    // placed as if 9 GB of cache took nothing and wrote at 1 to 10 tok/s (overnight test, 26-27 Dec 2026).
+    if (shapes.get(m.id) && capsOf.get(m.id)) continue;
+    await shapeNow(m.id);
   }
+}
+/** A chat model's shape, read now when it is not known (none yet, or the last read failed); null when it still cannot be. */
+export async function shapeNow(id: string): Promise<ModelShape | null> {
+  const known = shapes.get(id);
+  if (known) return known;
+  const path = chatModels.path(id);
+  const got = path ? await modelShape(path) : null;
+  shapes.set(id, got);
+  if (!capsOf.get(id)) capsOf.set(id, path ? await modelCaps(path) : null);
+  return got;
 }
 void loadShapes().catch(() => undefined);
 /** This PC's chat models with the Tools mark (their chat format has a place for tools), for the wrong-model-for-tools notice. */
@@ -563,6 +592,18 @@ void loadShapes().catch(() => undefined);
 export function toolGroupOf(id: string) {
   const m = chatModels.list().find(x => x.id === id);
   return m ? toolGroup(m.file, capsOf.get(id) ?? null, toolGroups.get(m.file, m.bytes)) : null;
+}
+/**
+ * A chat model on a linked PC: its tool group as this PC can judge it, from a test of that file run here, else this
+ * PC's own copy of the same file (same name and size: its chat format says whether it has a place for tools). A linked
+ * PC's hello says nothing of tools per model, so with neither this PC does not know (null): it is not called "none".
+ */
+export function linkedToolGroup(file: string, bytes?: number) {
+  const base = (f: string) => f.split(/[\\/]/).pop()!.toLowerCase();
+  const mine = chatModels.list().find(x => base(x.file) === base(file) && (!bytes || !x.bytes || x.bytes === bytes));
+  const rec = toolGroups.get(file, bytes) ?? (mine ? toolGroups.get(mine.file, mine.bytes) : null);
+  if (!rec && !mine) return null;
+  return toolGroup(file, mine ? capsOf.get(mine.id) ?? null : null, rec);
 }
 export const toolsModels = () => chatModels.list().filter(m => capsOf.get(m.id)?.tools).map(m => ({ id: m.id, name: m.file.split('/').pop()!.replace(/\.gguf$/i, ''), loaded: !!runnerFor(m.id) }));
 
@@ -611,14 +652,20 @@ export function chatCards(): Gpu[] {
   const asked = store.peek()?.chat.asked ?? 'auto';
   if (asked === 'cpu') return [];
   const devices = devicesFor('llama', asked);
-  return hardware.gpus.filter(g => !g.integrated && (g.total ?? 0) > 0 && ((devices.includes('cuda') && g.vendor === 'nvidia') || devices.includes('vulkan')));
+  return hardware.gpus.filter(g => !g.integrated && (g.total ?? 0) > 0 && ((devices.includes('cuda') && g.vendor === 'nvidia') || (devices.includes('rocm') && g.vendor === 'amd') || devices.includes('vulkan')));
+}
+/**
+ * The biggest NVIDIA card here that no runner of `engine` (chat, or pictures) can use yet, because its CUDA runner is
+ * not installed (every fresh install: the Setup has none), or null. Models, Model runners installs it; nothing here does.
+ */
+export function idleCard(engine: 'llama' | 'sd'): Gpu | null {
+  if (devicesFor(engine, 'gpu').length || runtimes.usable(engine, 'cuda')) return null;
+  return hardware.gpus.filter(g => g.vendor === 'nvidia' && !g.integrated && (g.total ?? 0) > 0).sort((a, b) => (b.total ?? 0) - (a.total ?? 0))[0] ?? null;
 }
 /** The cards chat can use, counted and their memory added up (the Models page's "Fits my card"). */
 export const cardMem = () => (cards => ({ n: cards.length, total: cards.reduce((n, g) => n + (g.total ?? 0), 0) }))(chatCards());
 /** True when `device` is a graphics card with memory of its own (Auto lets llama.cpp fit the model to it). */
 const cardFor = (device: Device) => device !== 'cpu' && hardware.gpus.some(g => !g.integrated && (g.total ?? 0) > 0 && (device !== 'cuda' || g.vendor === 'nvidia'));
-/** How the connected chat model was started (for the jobs' room in the context and the worker's hello). */
-
 /** A model's run settings as sent or saved, only known values kept (src/runset.ts cleanRunWith). */
 export const cleanRun = (raw: unknown, id: string): RunOptions => cleanRunWith(raw, id, listed(), CONTEXTS);
 
@@ -661,6 +708,9 @@ function devicesFor(engine: 'llama' | 'sd', asked: Asked): Device[] {
   const found = (d: Device) => !(engine === 'llama' ? noCard : noPictureCard).has(d);
   if (hardware.gpus.some(g => g.vendor === 'nvidia') && runtimes.usable(engine, 'cuda') && found('cuda')) gpu.push('cuda');
   if (hardware.gpus.length && runtimes.usable(engine, 'vulkan') && found('vulkan')) gpu.push('vulkan');
+  // ROCm after Vulkan: Vulkan stays Auto's first for an AMD card (the one every AMD card runs), and the speed finder
+  // measures ROCm against it; a model it measured faster there is held to it (RunOptions.runner).
+  if (hardware.gpus.some(g => g.vendor === 'amd' && !g.integrated) && runtimes.usable(engine, 'rocm') && found('rocm')) gpu.push('rocm');
   const cpu: Device[] = runtimes.installed(engine, 'cpu') ? ['cpu'] : [];
   if (asked === 'cpu') return cpu;
   if (asked === 'gpu') return gpu;
@@ -703,6 +753,7 @@ export const rpcBuilds = (): string[] => [...new Set(rpcPrograms().map(p => p.bu
 export function safePins(device: Device): string[] {
   if (device === 'cuda') return hardware.gpus.some(g => g.vendor === 'nvidia' && !g.integrated) ? runtimes.order('llama', 'cuda').filter(id => !crashedHere(runtimes.pins[id], hardware.gpus, hardware.nvidiaDriver ?? null)) : [];
   if (device === 'vulkan') return hardware.gpus.length ? runtimes.order('llama', 'vulkan') : [];
+  if (device === 'rocm') return hardware.gpus.some(g => g.vendor === 'amd' && !g.integrated) ? runtimes.order('llama', 'rocm').filter(id => !runnerChecks.failed(hwKey()).has(id)) : [];
   return runtimes.order('llama', 'cpu');
 }
 
@@ -716,7 +767,7 @@ const rpcBeside = (exe: string) => join(dirname(exe), process.platform === 'win3
 export function runnerOptions(only?: string): Option[] {
   const out: Option[] = [];
   const passed = runnerChecks.passed(hwKey());
-  const devices: Device[] = autoSkipsGpu('llama') ? ['cpu', 'vulkan'] : ['cuda', 'vulkan', 'cpu'];
+  const devices: Device[] = autoSkipsGpu('llama') ? ['cpu', 'vulkan'] : ['cuda', 'vulkan', 'rocm', 'cpu'];
   for (const device of devices) {
     for (const pin of safePins(device)) {
       const build = runtimes.buildOfPin(pin);
@@ -737,6 +788,7 @@ export function cardRunners(): RunnerName[] {
   const out: RunnerName[] = [];
   for (const d of devicesFor('llama', 'gpu')) {
     if (d === 'vulkan') out.push('vulkan');
+    if (d === 'rocm' && runtimes.installedPin(RUNNER_PINS.rocm)) out.push('rocm');
     if (d === 'cuda') for (const id of runtimes.order('llama', 'cuda')) if (runtimes.installedPin(id) && runnerOfPin(id)) out.push(runnerOfPin(id) as RunnerName);
   }
   return out;
@@ -756,7 +808,12 @@ function gpusFor(run: RunOptions): GpuFacts[] {
 }
 /** The card runners with code for this card (a CUDA build may have none for an older one): the speed finder's rows. */
 export function runnersForCard(c: Card): RunnerName[] {
-  return cardRunners().filter(r => runnerDevice(r) !== 'cuda' || (c.ids.some(id => id.startsWith('CUDA')) && buildFits(runtimes.pins[RUNNER_PINS[r]], [gpuOfCard(c)], hardware.nvidiaDriver ?? null)));
+  return cardRunners().filter(r => {
+    const d = runnerDevice(r);
+    // ROCm only on a card its own list named (an AMD card it has code for).
+    if (d === 'rocm') return c.ids.some(id => id.startsWith('ROCm'));
+    return d !== 'cuda' || (c.ids.some(id => id.startsWith('CUDA')) && buildFits(runtimes.pins[RUNNER_PINS[r]], [gpuOfCard(c)], hardware.nvidiaDriver ?? null));
+  });
 }
 
 /**
@@ -785,7 +842,8 @@ function chatExe(device: Device, held: string | undefined, run: RunOptions, want
     const exe = runtimes.exePin(held);
     if (exe) return { exe, runner: runnerOfPin(held) || held, id: held };
   }
-  const fits = device === 'cuda' && run.cards?.length ? cudaOrder(runtimes.pins, 'llama', gpusFor(run), hardware.nvidiaDriver ?? null).find(id => runtimes.installedPin(id)) : undefined;
+  // A model held to some cards: those cards' order, without a runner this PC's test failed or one that crashes on them (MAX-P1-1).
+  const fits = device === 'cuda' && run.cards?.length ? runnersOf.heldCardsCuda(runtimes.pins, gpusFor(run), hardware.nvidiaDriver ?? null, runnerChecks.failed(hwKey()), id => runtimes.installedPin(id)) : undefined;
   const id = fits ?? runtimes.id('llama', device);
   const named = runnerOfPin(id);
   return { exe: runtimes.exePin(id)!, ...(named ? { runner: named } : {}), id };
@@ -884,12 +942,6 @@ const chatNeed = (file: number, cache: number) => (file + cache) * 1.1 + 0.8 * G
 const fitBytes = (id: string, bytes: number) => neededBytes(bytes, knownLookupTables(chatModels.path(id)));
 
 /**
- * Starts loading a chat model in the runner chatPlace picks (returns at once; the runner's state shows progress).
- * `main`: picked in the chat pane, so the manager answers on it from now on (a hire's model loads beside it or swaps).
- * `o.keep` (an early load, src/server/preload.ts): no loaded model is let go for it, neither the one whose place it would
- * take nor those let go for the graphics card's room; it is refused instead, before anything changes.
- */
-/**
  * What a lasting fault is kept against: the model file's size and time (a fresh copy changes them) and the runners
  * installed here with their builds (a new llama.cpp may read the file).
  */
@@ -908,13 +960,153 @@ export function stampOf(model: string, bytes: number): string {
 /** L19: loads that failed the same way in a row, by model (src/preload.ts RepeatFaults). */
 const repeats = new RepeatFaults();
 
-/** One placement at a time: two loads asked together (a job step and a node's switch) never pick the same runner. */
-let placing: Promise<unknown> = Promise.resolve();
-export function connectChat(id: string, asked: Asked, threads: number, main = false, tryRun?: RunOptions, want?: Want, o: { max?: boolean; ctx?: number; keep?: boolean; manual?: boolean; side?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
-  const turn = placing.then(() => placeChat(id, asked, threads, main, tryRun, want, o));
-  placing = turn.catch(() => undefined);
-  return turn;
+/**
+ * One placement at a time: two loads asked together (a job step and a node's switch) never pick the same runner. Each
+ * turn holds the line for PLACE_CAP_MS at most (src/placeline.ts): one stuck on a drive that does not answer is given up,
+ * said so to its caller, and the loads after it go on (S6).
+ */
+const placing = new PlaceLine();
+/**
+ * The early load now (src/server/preload.ts), until a chat with its model joins it or it gives way: a load of another
+ * model asked while it still loads stops it first (src/preload.ts earlyGivesWay, P1-1).
+ */
+let earlyLoad: { model: string; runner: Pane } | null = null;
+/**
+ * The model loaded early and loaded now that nobody has asked anything since (no chat, job step or API call: runnerAsked):
+ * not the owner's own model yet, so a linked admin PC's Drop may let it go (27 Dec 2026: the Z820's 90 GB early load
+ * could not be dropped from the admin PC, as "loaded by its own owner"). Null when there is none.
+ */
+/** The model being loaded early now (nobody asked for it: stopping it loses nothing), or null. */
+export const earlyLoading = (): string | null => (earlyLoad && earlyLoad.runner.view.state === 'loading' && earlyLoad.runner.view.model === earlyLoad.model ? earlyLoad.model : null);
+export const earlyUnasked = (): string | null => (earlyLoad && earlyLoad.runner.view.state === 'connected' && earlyLoad.runner.view.model === earlyLoad.model && !runnerAsked.has(earlyLoad.runner) ? earlyLoad.model : null);
+/**
+ * An early load still loading stops first when `name` is to load (a chat model, or a picture model), so the two never
+ * read one drive onto one card side by side. `early`: the model of another early load, which never stops one.
+ */
+async function earlyGivesWayTo(name: string, early?: string): Promise<void> {
+  const e = earlyLoad;
+  if (!e || !earlyGivesWay({ model: e.model, state: e.runner.view.state, loading: e.runner.view.model ?? null }, early ?? '', early !== undefined)) return;
+  earlyLoad = null;
+  log.info('chat', `Stopped loading ${plainModelName(e.model.split('/').pop() ?? e.model)} early: ${name} was asked for, and an early load never loads beside one asked for.`);
+  await e.runner.disconnect().catch(() => undefined);
 }
+/**
+ * Starts loading a chat model in the runner chatPlace picks (returns at once; the runner's state shows progress).
+ * `main`: picked in the chat pane, so the manager answers on it from now on (a hire's model loads beside it or swaps).
+ * `o.keep` (an early load, src/server/preload.ts): no loaded model is let go for it, neither the one whose place it would
+ * take nor those let go for the graphics card's room; it is refused instead, before anything changes.
+ */
+export async function connectChat(id: string, asked: Asked, threads: number, main = false, tryRun?: RunOptions, want?: Want, o: { max?: boolean; ctx?: number; keep?: boolean; manual?: boolean; side?: boolean; early?: boolean; decide?: Decision | null; ruled?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
+  // The load rules first (src/loadrules.ts), outside the placement line: a wait for an answer to end, or the 20 s before
+  // an idle model is dropped, never holds another load's placement. Not for an early load (it lets nothing go), a Max
+  // load (src/maxmode.ts has its own), a reload of a model at a size it had (`o.ctx`), or one already ruled.
+  if (!o.keep && !o.max && !o.ctx && !o.ruled) {
+    const way = await loadWay(id, o.decide);
+    if ('error' in way) return way;
+  }
+  // Its shape before it is placed: the context cache it needs is counted from it (0 when it is not known).
+  await shapeNow(id).catch(() => null);
+  return placing.run(late => placeChat(id, asked, threads, main, tryRun, want, o, late), () => {
+    const why = placeGivenUp(id);
+    log.warn('chat', why);
+    return { error: why };
+  });
+}
+/**
+ * The chat models loaded now beside `id` (connected; one still loading is left to its own load, and is never dropped):
+ * their short names as the page shows them, and whether and for whom each answers (a linked PC's answer counts).
+ */
+export function heldBeside(id: string): Held[] {
+  return runners.filter(p => p.view.state === 'connected' && !!p.view.model && p.view.model !== id).map(p => {
+    const model = p.view.model!;
+    const lent = lendingFor(model);
+    const busy = answeringBusy(p) || !!lent;
+    return { id: model, name: shortName(p.view.modelName ?? model), busy, who: busy ? answeringFor(p) || lent : '' };
+  });
+}
+
+/**
+ * Set by src/server/queue.ts at start (it imports this file, so this file cannot import it): adds the Load line that
+ * "Load when it's done" makes, or says why not. `again`: one for this model was in line already.
+ */
+export const loadHooks: { queue: null | ((o: { model: string; name: string; device: Asked; threads: number; main: boolean; busy: Held | null }) => Promise<{ id: string; paused: boolean; again?: true } | { error: string }>) } = { queue: null };
+
+/** The short name a load of `id` is said with. */
+const loadName = (id: string) => placeFacts(id)?.name ?? plainModelName(id.split('/').pop() ?? id);
+
+/** Seconds from the environment for tests (at least 1 s), else the rule's own. */
+const envMs = (name: string, ms: number): number => {
+  const s = Number(process.env[name]);
+  return Number.isFinite(s) && s >= 1 ? s * 1000 : ms;
+};
+
+/** What the window asks before a load of `id` by hand on this PC (null: nothing to ask; a USB stick node never asks). */
+export function loadAskFor(id: string): (LoadAsk & { cancel: string }) | null {
+  if (stickNode() || runnerFor(id)) return null;
+  const ask = askOf(heldBeside(id), loadName(id));
+  return ask ? { ...ask, cancel: cancelWords(ask, ask.model) } : null;
+}
+
+/** A load by hand that waits for an answer to end (Load when it's done, or a stick): said on the card at once. */
+export function loadWaits(id: string, decide: Decision | null): string {
+  if (decide !== 'when-done' && !stickNode()) return '';
+  const busy = heldBeside(id).find(h => h.busy);
+  return busy ? waitWords(busy, loadName(id)) : '';
+}
+
+/**
+ * The load rules for chat model `id` (src/loadrules.ts makeWay): a stick keeps one model at a time; a Windows or Linux
+ * PC does what the window answered (`decide`), or with nobody to ask drops an idle model after 20 s and waits a few
+ * minutes for one answering. Nothing when `id` is loaded (or loading) already.
+ */
+async function loadWay(id: string, decide: Decision | null | undefined): Promise<{ ok: true } | { error: string }> {
+  if (runnerFor(id) || !heldBeside(id).length) return { ok: true };
+  const model = loadName(id);
+  const room = () => chatPlace(id);
+  const way = await makeWay(model, {
+    stick: stickNode(),
+    held: () => heldBeside(id),
+    fitsBeside: () => {
+      const at = room();
+      return !('error' in at) && (at.already || (!at.replaces && at.level === 'ok'));
+    },
+    drop: async ids => {
+      for (const p of runners) {
+        // Looked at again before each: an answer may have started on it meanwhile (never cut).
+        if (p.view.state !== 'connected' || !p.view.model || !ids.includes(p.view.model) || answeringBusy(p) || lendingFor(p.view.model)) continue;
+        await p.disconnect().catch(() => undefined);
+      }
+      // The memory goes back a moment after a runner ends.
+      await new Promise(r => setTimeout(r, 1500));
+    },
+    roomShort: () => {
+      const at = room();
+      return 'error' in at || (!at.already && at.level !== 'ok');
+    },
+    freeStreamed: async ids => {
+      const { deleteModelHere } = await import('./thispc.ts');
+      const freed: string[] = [];
+      for (const x of ids) {
+        const entry = chatModels.list().find(m => m.id === x);
+        if (!entry?.memory || runnerFor(x)) continue;
+        const r = await deleteModelHere('chat', x).catch(() => null);
+        if (r?.status === 200) freed.push(shortName(plainModelName(entry.file)));
+      }
+      return freed;
+    },
+    sleep: ms => new Promise(r => setTimeout(r, ms)),
+    now: () => Date.now(),
+    said: line => log.info('chat', line),
+    idleMs: envMs('TOMLIN_LOAD_IDLE_SECONDS', 20_000),
+    waitMs: envMs('TOMLIN_LOAD_WAIT_SECONDS', 3 * 60_000),
+  }, decide ?? null);
+  return 'error' in way ? { error: way.error } : { ok: true };
+}
+/** Said when a placement ran past PLACE_CAP_MS (S6). */
+const placeGivenUp = (id: string) => `Loading ${plainModelName(id.split('/').pop() ?? id)} was given up: getting it ready took over ${Math.round(PLACE_CAP_MS / 60_000)} minutes (often a drive that does not answer). Try again; if it keeps happening, look at the drive the model is kept on.`;
+// A chat runner that stopped on its own is started again as a turn of the same line, so no load is placed beside it in
+// that moment (src/pane.ts afterCrash, S5).
+Pane.placeTurn = start => placing.run(() => start());
 
 /** The devices a start with a wanted runner may use: its own device only, or the ones that have a runner of the wanted build. */
 function wantDevices(devices: Device[], want: Want | undefined, run: RunOptions): Device[] {
@@ -927,7 +1119,7 @@ function wantDevices(devices: Device[], want: Want | undefined, run: RunOptions)
 }
 
 /** `tryRun`: the speed finder's try, used for this load only (nothing is saved). */
-async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean; ctx?: number; keep?: boolean; manual?: boolean; side?: boolean } = {}): Promise<{ ok: true; runner: Pane } | { error: string }> {
+async function placeChat(id: string, asked: Asked, threads: number, main: boolean, tryRun?: RunOptions, forced?: Want, o: { max?: boolean; ctx?: number; keep?: boolean; manual?: boolean; side?: boolean; early?: boolean } = {}, late: () => boolean = () => false): Promise<{ ok: true; runner: Pane } | { error: string }> {
   // Each step of a start that may wait on a disk is noted: a stop of TOMLIN's thread names it (src/loopwatch.ts).
   step(`a chat model's start: finding ${id}`);
   const listedAt = chatModels.path(id);
@@ -956,8 +1148,17 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     const no = repeats.refusal(id, name, stamp);
     if (no) return { error: no };
   }
+  // An early load still loading gives way to this load of another model (P1-1): stopped first, so the two never read one
+  // drive onto one card side by side. A load of its own model joins it, and it is no longer early from then on.
+  if (!o.early && earlyLoad?.model === id) earlyLoad = null;
+  else await earlyGivesWayTo(name, o.early === true ? id : undefined);
   const s = await store.settings();
   const at = chatPlace(id);
+  // A clip holds the graphics card: no chat model is loaded onto it beside the clip (max round 2). One loaded already
+  // loads nothing: Connect on it, or Try again on the context warning, goes on as before. Said before a place that does
+  // not fit now: the clip holds that memory, and the queue tries a clip refusal again later, never a "too big" one.
+  const clipNo = !('error' in at) && at.already ? '' : runnersOf.clipRefusal(videoBusy(), asked, name);
+  if (clipNo) return { error: clipNo };
   if ('error' in at) return at;
   // The speed finder's try is used as it is; a normal load gets q8_0 when an f16 cache would crowd the card (autoCache).
   const own = tryRun ?? roomyWithLenders(runOf(s, id), id, s.run[id], maxLent());
@@ -976,12 +1177,15 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     const f = placeFacts(id);
     if (f) log.info('chat', `${name} is set to load even if it does not seem to fit: it needs about ${gbText(f.need)} and ${gbText(f.free)} of RAM is free, so parts of it will be read from the disk as it answers, slowly.`);
   }
+  // Given up while it waited on a drive (S6): the line went on without it, so nothing is changed now.
+  if (late()) return { error: placeGivenUp(id) };
   await store.saveSettings({ chat: main || (!s.chat.model && !o.side) ? { model: id, asked, threads } : { asked, threads } });
   const runner = runners[at.index] ?? addRunner();
   if (at.already) return { ok: true, runner };
   // Cold (from the drive) or warm (loaded since the PC started, so mostly in memory): each kind's own time (L1).
   const warm = warmNow(s.loadSeconds, `chat:${id}`, entry.bytes, totalmem());
   runnerWarm.set(runner, warm);
+  runnerBytes.set(runner, entry.bytes);
   const expected = expectFor(s.loadSeconds, `chat:${id}`, warm, Math.round(entry.bytes / (150 * 2 ** 20)) + 4);
   // Each ask has its own limit: a runner that takes the connection and never answers held the load past its own (DL-S18).
   const ready = async (port: number) => (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(READY_ASK_MS) })).ok;
@@ -992,6 +1196,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const gone: number[] = runner.view.pid && runner.view.model !== id ? [runner.view.pid] : [];
   if (asked !== 'cpu') {
     const letGo = runnersOf.cardRoomFor(entry.bytes + contextBytes(id, run), cardMem().total, runnerLooks(), at.index);
+    if (letGo.length && late()) return { error: placeGivenUp(id) };
     if (letGo.length) {
       const names = runnersOf.namesOf(letGo.map(i => runnerLooks()[i]));
       for (const i of letGo) {
@@ -1061,10 +1266,10 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   if (maxPath) {
     maxWords = `${engine!.words}.`;
     // No `alone` given: borrowRule is not asked; the lenders are exactly the PCs the gate checked (its speeds' key).
-    max = await maxLoad(name, undefined, gateRemotes(gate!), undefined, runnerOptions(held));
+    max = await maxLoad(name, undefined, gateRemotes(gate!), undefined, runnerOptions(held), { lend: entry.bytes });
     // Asked, and no PC lent after all (refused, not answering, a build to install): this PC alone, said so.
     if (!max?.refuse && !max?.endpoints.length) maxWords = `Max mode: not used for ${name}: no linked PC lent for this load, so it runs on this PC alone.`;
-  } else max = forced?.pin ? null : await maxLoad(name, undefined, undefined, undefined, runnerOptions(held), { alone, maxOff: !o.max });
+  } else max = forced?.pin ? null : await maxLoad(name, undefined, undefined, undefined, runnerOptions(held), { alone, maxOff: !o.max, lend: entry.bytes });
   if (asksMax) log.info('max', `${name}: the chat's Max switch asked for this load. ${maxWords}`);
   if (max?.refuse) return { error: max.refuse };
   const want: Want | undefined = forced ?? (max?.build && max.endpoints.length ? { build: max.build } : need ? { build: runtimes.buildOfPin(held!) } : undefined);
@@ -1082,7 +1287,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   let started: ChatRun = { ...run, cards, draft: draftPath ?? undefined, moe: (shapes.get(id)?.experts ?? 0) > 0, ...(max?.endpoints.length ? { rpc: max.endpoints } : {}), ...(mmproj ? { mmproj } : {}) };
   const draftName = draftPath ? draftPath.split(/[\\/]/).pop()!.replace(/\.gguf$/i, '') : '';
   const beside = at.replaces === null ? runners.filter(p => p !== runner && p.view.state === 'connected').map(p => ({ name: shortName(p.view.modelName ?? '') })) : [];
-  const runnerWords: Record<RunnerName, string> = { cuda: 'CUDA 12', cuda13: 'CUDA 13', vulkan: 'Vulkan' };
+  const runnerWords: Record<RunnerName, string> = { cuda: 'CUDA 12', cuda13: 'CUDA 13', vulkan: 'Vulkan', rocm: 'ROCm' };
   const devices = wantDevices(devicesForRun(devicesFor('llama', asked), held && runtimes.pins[held].device), want, run);
   // The CUDA build this load would start, for the words about the card: a Pascal card compiles its code at the first
   // start; a card in compute-only mode (TCC) is out of the Vulkan runner's sight.
@@ -1096,7 +1301,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   if (mixed && 'why' in mixed) log.info('chat', `${name}: not started over ${cardLabels(cardList, mixIds).join(' and ')} with each card's own engine: ${mixed.why}.`);
   const mixExe = mixed && 'exe' in mixed ? mixed.exe : null;
   // Max mode "all" with a mixture-of-experts model: experts in the lenders' RAM, the rest on cards (src/maxplace.ts).
-  const cardDevice = devices.find((x): x is 'cuda' | 'vulkan' => x !== 'cpu');
+  const cardDevice = devices.find((x): x is 'cuda' | 'vulkan' | 'rocm' => x !== 'cpu');
   // Expert parallel first (cluster part 2, phase 6): on the patched runner, each PC works through its own run of every
   // layer's experts at the same time. Measured 15 Nov 2026 on two PCs: DeepSeek-V4-Flash 1.84 tok/s against 1.16 for
   // the layer split, Qwen3.8 2.45 against 1.69. Null (the layer split below) without the patched runner or a plan.
@@ -1108,7 +1313,11 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     log.info('max', `${name}: ${said}`);
     if (!asksMax) max = { ...max, notes: [...(max.notes ?? []), said] };
   }
-  const ep = !epCrash && started.moe && cardDevice === 'cuda' && max?.endpoints.length && !forced ? await maxExperts({ runtimeDir: [runtimes.kept, runtimes.dir], path, name, experts: shape?.experts ?? 0, used: shape?.expertsUsed ?? 0, cache: contextBytes(id, run), cards, max }).catch(e => (log.info('max', `${name}: expert parallel not used: ${(e as Error).message}.`), null)) : null;
+  const epGot = !epCrash && started.moe && cardDevice === 'cuda' && max?.endpoints.length && !forced ? await maxExperts({ runtimeDir: [runtimes.kept, runtimes.dir], path, name, experts: shape?.experts ?? 0, used: shape?.expertsUsed ?? 0, cache: contextBytes(id, run), cards, fitsAlone: fitsAloneNow(id), max }).catch(e => (log.info('max', `${name}: expert parallel not used: ${(e as Error).message}.`), null)) : null;
+  const ep = epGot && 'exe' in epGot ? epGot : null;
+  // The split would be slower than this PC alone by the speed tests (review C3): it is not loaded, and the note says why.
+  const epSlower = epGot && 'alone' in epGot ? epGot.alone : '';
+  const epElsewhere = epGot && 'alone' in epGot && epGot.elsewhere ? ` Note: ${epGot.elsewhere}.` : '';
   if (ep) started = { ...started, ...ep.run };
   // An expert-parallel start that failed on its runner (not a chat template the runner could not read): kept as a crash
   // with this model and build, so it is not tried again by itself (src/server/faults.ts keeps one once it was loaded).
@@ -1134,11 +1343,11 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   };
   // Max mode and expert parallel did not start (no patched runner, no plan, a card that is not CUDA): this PC alone, said
   // so. The layer split below is never used for Max mode: it was slower than one PC every time it was measured.
-  if (maxPath && !ep && max?.endpoints.length) {
+  if ((maxPath || epSlower) && !ep && max?.endpoints.length) {
     const { rpc: _lent, ...rest } = started;
     started = rest;
     max = { ...max, endpoints: [], lent: [], ids: [] };
-    maxWords = `Max mode: not used for ${name}: expert parallel could not start (the log says why), so it runs on this PC alone (a layer split is never used for Max mode).`;
+    maxWords = epSlower ? `Max mode: not used for ${name}: ${epSlower}, so it runs on this PC alone.${epElsewhere}` : `Max mode: not used for ${name}: expert parallel could not start (the log says why), so it runs on this PC alone (a layer split is never used for Max mode).`;
     timeLimit = startSeconds(entry.bytes, false);
   }
   const placed = ep ? null : started.moe && cardDevice ? await maxPlaced({ path, name, layers: shapes.get(id)?.layers ?? 0, cache: contextBytes(id, run), exe: chatExe(cardDevice, held, run, want).exe, device: cardDevice, cards, max }) : null;
@@ -1167,7 +1376,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   // read, Dec 2026). Not for a setup the speed finder saved (found), llama.cpp's fit asked with a margin, the CPU, lenders,
   // expert parallel, a start over two cards or more, or an NVIDIA card with another card in one runner.
   const moeCard = (device: Device, ids: string[] | undefined): Card | null => {
-    const prefix = device === 'cuda' ? 'CUDA' : device === 'vulkan' ? 'Vulkan' : '';
+    const prefix = device === 'cuda' ? 'CUDA' : device === 'vulkan' ? 'Vulkan' : device === 'rocm' ? 'ROCm' : '';
     const mine = prefix ? cardsHere.filter(c => c.ids.some(i => i.startsWith(prefix) && (!ids?.length || ids.includes(i)))) : [];
     return mine.length === 1 ? mine[0] : null;
   };
@@ -1186,16 +1395,21 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   };
   const moeSaid = new Set<string>();
   let moeNote = '';
-  const moeFor = (device: Device, r: ChatRun): ChatRun => {
-    if (!moeParts || !moeHere(device, { ...r, found: run.found })) return r;
+  /** The experts' split moeFor makes for `r` (with its slots' contexts) on `device`'s one card; null when it does not place it. */
+  const moeFit = (device: Device, r: ChatRun) => {
+    if (!moeParts || !moeHere(device, { ...r, found: run.found })) return null;
     const card = moeCard(device, r.cards);
     const free = card ? freeOn(card) : null;
-    if (!card || free === null) return r;
+    if (!card || free === null) return null;
     const layers = moeParts.layerRest.length;
     const slots = r.slots && r.slots > 1 ? r.slots : 1;
     const draftHere = r.draft && r.draftOn !== 'ram' && (!r.draftCard?.length || r.draftCard.some(i => card.ids.includes(i)));
-    const fit = moeSplit({ layers, expertLayer: moeParts.expertLayer, cardRest: cardRestOf(moeParts) }, { cardFree: free, cache: r.kvRam ? 0 : contextBytes(id, { ...run, ctx: r.ctx * slots }), ubatch: r.batch && r.batch > 0 ? r.batch : r.smallBatch ? 512 : 2048, extra: (draftHere ? draftBytes(run) + 0.3 * GB : 0) + (r.mmproj ? moeExtra : 0) });
-    if (!fit) return r;
+    return { card, layers, fit: moeSplit({ layers, expertLayer: moeParts.expertLayer, cardRest: cardRestOf(moeParts) }, { cardFree: free, cache: r.kvRam ? 0 : contextBytes(id, { ...run, ctx: r.ctx * slots }), ubatch: r.batch && r.batch > 0 ? r.batch : r.smallBatch ? 512 : 2048, extra: (draftHere ? draftBytes(run) + 0.3 * GB : 0) + (r.mmproj ? moeExtra : 0) }) };
+  };
+  const moeFor = (device: Device, r: ChatRun): ChatRun => {
+    const placedHere = moeFit(device, r);
+    if (!placedHere?.fit) return r;
+    const { card, layers, fit } = placedHere;
     const key = `${device}|${card.label}|${fit.n}`;
     if (!moeSaid.has(key)) {
       moeSaid.add(key);
@@ -1264,11 +1478,45 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const plan = warm && !lenders.length && expected > START_SECONDS + 1 ? { ...planned, read: Math.max(planned.read, planned.bytes / (expected - START_SECONDS)) } : planned;
   // At once (src/slots.ts): as many slots as the node asks for, that fit in memory with the whole context each, on a
   // runner build that takes them, and not with Max mode or expert parallel. 1: started exactly as before.
+  // On a graphics card (review C7): each slot's context sits on the card beside the layers, so only as many as leave
+  // the card holding all it holds with one slot. Undefined (RAM alone decides): a start on the processor or a chip
+  // sharing the RAM, the context kept in RAM, or no card read. A card whose free memory is not read is taken at its size.
+  const slotCard = async (device: Device): Promise<{ keeps: (n: number) => boolean; name: string } | undefined> => {
+    const prefix = device === 'cuda' ? 'CUDA' : device === 'vulkan' ? 'Vulkan' : device === 'rocm' ? 'ROCm' : '';
+    if (!prefix || !cardFor(device) || started.kvRam) return undefined;
+    const ids = device === 'cuda' && mixExe && !ep ? mixIds : null;
+    const used = cardsHere.filter(c => c.ids.some(i => (ids ? ids.includes(i) : i.startsWith(prefix) && (!started.cards?.length || started.cards.includes(i)))));
+    if (!used.length) return undefined;
+    const name = used.length === 1 ? used[0].label : 'graphics cards';
+    const small = !!runtimes.pins[chatExe(device, held, run, want).id]?.cuda?.mmqIdsFault;
+    // A mixture-of-experts model TOMLIN places itself (moeFor): n slots keep it only if as few experts go to RAM as with one.
+    const one = moeFit(device, { ...started, slots: 1, smallBatch: small });
+    if (one?.fit) {
+      const base = one.fit.n;
+      return { name, keeps: n => moeFit(device, { ...started, slots: n, smallBatch: small })?.fit?.n === base };
+    }
+    // Otherwise what the card holds with one slot: the weights it takes (a mixture-of-experts model with its experts in
+    // RAM, all or some, takes only the rest), the compute buffer, a guessing model and vision add-on on it, and the room
+    // llama.cpp's fit keeps free (1024 MB unless set) or the margin a start with every layer set keeps.
+    const parts = started.moe && (started.place === 'ram' || started.place === 'layers') ? moeParts ?? (await tensorParts(path)) : null;
+    const weights = parts ? cardRestOf(parts) + (started.place === 'layers' ? Math.max(0, parts.layerRest.length - (started.moeCpu ?? 0)) * parts.expertLayer : 0) : fitBytes(id, entry.bytes);
+    const guesser = started.draft && run.draftOn !== 'ram' ? chatModels.list().find(m => m.id === run.draft) : undefined;
+    const vision = started.mmproj ? await stat(started.mmproj).then(x => x.size, () => 0) : 0;
+    const ubatch = started.batch && started.batch > 0 ? started.batch : started.moe && !small ? 2048 : 512;
+    const autoFit = started.place === 'auto';
+    const need = slotsLib.cardNeed({
+      onCard: weights + (guesser ? guesser.bytes + 0.3 * GB : 0) + vision + computeBytes(ubatch),
+      perSlot: contextBytes(id, run) + (guesser ? contextBytes(guesser.id, { ...run, draft: '' }) : 0),
+      margin: autoFit ? (started.fitMargin ?? 1024) * 2 ** 20 : MOE_MARGIN,
+    });
+    const free = used.length === 1 ? freeOn(used[0]) ?? used[0].total : used.reduce((n, c) => n + c.total, 0);
+    return { name, keeps: n => need(n) <= free };
+  };
   const wantSlots = slotsLib.slotWant.want(id);
   if (wantSlots > 1) {
     const exe = devices[0] ? chatExe(devices[0] as Device, held, run, want).exe : '';
     const support = exe ? slotsLib.parallelSupport(await slotsLib.runnerHelp(exe)) : { parallel: false, split: false };
-    const plan = slotsLib.slotPlan({ want: wantSlots, support, need: n => chatNeed(fitBytes(id, entry.bytes) + draftBytes(run), contextBytes(id, { ...run, ctx: run.ctx * n })), free: freemem() + maxLent(), plain: !ep && !placed && !started.rpc?.length && !started.maxPlace });
+    const plan = slotsLib.slotPlan({ want: wantSlots, support, need: n => chatNeed(fitBytes(id, entry.bytes) + draftBytes(run), contextBytes(id, { ...run, ctx: run.ctx * n })), free: freemem() + maxLent(), plain: !ep && !placed && !started.rpc?.length && !started.maxPlace, card: devices[0] ? await slotCard(devices[0] as Device) : undefined });
     started = { ...started, ...(plan.n > 1 ? { slots: plan.n, slotSplit: support.split } : {}) };
     runnerSlots.set(runner, plan.n);
     if (plan.note) slotNotes.set(id, plan.note);
@@ -1305,7 +1553,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const mixHere = (device: Device) => !ep && device === 'cuda' && !!mixExe;
   if (mixExe && !ep) log.info('chat', `${name}: started over ${mixedWords(cardList, run.cards)}, in one runner.`);
   step(`a chat model's start: starting the runner (${name})`);
-  const build = (device: Device) => ({ ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : mixHere(device) ? { ...chatExe(device, held, run, want), exe: mixExe! } : chatExe(device, held, run, want)), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, mixHere(device) ? { ...ubFor(device, started), mixedCards: mixIds } : ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit });
+  const build = (device: Device) => ({ ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : mixHere(device) ? { ...chatExe(device, held, run, want), exe: mixExe! } : chatExe(device, held, run, want)), args: (port: number, key: string) => (notePlainStart(runner, false), chatArgs(path, port, device, threads, false, mixHere(device) ? { ...ubFor(device, started), mixedCards: mixIds } : ubFor(device, started), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit });
   // A card that ran out of memory on Auto cards: started once more on the biggest card alone; held to its found card:
   // once more on every card (src/cardpin.ts). Asked once per device by the pane, so never more than one more start.
   const cardsAgain = (device: Device, tail: string) => {
@@ -1314,8 +1562,9 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     log.info('chat', again.log);
     cardNote = again.note;
     const on: ChatRun = { ...started, cards: again.cards.flatMap(c => c.ids), ...(again.moeCpu ? { moeCpu: again.moeCpu } : {}) };
-    return { ...chatExe(device, held, run, want), args: (port: number, key: string) => chatArgs(path, port, device, threads, false, ubFor(device, on), cardFor(device), key), ready, device, timeoutSeconds: timeLimit };
+    return { ...chatExe(device, held, run, want), args: (port: number, key: string) => (notePlainStart(runner, false), chatArgs(path, port, device, threads, false, ubFor(device, on), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit };
   };
+  if (late()) return { error: placeGivenUp(id) };
   const loading = runner.connect({
     model: id,
     modelName: name,
@@ -1330,7 +1579,27 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     build,
     // A start that failed with the expert placement (or expert parallel) is tried again on the stock runner with llama.cpp's own layer split.
     // One that would not open the vision add-on is started again without it: the model loads, and cannot look at pictures.
-    retry: (device, tail) => (started.mmproj && VISION_FAULT.test(tail) && !TEMPLATE_FAULT.test(tail) ? (log.info('chat', `${name}: it would not start with its vision add-on (${started.mmproj.split(/[\\/]/).pop()}), so it is started again without it.`), started = { ...started, mmproj: undefined }, build(device)) : (ep ? (log.info('max', `${name}: the expert parallel start failed, so ${maxPath ? 'it is started again on this PC alone (Max mode never uses the layer split)' : 'llama.cpp\'s own layer split is tried'}. The runner's last words: ${tail.replace(/\s+/g, ' ').trim().slice(-1500) || '(none)'}`), epFailed(tail)) : undefined, TEMPLATE_FAULT.test(tail) ? { ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port, key) => chatArgs(path, port, device, threads, true, ubFor(device, started), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : started.maxPlace ? { ...chatExe(device, held, run, want), args: (port, key) => chatArgs(path, port, device, threads, false, ubFor(device, (maxPath ? maxAlone(runner, name) : log.info('max', `${name}: the start with the layers dealt by room failed, so it is started again on this PC alone (llama.cpp's own fit ignores the lenders' RAM limits).`), { ...started, maxPlace: undefined, env: undefined, batch: undefined, rpc: undefined })), cardFor(device), key), ready, device, timeoutSeconds: timeLimit } : cardsAgain(device, tail))),
+    retry: (device, tail) => {
+      // Written as plain steps (S1-31); what each fallback does is unchanged.
+      if (started.mmproj && VISION_FAULT.test(tail) && !TEMPLATE_FAULT.test(tail)) {
+        log.info('chat', `${name}: it would not start with its vision add-on (${started.mmproj.split(/[\\/]/).pop()}), so it is started again without it.`);
+        started = { ...started, mmproj: undefined };
+        return build(device);
+      }
+      if (ep) {
+        log.info('max', `${name}: the expert parallel start failed, so ${maxPath ? 'it is started again on this PC alone (Max mode never uses the layer split)' : 'llama.cpp\'s own layer split is tried'}. The runner's last words: ${tail.replace(/\s+/g, ' ').trim().slice(-1500) || '(none)'}`);
+        epFailed(tail);
+      }
+      if (TEMPLATE_FAULT.test(tail)) return { ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port, key) => (notePlainStart(runner, true), chatArgs(path, port, device, threads, true, ubFor(device, started), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit };
+      if (!started.maxPlace) return cardsAgain(device, tail);
+      // Worked out as the runner asks for its words, as before: this PC alone, without the layers dealt by room.
+      const alone = () => {
+        if (maxPath) maxAlone(runner, name);
+        else log.info('max', `${name}: the start with the layers dealt by room failed, so it is started again on this PC alone (llama.cpp's own fit ignores the lenders' RAM limits).`);
+        return { ...started, maxPlace: undefined, env: undefined, batch: undefined, rpc: undefined };
+      };
+      return { ...chatExe(device, held, run, want), args: (port, key) => (notePlainStart(runner, false), chatArgs(path, port, device, threads, false, ubFor(device, alone()), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit };
+    },
     // The build named is the one that start used (its pin), as the runner fault names it.
     why: (tail, pin) => whyItFailed(tail, entry.file, runtimes.buildOfPin(pin ?? '')),
     fileFault,
@@ -1396,6 +1665,7 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   let settled = false;
   void loading.catch(() => undefined).finally(() => { settled = true; });
   for (let t = 0; !settled && runner.view.state !== 'loading' && t < 600; t++) await new Promise(r => setTimeout(r, 50));
+  if (o.early) earlyLoad = { model: id, runner };
   return { ok: true, runner };
 }
 
@@ -1429,7 +1699,10 @@ async function tryPlaces(id: string): Promise<void> {
   tryJob = { id, name: shortName(entry.file), rows: [], state: 'running', now: 'Starting…', was: runOf(store.peek()!, id).place, best: null };
   tryStopped = false;
   const job = tryJob;
-  const setPlace = async (place: RunOptions['place']) => store.saveSettings({ run: { [id]: { ...runOf(await store.settings(), id), place } } });
+  const setPlace = async (place: RunOptions['place']) => {
+    const s = await store.settings();
+    return store.saveSettings({ run: { [id]: asSaved(s, id, { ...runOf(s, id), place }) } });
+  };
   const load = async (place: RunOptions['place']) => {
     await setPlace(place);
     const holder = runnerFor(id);
@@ -1501,33 +1774,83 @@ async function tryPlaces(id: string): Promise<void> {
 
 /** OpenAI-compatible chat for other apps: passed through to the connected model. Never loads one by itself. */
 export async function openAiChat(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const b = await body(req);
-  // "model" names one of the chat models loaded here (two or more can be); otherwise the main one answers.
-  const runner = (typeof b.model === 'string' ? runners.find(p => p.view.state === 'connected' && p.view.model === b.model) : undefined) ?? main();
+  const b = await objectBody(req);
+  // "model" names one of the chat models loaded here (two or more can be). None named, or a name TOMLIN does not have
+  // at all ("gpt-3.5-turbo", many clients' default): the main one answers, and the answer names it (src/v1model.ts). A
+  // TOMLIN model that is not loaded is said, never answered by another (GET /v1/models lists the loaded ones).
+  const named = typeof b.model === 'string' && b.model ? b.model : '';
+  const ours = !!named && (chatList().some(m => m.id === named) || images.has(named));
+  if (ours && images.has(named)) return apiError(res, 404, `"${named.slice(0, 200)}" is a picture model: ask it through POST /v1/images/generations.`, 'model_not_found');
+  if (linkedModel(named)) return apiError(res, 404, `"${named.slice(0, 200)}" is a model on a linked PC, and /v1 answers only with a model loaded on this PC (GET /v1/models lists them). Ask that PC's model through TOMLIN's chat or a hire on that PC.`, 'model_not_found');
+  const runner = ours ? runners.find(p => p.view.state === 'connected' && p.view.model === named) : main();
+  if (!runner) {
+    const loaded = runners.filter(p => p.view.state === 'connected' && p.view.model).map(p => p.view.model).join(', ');
+    return apiError(res, 404, `The model "${named.slice(0, 200)}" is not loaded here. ${loaded ? `Loaded now: ${loaded} (GET /v1/models lists them).` : 'No chat model is loaded: connect one in TOMLIN first; nothing loads by itself.'}`, 'model_not_found');
+  }
   if (runner.view.state !== 'connected' || !runner.worker.base) return apiError(res, 409, 'TOMLIN\'s chat pane is not connected. Connect a model in TOMLIN (or POST /api/models/{id}/load) first; nothing loads by itself.', 'model_not_loaded');
+  // A job step answering on a runner with one slot is not stopped for a program: it is told to try again.
+  const stepBusy = () => apiError(res, 409, 'A job step is answering on this model now, and it answers one thing at a time. Try again when the step has finished.', 'model_busy');
+  if (stepHolds(runner)) return stepBusy();
   runnerUsed.set(runner, Date.now());
   runnerAsked.add(runner);
   // Counted as answering on its runner (idle unload and placing a new model leave it alone), and ended when the
-  // program stops asking.
+  // program stops asking. It waits its turn behind a chat answering there, as another chat does (takeTurn).
   const ac = new AbortController();
-  takeChat(ac, runner, '', '', 'A program asking through /v1');
   res.once('close', () => ac.abort());
+  takeChat(ac, null, '', '', 'A program asking through /v1');
+  await takeTurn(ac, runner, '', '', () => undefined, false);
+  if (ac.signal.aborted || stepHolds(runner) || runner.view.state !== 'connected' || !runner.worker.base) {
+    endAnswer(ac);
+    if (ac.signal.aborted || res.writableEnded) return;
+    if (stepHolds(runner)) return stepBusy();
+    return apiError(res, 409, 'The model was let go while this waited for its turn. Connect it again in TOMLIN, then try again.', 'model_not_loaded');
+  }
+  // A runner that goes quiet past the chat's own limit (src/quietwatch.ts) is let go: a program that never gives up then
+  // cannot keep it counted as answering, holding off idle unload and making chats wait, for ever (S7).
+  const quiet = quietWatch(seconds => {
+    log.warn('chat', `${runner.view.modelName ?? runner.view.model ?? 'The model'}: an answer asked through /v1 sent nothing for ${seconds} s, so it was ended.`);
+    ac.abort();
+  });
   try {
-    const upstream = await runnerFetch(`${runner.worker.base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', ...runnerHeaders(runner.worker.base) }, body: runnerJson(b), signal: ac.signal });
-    res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store' });
-    // Passed through as it comes; its end is kept to read llama.cpp's timings, so the answer counts on this PC (src/meter.ts).
+    const answering = runner.view.model ?? '';
+    const upstream = await runnerFetch(`${runner.worker.base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', ...runnerHeaders(runner.worker.base) }, body: runnerJson({ ...b, model: answering }), signal: ac.signal });
+    const type = upstream.headers.get('content-type') ?? 'application/json';
+    const streamed = /event-stream/i.test(type);
+    // A stream's head goes at once; an answer not streamed is sent only when it is whole, so a model that fails part
+    // way through it is answered 502 (or 504), never 200 with an empty body.
+    const head = () => void (res.headersSent || res.writeHead(upstream.status, { 'content-type': type, 'cache-control': 'no-store' }));
+    if (streamed) head();
+    // Passed through as it comes, each piece's `model` naming the model that answered; its end is kept to read
+    // llama.cpp's timings, so the answer counts on this PC (src/meter.ts).
     const dec = new TextDecoder();
+    const namer = modelNamer(answering, streamed);
     let tail = '';
+    // Only the body's bytes count as the model speaking: the head comes at once, before the first word (F3).
     if (upstream.body) for await (const c of upstream.body as unknown as AsyncIterable<Uint8Array>) {
-      res.write(c);
-      tail = (tail + dec.decode(c, { stream: true })).slice(-8000);
+      quiet.heard();
+      const text = dec.decode(c, { stream: true });
+      const out = namer.push(text);
+      if (out) res.write(out);
+      tail = (tail + text).slice(-8000);
     }
+    const last = namer.push(dec.decode()) + namer.end();
+    head();
+    if (last) res.write(last);
     const t = [...tail.matchAll(/"timings"\s*:\s*(\{[^{}]*\})/g)].at(-1)?.[1];
     const used = t ? usedFromTimings((() => { try { return JSON.parse(t); } catch { return null; } })()) : null;
     if (used) readings.used?.(runner.view.model ?? '', used);
   } catch (error) {
+    if (quiet.stalled && !res.headersSent) return apiError(res, 504, `The model sent nothing for ${quiet.stalled} s, so the answer was ended.`, 'model_stalled');
     if (!ac.signal.aborted && !res.headersSent) return apiError(res, 502, `The model stopped answering: ${(error as Error).message}`, 'model_failed');
+    // A stream under way that the model dropped, or that went quiet too long, ends with an error piece (as llama-server
+    // and OpenAI send one), so a program does not take the part it got for the whole answer. Not when the program left.
+    if (res.headersSent && !res.writableEnded && !res.destroyed && (quiet.stalled || !ac.signal.aborted)) {
+      const message = quiet.stalled ? `The model sent nothing for ${quiet.stalled} s, so the answer was ended.` : `The model stopped answering part way: ${(error as Error).message}`;
+      const code = quiet.stalled ? 'model_stalled' : 'model_failed';
+      res.write(`\ndata: ${JSON.stringify({ error: { message, type: code, code } })}\n\n`);
+    }
   } finally {
+    quiet.stop();
     endAnswer(ac);
     runnerUsed.set(runner, Date.now());
     if (!res.writableEnded) res.end();
@@ -1558,15 +1881,13 @@ export const threadsOf = (v: unknown) => Math.max(0, Math.min(hardware.threads, 
 export const askedOf = (v: unknown): Asked => (v === 'gpu' || v === 'cpu' ? v : 'auto');
 
 /** Load or unload one model: POST /api/models/<id>/load or /unload. */
-export async function loadModel(load: RegExpExecArray, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  // A broken %-escape names no model (said as it was sent).
-  const id = decoded(load[1]);
+export async function loadModel(id: string, what: 'load' | 'unload', req: IncomingMessage, res: ServerResponse): Promise<void> {
   const b = await body(req);
-  const pane = id === null ? null : images.has(id) ? 'image' : chatModels.path(id) ? 'chat' : null;
-  if (!pane || id === null) return json(res, 404, { error: `There is no model ${id ?? load[1]}.` });
+  const pane = images.has(id) ? 'image' : chatModels.path(id) ? 'chat' : null;
+  if (!pane) return json(res, 404, { error: `There is no model ${id}.` });
   // A chat model is in the runner that holds it (two or more chat models can be loaded at once).
   const held = pane === 'chat' ? runnerFor(id) : panes.image.view.model === id ? panes.image : null;
-  if (load[2] === 'unload') {
+  if (what === 'unload') {
     if (!held) return json(res, 409, { error: `${id} is not loaded.` });
     // Unloaded, it stays unloaded: a picture being drawn is cancelled without loading the model again.
     if (pane === 'image') await images.cancel(undefined, { restart: false });
@@ -1598,8 +1919,34 @@ export async function loadModel(load: RegExpExecArray, req: IncomingMessage, res
     });
     if (stop) return json(res, stop.status, stop.body);
   }
+  // Load asks first (src/loadrules.ts): another chat model answering, or one loaded and idle, is put to the person in a
+  // window, and the load is sent again with what they chose (`decide`). Only the page asks for the window (`ask`): an
+  // app's load has nobody to ask, and follows the same rules with none. A USB stick node never asks: one at a time.
+  const decide = cleanDecision(b.decide);
+  if (pane === 'chat' && !maxAsked && !held) {
+    const ask = decide || b.ask !== true ? null : loadAskFor(id);
+    if (ask) return json(res, 409, { error: ask.text, loadAsk: ask });
+    // Waiting for an answer to end (Load when it's done, or a stick): the load goes on by itself, and the card says so now.
+    const waits = loadWaits(id, decide);
+    // Load when it's done: a Load line on this PC's queue, behind what is answering, that loads by the load rules when its
+    // turn comes (src/server/queue.ts runLoad). It shows on the Queue page, where Cancel takes it out. A stick's wait (no
+    // window) goes on by itself as before.
+    if (waits && decide === 'when-done' && loadHooks.queue) {
+      const busy = heldBeside(id).find(h => h.busy) ?? null;
+      const got = await loadHooks.queue({ model: id, name: loadName(id), device: asked, threads, main: b.main !== false, busy });
+      if ('error' in got) return json(res, 409, got);
+      const said = `${got.again ? `Load ${loadName(id)} is in the queue already` : `Load ${loadName(id)} is in the queue`}: ${waits} Cancel it in the Queue to call it off.${got.paused ? ' The queue is stopped now: press Resume for it to run.' : ''}`;
+      return json(res, 202, { ok: true, pane, state: 'queued', queued: got.id, said });
+    }
+    if (waits) {
+      void connectChat(id, asked, threads, b.main !== false, undefined, undefined, { manual: true, decide }).then(r => {
+        if ('error' in r) log.warn('chat', r.error);
+      }, e => log.warn('chat', (e as Error).message));
+      return json(res, 202, { ok: true, pane, state: 'waiting', said: waits });
+    }
+  }
   // From the chat pane (or a program): the manager answers on it. main: false (a hire's Load it) loads it for them only.
-  const r = pane === 'chat' ? await connectChat(id, asked, threads, b.main !== false, undefined, undefined, { max: maxAsked, manual: true }) : await images.connect(id, asked, threads);
+  const r = pane === 'chat' ? await connectChat(id, asked, threads, b.main !== false, undefined, undefined, { max: maxAsked, manual: true, decide }) : await images.connect(id, asked, threads);
   if ('error' in r) return json(res, 400, r);
   const held2 = pane === 'chat' && 'runner' in r ? (r as { runner: Pane }).runner : panes.image;
   return json(res, 202, { ok: true, pane, state: held2.view.state });
@@ -1624,7 +1971,8 @@ export const panesGet: Routes = {
     return json(res, 200, { cards, cardList: cardsNow(), cardMix: mixedWords(cardList), chat: chatList().map(m => ({ ...m, hidden: hidden.has(m.id), card: cardFit(m.bytes, cards) })), image: images.list().map(m => ({ ...m, hidden: hidden.has(m.id), cardFit: withMeasured(((f) => (f ? pictureFit(f, picturePcOf(hardware)) : null))(pictureFactsOf(images.registry.get(m.id), m.bytes)), tookHere.get(m.id)) })), runtimes: runtimeList(), folder: chatModels.other(), folderMissing: chatModels.otherMissing(), folders: chatModels.outside(), ownFolder: chatModels.own, copies: cachedCopies(), hardware, settings: publicSettings(await store.settings()), who: whoList(), tones: TONES.map(({ id, name }) => ({ id, name })), contexts: CONTEXTS });
   },
   '/api/place/try': async ({ res }) => json(res, 200, { job: tryView() }),
-  '/v1/models': async ({ res }) => json(res, 200, { object: 'list', data: [chat, images.pane].filter(x => x.view.state === 'connected').map(x => ({ id: x.view.model, object: 'model', owned_by: 'tomlin' })) }),
+  // Every chat model loaded (each one /v1/chat/completions takes by name), then the picture model, marked as one.
+  '/v1/models': async ({ res }) => json(res, 200, { object: 'list', data: [...runners.map(x => ({ x, kind: 'chat' })), { x: images.pane, kind: 'image' }].filter(({ x }) => x.view.state === 'connected' && x.view.model).map(({ x, kind }) => ({ id: x.view.model, object: 'model', owned_by: 'tomlin', kind })) }),
 };
 
 /** POST requests answered here, by path (the body is read already). */
@@ -1635,13 +1983,20 @@ export const panesPost: Routes = {
     const hit = [...ctxWarns].find(([p, w]) => w.model === model && p.view.model === model);
     if (!hit) return json(res, 404, { error: 'That warning is no longer shown.' });
     const [runner, w] = hit;
+    if (b.action !== 'keep' && b.action !== 'retry') return json(res, 400, { error: 'Keep it or Try again only.' });
+    // Try again lets the model go: not while it answers (the warning stays).
+    if (b.action === 'retry' && answeringBusy(runner)) return json(res, 409, { error: 'The model is answering. Wait for it to finish, then try again.' });
     ctxWarns.delete(runner);
     if (b.action === 'keep') {
       await store.saveSettings({ ctxKept: { [model]: keptKey(w) } });
       return json(res, 200, { ok: true });
     }
-    if (b.action !== 'retry') return json(res, 400, { error: 'Keep it or Try again only.' });
-    const r = await connectChat(model, runner.view.asked, runner.view.threads, runner === main());
+    // S1-28: loaded, the model's place is "already" (src/runners.ts place) and connectChat would change nothing, so it
+    // is let go first and loaded again at the size its settings ask.
+    const { asked, threads } = runner.view;
+    const isMain = runner === main();
+    await runner.disconnect();
+    const r = await connectChat(model, asked, threads, isMain, undefined, undefined, { manual: true, ruled: true });
     return json(res, 'error' in r ? 409 : 200, 'error' in r ? r : { ok: true });
   },
   '/api/place/try': async ({ res, b }) => {

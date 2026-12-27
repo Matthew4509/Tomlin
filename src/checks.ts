@@ -7,11 +7,12 @@
 // - Tests (only when the person presses Run tests): a command from a short fixed list, run in the workspace, with a
 //   time limit. These DO run code, which is why they never start by themselves.
 // The plain functions are tested in test/checks.test.ts.
-import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
+import { killTree, spawnTree } from './proc.ts';
 
 export interface CheckResult {
   path: string;
@@ -21,7 +22,7 @@ export interface CheckResult {
   message: string;
 }
 
-interface Ran { code: number | null; out: string; timedOut: boolean }
+interface Ran { code: number | null; out: string; timedOut: boolean; stopped?: boolean }
 
 /**
  * The environment a test run gets (Run tests runs code a model wrote): what the four test commands need to find
@@ -36,32 +37,59 @@ export function testEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /** Runs a program without a shell, with a time limit; output capped. `env`: its environment (this one's by default). */
-export function run(exe: string, args: string[], opts: { cwd?: string; timeoutMs?: number; shell?: boolean; maxChars?: number; env?: NodeJS.ProcessEnv } = {}): Promise<Ran> {
+export function run(exe: string, args: string[], opts: { cwd?: string; timeoutMs?: number; shell?: boolean; maxChars?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {}): Promise<Ran> {
   return new Promise(resolve => {
     let out = '';
     let timedOut = false;
     const max = opts.maxChars ?? 8000;
-    let child: import('node:child_process').ChildProcess;
+    let child: ChildProcess;
     try {
       // Node's own markers are left out: a parent's NODE_TEST_CONTEXT makes a child `node --test` skip every file.
       const env = Object.fromEntries(Object.entries(opts.env ?? process.env).filter(([k]) => !/^NODE_(OPTIONS|TEST_CONTEXT|CHANNEL_FD|UNIQUE_ID)$/.test(k)));
-      child = spawn(exe, args, { cwd: opts.cwd, shell: opts.shell ?? false, windowsHide: true, env: { ...env, FORCE_COLOR: '0', NO_COLOR: '1' } });
+      child = spawnTree(exe, args, { cwd: opts.cwd, shell: opts.shell ?? false, env: { ...env, FORCE_COLOR: '0', NO_COLOR: '1' } });
     } catch (e) {
       return resolve({ code: -1, out: (e as Error).message, timedOut: false });
     }
-    const add = (d: Buffer) => { if (out.length < max) out += d.toString('utf8'); };
+    // Decoded per stream, not per chunk: a character split between two chunks comes through whole.
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    const add = (d: string) => { if (out.length < max) out += d; };
     child.stdout?.on('data', add);
     child.stderr?.on('data', add);
+    let stopped = false;
+    // A shell or npm child has children of its own: end the whole tree.
+    const end = () => killTree(child);
     const timer = setTimeout(() => {
       timedOut = true;
-      // On Windows a shell child has its own children: end the whole tree.
-      if (process.platform === 'win32' && child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-      else child.kill('SIGKILL');
+      end();
     }, opts.timeoutMs ?? 20_000);
-    child.on('error', e => { clearTimeout(timer); resolve({ code: -1, out: out + e.message, timedOut }); });
-    child.on('close', code => { clearTimeout(timer); resolve({ code, out: out.slice(0, max), timedOut }); });
+    // Stop: the same as the time limit, at once (tool audit T3).
+    const onStop = () => {
+      stopped = true;
+      clearTimeout(timer);
+      end();
+    };
+    if (opts.signal?.aborted) onStop();
+    else opts.signal?.addEventListener('abort', onStop, { once: true });
+    let grace: NodeJS.Timeout | undefined;
+    const over = () => { clearTimeout(timer); clearTimeout(grace); opts.signal?.removeEventListener('abort', onStop); };
+    child.on('error', e => { over(); resolve({ code: -1, out: out + e.message, timedOut, ...(stopped ? { stopped } : {}) }); });
+    child.on('close', code => { over(); resolve({ code, out: out.slice(0, max), timedOut, ...(stopped ? { stopped } : {}) }); });
+    // A program that has ended but left a child holding its output open (a test that leaves a server running) never
+    // closes: after EXIT_GRACE_MS the pipes are let go and its exit code is the answer.
+    child.on('exit', code => {
+      grace = setTimeout(() => {
+        over();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        resolve({ code, out: out.slice(0, max), timedOut, ...(stopped ? { stopped } : {}) });
+      }, EXIT_GRACE_MS);
+    });
   });
 }
+
+/** How long after a program's exit its output may still come before run() answers without it. */
+export const EXIT_GRACE_MS = 3000;
 
 const tools: Record<string, Promise<boolean>> = {};
 /** Whether a program answers its --version (once per run of TOMLIN). The Windows Store "python" stub fails this. */

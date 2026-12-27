@@ -157,8 +157,9 @@ app.answerClaim = (id, allow) => nodeShare({ claimId: id, claimAllow: allow });
 
 function showClaim(c) {
   const dlg = $('#claim-dlg');
-  claimShown.add(c.id);
+  // Marked shown only once it shows: a second request while the window is open pops up after it closes.
   if (dlg.open) return;
+  claimShown.add(c.id);
   $('#claim-line').textContent = `${c.name} wants their backups on a new PC (${c.pc}, linked ${ownerAgo(c.linkedAt)}).`;
   const end = () => dlg.close();
   $('#claim-allow').onclick = async () => {
@@ -168,8 +169,18 @@ function showClaim(c) {
     if (await app.answerClaim(c.id, false)) end();
   };
   $('#claim-later').onclick = end;
+  // It opens by itself (from the status poll): a key pressed as it appears must not answer it. Allow and Don't allow
+  // wait a second to be read, and the keyboard starts on Later.
+  const allow = /** @type {HTMLButtonElement} */ ($('#claim-allow'));
+  const deny = /** @type {HTMLButtonElement} */ ($('#claim-deny'));
+  allow.disabled = true;
+  deny.disabled = true;
   dlg.showModal();
+  $('#claim-later').focus();
+  setTimeout(() => { allow.disabled = false; deny.disabled = false; }, CLAIM_READ_MS);
 }
+/** How long Allow and Don't allow wait after the request opens by itself. */
+const CLAIM_READ_MS = 1000;
 
 app.onStatus.push(s => {
   if (app.lockShown) return;

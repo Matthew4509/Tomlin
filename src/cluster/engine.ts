@@ -185,7 +185,7 @@ export class LayerSplitEngine implements ClusterEngine {
       members: members.filter(m => m.loader || ctx.lenders.some(l => l.name === m.name)).map(m => m.name),
       words: got.words,
       notes: got.notes,
-      run: { rpc: ctx.lenders.map(l => l.endpoint), maxPlace: { device: ctx.device, dev: got.dev, split: got.split, override: [], ngl: got.ngl } },
+      run: { rpc: ctx.lenders.map(l => l.endpoint), maxPlace: { device: ctx.device, dev: got.dev, split: got.split, override: got.override, ngl: got.ngl } },
     };
   }
 

@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import * as adminkey from './adminkey.ts';
 import { cleanAllow, type Allow } from './carry.ts';
-import type { ShareState } from './share.ts';
+import { cleanName, type ShareState } from './share.ts';
 import { cleanVoucher, type Voucher } from './installkey.ts';
 
 /** What Mint writes onto a stick (tomlin\tomlin-node.json). */
@@ -23,8 +23,6 @@ export interface StickConfig {
   name: string;
   /** The ticks a minted node starts with (Sharing permissions). */
   allow: Allow;
-  /** "Allow unencrypted cluster links" on the node: on from Mint (2.2.5); its admin turns it off over the link. */
-  plainLinks: boolean;
   /** The link port (8741 unless changed). */
   port: number;
   /**
@@ -62,10 +60,10 @@ export function cleanStick(raw: unknown): StickConfig | null {
     v: 2,
     adminPub,
     stick,
-    admin: text(o.admin, 40, 'the admin PC'),
-    name: text(o.name, 40, 'USB node'),
+    admin: cleanName(o.admin) || 'the admin PC',
+    name: cleanName(o.name) || 'USB node',
     allow: o.allow && typeof o.allow === 'object' ? cleanAllow(o.allow) : { ...STICK_ALLOW },
-    plainLinks: o.plainLinks === true,
+    // A stick minted by 2.3.45 or before also says plainLinks (the node's old permission): read no more, its admin decides.
     port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 8741,
     ...(o.melody === true ? { melody: true as const } : {}),
     minted: text(o.minted, 40, ''),
@@ -102,6 +100,6 @@ export function applyStick(state: ShareState, stick: StickConfig, fresh: boolean
     usbNode: true,
     adminPub: stick.adminPub,
     ...(newAdmin ? { paired: (state.paired ?? []).filter(x => x.byKey !== true) } : {}),
-    ...(fresh ? { name: stick.name, allow: { ...stick.allow }, plainLinks: stick.plainLinks, port: stick.port } : {}),
+    ...(fresh ? { name: stick.name, allow: { ...stick.allow }, port: stick.port } : {}),
   };
 }

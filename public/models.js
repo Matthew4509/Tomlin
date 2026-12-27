@@ -31,6 +31,8 @@ const mp = {
   card: false, cards: /** @type {any} */ (null),
   /** Recommended for this PC (/api/recommend): {line, picks: [{label, repo, name, about, line}]}. */
   rec: /** @type {any} */ (null),
+  /** The page has been read once (mpLoad): before that only Recommended for this PC is drawn. */
+  ready: false,
   /** Fits (the drop-down): '' = all sizes, 'here' = fits this PC, or a linked PC's id = fits that PC (its memory). */
   fitOn: '',
   /** Download's To list: the linked PCs (/api/network: name, and fetchCode, '' when one can download a model itself now),
@@ -42,6 +44,8 @@ const mp = {
   order: '',
   /** Every list: 'all', 'hide' (only what is not on this PC yet) or 'only' (only what is), from the two ticks. */
   show: 'all', open: new Set(), timer: 0, hfTimer: 0,
+  /** The one timer that reads the downloads again each second while one goes, and what the list was last drawn from (mpShape). */
+  dlTimer: 0, shape: '',
   /** Hugging Face's answer: page (0 = first), cursors[i] = how page i is asked for (null for the first), next = more after. */
   hf: /** @type {{ key: string, busy: boolean, found: any[], error: string, page: number, cursors: any[], next: boolean, seen: any[], total?: number | null, note?: string, pageOrder?: boolean }} */ ({ key: '', busy: false, found: [], error: '', page: 0, cursors: [null], next: false, seen: [] }),
   /** Each Hugging Face repo's sizes, read once: {busy} | {error} | {rev, licence, params, usual, models}. */
@@ -147,14 +151,23 @@ function mpNav() {
           mpDraw();
           mpHfSearch(true);
         }),
-        ...Object.entries(CAP_NAME).map(([id, name]) => tick({ 'data-cap': id }, name, CAP_TIP[id], e => {
+        // Uses tools is in the Tools choice below (one place for tools), not a tick of its own.
+        ...Object.entries(CAP_NAME).filter(([id]) => id !== 'tools').map(([id, name]) => tick({ 'data-cap': id }, name, CAP_TIP[id], e => {
           if (e.target.checked) mp.caps.add(id);
           else mp.caps.delete(id);
           mp.importing = false;
           mpDraw();
           mpHfSearch(true);
         })),
-        el('li', {}, toolFilter('mp-tools', mp.tools, v => { mp.tools = v; mp.importing = false; mpDraw(); })),
+        el('li', {}, toolFilter('mp-tools', mp.tools, v => {
+          mp.tools = v;
+          // Uses tools also asks Hugging Face for models with tools (the search's tools kind).
+          if (v === 'file') mp.caps.add('tools');
+          else mp.caps.delete('tools');
+          mp.importing = false;
+          mpDraw();
+          mpHfSearch(true);
+        })),
         tick({ 'data-card': '' }, 'Fits my card', null, e => {
           mp.card = e.target.checked;
           mp.importing = false;
@@ -213,13 +226,13 @@ const cardText = m => (!mp.cards?.n || !m.card || m.fits === 'no' ? '' : m.card 
 
 // ---- Fits: All, This PC, or a linked PC (by the memory it last reported) ----
 
-/** The linked PCs Home knows (name, address, RAM and card memory; none while one is off). */
-const linkedPcs = () => (typeof homeUi !== 'undefined' ? homeUi.pcs ?? [] : []);
-/** A linked PC's name, with its address when two share the name (two "Worker PC"s). */
-function pcLabel(p, all) {
-  const twin = all.filter(x => x.name === p.name).length > 1;
-  return twin ? `${p.name} (${String(p.url ?? '').replace(/^https?:\/\//, '').replace(/:\d+$/, '')})` : p.name;
-}
+/**
+ * The linked PCs Home knows (name, address, RAM and card memory; none while one is off), one row per box: the off
+ * system of a box whose other system answers now is not listed again (app.pcsFolded, public/home.js; UI walk P1-1).
+ */
+const linkedPcs = () => (typeof homeUi !== 'undefined' ? app.pcsFolded?.() ?? homeUi.pcs ?? [] : []);
+/** A linked PC's name as every page shows it (app.pcLabel, public/home.js): the name you gave it, told apart from a twin. */
+const pcLabel = p => app.pcLabel?.(p.id) ?? p.name;
 /** The linked PC picked under Fits, while its memory is known (else null: Fits shows all). */
 const fitPc = () => (mp.fitOn && mp.fitOn !== 'here' ? linkedPcs().find(p => p.id === mp.fitOn && p.ram > 0) ?? null : null);
 /** src/calc.ts fitsRoom, the same sum: RAM less 2 GB, plus the card's own memory less 1 GB; the file x 1.1 + 0.8 GB. */
@@ -239,14 +252,14 @@ function thereText(m) {
   const p = fitPc();
   if (!p || !m.bytes) return '';
   const f = fitsThere(m.bytes, p);
-  const name = pcLabel(p, linkedPcs());
+  const name = pcLabel(p);
   return f === 'ok' ? `✓ fits ${name}` : f === 'tight' ? `▲ tight on ${name}` : `✕ too big for ${name}`;
 }
 /** The Fits drop-down: All, This PC, then each linked PC (one that is off is listed, not pickable: its memory is not known). */
 function drawFitOn() {
   const box = /** @type {HTMLSelectElement} */ ($('#mp-fit-on'));
   const all = linkedPcs();
-  const opts = [['', 'All', false], ['here', 'This PC', false], ...all.map(p => [p.id, `${pcLabel(p, all)}${p.ram > 0 ? p.backupsOnly ? ' (backups only)' : '' : ' (off: its memory is not known)'}`, !(p.ram > 0)])];
+  const opts = [['', 'All', false], ['here', 'This PC', false], ...all.map(p => [p.id, `${pcLabel(p)}${p.ram > 0 ? p.backupsOnly ? ' (backups only)' : '' : ' (off: its memory is not known)'}`, !(p.ram > 0)])];
   const sig = JSON.stringify(opts);
   if (box.dataset.sig !== sig) {
     box.dataset.sig = sig;
@@ -281,7 +294,7 @@ function shownSize(s) {
 function filterText() {
   const r = (a, b, unit) => (a && b ? `${a} to ${b}${unit}` : a ? `${a}${unit} or more` : b ? `up to ${b}${unit}` : '');
   const p = fitPc();
-  return [r(mp.f.minB, mp.f.maxB, 'B'), r(mp.f.minGB, mp.f.maxGB, ' GB download'), mp.card && mp.cards?.n ? `fits the ${cardWord()}` : '', mp.fitOn === 'here' ? 'fits this PC' : p ? `fits ${pcLabel(p, linkedPcs())}` : ''].filter(Boolean).join(', ');
+  return [r(mp.f.minB, mp.f.maxB, 'B'), r(mp.f.minGB, mp.f.maxGB, ' GB download'), mp.card && mp.cards?.n ? `fits the ${cardWord()}` : '', mp.fitOn === 'here' ? 'fits this PC' : p ? `fits ${pcLabel(p)}` : ''].filter(Boolean).join(', ');
 }
 
 // ---- The download in progress: the button that started it turns into its progress ----
@@ -326,15 +339,16 @@ function toOf(key) {
   if (v === 'store') return mp.store ? 'store' : '';
   return v && (mp.net ?? []).some(p => p.id === v && !p.fetchCode) ? v : '';
 }
-/** A linked PC's name in the To list (with its address when two share a name). */
+/** A linked PC's name in the To list, as every page shows it (app.pcLabel). */
 function toName(id) {
-  const all = (mp.net ?? []).map(p => ({ ...p, url: linkedPcs().find(x => x.id === p.id)?.url }));
-  const p = all.find(x => x.id === id);
-  return p ? pcLabel(p, all) : 'that PC';
+  const p = (mp.net ?? []).find(x => x.id === id);
+  return p ? pcLabel(p) : 'that PC';
 }
+/** The linked PCs a model can go to, one row per box (the off system of a box whose other system answers is that PC). */
+const netBoxes = () => (mp.net ?? []).filter(p => !app.pcIsTwin?.(p.id));
 /** The To list under a Download: This PC, then each linked PC (one that cannot take a download now is listed, not pickable, with why). */
 function toPick(key) {
-  const pcs = mp.net ?? [];
+  const pcs = netBoxes();
   // The Model store (Network page): kept there, never loaded from, on its drive with the most room or twice (Mirror).
   const store = mp.store && key.startsWith('hf|') ? el('option', { value: 'store', text: `Main model storage (${mp.store === 'mirror' ? 'Duplicate' : 'Extended'})` }) : null;
   if (!pcs.length && !store) return null;
@@ -482,7 +496,7 @@ function sendWord(why) {
  * set up on a PC nobody sits at. The PCs listed say why one cannot take it now.
  */
 function videoSendPick(x) {
-  const pcs = mp.net ?? [];
+  const pcs = netBoxes();
   // No other PC linked (once the network has answered): the row says why there is nothing to send to.
   if (!pcs.length) return mp.net ? el('p', { class: 'hint mp-send-none', text: 'Send to: no other PC is linked to this one yet. Link one with Add another PC, then send it there.' }) : null;
   const whyOf = p => p.sendVideo ?? p.send ?? '';
@@ -519,25 +533,32 @@ function videoSendPick(x) {
 }
 
 /**
- * A runner row's buttons: Download (a CUDA one only with an NVIDIA card here; a Vulkan one for any card) or Remove (CUDA
- * only: Vulkan may have come with TOMLIN) on this PC, and Send to a linked PC (CUDA only).
+ * A runner row's buttons: Download (a CUDA one only with an NVIDIA card here, a ROCm one with an AMD card; a Vulkan one for
+ * any card) or Remove (CUDA and ROCm only: Vulkan may have come with TOMLIN) on this PC, and Send to a linked PC (CUDA only).
  */
 function runnerButtons(r) {
-  if (r.device !== 'cuda' && r.device !== 'vulkan') return null;
+  if (r.device !== 'cuda' && r.device !== 'vulkan' && r.device !== 'rocm') return null;
   const parts = [];
   const g = r.getting;
   if (g && !g.done && !g.error) {
     const pc = g.bytes ? Math.floor((g.got / g.bytes) * 100) : 0;
-    parts.push(el('div', { class: 'dl-now' },
+    parts.push(el('div', { class: 'dl-now', 'data-dl': `runner|${r.id}` },
       el('div', { class: 'dl-track', role: 'progressbar', 'aria-label': `Downloading ${r.name}`, 'aria-valuenow': String(pc) }, el('span', { class: 'dl-fill', 'data-w': String(pc) })),
       el('span', { class: 'dl-text', text: `${g.checking ? 'Checking' : 'Downloading'} ${pc}% of ${MP_GB(g.bytes)}` }),
-      el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: async () => { await api('/api/runtimes/stop', { id: r.id }); mpLoad(); } })));
-  } else if (r.device === 'cuda' && (r.installed || r.zips)) {
+      el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: async e => { const b = e.currentTarget; try { await api('/api/runtimes/stop', { id: r.id }); } catch (error) { b.replaceWith(el('span', { class: 'fault-line', text: `Not stopped: ${error.message}` })); return; } mpLoad(); } })));
+  } else if ((r.device === 'cuda' || r.device === 'rocm') && (r.installed || r.zips)) {
     parts.push(el('button', {
       class: 'btn quiet', type: 'button', text: r.installed ? 'Remove from this PC' : 'Remove its files from this PC',
-      title: r.installed ? 'Takes the NVIDIA runner off this PC (and its kept files): models run on the graphics chip (Vulkan) again from their next load.' : `Deletes the ${MP_GB(r.bytes)} of files kept here for sending to another PC.`,
+      title: r.installed ? `Takes the ${r.device === 'rocm' ? 'AMD (ROCm)' : 'NVIDIA'} runner off this PC (and its kept files): models run on the graphics chip (Vulkan) again from their next load.` : `Deletes the ${MP_GB(r.bytes)} of files kept here for sending to another PC.`,
       onclick: async e => {
-        e.currentTarget.disabled = true;
+        const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
+        // Asked first, in a box beside the button: the runner can be downloaded again, but that is a big download.
+        const ask = el('span', { class: 'mp-ask', hidden: true });
+        b.after(ask);
+        const go = await askHere(ask, r.installed ? `Take the ${r.name} runner off this PC?` : `Delete the ${MP_GB(r.bytes)} of ${r.name} files kept here?`, r.installed ? 'Remove it' : 'Delete the files', 'Keep it');
+        ask.remove();
+        if (!go) return;
+        b.disabled = true;
         try {
           await api('/api/runtimes/remove', { id: r.id });
         } catch (error) {
@@ -581,6 +602,14 @@ function runnerTest(r) {
 /** What a runner row says under its name. */
 function runnerMore(r) {
   if (r.device === 'vulkan') return r.installed ? [] : [`For any graphics card (AMD, Intel or NVIDIA): ${r.engine === 'sd' ? 'pictures' : 'chat'} on the card instead of the CPU.`, ...(r.getting?.error ? [`✕ ${r.getting.error}`] : []), `Licence: ${r.licence}.`];
+  if (r.device === 'rocm') {
+    const more = ['For AMD Radeon cards (llama.cpp\'s ROCm build). Auto keeps the graphics chip (Vulkan) runner first; the speed finder tries this one too, and recommends it for a model it runs faster. A card it has no code for fails the runner test, and stays on Vulkan.'];
+    if (r.why) more.push(r.why);
+    if (r.check) more.push(r.check.state === 'passed' ? `✓ Passed the runner test on this PC (${new Date(r.check.at).toLocaleDateString([], { day: 'numeric', month: 'short' })}).` : `✕ Failed the runner test on this PC: ${r.check.why} Auto does not use it here until a new test passes.`);
+    if (r.getting?.error) more.push(`✕ ${r.getting.error}`);
+    more.push(`Licence: ${r.licence}.`);
+    return more;
+  }
   if (r.device !== 'cuda') return r.installed ? [] : [`To install it, close TOMLIN and run: npm run fetch -- ${r.id}`];
   const more = [
     r.engine !== 'llama' ? 'For NVIDIA cards from the GTX 10 series (Pascal) on, with code made for each up to the RTX 50 series: usually faster than the graphics chip (Vulkan) runner. Auto uses it once it is here.'
@@ -611,6 +640,38 @@ function mpPaintJob() {
   if (top) top.style.width = `${pc}%`;
   const line = $('#mp-job .dl-text');
   if (line) line.textContent = `Downloading ${j.name}: ${pc}% of ${MP_GB(j.bytes)}`;
+}
+
+/**
+ * What the list is drawn from, with the progress of each download still going left out: while only the bars move it
+ * stays the same, and the list is not drawn again (an open choice stays open, a fault written in a row stays).
+ */
+function mpShape() {
+  const going = o => (o && !o.done && !o.error ? 'going' : o);
+  const d = mp.data;
+  const dls = list => (list ?? []).map(x => ({ ...x, download: going(x.download) }));
+  const runners = list => (list ?? []).map(r => ({ ...r, getting: going(r.getting) }));
+  return JSON.stringify([d && { ...d, image: dls(d.image), helpers: dls(d.helpers), video: dls(d.video), runtimes: runners(d.runtimes) }, runners(mp.runners), mp.cards]);
+}
+
+/** The bars of the picture, video, helper and runner downloads still going, moved on in place. */
+function mpPaintDownloads() {
+  const d = mp.data;
+  const going = [
+    ...[...(d?.image ?? []), ...(d?.helpers ?? [])].map(x => [`/api/downloads|${x.id}`, x.download]),
+    ...(d?.video ?? []).map(x => [`/api/videomodels|${x.id}`, x.download]),
+    ...(mp.runners ?? d?.runtimes ?? []).map(r => [`runner|${r.id}`, r.getting]),
+  ].filter(([, g]) => g && !g.done && !g.error);
+  for (const [key, g] of going) {
+    const pc = g.bytes ? Math.floor((g.got / g.bytes) * 100) : 0;
+    for (const box of document.querySelectorAll(`[data-dl="${CSS.escape(key)}"]`)) {
+      const fill = /** @type {HTMLElement | null} */ (box.querySelector('.dl-fill'));
+      if (fill) fill.style.width = `${pc}%`;
+      box.querySelector('.dl-track')?.setAttribute('aria-valuenow', String(pc));
+      const text = box.querySelector('.dl-text');
+      if (text) text.textContent = `${g.checking ? 'Checking' : 'Downloading'} ${pc}% of ${MP_GB(g.bytes)}`;
+    }
+  }
 }
 
 /** The download card at the top of the page: stays in view while the list scrolls. */
@@ -694,10 +755,10 @@ function mpItems() {
     if (x.installed) return null;
     if (moving) {
       const pc = Math.floor((dl.got / dl.bytes) * 100);
-      return el('div', { class: 'dl-now' },
+      return el('div', { class: 'dl-now', 'data-dl': `${door}|${x.id}` },
         el('div', { class: 'dl-track', role: 'progressbar', 'aria-label': `Downloading ${x.name}`, 'aria-valuenow': String(pc) }, el('span', { class: 'dl-fill', 'data-w': String(pc) })),
         el('span', { class: 'dl-text', text: `${dl.checking ? 'Checking' : 'Downloading'} ${pc}% of ${MP_GB(dl.bytes)}` }),
-        el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: async () => { await api(`${door}/stop`, { id: x.id }); mpLoad(); } }));
+        el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: async e => { const b = e.currentTarget; try { await api(`${door}/stop`, { id: x.id }); } catch (error) { b.replaceWith(el('span', { class: 'fault-line', text: `Not stopped: ${error.message}` })); return; } mpLoad(); } }));
     }
     return el('button', { class: 'btn', type: 'button', text: `Download ${MP_GB(door === '/api/videomodels' && x.missing ? x.missing : x.bytes)}`, onclick: async e => { e.currentTarget.disabled = true; e.currentTarget.textContent = 'Starting…'; try { await api(`${door}/start`, { id: x.id }); } catch (error) { e.target.replaceWith(el('span', { class: 'fault-line', text: error.message }), ...(error.data?.room ? [' ', app.cleanupButton(error.data.room)] : [])); return; } mpLoad(); } });
   };
@@ -742,8 +803,41 @@ function hfLine(x) {
   const params = s?.params ?? x.params ?? paramsFromName(x.repo.split('/')[1]) ?? paramsFromName(x.name);
   if (!s || s.busy) return `${params ? `${paramsText(params)} · ` : ''}Reading its sizes on Hugging Face…`;
   if (s.error) return `${params ? `${paramsText(params)} · ` : ''}Its sizes could not be read: ${s.error}`;
-  const u = shownSize(s);
-  return [params ? paramsText(params) : '', `${shortQuant(u.name)} ${MP_GB(u.bytes)}${u.name === s.usual && s.models.length > 1 ? ' - recommended' : ''}`, fitsText(u.fits), cardText(u), thereText(u)].filter(Boolean).join(' · ');
+  const u = rowSize(x, s);
+  return [params ? paramsText(params) : '', `${shortQuant(u.name)} ${MP_GB(u.bytes)}${u.name === recName(x, s) && s.models.length > 1 ? ' - recommended' : ''}`, fitsText(u.fits), cardText(u), thereText(u)].filter(Boolean).join(' · ');
+}
+/**
+ * The file a row was picked for: a Recommended for this PC row's own, or, for any other row of a repo that is one of
+ * those picks, the pick's, so both rows offer and mark the same size (they share one list of sizes, mp.more).
+ */
+const pickFile = x => x.file ?? mp.rec?.picks?.find(p => p.repo === x.repo)?.file ?? '';
+/** A row's picked file among the repo's sizes (its name without .gguf, in any case), or null. */
+const ownSize = (x, s) => (pickFile(x) ? s.models.find(m => m.name.toLowerCase() === pickFile(x).replace(/\.gguf$/i, '').toLowerCase()) ?? null : null);
+/** A size inside the size filters set (all of them, with none set). */
+const inFilters = m => noFilter() || sizeOk(m);
+/**
+ * The size a row offers: the file it was picked for (pickFile: its size and speed line are that file's) when it is here,
+ * else a size of it here already inside the filters (no second download), else the picked file when the filters let it
+ * in, else the usual size (shownSize); a row not picked for this PC, the usual size.
+ */
+function rowSize(x, s) {
+  const own = ownSize(x, s);
+  if (!own) return shownSize(s);
+  if (own.have) return own;
+  return s.models.find(m => m.have && inFilters(m)) ?? (inFilters(own) ? own : shownSize(s));
+}
+/**
+ * The size marked "recommended" in a row and in its list of sizes: the file it was picked for, else the usual one. A
+ * picked file the filters leave out (and not here) is not offered, so no size is marked.
+ */
+const recName = (x, s) => (o => (!o ? s.usual : o.have || inFilters(o) ? o.name : ''))(ownSize(x, s));
+/** The hint under See more: the size recommended for this row, and why. */
+function sizeHint(x, s) {
+  const own = ownSize(x, s);
+  if (own) return `${shortQuant(own.name)} is the size picked for this PC.`;
+  if (!s.usual) return '';
+  if (/q4_k_m/i.test(s.usual)) return 'Q4_K_M is recommended: about a quarter of the full size, little loss.';
+  return `${shortQuant(s.usual)} is recommended for this model: smaller sizes lose more, bigger ones need more memory.`;
 }
 /** "Qwen3.5-9B-Q4_K_M" -> "Q4_K_M": the size's own name, when the file names one. */
 const shortQuant = name => ([...name.matchAll(/(?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|F16|BF16|F32|MXFP4\w*|NVFP4\w*))(?=$|[-_.])/gi)].at(-1)?.[1].toUpperCase() ?? name);
@@ -752,7 +846,7 @@ const shortQuant = name => ([...name.matchAll(/(?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[
 function hfRow(x) {
   const s = mp.sizes[x.repo];
   const ready = s && !s.busy && !s.error;
-  const u = ready ? shownSize(s) : null;
+  const u = ready ? rowSize(x, s) : null;
   const open = mp.open.has(x.id);
   const others = ready && s.models.length > 1;
   const side = el('div', { class: 'model-side' });
@@ -769,23 +863,27 @@ function hfRow(x) {
         el('button', { class: 'link', type: 'button', text: 'Newer llama.cpp runners', title: 'Opens Manage updates, where a newer llama.cpp runner can be installed from llama.cpp\'s GitHub.', onclick: () => app.openUpdateInstall?.() })) : null,
       el('p', { class: `mp-about${open ? ' open' : ''}`, text: x.about }),
       el('div', { class: 'mp-links' },
-        others ? el('button', { class: 'link', type: 'button', 'aria-expanded': String(mp.more.has(x.repo)), text: mp.more.has(x.repo) ? 'Hide the sizes' : `Available in (${s.models.length}) sizes.`, onclick: () => { if (mp.more.has(x.repo)) mp.more.delete(x.repo); else mp.more.add(x.repo); mpDraw(); } }) : null,
-        el('button', { class: 'link mp-more-btn', type: 'button', 'aria-expanded': String(open), onclick: () => { if (open) mp.open.delete(x.id); else mp.open.add(x.id); mpDraw(); } }, el('span', { class: 'mp-i', 'aria-hidden': 'true', text: 'i' }), open ? ' See less' : ' See more')),
+        others ? el('button', { class: 'link', type: 'button', 'aria-expanded': String(mp.more.has(x.repo)), 'data-key': `mp-sizes|${x.repo}`, text: mp.more.has(x.repo) ? 'Hide the sizes' : `Available in (${s.models.length}) sizes.`, onclick: () => { if (mp.more.has(x.repo)) mp.more.delete(x.repo); else mp.more.add(x.repo); mpDrawKeep(); } }) : null,
+        el('button', { class: 'link mp-more-btn', type: 'button', 'aria-expanded': String(open), 'data-key': `mp-more|${x.id}`, onclick: () => { if (open) mp.open.delete(x.id); else mp.open.add(x.id); mpDrawKeep(); } }, el('span', { class: 'mp-i', 'aria-hidden': 'true', text: 'i' }), open ? ' See less' : ' See more')),
       open ? el('div', { class: 'mp-more' },
         el('p', { class: 'hint mp-src' }, `${ready ? `Licence: ${s.licence}. ` : ''}From huggingface.co/${x.repo}. `,
           el('a', { class: 'btn mp-hf-link', href: `https://huggingface.co/${x.repo}`, target: '_blank', rel: 'noopener noreferrer', text: 'Open on Hugging Face' })),
-        el('p', { class: 'hint', text: 'Q4_K_M is recommended: about a quarter of the full size, little loss.' })) : null),
+        ready && sizeHint(x, s) ? el('p', { class: 'hint', text: sizeHint(x, s) }) : null) : null),
     side);
   const out = [row];
   if (tor.open.has(x.repo)) out.push(torBox(x.repo));
-  if (others && mp.more.has(x.repo)) out.push(mpSizes(x.repo, x.name));
+  if (others && mp.more.has(x.repo)) out.push(mpSizes(x.repo, x.name, recName(x, s)));
   return out;
 }
 
 // ---- Get by torrent: Pirate Face's torrent of a model, fetched by the qBittorrent app on this PC (src/server/torrents.ts) ----
 
-/** open: repos whose torrent box shows; look[repo]: Pirate Face's answer ({busy} | {error} | {listed, seeders, models}); data: /api/torrents. */
-const tor = { open: new Set(), look: /** @type {Record<string, any>} */ ({}), data: /** @type {any} */ (null), timer: 0 };
+/**
+ * open: repos whose torrent box shows; look[repo]: Pirate Face's answer ({busy} | {error} | {listed, seeders, models}); data:
+ * /api/torrents; tracker[repo]: the seeding tracker typed and not saved yet (the box is drawn again every 2 s while a
+ * torrent fetches).
+ */
+const tor = { open: new Set(), look: /** @type {Record<string, any>} */ ({}), data: /** @type {any} */ (null), timer: 0, tracker: /** @type {Record<string, string>} */ ({}) };
 
 async function torToggle(repo) {
   if (tor.open.has(repo)) {
@@ -806,10 +904,18 @@ async function torToggle(repo) {
 /** A new view of the torrents: the open boxes are drawn again, and asked again every 2 s while one is fetching. */
 function torSet(data) {
   tor.data = data;
-  for (const box of document.querySelectorAll('[data-tor]')) { const id = box.getAttribute('data-tor') ?? ''; box.replaceWith(/^(image|helper|video):/.test(id) ? torModelBox(id) : torBox(id)); }
+  // The keyboard stays where it was (the tracker box, a button) and keeps what was typed.
+  for (const box of document.querySelectorAll('[data-tor]')) {
+    const id = box.getAttribute('data-tor') ?? '';
+    const fresh = /^(image|helper|video):/.test(id) ? torModelBox(id) : torBox(id);
+    if (box.parentElement) keepPlace(box.parentElement, () => box.replaceWith(fresh));
+    else box.replaceWith(fresh);
+  }
   clearTimeout(tor.timer);
   if (data?.list?.some(x => ['adding', 'downloading', 'checking'].includes(x.state)) && tor.open.size) {
     tor.timer = setTimeout(async () => {
+      // Away from the Models page: not asked (mpLoad asks again on the way back).
+      if (homeUi.view !== 'models') return;
       const before = (tor.data?.list ?? []).filter(x => x.state === 'done').length;
       const now = await api('/api/torrents').catch(() => tor.data);
       // One became whole and checked: the models list reads it again so it shows as on this PC.
@@ -854,9 +960,10 @@ function torBox(repo) {
   const l = tor.look[repo];
   if (d?.qb && d.qb.state !== 'ok') box.append(el('p', { class: 'fault-line', text: `Torrents need the qBittorrent app with its Web UI on. ${d.qb.words}` }));
   if (d && !d.tracker) {
-    const input = el('input', { type: 'text', placeholder: 'http://tracker.pirateface.co:6970/…/announce', 'aria-label': 'Your Pirate Face seeding tracker', size: '50' });
+    const input = el('input', { type: 'text', placeholder: 'http://tracker.pirateface.co:6970/…/announce', 'aria-label': 'Your Pirate Face seeding tracker', size: '50', 'data-key': `tor-tracker:${repo}`, value: tor.tracker[repo] ?? '', oninput: () => { tor.tracker[repo] = input.value; } });
     box.append(el('p', { class: 'hint' }, 'Your Pirate Face seeding tracker (optional: seeding counts for you). Copy it from your Pirate Face account. ', input, ' ',
-      el('button', { class: 'btn quiet', type: 'button', text: 'Save', onclick: async e => { try { await api('/api/torrents/tracker', { url: input.value }); torSet(await api('/api/torrents')); } catch (error) { e.currentTarget.replaceWith(el('span', { class: 'fault-line', text: error.message })); } } })));
+      // The button is kept before the await: e.currentTarget is null once the answer comes, and the refusal was lost.
+      el('button', { class: 'btn quiet', type: 'button', text: 'Save', onclick: async e => { const b = /** @type {HTMLElement} */ (e.currentTarget); try { await api('/api/torrents/tracker', { url: input.value }); delete tor.tracker[repo]; torSet(await api('/api/torrents')); } catch (error) { b.replaceWith(el('span', { class: 'fault-line', text: error.message })); } } })));
   }
   if (!l || l.busy) return box.append(el('p', { class: 'hint', text: 'Asking Pirate Face…' })), box;
   if (l.error) return box.append(el('p', { class: 'fault-line', text: l.error })), box;
@@ -867,13 +974,16 @@ function torBox(repo) {
   return box;
 }
 
-/** All of a repo's sizes, smallest first ("Qwen3.5 0.8B Q4_K_M 0.5 GB - recommended"): each with whether it fits and its own Download. */
-function mpSizes(repo, name) {
+/**
+ * All of a repo's sizes, smallest first ("Qwen3.5 0.8B Q4_K_M 0.5 GB - recommended"): each with whether it fits and its own
+ * Download. `rec`: the size marked recommended (a recommended row's own file; else the usual one).
+ */
+function mpSizes(repo, name, rec = mp.sizes[repo].usual) {
   const s = mp.sizes[repo];
   const box = el('div', { class: 'mp-files' }, el('p', { class: 'hint', text: 'Smaller sizes lose more; bigger ones need more memory.' }));
   for (const m of s.models) {
-    box.append(el('div', { class: `job-remote${m.name === s.usual ? ' mp-pick' : ''}` },
-      el('div', { class: 'mp-size-text' }, el('span', { text: `${name} ${shortQuant(m.name)} ${MP_GB(m.bytes)}${m.name === s.usual ? ' - recommended' : ''}` }),
+    box.append(el('div', { class: `job-remote${m.name === rec ? ' mp-pick' : ''}` },
+      el('div', { class: 'mp-size-text' }, el('span', { text: `${name} ${shortQuant(m.name)} ${MP_GB(m.bytes)}${m.name === rec ? ' - recommended' : ''}` }),
         el('span', { class: 'hint', text: [fitsText(m.fits), cardText(m), thereText(m)].filter(Boolean).join(' · ') })),
       sizeAction(repo, s.rev, m, false)));
   }
@@ -884,6 +994,8 @@ function mpSizes(repo, name) {
 const mpTest = { job: /** @type {any} */ (null), timer: 0, said: '' };
 async function mpTestPoll() {
   clearTimeout(mpTest.timer);
+  // Away from the Models page: not asked (mpLoad follows a running test again on the way back).
+  if (homeUi.view !== 'models') return;
   try {
     mpTest.job = (await api('/api/tool-test')).job;
   } catch (e) {
@@ -919,18 +1031,58 @@ function mpTestLine(x) {
 }
 
 /**
- * Recommended for this PC: up to three chat models picked for this PC's card and RAM (src/recommend.ts), each a
- * Hugging Face row with its Download. Shown over the list while nothing is searched or filtered.
+ * Recommended for this PC: up to three chat models picked for this PC's card and RAM (src/recommend.ts). Over the list,
+ * while nothing is searched or filtered, a See recommendations button with the line about this PC beside it; it opens
+ * the Recommended for this PC window, where each pick is a Hugging Face row with its Download, as in the list. The
+ * window is drawn again with the page (sizes read, a download started) while it is open.
  */
 function mpRecDraw(show) {
   const box = $('#mp-rec');
   const r = mp.rec;
-  box.hidden = !show || !r?.picks?.length;
-  if (box.hidden) return void box.replaceChildren();
-  box.replaceChildren(
-    el('h3', { id: 'mp-rec-title', text: 'Recommended for this PC' }),
+  const has = !!r?.picks?.length;
+  box.hidden = !show || !has;
+  if (box.hidden) box.replaceChildren();
+  else {
+    // The button is made once and kept, so the keyboard stays on it while the page is drawn again.
+    if (!box.querySelector('.mp-rec-open')) {
+      box.replaceChildren(
+        el('button', { class: 'btn mp-rec-open', id: 'mp-rec-open', type: 'button', 'aria-haspopup': 'dialog', text: 'See recommendations', title: 'Opens the models picked for this PC\'s graphics card and memory', onclick: mpRecOpen }),
+        el('span', { class: 'hint mp-rec-line' }));
+    }
+    /** @type {HTMLElement} */ (box.querySelector('.mp-rec-line')).textContent = r.line;
+  }
+  const dlg = /** @type {HTMLDialogElement | null} */ ($('#mp-rec-dlg'));
+  if (dlg?.open && has) keepPlace(dlg, () => mpRecFill(dlg));
+}
+
+/** The inside of the Recommended for this PC window: the line about this PC, the picks' rows, and Close. */
+function mpRecFill(dlg) {
+  const r = mp.rec;
+  dlg.replaceChildren(el('div', { class: 'help-body finder mp-rec-body' },
+    el('h2', { id: 'mp-rec-title', text: 'Recommended for this PC' }),
     el('p', { class: 'hint', text: r.line }),
-    ...r.picks.flatMap(p => hfRow({ id: `rec:${p.repo}`, kind: 'popular', name: p.name, tag: p.label, about: `${p.line} ${p.about}`, more: [], repo: p.repo })));
+    ...r.picks.flatMap(p => hfRow({ id: `rec:${p.repo}`, kind: 'popular', name: p.name, tag: p.label, about: `${p.line} ${p.about}`, more: [], repo: p.repo, file: p.file })),
+    el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => dlg.close() }))));
+}
+
+/** See recommendations: the window opens over the page; Close or Esc shuts it, and the keyboard goes back to the button. */
+function mpRecOpen() {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($('#mp-rec-dlg'));
+  if (!dlg || !mp.rec?.picks?.length) return;
+  mpRecFill(dlg);
+  dlg.onclose = () => $('#mp-rec-open')?.focus();
+  if (!dlg.open) dlg.showModal();
+}
+
+/** Whether Recommended for this PC shows over the list: nothing searched, filtered or ticked that narrows the list. */
+function mpRecWanted() {
+  return !mp.importing && !mp.q.trim() && noFilter() && !mp.terms.size && !mp.moe && !mp.caps.size && !mp.torOnly && mp.show !== 'only' && mp.tools === 'any' && hfInCats();
+}
+
+/** The page drawn again once it has been read; before that, only Recommended for this PC (it is asked for first). */
+function mpDrawReady() {
+  if (mp.ready) mpDraw();
+  else mpRecDraw(mpRecWanted());
 }
 
 function mpRow(x) {
@@ -939,7 +1091,7 @@ function mpRow(x) {
   const moreId = `mp-more-${x.id.replace(/[^a-z0-9]/gi, '-')}`;
   const full = [x.about, ...x.more].filter(Boolean).join('\n');
   const toggle = x.more.length || x.about.length > 140
-    ? el('button', { class: 'link mp-more-btn', type: 'button', 'aria-expanded': String(open), 'aria-controls': moreId, title: full, onclick: () => { if (open) mp.open.delete(x.id); else mp.open.add(x.id); mpDraw(); } }, el('span', { class: 'mp-i', 'aria-hidden': 'true', text: 'i' }), open ? ' See less' : ' See more')
+    ? el('button', { class: 'link mp-more-btn', type: 'button', 'aria-expanded': String(open), 'aria-controls': moreId, 'data-key': `mp-more|${x.id}`, title: full, onclick: () => { if (open) mp.open.delete(x.id); else mp.open.add(x.id); mpDrawKeep(); } }, el('span', { class: 'mp-i', 'aria-hidden': 'true', text: 'i' }), open ? ' See less' : ' See more')
     : null;
   const row = el('article', { class: `model-row mp-row${x.warn ? ' wont-fit' : ''}` },
     el('div', { class: 'mp-text' },
@@ -1127,7 +1279,8 @@ function mpTitle(q, filtering) {
     [...mp.terms].map(t => TERM_NAME[t]).join(' or '),
     mp.moe ? "Mixture-of-experts" : '',
     mp.torOnly ? 'Available as torrent' : '',
-    [...mp.caps].map(c => CAP_NAME[c]).join(' or '),
+    [...mp.caps].filter(c => c !== 'tools' || mp.tools !== 'file').map(c => CAP_NAME[c]).join(' or '),
+    mp.tools !== 'any' ? `Tools: ${toolLevelText(mp.tools)}` : '',
     { only: 'installed only', hide: 'not installed yet' }[mp.show] ?? '',
   ].filter(Boolean).join(', ');
 }
@@ -1161,7 +1314,16 @@ function mpOrderButtons(importing) {
   }
 }
 
+/** mpDraw after a press in the list: the keyboard goes back to the new copy of the button pressed (by its data-key). */
+function mpDrawKeep() {
+  // A press in the Recommended for this PC window: its own copy of the button (a Suggested row of the same repo has the
+  // same data-key in the list behind it).
+  const dlg = /** @type {HTMLDialogElement | null} */ ($('#mp-rec-dlg'));
+  keepPlace(dlg?.open ? dlg : document.body, mpDraw);
+}
+
 function mpDraw() {
+  mp.shape = mpShape();
   mpNav();
   const q = mp.q.trim().toLowerCase();
   // "all": every model here, whatever the category, and every chat model on Hugging Face below them.
@@ -1195,7 +1357,7 @@ function mpDraw() {
   $('#mp-folder-box').hidden = !importing;
   const list = $('#mp-list');
   list.hidden = importing;
-  mpRecDraw(!importing && !q && !filtering && !mp.terms.size && !mp.moe && !mp.caps.size && !mp.torOnly && mp.show !== 'only' && mp.tools === 'any' && hfInCats());
+  mpRecDraw(mpRecWanted());
   // Torrents ticked: Pirate Face's models matching the search, each with its seeds and Get by torrent.
   if (mp.cats.has('torrents') && !importing) return void list.replaceChildren(...torSearchRows());
   // Available as torrent: what Pirate Face has for the words typed (the picked list with nothing typed).
@@ -1210,10 +1372,18 @@ function mpDraw() {
   const torHas = repo => !torRepos || (!!repo && torRepos.has(String(repo).toLowerCase()));
   const parts = [];
   if (torRepos && !torRepos.size) parts.push(el('p', { class: 'hint', text: `Pirate Face has no torrent matching "${mp.q.trim()}". Untick Available as torrent to see every model.` }));
-  if (!items.length && !importing) parts.push(el('p', { class: 'hint', text: q || filtering || mp.terms.size || mp.moe || mp.caps.size || mp.cats.size ? 'Nothing on this PC or in the suggestions matches.' : mp.show === 'only' ? 'None of these is on this PC.' : mp.show === 'hide' ? 'Every one of these is on this PC already.' : 'Nothing here yet.' }));
+  // Tools on Basic or Full lists only models a tools test (or a published score) put there: with none, say so and offer them all.
+  const showAll = () => {
+    mp.tools = 'any';
+    mpDraw();
+  };
+  if (!items.length && !importing && (mp.tools === 'basic' || mp.tools === 'full')) {
+    parts.push(el('p', { class: 'hint' }, `None of these has passed a tools test yet (Tools: ${toolLevelText(mp.tools)} lists only those). `,
+      el('button', { class: 'link', type: 'button', text: 'Show all', onclick: showAll }), ', then press Test its tools on one.'));
+  } else if (!items.length && !importing) parts.push(el('p', { class: 'hint', text: q || filtering || mp.terms.size || mp.moe || mp.caps.size || mp.cats.size ? 'Nothing on this PC or in the suggestions matches.' : mp.show === 'only' ? 'None of these is on this PC.' : mp.show === 'hide' ? 'Every one of these is on this PC already.' : 'Nothing here yet.' }));
   for (const x of items) if (torHas(x.repo)) parts.push(...mpRow(x));
   // Hugging Face rows have no test or score behind them (Not tested at best), so a Basic or Full filter leaves them out.
-  if ((q || filtering || mp.terms.size || mp.moe || mp.caps.size) && mp.tools === 'any' && hfInCats()) parts.push(...mpHfRows(items, torHas));
+  if ((q || filtering || mp.terms.size || mp.moe || mp.caps.size) && (mp.tools === 'any' || mp.tools === 'file') && hfInCats()) parts.push(...mpHfRows(items, torHas));
   list.replaceChildren(...parts);
   for (const f of /** @type {NodeListOf<HTMLElement>} */ (list.querySelectorAll('.dl-fill[data-w]'))) f.style.width = `${f.dataset.w}%`;
   mpPaintJob();
@@ -1348,12 +1518,28 @@ async function mpPopularSizes() {
   } catch (e) {
     for (const r of want) mp.sizes[r] = { error: e.message };
   }
-  mpDraw();
+  mpDrawReady();
 }
 
 /** The Models page read again (after Fix now changed a download or a model file). */
 app.refreshModelsPage = () => void mpLoad();
-async function mpLoad() {
+async function mpLoad(poll = false) {
+  // Each second while a picture, video, helper or runner download goes: only what it changes is read, and the list is
+  // drawn again only when its rows change (one starts, ends or fails); otherwise only the bars move.
+  if (poll) {
+    const [d, m, rt, v] = await Promise.all([api('/api/downloads').catch(() => null), api('/api/models').catch(() => null), api('/api/runtimes').catch(() => null), api('/api/videomodels').catch(() => null)]);
+    if (d && m) mp.data = { image: d.image, helpers: d.helpers, video: v?.models ?? [], chat: m.chat, runtimes: m.runtimes };
+    if (rt) mp.runners = rt.runtimes;
+    if (m) mp.cards = m.cards ?? null;
+    if (homeUi.view !== 'models') return;
+    // A row changed (a download started, ended or failed): the whole page is read and drawn again, as before.
+    if (mpShape() !== mp.shape) return mpLoad();
+    mpPaintDownloads();
+    return mpDownloadWatch(d, rt, v);
+  }
+  // Recommended for this PC is asked for first and drawn as soon as it answers (it is read from this PC alone): it does
+  // not wait for the rest, above all the Hugging Face list, which takes long to read the first time.
+  api('/api/recommend').then(r => { mp.rec = r; mpPopularSizes(); mpDrawReady(); }).catch(() => undefined);
   const [d, m, j, l, rt, v] = await Promise.all([api('/api/downloads').catch(() => null), api('/api/models').catch(() => null), api('/api/chatmodels/get').catch(() => null), api('/api/hflist').catch(() => null), api('/api/runtimes').catch(() => null), api('/api/videomodels').catch(() => null)]);
   if (d && m) mp.data = { image: d.image, helpers: d.helpers, video: v?.models ?? [], chat: m.chat, runtimes: m.runtimes };
   if (rt) mp.runners = rt.runtimes;
@@ -1368,9 +1554,9 @@ async function mpLoad() {
   // The list on this PC can be newer than the open search's answer (a scan finished while the page was away).
   mpHfSearch(true);
   mpSetJob(j);
+  mp.ready = true;
   mpDraw();
   mpPopularSizes();
-  api('/api/recommend').then(r => { mp.rec = r; mpPopularSizes(); mpDraw(); }).catch(() => undefined);
   // A tool test running (started here before, or still going): followed again.
   api('/api/tool-test').then(r => {
     mpTest.job = r.job;
@@ -1380,6 +1566,8 @@ async function mpLoad() {
     }
     mpDraw();
   }).catch(() => undefined);
+  // A torrent box open: asked again, and followed every 2 s if one fetches (that stops while the page is away).
+  if (tor.open.size) api('/api/torrents').then(t => { torSet(t); }).catch(() => undefined);
   // The To list asks each linked PC how it is (a PC that is off takes a few seconds): drawn again once it answers.
   api('/api/network').then(v => {
     mp.net = v.pcs ?? [];
@@ -1391,9 +1579,14 @@ async function mpLoad() {
     mp.store = pool?.drives?.length ? pool.mode : '';
     mpDraw();
   }).catch(() => undefined);
-  // A picture-model download running: asked again each second while the page is open.
+  mpDownloadWatch(d, rt, v);
+}
+
+/** A picture-model (or video, helper, runner) download running: asked again each second while the page is open, by one timer. */
+function mpDownloadWatch(d, rt, v) {
+  clearTimeout(mp.dlTimer);
   const runnerGetting = (rt?.runtimes ?? []).some(r => r.getting && !r.getting.done && !r.getting.error);
-  if (d && ([...d.image, ...d.helpers, ...(v?.models ?? [])].some(x => x.download && !x.download.done && !x.download.error) || runnerGetting) && homeUi.view === 'models') setTimeout(mpLoad, 1000);
+  if (d && ([...d.image, ...d.helpers, ...(v?.models ?? [])].some(x => x.download && !x.download.done && !x.download.error) || runnerGetting) && homeUi.view === 'models') mp.dlTimer = setTimeout(() => mpLoad(true), 1000);
 }
 
 /** Which folders besides this copy's own are used: the chosen one, and older copies of TOMLIN beside this one. */
@@ -1474,8 +1667,11 @@ $('#mp-move-go').addEventListener('click', () => {
 $('#mp-move-stop').addEventListener('click', () => mpWhereAsk('/api/models/move/stop', {}));
 
 
+// cat: a category to show alone ('all': every one), or 'import': Import models opened (a file you already have).
 app.openModels = (cat = null) => {
-  if (cat) {
+  if (cat === 'import') {
+    mp.importing = true;
+  } else if (cat) {
     mp.cats = new Set(cat === 'all' ? [] : [cat]);
     mp.importing = false;
   }

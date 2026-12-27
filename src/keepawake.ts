@@ -24,9 +24,10 @@ export interface Hold {
 export class KeepAwake {
   private hold: Hold | null = null;
   private idleSince = 0;
-  private start: (() => Hold) | null;
+  private start: ((ended: () => void) => Hold) | null;
   private grace: number;
-  constructor(start: (() => Hold) | null, grace = 60_000) {
+  /** `start` is given `ended`, to call when its helper dies on its own: the next set(true) then starts another. */
+  constructor(start: ((ended: () => void) => Hold) | null, grace = 60_000) {
     this.start = start;
     this.grace = grace;
   }
@@ -37,7 +38,15 @@ export class KeepAwake {
     if (!this.start) return;
     if (wanted) {
       this.idleSince = 0;
-      this.hold ??= this.start();
+      if (!this.hold) {
+        let h: Hold | null = null;
+        let gone = false;
+        h = this.start(() => {
+          gone = true;
+          if (h && this.hold === h) this.hold = null;
+        });
+        if (!gone) this.hold = h;
+      }
       return;
     }
     if (!this.hold) return;
@@ -51,9 +60,10 @@ export class KeepAwake {
 }
 
 /** Asks Windows through a helper PowerShell; nothing on another system or if it cannot start. */
-function startWindowsHold(): Hold {
+function startWindowsHold(ended: () => void): Hold {
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', holdScript()], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-  child.on('error', () => undefined);
+  child.on('error', ended);
+  child.on('exit', ended);
   child.stdin?.on('error', () => undefined);
   child.unref();
   return { release: () => void (child.stdin?.end(), child.kill()) };

@@ -7,6 +7,7 @@
 // prints a dot for each 1% of the weights it has read in) or the memory the runner holds corrects it.
 import { join } from 'node:path';
 import { readData, writeAtomic } from './atomic.ts';
+import { notSaved } from './log.ts';
 
 /** The shown estimate is the worked-out one plus 5%. */
 export const MARGIN = 1.05;
@@ -461,7 +462,7 @@ export class LoadSpeeds {
     if (got.net) for (const n of plan.lenders) this.all.links[n] = blend(this.all.links[n], got.net);
     if (!this.file || (!got.read && !got.net)) return;
     const data = JSON.stringify(this.all);
-    this.saving = this.saving.then(() => writeAtomic(this.file, data)).catch(() => undefined);
+    this.saving = this.saving.then(() => writeAtomic(this.file, data)).catch(notSaved('load', this.file));
   }
 
   /** Done once every save asked for so far is written. */

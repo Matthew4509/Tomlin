@@ -6,7 +6,9 @@
 // after a hire. Uses app.js's helpers ($, el, api, app).
 'use strict';
 
-const finder = { t: /** @type {any} */ (null), size: 'quick', contexts: new Set(), preview: /** @type {any} */ (null), poll: 0, open: false, seenJob: '', seenAt: 0, pv: 0, screen: '', starting: false, triesOpen: false };
+const finder = { t: /** @type {any} */ (null), size: 'quick', contexts: new Set(), preview: /** @type {any} */ (null), poll: 0, open: false, seenJob: '', seenAt: 0, pv: 0, screen: '', starting: false, triesOpen: false,
+  /** The offer box whose Download confirm is open ('guesser' or 'smaller'): kept open when the choice is drawn again. */
+  confirming: '' };
 
 /** A hire's or a row's model as the finder takes it: this PC's model id, or "remote:<pc>:<model>". */
 function finderTarget(ref) {
@@ -43,11 +45,12 @@ function finderFrame(...kids) {
   // Redrawn every 2 s while a test runs: the window keeps where it was scrolled to.
   const box = finderBox();
   const top = box.scrollTop;
-  box.replaceChildren(el('div', { class: 'help-body finder' },
+  // And the keyboard stays on the same button (Stop, the X, the fold) by its data-key.
+  keepPlace(box, () => box.replaceChildren(el('div', { class: 'help-body finder' },
     // The title with an X at the top right (closing never stops a running test).
     el('div', { class: 'dlg-top' }, el('h2', { id: 'finder-title', text: `Optimize ${shortName(finder.t.name || finder.t.model)} on ${fWhere()}` }),
-      el('button', { class: 'btn quiet dlg-x', type: 'button', text: '✕', title: 'Close (a running test keeps running)', 'aria-label': 'Close', onclick: () => finderBox().close() })),
-    ...kids));
+      el('button', { class: 'btn quiet dlg-x', type: 'button', 'data-key': 'finder-x', text: '✕', title: 'Close (a running test keeps running)', 'aria-label': 'Close', onclick: () => finderBox().close() })),
+    ...kids)));
   box.scrollTop = top;
 }
 
@@ -108,11 +111,11 @@ function finderChoice(p) {
   finder.t.name = p.name;
   // A test already running there: show it instead.
   if (p.running) return finderWatch();
-  const sizeRow = (v, label) => el('label', { class: 'check' }, el('input', { type: 'radio', name: 'finder-size', value: v, checked: finder.size === v, onchange: () => { finder.size = v; finderPreview(true); } }), ` ${label}: about ${p.minutes[v]} minute${p.minutes[v] === 1 ? '' : 's'}`);
+  const sizeRow = (v, label) => el('label', { class: 'check' }, el('input', { type: 'radio', name: 'finder-size', 'data-key': `finder-size-${v}`, value: v, checked: finder.size === v, onchange: () => { finder.size = v; finderPreview(true); } }), ` ${label}: about ${p.minutes[v]} minute${p.minutes[v] === 1 ? '' : 's'}`);
   const ctxs = el('details', { class: 'finder-ctx', open: finder.contexts.size > 0 },
     el('summary', { text: `Also test other context sizes (your choice; it keeps ${p.ctx.toLocaleString()} tokens unless you pick another)` }),
-    el('div', { class: 'finder-ctx-list' }, ...p.contexts.map(n => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: finder.contexts.has(n), onchange: e => { if (e.target.checked) finder.contexts.add(n); else finder.contexts.delete(n); finderPreview(true); } }), ` ${n.toLocaleString()}`))));
-  const start = el('button', { class: 'btn primary', type: 'button', text: 'Start the test', onclick: () => finderStart(start) });
+    el('div', { class: 'finder-ctx-list' }, ...p.contexts.map(n => el('label', { class: 'check' }, el('input', { type: 'checkbox', 'data-key': `finder-ctx-${n}`, checked: finder.contexts.has(n), onchange: e => { if (e.target.checked) finder.contexts.add(n); else finder.contexts.delete(n); finderPreview(true); } }), ` ${n.toLocaleString()}`))));
+  const start = el('button', { class: 'btn primary', type: 'button', 'data-key': 'finder-start', text: 'Start the test', onclick: () => finderStart(start) });
   finderFrame(
     el('p', {}, `Times ${p.name} a few ways with the same example prompts, then recommends one. `, fBang(`TOMLIN starts this model a few different ways and times each one with the same example prompts. Nothing changes until you press Go with this config. While it runs, chats on ${fWhere()} wait.${finder.t.ask ? ' If you skip, it keeps the settings it has now; you can run the test later from Edit staff.' : ''}`)),
     el('div', { class: 'finder-sizes', role: 'radiogroup', 'aria-label': 'How long' }, sizeRow('quick', 'Quick'), sizeRow('full', 'Full')),
@@ -146,13 +149,18 @@ function finderGuesser(x) {
     el('p', { text: `${x.file} guesses the next few words, and ${finder.t.name} checks them all at once: when the guesses are right it writes faster, with the same words.` }),
     el('p', { class: 'hint', text: 'How much faster depends on the model and the PC: the test measures it. If it is not faster, the test offers to delete it again.' }),
   ];
-  const offer = () => box.replaceChildren(...about, el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: `Download… (${fGB(x.bytes)})`, onclick: confirm })), say);
+  const offer = () => {
+    if (finder.confirming === 'guesser') finder.confirming = '';
+    box.replaceChildren(...about, el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: `Download… (${fGB(x.bytes)})`, onclick: confirm })), say);
+  };
   function confirm() {
+    finder.confirming = 'guesser';
     const go = el('button', { class: 'btn primary', type: 'button', text: `Download (${fGB(x.bytes)})`, onclick: async () => {
       go.disabled = true;
       try {
         say.textContent = (await finderAsk('guesser', { yes: true, repo: x.repo, rev: x.rev, name: x.file, bytes: x.bytes })).said;
         go.remove();
+        finder.confirming = '';
       } catch (e) {
         say.textContent = e.message;
         go.disabled = false;
@@ -169,7 +177,9 @@ function finderGuesser(x) {
       say);
     go.focus();
   }
-  offer();
+  // A redraw of the choice (offers came, Quick or Full picked) keeps an open Download confirm open.
+  if (finder.confirming === 'guesser') confirm();
+  else offer();
   return box;
 }
 
@@ -214,15 +224,20 @@ function finderSmaller(x) {
     el('p', { class: 'hint', text: `About ${fNum(x.expect)} tokens a second writing by the sums (${fNum(x.now)} now). Fewer bits can make answers a little weaker: test it before your staff use it.` }),
   ];
   const testIt = () => app.openFinder(finder.t.pc === 'here' ? x.have : `remote:${finder.t.pc}:${x.have}`, { name: x.file, pcName: finder.t.pcName });
-  const offer = () => box.replaceChildren(...about, x.have
+  const offer = () => {
+    if (finder.confirming === 'smaller') finder.confirming = '';
+    box.replaceChildren(...about, x.have
     ? el('div', { class: 'team-actions' }, el('p', { class: 'hint', text: `It is on ${fWhere()} already.` }), el('button', { class: 'btn', type: 'button', text: 'Find the fastest setup for it', onclick: testIt }))
     : el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: `Download… (${fGB(x.bytes)})`, onclick: confirm })), say);
+  };
   function confirm() {
+    finder.confirming = 'smaller';
     const go = el('button', { class: 'btn primary', type: 'button', text: `Download (${fGB(x.bytes)})`, onclick: async () => {
       go.disabled = true;
       try {
         say.textContent = (await finderAsk('smaller', { yes: true, repo: x.repo, rev: x.rev, name: x.file, bytes: x.bytes, size: finder.size })).said;
         go.remove();
+        finder.confirming = '';
       } catch (e) {
         say.textContent = e.message;
         go.disabled = false;
@@ -239,7 +254,9 @@ function finderSmaller(x) {
       say);
     go.focus();
   }
-  offer();
+  // A redraw of the choice (offers came, Quick or Full picked) keeps an open Download confirm open.
+  if (finder.confirming === 'smaller') confirm();
+  else offer();
   return box;
 }
 
@@ -311,14 +328,14 @@ async function finderWatch() {
     el('p', { role: 'status' }, el('strong', { text: step }), el('span', { class: 'hint', text: ` · ${left}` })),
     el('p', { class: 'hint', text: run?.now || `Starting on ${fPcName()}…` }),
     // Redrawn every 2 s: it stays open (or shut) as the person left it.
-    el('details', { class: 'finder-tries', open: !!finder.triesOpen, ontoggle: e => { finder.triesOpen = e.currentTarget.open; } }, el('summary', { text: `Each setup (${finished} of ${total} timed)` }),
+    el('details', { class: 'finder-tries', open: !!finder.triesOpen, ontoggle: e => { finder.triesOpen = e.currentTarget.open; } }, el('summary', { 'data-key': 'finder-tries', text: `Each setup (${finished} of ${total} timed)` }),
       el('ol', { class: 'finder-rows' }, ...rows.map(r => el('li', { class: `finder-row is-${r.state.replace(' ', '-')}` },
         el('span', { class: 'finder-mark', 'aria-hidden': 'true', text: STATE_MARK[r.state] ?? '' }),
         el('strong', { text: r.name || 'A setup' }),
         el('span', { class: 'hint', text: r.state === 'done' ? ` ${fNum(fPace(r))} tok/s${r.onDisk ? ' (uneven: see more info)' : ''}` : r.state === 'failed' ? ` failed: ${r.why}` : r.state === 'not tried' ? ` ${r.why}` : r.state === 'running' ? ' being timed now' : '' }))))),
     el('p', { class: 'hint', text: 'You can close this window; the test keeps running. Open Optimize again to watch it.' }),
     el('div', { class: 'team-actions' },
-      el('button', { class: 'btn', type: 'button', text: 'Stop', onclick: async e => {
+      el('button', { class: 'btn', type: 'button', 'data-key': 'finder-stop', text: 'Stop', onclick: async e => {
         e.target.disabled = true;
         await finderAsk('stop').catch(() => undefined);
       } })));
@@ -395,9 +412,10 @@ function finderDone(said) {
     fault.hidden = true;
     start.disabled = true;
     try {
+      const turn = app.openTurn?.();
       const r = await api('/api/chats/new', { who, plain: plainWho() });
       leave();
-      await showOpened(r);
+      await showOpened(r, turn);
     } catch (err) {
       fault.textContent = `No new chat was started: ${err.message}`;
       fault.hidden = false;
@@ -485,6 +503,7 @@ app.openFinder = (ref, o = {}) => /** @type {Promise<void>} */ (new Promise(done
   finder.t = { ...t, name: o.name ?? '', pcName: o.pcName ?? '', ask: o.ask === true, who: o.who ?? '', staff: o.who ? o.name ?? '' : '' };
   finder.size = 'quick';
   finder.contexts = new Set();
+  finder.confirming = '';
   finder.open = true;
   const box = finderBox();
   box.onclose = () => {
@@ -547,11 +566,18 @@ function testSummary(job, pc) {
 const testMinutes = sec => (sec < 90 ? 'under 2 minutes' : `${Math.round(sec / 60)} minutes`);
 
 /** Reads the PC's speed test state now (this PC's, or a linked PC's through the relay) and keeps it. Never throws. */
+/** Each PC's read still out: a new one is never sent while it is (W2: reads that piled up held every connection). */
+const testAsking = new Map();
 async function testPoll(pc) {
   try {
-    const t = { pc, model: '' };
-    const job = (await withinTime(finderAsk('state', {}, t), 8000)).job ?? null;
-    testSeen.set(pc, { job, at: Date.now() });
+    let ask = testAsking.get(pc);
+    if (!ask) {
+      ask = finderAsk('state', {}, { pc, model: '' }).then(r => {
+        testSeen.set(pc, { job: r.job ?? null, at: Date.now() });
+      }).catch(() => undefined).finally(() => testAsking.delete(pc));
+      testAsking.set(pc, ask);
+    }
+    await withinTime(ask, 8000);
   } catch {
     // A PC that does not answer keeps what was last read.
   }

@@ -48,11 +48,27 @@ let netLast = [];
 /** The linked PCs as /api/nodes/others last gave them, for the grid (read again every 5 seconds while the window is open). */
 let netPcsLast = [];
 let netPcsAt = 0;
+/**
+ * Each PC's backup name and PIN rows (owner.js app.ownerRows), made once while the window is open and put back in each
+ * draw: a copy that ends draws the window again, and new rows closed and emptied a name and PIN form being filled in.
+ * Made anew when that PC's name or answering state changes, and when the window is opened again.
+ * @type {Map<string, { sig: string, rows: HTMLElement }>}
+ */
+const netOwnerKept = new Map();
+function netOwnerRows(p, bring) {
+  const sig = `${p.name}|${p.ok}`;
+  const kept = netOwnerKept.get(p.id);
+  if (kept?.sig === sig) return kept.rows;
+  const rows = app.ownerRows(p, bring);
+  netOwnerKept.set(p.id, { sig, rows });
+  return rows;
+}
 /** Two linked PCs with one name are told apart by their computer name (app.pcShown, public/home.js). */
 const netPcName = (id, name) => app.pcShown?.(id, name) ?? name;
+// One box, one cell: the off system of a box whose other system answers now is that PC (foldTwins; UI walk P1-1).
 /** The grid of linked PCs (public/pcgrid.js), from the PCs and the transfers: an update shows in its PC's cell, not as a row. */
 function drawNetGrid() {
-  window.pcGrid?.draw($('#net-grid'), netPcsLast, netLast, { name: p => netPcName(p.id, p.name), computer: p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.computer ?? '', onChanged: () => netReadPcs().then(netRead) });
+  window.pcGrid?.draw($('#net-grid'), foldTwins(netPcsLast), netLast, { name: p => netPcName(p.id, p.name), computer: p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.computer ?? '', onChanged: () => netReadPcs().then(netRead) });
 }
 async function netReadPcs() {
   try {
@@ -90,7 +106,9 @@ function drawNetTransfers(list) {
   // While one is going: the window can be closed (they run on the server), and more can be started (they wait their turn).
   const going = rows.some(t => t.state === 'working');
   const safe = going ? el('p', { class: 'hint', text: 'Safe to close this window: it carries on. You can also start more downloads; they wait their turn.' }) : null;
-  $('#net-transfers').replaceChildren(...rows.map(t => {
+  // Drawn again every second while the window is open: the keyboard stays on the same Stop or See progress (data-key).
+  const box = $('#net-transfers');
+  keepPlace(box, () => box.replaceChildren(...rows.map(t => {
     const fill = el('div', { class: 'p-fill' });
     const frac = t.bytes ? t.done / t.bytes : 0;
     fill.style.width = `${Math.round(frac * 100)}%`;
@@ -124,10 +142,10 @@ function drawNetTransfers(list) {
     return el('div', { class: 'net-row' },
       el('span', { class: 'net-name' }, el('strong', { text: verb(t) })),
       // A pull going (this PC taking an update): its steps screen again (it may have been closed).
-      working && t.kind === 'pull' ? el('button', { class: 'btn quiet', type: 'button', text: 'See progress', onclick: () => { netDlg.close(); app.openUpdate(t); } }) : null,
-      working ? el('button', { class: 'btn quiet', type: 'button', text: 'Stop', onclick: () => netDo('/api/network/stop', { id: t.id }) }) : null,
+      working && t.kind === 'pull' ? el('button', { class: 'btn quiet', type: 'button', 'data-key': `net-see:${t.id}`, text: 'See progress', onclick: () => { netDlg.close(); app.openUpdate(t); } }) : null,
+      working ? el('button', { class: 'btn quiet', type: 'button', 'data-key': `net-stop:${t.id}`, text: 'Stop', onclick: () => netDo('/api/network/stop', { id: t.id }) }) : null,
       el('div', { class: 'progress' }, working ? el('div', { class: 'p-track' }, fill) : null, el('div', { class: 'p-text', role: t.state === 'failed' ? 'alert' : null }, waitingThere ? el('span', { class: 'net-spin', 'aria-hidden': 'true' }) : null, line)));
-  }), ...(safe ? [safe] : []));
+  }), ...(safe ? [safe] : [])));
 }
 
 function drawNet(v) {
@@ -209,7 +227,7 @@ function drawNet(v) {
         p.backup ? null : el('button', { class: 'btn', type: 'button', text: 'Back up to it now', disabled: busyPc(p.id), onclick: e => { e.target.disabled = true; netDo('/api/network/backup', { pc: p.id }); } }),
         show),
       // A3 + A4 (owner.js): the backup name and PIN there; on a new PC, Get my backups.
-      app.ownerRows(p, b => netDo('/api/network/bring', { pc: p.id, name: b.name, bytes: b.bytes })),
+      netOwnerRows(p, b => netDo('/api/network/bring', { pc: p.id, name: b.name, bytes: b.bytes })),
       el('div', { class: 'net-row' },
         el('span', { class: 'net-name hint', text: projLine }),
         p.projects ? null : el('button', { class: 'btn', type: 'button', text: 'Back up projects now', disabled: busyPc(p.id), onclick: e => { e.target.disabled = true; netDo('/api/network/projects', { pc: p.id }); } }),
@@ -282,6 +300,7 @@ app.openNet = async () => {
   netSaid('Asking the linked PCs…');
   $('#net-rows').replaceChildren();
   netPcsAt = 0;
+  netOwnerKept.clear();
   $('#net-kept').replaceChildren();
   $('#net-backups').replaceChildren();
   if (!netDlg.open) netDlg.showModal();
@@ -304,7 +323,7 @@ async function updsRead() {
   updsBusy = true;
   try {
     const [pcs, tr] = await Promise.all([api('/api/nodes/others'), api('/api/network/transfers')]);
-    window.pcGrid?.draw($('#upds-grid'), (pcs.pcs ?? []).filter(p => p.role !== 'guest'), tr.transfers ?? [], { name: p => netPcName(p.id, p.name), computer: p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.computer ?? '', onChanged: updsRead, brief: true });
+    window.pcGrid?.draw($('#upds-grid'), foldTwins(pcs.pcs ?? []).filter(p => p.role !== 'guest'), tr.transfers ?? [], { name: p => netPcName(p.id, p.name), computer: p => (homeUi.pcs ?? []).find(x => x.id === p.id)?.computer ?? '', onChanged: updsRead, brief: true });
     // Under the tiles, each PC's update step by step (the same four steps as one PC's update screen), the latest per PC.
     const ups = new Map();
     for (const t of (tr.transfers ?? []).filter(x => x.kind === 'update')) if (!ups.has(t.pc) || (ups.get(t.pc).started ?? 0) < (t.started ?? 0)) ups.set(t.pc, t);
@@ -406,6 +425,12 @@ function drawUpd(t, shown) {
     : shown === 2 && t.wait ? (pull ? `This PC is busy (${t.wait}): the new version starts when that is done.` : `${pc} is busy (${t.wait}): the new version starts there when that is done.`) : '';
   const over = failed || (t.state === 'done' && shown >= UPD_STEPS.length);
   $('#upd-keep').hidden = over;
+  // Finished or stopped: a Done button (Close when it did not finish), focused once, so Enter closes the window.
+  const done = $('#upd-done');
+  const was = done.hidden;
+  done.hidden = !over;
+  done.textContent = failed ? 'Close' : 'Done';
+  if (over && was) done.focus();
 }
 
 function updBar(frac) {
@@ -444,6 +469,7 @@ app.openUpdate = transfer => {
   };
   if (t.kind === 'pull') void fetch('/api/keep', { cache: 'no-store' }).then(r => r.json()).then(k => void (before = k.startedAt ?? null), () => undefined);
   $('#upd-x').onclick = () => updDlg.close();
+  $('#upd-done').onclick = () => updDlg.close();
   drawUpd(t, shown);
   if (!updDlg.open) updDlg.showModal();
   // The PC's card turns its wheel at once (and stops when the window is closed on an update that has ended).

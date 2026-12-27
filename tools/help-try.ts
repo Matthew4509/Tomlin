@@ -68,8 +68,10 @@ const QUESTIONS: Array<[string, string[], string?]> = questionsFile ? (JSON.pars
 
 const NOT_FOUND = /could not find|couldn'?t find|not (?:covered|in (?:the|tomlin'?s) help)|no (?:information|passage)/i;
 
+/** Waits for the runner started here; it ending first (a bad model, the port taken) is said at once. */
 async function waitReady(): Promise<void> {
   for (let i = 0; i < 600; i++) {
+    if (proc.exitCode !== null || proc.signalCode !== null) throw new Error(`The runner ended before it was ready (${proc.exitCode !== null ? `exit code ${proc.exitCode}` : proc.signalCode}).`);
     try {
       if ((await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) })).ok) return;
     } catch {
@@ -144,6 +146,11 @@ async function ask(q: string): Promise<{ answer: string; shown: string[]; ms: nu
   return { answer: '(no answer after the tool rounds)', shown, ms: Date.now() - t0 + pickMs, tokens, picked };
 }
 
+// Something answering on the port already (a runner left from a crashed run) would be asked in place of this one.
+if (await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false)) {
+  console.error(`Something already answers on port ${port}: end it, or give another --port.`);
+  process.exit(1);
+}
 const proc = spawn(join(runner, 'llama-server.exe'), ['-m', model, '--port', String(port), '--host', '127.0.0.1', '-c', '8192', '--jinja', '-ngl', ngl], { stdio: 'ignore' });
 console.log(`runner pid ${proc.pid}`);
 try {

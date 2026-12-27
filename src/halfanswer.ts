@@ -7,6 +7,7 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { writeAtomic } from './atomic.ts';
 import type { ChatLine } from './store.ts';
+import { notSaved } from './log.ts';
 
 /** How often a growing answer is written. */
 export const HALF_EVERY_MS = 3000;
@@ -63,7 +64,7 @@ export class HalfAnswers {
       o.dropped = null;
       if (o.ended || !o.half.text.trim()) return;
       o.at = Date.now();
-      await writeAtomic(this.file(chat), JSON.stringify(o.half)).catch(() => undefined);
+      await writeAtomic(this.file(chat), JSON.stringify(o.half)).catch(notSaved('chat', this.file(chat)));
       // Ended while it was being written: the file is not left behind.
       if (o.ended) await rm(this.file(chat), { force: true }).catch(() => undefined);
     };

@@ -1,7 +1,7 @@
 // The cluster test door, the asking PC's side (the node's side is src/cluster/testdoor.ts): opens a test stream to a
 // linked PC, an echo for the network probe or that PC's RPC server, sealed as Max mode or unencrypted after the
 // opening, and offers it on a port on 127.0.0.1 (each connection there is one stream), for the probe in
-// src/cluster/harness.ts or llama.cpp's --rpc. Used by tools/cluster-test.ts. Tested in test/clustertest.test.ts.
+// dev/cluster/harness.ts or llama.cpp's --rpc. Used by dev/cluster-test.ts. Tested in test/clustertest.test.ts.
 import { request } from 'node:http';
 import { createServer, type Server, type Socket } from 'node:net';
 import * as share from '../share.ts';
@@ -34,7 +34,7 @@ export interface TestWire {
   nonce: string;
 }
 
-/** What `testBridge` tells about each stream, as a line and as parts (tools/cluster-test.ts sums them up). */
+/** What `testBridge` tells about each stream, as a line and as parts (dev/cluster-test.ts sums them up). */
 export interface StreamNews {
   stream: number;
   kind: 'open' | 'ended' | 'refused';

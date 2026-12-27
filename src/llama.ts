@@ -1,14 +1,27 @@
 // The chat runner: llama.cpp's own server (llama-server), one model per process, started by Connect and ended by
 // Disconnect (src/pane.ts). It listens on 127.0.0.1 only, on a free port, and is never reached from outside this PC.
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { RUNNER_FILE_HELP, RUNNER_FILE_LINE, VCRT_HELP, vcrtFault } from './vcrt.ts';
 import { idsFor } from './devices.ts';
 import { timeUpWords } from './loadlimit.ts';
 
 /** llama-server could not read the chat template inside the model file. */
 export const TEMPLATE_FAULT = /FilterExpression|chat template is not supported|failed to apply template|Unable to generate parser|unknown test|unknown filter/i;
+
+/**
+ * Runners last started with --no-jinja (the start again after a TEMPLATE_FAULT, chatArgs plainTemplates), keyed by the
+ * runner. llama-server refuses `tools` without --jinja, and a template's own tool words are never used, so such a
+ * runner is offered no tools: the answer says why (tool calling audit T8).
+ */
+const plainStarts = new WeakMap<object, boolean>();
+/** Noted at each start of a chat runner: true when it is started with llama.cpp's own chat formats (--no-jinja). */
+export const notePlainStart = (runner: object, plain: boolean): void => void plainStarts.set(runner, plain);
+/** Whether this runner was last started without the model's own chat template. */
+export const startedPlain = (runner: object | null | undefined): boolean => !!runner && plainStarts.get(runner) === true;
+/** Said under the answer when tools were asked for on such a runner. */
+export const plainNoToolsWords = (name: string): string => `${name} was started without its own chat template (llama.cpp could not read it), so it cannot call tools and answered from what it knows.`;
 
 /**
  * The runner would not open the model's vision add-on (an mmproj made for another model, or one this build cannot read).
@@ -196,9 +209,39 @@ function modelsIn(rel: string, files: { name: string; size: number }[]): ModelFi
   return found;
 }
 
+/**
+ * A Hugging Face cache's repo folder (models--<owner>--<repo>, with snapshots/<revision>/ inside): its models are read
+ * from its revisions, newest first (the one refs/main names, then by change time), and a file a newer revision has is
+ * not listed again from an older one. Only the snapshots are read: the blobs folder beside them holds the same bytes
+ * under hashes (on Linux the snapshot files are links to them). A split model always comes from one revision.
+ */
+export const HF_REPO = /^models--[^\\/]+--[^\\/]+$/;
+
+/** The snapshot folders of a cached repo, newest first: refs/main's first, then by change time (newest first). */
+export function hfOrder(snaps: { name: string; time: number }[], main: string): string[] {
+  return [...snaps].sort((a, b) => (b.name === main ? 1 : 0) - (a.name === main ? 1 : 0) || b.time - a.time).map(s => s.name);
+}
+
+/** A model's key inside its revision: its path there, letter case aside, a split model by its name without the part numbers. */
+const hfKey = (file: string, snapRel: string): string => file.slice(snapRel ? snapRel.length + 1 : 0).toLowerCase().replace(/-\d{5}-of-\d{5}\.gguf$/i, '.gguf');
+
+/** The models of a cached repo's revisions, as hfOrder ranks them, each once (`lists`: each revision's models, same order). */
+function hfPick(order: string[], rel: string, lists: ModelFile[][]): ModelFile[] {
+  const out: ModelFile[] = [];
+  const taken = new Set<string>();
+  order.forEach((snap, i) => {
+    const snapRel = rel ? `${rel}/snapshots/${snap}` : `snapshots/${snap}`;
+    const keys = lists[i].map(m => hfKey(m.file, snapRel));
+    lists[i].forEach((m, j) => {
+      if (!taken.has(keys[j])) out.push(m);
+    });
+    for (const k of keys) taken.add(k);
+  });
+  return out;
+}
+
 export function listModels(modelsDir: string): ModelFile[] {
-  const found: ModelFile[] = [];
-  const walk = (dir: string, rel: string, depth: number) => {
+  const walk = (dir: string, rel: string, depth: number, into: ModelFile[]) => {
     let names: string[];
     try {
       names = readdirSync(dir);
@@ -214,12 +257,45 @@ export function listModels(modelsDir: string): ModelFile[] {
         continue;
       }
       if (st.isDirectory()) {
-        if (depth < 3 && !n.startsWith('.')) walk(join(dir, n), rel ? `${rel}/${n}` : n, depth + 1);
+        if (HF_REPO.test(n)) into.push(...repo(join(dir, n), rel ? `${rel}/${n}` : n));
+        else if (depth < 3 && !n.startsWith('.')) walk(join(dir, n), rel ? `${rel}/${n}` : n, depth + 1, into);
       } else files.push({ name: n, size: st.size });
     }
-    found.push(...modelsIn(rel, files));
+    into.push(...modelsIn(rel, files));
   };
-  walk(modelsDir, '', 0);
+  // A cached repo's revisions (HF_REPO), each read 2 folders deep.
+  const repo = (dir: string, rel: string): ModelFile[] => {
+    let snaps: string[];
+    try {
+      snaps = readdirSync(join(dir, 'snapshots'));
+    } catch {
+      return [];
+    }
+    let main = '';
+    try {
+      main = readFileSync(join(dir, 'refs', 'main'), 'utf8').trim();
+    } catch {
+      // no refs/main: by change time alone
+    }
+    const known: { name: string; time: number }[] = [];
+    for (const s of snaps) {
+      try {
+        const st = statSync(join(dir, 'snapshots', s));
+        if (st.isDirectory()) known.push({ name: s, time: st.mtimeMs });
+      } catch {
+        // gone meanwhile
+      }
+    }
+    const order = hfOrder(known, main);
+    const lists = order.map(s => {
+      const got: ModelFile[] = [];
+      walk(join(dir, 'snapshots', s), rel ? `${rel}/snapshots/${s}` : `snapshots/${s}`, 1, got);
+      return got;
+    });
+    return hfPick(order, rel, lists);
+  };
+  const found = HF_REPO.test(basename(modelsDir)) ? repo(modelsDir, '') : [];
+  if (!found.length) walk(modelsDir, '', 0, found);
   return found.sort((a, b) => a.bytes - b.bytes);
 }
 
@@ -229,8 +305,7 @@ export function listModels(modelsDir: string): ModelFile[] {
  * walked every 2 seconds on TOMLIN's one thread, so it answered nobody for most of 40 minutes (1 and 3 Dec 2026).
  */
 export async function listModelsAsync(modelsDir: string): Promise<ModelFile[]> {
-  const found: ModelFile[] = [];
-  const walk = async (dir: string, rel: string, depth: number) => {
+  const walk = async (dir: string, rel: string, depth: number, into: ModelFile[]) => {
     let names: string[];
     try {
       names = await readdir(dir);
@@ -246,18 +321,37 @@ export async function listModelsAsync(modelsDir: string): Promise<ModelFile[]> {
         continue;
       }
       if (st.isDirectory()) {
-        if (depth < 3 && !n.startsWith('.')) await walk(join(dir, n), rel ? `${rel}/${n}` : n, depth + 1);
+        if (HF_REPO.test(n)) into.push(...(await repo(join(dir, n), rel ? `${rel}/${n}` : n)));
+        else if (depth < 3 && !n.startsWith('.')) await walk(join(dir, n), rel ? `${rel}/${n}` : n, depth + 1, into);
       } else files.push({ name: n, size: st.size });
     }
-    found.push(...modelsIn(rel, files));
+    into.push(...modelsIn(rel, files));
   };
-  await walk(modelsDir, '', 0);
+  const repo = async (dir: string, rel: string): Promise<ModelFile[]> => {
+    let snaps: string[];
+    try {
+      snaps = await readdir(join(dir, 'snapshots'));
+    } catch {
+      return [];
+    }
+    const main = (await readFile(join(dir, 'refs', 'main'), 'utf8').catch(() => '')).trim();
+    const known: { name: string; time: number }[] = [];
+    for (const s of snaps) {
+      const st = await stat(join(dir, 'snapshots', s)).catch(() => null);
+      if (st?.isDirectory()) known.push({ name: s, time: st.mtimeMs });
+    }
+    const order = hfOrder(known, main);
+    const lists: ModelFile[][] = [];
+    for (const s of order) {
+      const got: ModelFile[] = [];
+      await walk(join(dir, 'snapshots', s), rel ? `${rel}/snapshots/${s}` : `snapshots/${s}`, 1, got);
+      lists.push(got);
+    }
+    return hfPick(order, rel, lists);
+  };
+  const found = HF_REPO.test(basename(modelsDir)) ? await repo(modelsDir, '') : [];
+  if (!found.length) await walk(modelsDir, '', 0, found);
   return found.sort((a, b) => a.bytes - b.bytes);
-}
-
-/** A model's full path, only when `file` is one listModels found (so a name can never reach outside the folder). */
-export function modelPath(modelsDir: string, file: string): string | null {
-  return listModels(modelsDir).some(m => m.file === file) ? join(modelsDir, ...file.split('/')) : null;
 }
 
 
@@ -325,7 +419,7 @@ export interface ChatRun {
    * the experts in that PC's RAM and the rest on its card. `device`: the runner it was worked out for (device names
    * differ per runner). Set with `rpc`, which then holds only the lenders in use.
    */
-  maxPlace?: { device: 'cuda' | 'vulkan' | 'cpu'; dev: string[]; split: number[]; override: string[]; /** The layers off this PC's processor (src/layersplit.ts); unset: all. */ ngl?: number };
+  maxPlace?: { device: 'cuda' | 'vulkan' | 'rocm' | 'cpu'; dev: string[]; split: number[]; override: string[]; /** The layers off this PC's processor (src/layersplit.ts); unset: all. */ ngl?: number };
   /** Expert parallel (src/jobrun/epload.ts): the patched runner's environment (LLAMA_EXPERT_SPLIT and the rest). */
   env?: Record<string, string>;
   /** Expert parallel: the batch buffers (-b and -ub), small so the card's compute buffer stays small. Unset: the runner's own. */
@@ -371,7 +465,7 @@ export function tableOverrides(tables: string[], before: string[] = []): string[
  * whose template it cannot read (Mistral Nemo's). `card`: the device is a graphics card with memory of its own (a chip
  * built into the processor shares the RAM, so Auto keeps every layer on it there, as measured before). `key`: it then
  * answers only requests that carry it (src/runnerkeys.ts), and its slots page (what each slot is working on) is off. */
-export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' | 'cuda', threads: number, plainTemplates = false, run: ChatRun = { ctx: 8192, cache: 'f16', place: 'auto' }, card = false, key = ''): string[] {
+export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' | 'cuda' | 'rocm', threads: number, plainTemplates = false, run: ChatRun = { ctx: 8192, cache: 'f16', place: 'auto' }, card = false, key = ''): string[] {
   // Auto on a card: no layer count, so llama.cpp fits it; otherwise every layer goes to the chip (none on the CPU).
   // With Max mode, its fit places the layers on every device, the lent ones too (the CPU runner included).
   const placed = !!run.rpc?.length && !!run.maxPlace && run.maxPlace.device === device;

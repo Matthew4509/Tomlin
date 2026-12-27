@@ -129,10 +129,14 @@ export class Tailscale {
     return after;
   }
 
-  /** Serve stops passing the address to the door (only when it is the door's: anything else is left alone). */
+  /**
+   * Serve stops passing the address to the door (only when it is the door's: anything else is left alone). With other
+   * handlers on 443 too (the person's own), only the door's "/" is taken off: "serve --https=443 off" drops them all
+   * (S7-18).
+   */
   async unshare(): Promise<TailscaleView> {
     const v = await this.view();
-    if (v.serving) await this.run(['serve', '--https=443', 'off']);
+    if (v.serving) await this.run(v.other ? ['serve', '--https=443', '--set-path=/', 'off'] : ['serve', '--https=443', 'off']);
     return this.view();
   }
 }

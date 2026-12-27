@@ -54,6 +54,15 @@ export function choicesFor(it: { kind: string }, staffId: string | undefined, ho
   return s ? s.lanes.filter(l => !home.includes(l.lane)) : [];
 }
 
+/**
+ * The share lanes a message may start on now: this PC, or a linked PC that answers (`ok`: its lanes, 'pc:<id>'). A PC
+ * that is off, or no longer linked, is left out, so a message never starts there only to fail and go back (planner
+ * audit PQ4).
+ */
+export function lanesNow(choices: ShareLane[], ok: Set<string>): ShareLane[] {
+  return choices.filter(l => l.lane === 'here' || ok.has(l.lane));
+}
+
 // ---- The card ----
 
 /** What is known of one place for the card: this PC or a linked PC, and what it holds of the staff member's model. */

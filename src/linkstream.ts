@@ -7,6 +7,7 @@
 // nothing for a while is ended, so a PC that drops off the network never leaves an answer hanging. Plain parts, tested
 // in test/linkstream.test.ts.
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { Duplex } from 'node:stream';
 
 /** The most bytes in one frame (RPC sends a model's weights in big writes: they are cut into frames of this size). */
@@ -17,6 +18,73 @@ export const BEAT_MS = 5_000;
 export const SILENT_MS = 20_000;
 
 export type Side = 'host' | 'node';
+
+/**
+ * The host's round trips to one lending PC (review C5): each from the runner's first ask on a stream not yet answered
+ * to the first answer bytes back, the other PC's own work included (the pipes time them: tripClock). Counted in 0.05 ms
+ * steps up to 100 ms (one more step holds the rest), so adding one is an increment, never a list that grows.
+ */
+export class TripTimes {
+  static readonly STEP_MS = 0.05;
+  static readonly STEPS = 2000;
+  private counts = new Uint32Array(TripTimes.STEPS + 1);
+  /** Trips counted since the last take, the longest, and when the last one ended (performance.now() ms). */
+  n = 0;
+  max = 0;
+  lastAt = 0;
+  add(ms: number, now: number): void {
+    this.counts[Math.min(TripTimes.STEPS, Math.floor(ms / TripTimes.STEP_MS))]++;
+    this.n++;
+    if (ms > this.max) this.max = ms;
+    this.lastAt = now;
+  }
+  /** The middle trip, the one 99% stay under, and the longest (ms) since the last take, then starts again; null with none. */
+  take(): { trips: number; p50: number; p99: number; max: number } | null {
+    if (!this.n) return null;
+    const at = (q: number) => {
+      const want = Math.ceil(q * this.n);
+      let seen = 0;
+      for (let i = 0; i < this.counts.length; i++) if ((seen += this.counts[i]) >= want) return Math.min(this.max, (i + 1) * TripTimes.STEP_MS);
+      return this.max;
+    };
+    const out = { trips: this.n, p50: at(0.5), p99: at(0.99), max: this.max };
+    this.counts.fill(0);
+    this.n = 0;
+    this.max = 0;
+    return out;
+  }
+}
+
+const msWords = (ms: number) => `${ms < 10 ? ms.toFixed(2) : ms.toFixed(1)} ms`;
+
+/**
+ * The log line for one spell of Max mode work (an answer, a prompt, a load): each lender's round trips as TripTimes took
+ * them, and the wait for this PC's thread (src/loopwatch.ts LoopLag) over the same time; '' with no trips.
+ */
+export function spellWords(trips: [string, ReturnType<TripTimes['take']>][], lag: { samples: number; p50: number; p99: number; max: number } | null): string {
+  const had = trips.filter((x): x is [string, NonNullable<ReturnType<TripTimes['take']>>] => !!x[1]);
+  if (!had.length) return '';
+  const each = had.map(([name, t]) => `"${name}" ${t.trips.toLocaleString('en-GB')} round trip${t.trips === 1 ? '' : 's'}, the middle ${msWords(t.p50)}, 99% under ${msWords(t.p99)}, the longest ${msWords(t.max)}`).join('; ');
+  const waited = lag ? ` This PC's thread waited ${msWords(lag.p50)} in the middle, 99% under ${msWords(lag.p99)}, the longest ${msWords(lag.max)} (${lag.samples} samples).` : '';
+  return `Max relay, the last spell of work: ${each} (from the runner's ask to the first answer bytes, the other PC's own work included).${waited}`;
+}
+
+/** One stream's clock for `trips`: `ask` as the runner writes, `answer` as answer bytes arrive (no-ops without `trips`). */
+function tripClock(trips: TripTimes | undefined): { ask: () => void; answer: () => void } {
+  if (!trips) return { ask: () => undefined, answer: () => undefined };
+  let asked = 0;
+  return {
+    ask: () => {
+      if (!asked) asked = performance.now();
+    },
+    answer: () => {
+      if (!asked) return;
+      const now = performance.now();
+      trips.add(now - asked, now);
+      asked = 0;
+    },
+  };
+}
 
 /** A stream's own keys, from the link's keys and the nonces both PCs sent: `send` for this side, `read` for the other. */
 export function streamKeys(linkKeys: Buffer, hostNonce: Buffer, nodeNonce: Buffer, side: Side): { send: Buffer; read: Buffer } {
@@ -101,7 +169,8 @@ export class Opener {
  * does not open, or silence for `silentMs` ends both. `head`: bytes already read off the wire. Resolves with why it
  * ended ('' when one side simply closed).
  */
-export function sealedPipe(plain: Duplex, wire: Duplex, keys: { send: Buffer; read: Buffer }, side: Side, o: { head?: Buffer; beatMs?: number; silentMs?: number } = {}): Promise<string> {
+export function sealedPipe(plain: Duplex, wire: Duplex, keys: { send: Buffer; read: Buffer }, side: Side, o: { head?: Buffer; beatMs?: number; silentMs?: number; trips?: TripTimes } = {}): Promise<string> {
+  const clock = tripClock(o.trips);
   const sealer = new Sealer(keys.send, `max|${side}`);
   const opener = new Opener(keys.read, `max|${side === 'host' ? 'node' : 'host'}`);
   // Small writes go at once. RPC is many small asks and answers each word, and with Nagle's delay on (the default)
@@ -137,6 +206,7 @@ export function sealedPipe(plain: Duplex, wire: Duplex, keys: { send: Buffer; re
       return end((e as Error).message);
     }
     const opened = parts.filter(p => p.length);
+    if (opened.length) clock.answer();
     if (opened.length && !plain.write(opened.length === 1 ? opened[0] : Buffer.concat(opened))) {
       holding = true;
       wire.pause();
@@ -157,6 +227,7 @@ export function sealedPipe(plain: Duplex, wire: Duplex, keys: { send: Buffer; re
     if (!toWire(sealer.frames(all))) plain.pause();
   };
   plain.on('data', (c: Buffer) => {
+    clock.ask();
     if (!gathered.length) setImmediate(seal);
     gathered.push(c);
   });
@@ -183,14 +254,20 @@ export function sealedPipe(plain: Duplex, wire: Duplex, keys: { send: Buffer; re
  * nobody). Resolves with why it ended, as sealedPipe; rejects when the stream could not be opened (`plain` is closed).
  */
 /**
- * The runner's connection and the wire joined as they are, NOT sealed: only when both PCs chose it ("Unencrypted cluster
- * link" on the borrowing PC, "Allow unencrypted cluster links" on the lending one), after a sealed opening. Anything on the
+ * The runner's connection and the wire joined as they are, NOT sealed: only when the borrowing PC (the host) chose Not
+ * encrypted for the load (its Cluster page, or when Max mode starts) and the lending PC agreed in its sealed answer, after
+ * a sealed opening. Anything on the
  * home network can then read and change the bytes, the RPC commands included. About half the time a step takes on the
  * network (22 Nov 2026: a layer there and back 1.33 ms against 2.82 sealed). Either side ending ends both. Resolves ''
  * when one side simply closed.
  */
-export function plainPipe(plain: Duplex, wire: Duplex, head?: Buffer): Promise<string> {
+export function plainPipe(plain: Duplex, wire: Duplex, head?: Buffer, trips?: TripTimes): Promise<string> {
   for (const s of [plain, wire]) (s as Duplex & { setNoDelay?: (on?: boolean) => unknown }).setNoDelay?.(true);
+  if (trips) {
+    const clock = tripClock(trips);
+    plain.on('data', clock.ask);
+    wire.on('data', clock.answer);
+  }
   return new Promise(resolve => {
     let over = false;
     const end = (why = '') => {
@@ -211,7 +288,7 @@ export function plainPipe(plain: Duplex, wire: Duplex, head?: Buffer): Promise<s
   });
 }
 
-export async function joinWhenOpen(plain: Duplex, open: () => Promise<{ socket: Duplex; keys: { send: Buffer; read: Buffer }; head?: Buffer; plain?: boolean }>, side: Side = 'host'): Promise<string> {
+export async function joinWhenOpen(plain: Duplex, open: () => Promise<{ socket: Duplex; keys: { send: Buffer; read: Buffer }; head?: Buffer; plain?: boolean }>, side: Side = 'host', trips?: TripTimes): Promise<string> {
   plain.pause();
   let gone = false;
   const goneNow = () => void (gone = true);
@@ -232,6 +309,6 @@ export async function joinWhenOpen(plain: Duplex, open: () => Promise<{ socket: 
     return 'the runner closed its side before the stream opened';
   }
   plain.resume();
-  if (wire.plain === true) return plainPipe(plain, wire.socket, wire.head);
-  return sealedPipe(plain, wire.socket, wire.keys, side, { head: wire.head });
+  if (wire.plain === true) return plainPipe(plain, wire.socket, wire.head, trips);
+  return sealedPipe(plain, wire.socket, wire.keys, side, { head: wire.head, ...(trips ? { trips } : {}) });
 }

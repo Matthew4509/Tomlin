@@ -8,7 +8,7 @@ A Videographer is a hire who makes short video clips (a movie or animation, with
 1. Open Settings, Hire staff. Under Role pick Pictures and video, then Video (Videographer) under Sub-role.
 2. Under Assign a PC, pick the PC that makes the clips.
 3. Pick a video model. Each card says Fits, Tight fit or Not enough memory for that PC's graphics card.
-4. A video model not downloaded yet: get it on the Models page (Video models in the kinds of model). Clips also need the NVIDIA picture and video runner, under Model runners.
+4. A video model not downloaded yet: get it on the Models page (Video models under Model categories). Clips also need the NVIDIA picture and video runner, under Model runners.
 
 ## Make a clip
 1. Open the Videographer's chat.

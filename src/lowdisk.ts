@@ -8,6 +8,7 @@ import { stat, statfs } from 'node:fs/promises';
 import { driveOf } from './cleanup.ts';
 import { readData, writeAtomic } from './atomic.ts';
 import { gbText } from './bytes.ts';
+import { notSaved } from './log.ts';
 
 const GB = 2 ** 30;
 /** Under this much free on a drive TOMLIN writes to, it says so. */
@@ -168,7 +169,7 @@ export class LowDiskWatch {
           await Promise.resolve(this.d.tell(r.tell)).catch(() => undefined);
         }
       }
-      if (told && this.d.file) await writeAtomic(this.d.file, JSON.stringify(Object.fromEntries([...this.states].map(([k, s]) => [k, s.toldAt])))).catch(() => undefined);
+      if (told && this.d.file) await writeAtomic(this.d.file, JSON.stringify(Object.fromEntries([...this.states].map(([k, s]) => [k, s.toldAt])))).catch(notSaved('disk', this.d.file));
     } catch {
       // A reading that failed is tried again at the next one.
     }

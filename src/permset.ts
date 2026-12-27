@@ -11,15 +11,18 @@ export const PERM_DOOR = '/worker/perm-set';
 /** In a node's hello `can`: it has the door. */
 export const PERM_CAN = 'perm-set';
 
-/** The permissions a host may change there, in the order its Network page shows them. Never `tune` (see above). */
-export const PERM_KEYS = ['lend', 'plainLinks', 'update', 'off', 'backup', 'receive', 'give', 'pull', 'compute', 'gpu'] as const;
+/**
+ * The permissions a host may change there, in the order its Network page shows them. Never `tune` (see above). No
+ * unencrypted cluster links: the host decides those itself (src/jobrun/maxhost.ts plainWanted), so the node has no
+ * permission for them (2.3.45 and before had "Allow unencrypted cluster links" here).
+ */
+export const PERM_KEYS = ['lend', 'update', 'off', 'backup', 'receive', 'give', 'pull', 'compute', 'gpu'] as const;
 export type PermKey = (typeof PERM_KEYS)[number];
 export type PermSet = Partial<Record<PermKey, boolean>>;
 
 /** Each one's words, as the node's own Network page says them. */
 export const PERM_WORDS: Record<PermKey, string> = {
   lend: 'Allow to be used as part of a cluster',
-  plainLinks: 'Allow unencrypted cluster links',
   update: 'Allow host to update TOMLIN remotely',
   off: 'Allow host to turn this PC off',
   backup: 'Enable backups',
@@ -36,10 +39,13 @@ export function cleanPermSet(raw: unknown): PermSet | string {
   const out: PermSet = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (k === 'tune') return `"Allow host to test and change model run settings" is changed only at that PC itself`;
+    // From an older host: no longer a permission here (its host decides), so it changes nothing.
+    if (k === 'plainLinks') continue;
     if (!(PERM_KEYS as readonly string[]).includes(k)) return `"${k}" is not a permission another PC can change`;
     if (typeof v !== 'boolean') return `"${k}" must be on or off`;
     out[k as PermKey] = v;
   }
+  if (!Object.keys(out).length && 'plainLinks' in (raw as object)) return 'unencrypted cluster links are no longer a permission on this PC: the host chooses them on its Cluster page (Encrypted links), or when it starts Max mode';
   return Object.keys(out).length ? out : 'no permission to change was sent';
 }
 

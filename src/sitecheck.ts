@@ -86,6 +86,39 @@ const absolute = (href: string, base: string): string | null => {
   }
 };
 
+const TAG_NAME = /<(script|iframe|meta|form|a|div|span|p|section|ul|li|td|nav|img)\b/iy;
+
+/**
+ * The tags `<(script|...|img)\b[^>]*>` in `html`, one by one, as a global regex's exec gives them (and `lastIndex` may be
+ * moved on the same way), but in one pass: the next ">" is found once and kept, so a page of many "<a " with no ">"
+ * (up to 2 million characters) is not read to its end again for each one.
+ */
+export function tagsOf(html: string): { lastIndex: number; exec(s?: string): [string, string] | null } {
+  // The first ">" at or after `gtFrom` (-1: none there).
+  let gt = -1;
+  let gtFrom = Infinity;
+  return {
+    lastIndex: 0,
+    exec() {
+      for (let i = html.indexOf('<', this.lastIndex); i >= 0; i = html.indexOf('<', i + 1)) {
+        TAG_NAME.lastIndex = i;
+        const m = TAG_NAME.exec(html);
+        if (!m) continue;
+        const from = i + m[0].length;
+        if (from < gtFrom || (gt >= 0 && gt < from)) {
+          gt = html.indexOf('>', from);
+          gtFrom = from;
+        }
+        if (gt < 0) break;
+        this.lastIndex = gt + 1;
+        return [html.slice(i, gt + 1), m[1]];
+      }
+      this.lastIndex = 0;
+      return null;
+    },
+  };
+}
+
 /** The raw HTML of a page read for what its words do not show. `pageUrl` is where it came from (after redirects). */
 export function inspectHtml(html: string, pageUrl: string): HtmlFindings {
   if (html.length > 2_000_000) html = html.slice(0, 2_000_000);
@@ -98,7 +131,7 @@ export function inspectHtml(html: string, pageUrl: string): HtmlFindings {
     const host = hostOf(u);
     return { host, thirdParty: !!host && host !== here, known: KNOWN_HOSTS.test(host) };
   };
-  const tagRe = /<(script|iframe|meta|form|a|div|span|p|section|ul|li|td|nav|img)\b[^>]*>/gi;
+  const tagRe = tagsOf(html);
   for (let m = tagRe.exec(html); m; m = tagRe.exec(html)) {
     const name = m[1].toLowerCase();
     const tag = m[0];

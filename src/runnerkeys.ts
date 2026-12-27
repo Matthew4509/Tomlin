@@ -2,7 +2,8 @@
 // requests that carry it (its /health stays open), so another program on this PC, or a web page, that finds the runner's
 // port cannot use the loaded model behind TOMLIN's back, the app lock included. The key never leaves this process: it
 // is passed on the runner's command line and sent by TOMLIN's own requests (src/engine.ts, src/server/panes.ts).
-// sd-server (pictures) has no such setting, so it is started without one.
+// sd-server (pictures) has no such setting, so it is started without one, on a private loopback address that is new at
+// every start and kept only in this process (src/worker.ts pictureHost): a web page cannot guess where it is.
 const keys = new Map<string, string>();
 
 export const remember = (base: string, key: string) => void keys.set(base, key);

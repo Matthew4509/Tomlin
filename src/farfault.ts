@@ -5,7 +5,15 @@
 const ITS_OWN = [/^waited \d+ minutes in the line there\b/, /\bis a newer kind of model\b/];
 
 /** The words of src/engine.ts ContextFull: llama.cpp counted more word-pieces than the model's context holds. */
-const CONTEXT_FULL = /the chat came to [\d,]+ word-pieces, more than the [\d,]+ this model's context holds/;
+const CONTEXT_FULL = /the chat came to ([\d,]+) word-pieces, more than the ([\d,]+) this model's context holds/;
+
+/** A linked PC's refusal of a chat longer than its model's context: the pieces it counted and the context, else null. */
+export function contextFullOf(error: unknown): { tokens: number; ctx: number } | null {
+  const m = CONTEXT_FULL.exec(String((error as Error)?.message ?? error ?? ''));
+  if (!m) return null;
+  const tokens = Number(m[1].replace(/,/g, '')), ctx = Number(m[2].replace(/,/g, ''));
+  return tokens > 0 && ctx > 0 ? { tokens, ctx } : null;
+}
 
 /**
  * A linked PC that never answered (its connection was lost before a word came, and it did not come back): said as an

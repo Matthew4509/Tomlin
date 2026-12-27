@@ -7,7 +7,7 @@ const cfg = require('./config');
 const Sensors = require('./sensors');
 const { keyOf } = require('./projects');
 const Git = require('./gitstate');
-const { state, saveSettings, refreshProjects, refreshProjectsAsync, projectDirs, refreshTokens, demoTokens, ownPortUser, commandPorts } = require('./state');
+const { state, saveSettings, refreshProjects, refreshProjectsAsync, projectDirs, refreshTokens, ownPortUser, commandPorts } = require('./state');
 const { busyPorts } = require('./ports');
 const { live, liveOf, everyMin } = require('./live-state');
 const { lastAudit, auditSummary } = require('./audit-store');
@@ -23,7 +23,6 @@ async function listView(fresh) {
   // nothing is being checked.
   Git.refresh(projectDirs(), fresh);
   const projects = await refreshProjectsAsync(fresh);
-  if (cfg.DEMO) demoTokens();
   const { settings, running, tokens } = state;
   const known = new Set(settings.known.map(keyOf));
   const hiddenView = new Set(settings.hiddenView.map(keyOf));
@@ -151,10 +150,10 @@ function laptopStats() {
   // Inside TOMLIN, its own readings (one reader for both pages); the stand-alone test copy reads its own.
   const pc = hooks.pc ? hooks.pc() : null;
   return {
-    host: cfg.DEMO ? 'DEMO-PC' : os.hostname(), release: os.release(), demo: cfg.DEMO, uptime: os.uptime(),
+    host: os.hostname(), release: os.release(), uptime: os.uptime(),
     cpuModel: cpus[0] && cpus[0].model, cores: cpus.length, cpuPct: pc ? pc.cpuPct : cpuPct(),
     gpu: pc ? pc.gpu : Sensors.gpuStats(), temp: Sensors.CPU_TEMP ? Sensors.tempStats() : undefined,
-    mem, disk, workingFolders: settings.workingFolders, version: cfg.VERSION, dryRun: cfg.DRY, welcomed: !!settings.welcomed,
+    mem, disk, workingFolders: settings.workingFolders, version: cfg.VERSION, dryRun: cfg.DRY, testSwitches: require('./switches').testSwitches(), welcomed: !!settings.welcomed,
     home: cfg.HERE, bridgeUp: Math.round((Date.now() - cfg.STARTED) / 1000),
     tokensAt: tokens.at, tokensBusy: tokens.busy, tokensError: tokens.error,
     gitChecking: Git.pending(), gitRev: Git.rev(),

@@ -11,8 +11,11 @@
 const sendDlg = $('#send-to');
 const sendWho = $('#send-to-who');
 const sendText = $('#send-to-text');
-/** from: where the words came from ({ chat, label, text }); blog: the post, when the blog writer opened the card. */
-const sendUi = { from: /** @type {any} */ (null), blog: /** @type {any} */ (null), before: '', last: '' };
+/**
+ * from: where the words came from ({ chat, label, text }); blog: the post, when the blog writer opened the card;
+ * fromBox: the chat box the words wait in ({ key, message }: the backup window's last message), emptied of them once sent.
+ */
+const sendUi = { from: /** @type {any} */ (null), blog: /** @type {any} */ (null), fromBox: /** @type {{ key: string, message: string } | null} */ (null), before: '', last: '', turn: 0 };
 
 function sendFault(text) {
   $('#send-to-fault').textContent = text ?? '';
@@ -69,9 +72,11 @@ sendWho.addEventListener('change', () => {
  * Opens the card. text: the words to start from; who: the person to pick first; from: where they came from
  * ({ chat, label, text }); blog: { path } when the blog writer opened it.
  */
-app.openSend = async ({ text, who = null, from = /** @type {any} */ (null), blog = /** @type {any} */ (null) }) => {
+app.openSend = async ({ text, who = null, from = /** @type {any} */ (null), blog = /** @type {any} */ (null), fromBox = /** @type {{ key: string, message: string } | null} */ (null) }) => {
   await loadChats();
-  Object.assign(sendUi, { from, blog, before: '' });
+  Object.assign(sendUi, { from, blog, fromBox, before: '' });
+  // Each opening is a new send: a Write it answer for an earlier one is dropped.
+  sendUi.turn++;
   sendFault(null);
   $('#send-to-said').textContent = '';
   $('#send-to-undo').hidden = true;
@@ -104,8 +109,15 @@ $('#send-to-write').addEventListener('click', async () => {
   const said = $('#send-to-said');
   btn.disabled = true;
   said.textContent = 'Writing it…';
+  const turn = sendUi.turn;
+  const asked = sendText.value;
   try {
-    const r = await api('/api/prompt/write', { text: sendText.value, who: sendWho.value });
+    const r = await api('/api/prompt/write', { text: asked, who: sendWho.value });
+    // Another send was opened, or the words were changed, while it wrote: its answer is not put over them.
+    if (turn !== sendUi.turn || sendText.value !== asked) {
+      if (turn === sendUi.turn) said.textContent = 'Not put in: the words were changed while it wrote. Press Write it again.';
+      return;
+    }
     sendUi.before = sendText.value;
     sendText.value = r.prompt;
     said.textContent = `Written as ${r.label}. Change anything before it goes.`;
@@ -172,6 +184,8 @@ $('#send-to-go').addEventListener('click', async () => {
       return;
     }
     let r;
+    // Numbered at the press: a chat opened after this one was pressed wins over its late answer.
+    const turn = app.openTurn?.();
     if (subject) r = await api('/api/chats/new', { who, plain: plainWho(), title: subject, chatId: app.chatId ?? '' });
     else {
       // Their latest chat, as a click on them in the left panel opens (or a new one when there is none).
@@ -179,9 +193,19 @@ $('#send-to-go').addEventListener('click', async () => {
       r = last ? await api('/api/chats/open', { id: last.id, plain: plainWho() }) : await api('/api/chats/new', { who, plain: plainWho() });
     }
     const from = sendUi.from;
+    const fromBox = sendUi.fromBox;
     sendDlg.close();
     if ($('#files').open) $('#files').close();
-    await showOpened(r);
+    const shown = await showOpened(r, turn);
+    // Another chat was opened before theirs showed: nothing is sent into the chat on screen (outside audit C01), and the
+    // text waits in their chat's box, to send there (cold audit of 9f9ea427).
+    if (!shown || (app.chatId ?? '') !== r.chat.id) {
+      const them = p.who === 'manager' ? 'the host' : p.name;
+      // The backup window's message still waits in the box it was typed in: it is not put in a second box (cold audit round 2).
+      if (fromBox) return void app.chatNote?.(`Not sent to ${them}: another chat was opened before theirs showed. Your message still waits in the box of the chat it was typed in.`);
+      app.keepForChat?.(`${r.chat.id}|${r.chat.who ?? who}`, text);
+      return void app.chatNote?.(`Not sent to ${them}: another chat was opened before theirs showed. The text waits in the box of their chat: open it and press Send.`);
+    }
     // The answer it came from says where it went (not when it was sent into the same chat).
     if (from?.chat && from.chat !== r.chat.id) {
       const to = `${p.who === 'manager' ? 'the host' : p.name}${r.chat.title && !['Untitled chat', 'New chat'].includes(r.chat.title) ? ` · ${r.chat.title}` : ''}`;
@@ -189,6 +213,8 @@ $('#send-to-go').addEventListener('click', async () => {
     }
     if (p.kind === 'image') await drawSent(who, p, text, r);
     else app.sendNow(text, from?.label ?? '');
+    // Sent from here: the backup window's message comes out of the box it waited in (cold audit of 9f9ea427).
+    if (fromBox) app.tookFromBox?.(fromBox.key, fromBox.message);
   } catch (err) {
     if (sendDlg.open) sendFault(err.message);
     else app.chatNote?.(`Not sent: ${err.message}`);

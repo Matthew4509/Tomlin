@@ -49,9 +49,32 @@ const whole = (v: unknown, lo: number, hi: number, d: number) => (v === undefine
 
 /**
  * The threads an app's CPU job may use on a PC with `threads` logical processors: all but one, so TOMLIN itself (its page,
- * its links, a model's answer) keeps one: a job on every thread stalled TOMLIN for seconds at a time.
+ * its links, a model's answer) keeps one: a job on every thread stalled TOMLIN for seconds at a time. Fewer when this PC's
+ * owner chose fewer (`choice`, "CPU threads apps may use").
  */
-export const appThreads = (threads: number): number => Math.max(1, Math.floor(threads) - 1);
+export const appThreads = (threads: number, choice: unknown = 'most'): number => {
+  const most = Math.max(1, Math.floor(threads) - 1);
+  const c = cleanThreadsChoice(choice);
+  if (c === 'most') return most;
+  if (c === 'half') return Math.max(1, Math.floor(threads / 2));
+  if (c === 'quarter') return Math.max(1, Math.floor(threads / 4));
+  // A number chosen on a PC with more processors (a stick moved to a smaller PC): never more than all but one.
+  return Math.min(Number(c), most);
+};
+
+/**
+ * "CPU threads apps may use" on this PC (share.json computeThreads, This PC's Run compute for apps tile on a node, and
+ * Settings, API on any PC): All but one (the default, as before), Half, Quarter, or a number.
+ */
+export const THREAD_CHOICES = [
+  { value: 'most', label: 'All but one' }, { value: 'half', label: 'Half' }, { value: 'quarter', label: 'Quarter' },
+  ...[1, 2, 4, 8, 16].map(n => ({ value: String(n), label: String(n) })),
+] as const;
+export type ThreadsChoice = (typeof THREAD_CHOICES)[number]['value'];
+/** The choice as saved or sent, checked: All but one unless it is one of the others. */
+export const cleanThreadsChoice = (v: unknown): ThreadsChoice => THREAD_CHOICES.find(t => t.value === String(v))?.value ?? 'most';
+/** The choices this PC offers: the words, and only the numbers below its logical processors. */
+export const threadChoicesFor = (threads: number) => THREAD_CHOICES.filter(t => !/^\d+$/.test(t.value) || Number(t.value) < threads);
 
 /** The job as asked, checked; `cores` caps the threads. */
 export function cleanJob(b: Record<string, unknown>, cores: number): { job: ComputeJob } | { status: number; code: string; error: string } {
@@ -122,65 +145,9 @@ export const PBKDF2_NATIVE = 500_000;
 /** The iterations one pbkdf2_sha512 call may ask for (more are cut to this). */
 export const PBKDF2_MAX = 10_000_000;
 
-// One thread's copy, in a worker of its own. It is given the module's bytes and its input, and nothing else.
-const THREAD = `
-const { parentPort, workerData } = require('node:worker_threads');
-const c = require('node:crypto');
-// wasm: the module compiled once in the main thread (src/compute.ts compiled), so instantiate gives an Instance.
-// initial and maximum in 64 KB pages, worked out by src/compute.ts memoryPages.
-const { wasm, input, thread, threads, initial, maximum } = workerData;
-const memory = new WebAssembly.Memory({ initial, maximum });
-const mem = () => Buffer.from(memory.buffer);
-const at = (p, n) => mem().subarray(p >>> 0, (p >>> 0) + (n >>> 0));
-const put = (p, b) => { b.copy(mem(), p >>> 0); };
-const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
-const big = b => BigInt('0x' + b.toString('hex'));
-const ecdh = c.createECDH('secp256k1');
-// PBKDF2: up to ${PBKDF2_NATIVE} HMAC rounds (iterations x 64-byte blocks) in one native call, which terminate() cannot
-// break; past that one HMAC at a time, so a thread stopped at its time limit ends between two of them.
-const pbkdf2 = (pw, salt, iter, len) => {
-  if (!len) return Buffer.alloc(0);
-  const blocks = Math.ceil(len / 64);
-  if (iter * blocks <= ${PBKDF2_NATIVE}) return c.pbkdf2Sync(pw, salt, iter, len, 'sha512');
-  const key = c.createSecretKey(pw);
-  const out = Buffer.alloc(blocks * 64);
-  const n = Buffer.alloc(4);
-  for (let b = 1; b <= blocks; b++) {
-    n.writeUInt32BE(b);
-    let u = c.createHmac('sha512', key).update(salt).update(n).digest();
-    const t = out.subarray((b - 1) * 64, b * 64);
-    u.copy(t);
-    for (let i = 1; i < iter; i++) {
-      u = c.createHmac('sha512', key).update(u).digest();
-      for (let k = 0; k < 64; k++) t[k] ^= u[k];
-    }
-  }
-  return out.subarray(0, len);
-};
-const crypto = {
-  sha256: (p, n, o) => put(o, c.createHash('sha256').update(at(p, n)).digest()),
-  sha512: (p, n, o) => put(o, c.createHash('sha512').update(at(p, n)).digest()),
-  ripemd160: (p, n, o) => put(o, c.createHash('ripemd160').update(at(p, n)).digest()),
-  hmac_sha512: (kp, kn, dp, dn, o) => put(o, c.createHmac('sha512', Buffer.from(at(kp, kn))).update(at(dp, dn)).digest()),
-  pbkdf2_sha512: (pp, pn, sp, sn, iter, o, on) => {
-    // The output must land inside the module's own memory: refused at once, never worked out first and cut short.
-    if ((o >>> 0) + (on >>> 0) > memory.buffer.byteLength) throw new Error('pbkdf2_sha512: its output (' + (on >>> 0) + ' bytes at ' + (o >>> 0) + ') runs past the end of the module\\'s ' + memory.buffer.byteLength + ' bytes');
-    put(o, pbkdf2(Buffer.from(at(pp, pn)), Buffer.from(at(sp, sn)), Math.max(1, Math.min(iter >>> 0, ${PBKDF2_MAX})), on >>> 0));
-  },
-  secp256k1_pub: (k, o) => { try { ecdh.setPrivateKey(Buffer.from(at(k, 32))); put(o, ecdh.getPublicKey(null, 'compressed')); return 1; } catch { return 0; } },
-  secp256k1_tweak_add: (k, t, o) => { const a = big(Buffer.from(at(t, 32))); if (a >= N) return 0; const s = (a + big(Buffer.from(at(k, 32)))) % N; if (s === 0n) return 0; put(o, Buffer.from(s.toString(16).padStart(64, '0'), 'hex')); return 1; },
-};
-const env = { memory, abort: () => { throw new Error('the module stopped itself (abort)'); } };
-WebAssembly.instantiate(wasm, { env, crypto }).then(instance => {
-  const x = instance.exports;
-  const p = x.input(input.length) >>> 0;
-  put(p, Buffer.from(input));
-  const o = x.run(p, input.length, thread, threads) >>> 0;
-  const n = mem().readUInt32LE(o);
-  if (n > ${MAX_OUTPUT}) throw new Error('its answer is over 1 MB');
-  parentPort.postMessage({ out: Buffer.from(at(o + 4, n)).toString('base64') });
-}).catch(e => parentPort.postMessage({ error: String(e && e.message || e).slice(0, 300), link: e instanceof WebAssembly.LinkError }));
-`;
+// One thread's copy, in a worker of its own (src/compute.worker.ts). It is given the module's bytes and its input, and
+// nothing else.
+const THREAD = new URL('./compute.worker.ts', import.meta.url);
 
 /** The share of this PC's free RAM all the threads of one job may grow to together (never more). */
 export const MEMORY_SHARE = 0.75;
@@ -305,7 +272,7 @@ export async function runJob(job: ComputeJob, signal?: AbortSignal, owner = ''):
       if (stopped.aborted) return onStop();
       stopped.addEventListener('abort', onStop, { once: true });
       for (let t = 0; t < job.threads; t++) {
-        const w = new Worker(THREAD, { eval: true, workerData: { wasm: mod, input: job.input, thread: t, threads: job.threads, initial: room.initial, maximum: room.maximum }, resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 } });
+        const w = new Worker(THREAD, { workerData: { wasm: mod, input: job.input, thread: t, threads: job.threads, initial: room.initial, maximum: room.maximum, limits: { native: PBKDF2_NATIVE, max: PBKDF2_MAX, output: MAX_OUTPUT } }, resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 } });
         workers.push(w);
         gone.push(new Promise(r => w.once('exit', r)));
         w.once('message', (m: { out?: string; error?: string; link?: boolean }) => {

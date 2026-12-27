@@ -24,6 +24,10 @@ const dayUi = {
   box: /** @type {HTMLElement | null} */ (null),
   /** The ticked hires (null until the first plan: then whoever is loaded now). */
   ticks: /** @type {Set<string> | null} */ (null),
+  /** The set picked in Set (its name, or Everyone or None ticked), kept across draws so Delete set can be pressed. */
+  set: '',
+  /** The name typed for a new set and not saved yet: the row is built anew on every draw (each 15 s plan, each tick). */
+  setName: '',
   /** The last dry plan: { people, rows, pcs }. */
   plan: /** @type {any} */ (null),
   /** The run being followed (its id) and its last answer: { rows, done }. */
@@ -162,7 +166,7 @@ function dayGroups(d, going) {
       el('table', { class: 'day-table' },
         el('thead', {}, el('tr', {}, el('th', { class: 'day-tick' }, el('span', { class: 'sr-only', text: 'Load' })), el('th', { text: 'Staff' }), el('th', { text: 'Model' }), el('th', { text: 'Needs' }), el('th', { text: 'Now' }))),
         el('tbody', {}, ...people.map(x => el('tr', {},
-          el('td', { class: 'day-tick' }, el('input', { type: 'checkbox', checked: !!dayUi.ticks?.has(x.id), disabled: going, 'aria-label': `Load ${x.name}`, onchange: e => dayTick(x.id, /** @type {HTMLInputElement} */ (e.target).checked) })),
+          el('td', { class: 'day-tick' }, el('input', { type: 'checkbox', 'data-key': `day-tick:${x.id}`, checked: !!dayUi.ticks?.has(x.id), disabled: going, 'aria-label': `Load ${x.name}`, onchange: e => dayTick(x.id, /** @type {HTMLInputElement} */ (e.target).checked) })),
           el('td', {}, el('div', { text: x.name }), el('div', { class: 'hint', text: x.role })),
           el('td', { text: x.modelName || 'None' }),
           el('td', { text: x.need ? gb(x.need) : 'Not known' }),
@@ -173,31 +177,39 @@ function dayGroups(d, going) {
 
 function daySetsRow(d, going) {
   const sets = daySets();
-  const pick = el('select', { 'aria-label': 'Set', disabled: going },
+  const pick = el('select', { 'aria-label': 'Set', 'data-key': 'day-set-pick', disabled: going },
     el('option', { value: '', text: 'Pick a set…' }),
     ...Object.keys(sets).sort().map(n => el('option', { value: n, text: n })),
     el('option', { value: DAY_ALL, text: 'Everyone' }),
     el('option', { value: DAY_NONE, text: 'None ticked' }));
-  const del = el('button', { class: 'btn', type: 'button', text: 'Delete set', disabled: true, onclick: () => {
+  // Each draw builds the row anew: the set picked is shown again, and Delete set is on for a saved set.
+  if (dayUi.set && !Object.hasOwn(sets, dayUi.set) && dayUi.set !== DAY_ALL && dayUi.set !== DAY_NONE) dayUi.set = '';
+  pick.value = dayUi.set;
+  const del = el('button', { class: 'btn', type: 'button', 'data-key': 'day-set-del', text: 'Delete set', disabled: going || !Object.hasOwn(sets, dayUi.set), onclick: () => {
     const all = daySets();
-    delete all[pick.value];
+    const gone = pick.value;
+    delete all[gone];
     dayKeepSets(all);
-    daySay(`Set "${pick.value}" deleted.`);
+    dayUi.set = '';
+    daySay(`Set "${gone}" deleted.`);
     dayDraw();
   } });
   pick.addEventListener('change', () => {
     const v = pick.value;
+    dayUi.set = v;
     del.disabled = !v || v === DAY_ALL || v === DAY_NONE;
     if (!v) return;
     const chat = d.people.filter(x => x.kind === 'chat').map(x => x.id);
     dayUi.ticks = new Set(v === DAY_ALL ? chat : v === DAY_NONE ? [] : (daySets()[v] ?? []).filter(id => chat.includes(id)));
     dayChanged();
   });
-  const name = el('input', { type: 'text', maxlength: 60, 'aria-label': 'Name for the set', placeholder: 'e.g. Writing day', disabled: going });
-  const save = el('button', { class: 'btn', type: 'button', text: 'Save ticks as a set', disabled: going, onclick: () => {
+  const name = el('input', { type: 'text', maxlength: 60, 'aria-label': 'Name for the set', 'data-key': 'day-set-name', placeholder: 'e.g. Writing day', disabled: going, value: dayUi.setName, oninput: () => { dayUi.setName = name.value; } });
+  const save = el('button', { class: 'btn', type: 'button', 'data-key': 'day-set-save', text: 'Save ticks as a set', disabled: going, onclick: () => {
     const n = name.value.trim();
     if (!n) return daySay('Give the set a name first.');
     dayKeepSets({ ...daySets(), [n]: [...(dayUi.ticks ?? [])] });
+    dayUi.set = n;
+    dayUi.setName = '';
     daySay(`Saved "${n}" in this browser.`);
     dayDraw();
   } });
@@ -214,8 +226,11 @@ function dayDraw() {
   }
   const going = !!dayUi.runView && !dayUi.runView.done;
   dayPart('pcs').replaceChildren(...dayStrip(d.pcs));
-  dayPart('sets').replaceChildren(...daySetsRow(d, going));
-  dayPart('groups').replaceChildren(...dayGroups(d, going));
+  // The keyboard stays on the tick, picker or box it was on (by data-key), with the words typed in it.
+  const sets = dayPart('sets');
+  keepPlace(sets, () => sets.replaceChildren(...daySetsRow(d, going)));
+  const groups = dayPart('groups');
+  keepPlace(groups, () => groups.replaceChildren(...dayGroups(d, going)));
   const others = d.people.filter(x => x.kind !== 'chat').length;
   dayPart('others').textContent = others ? `${others} picture or video staff ${others > 1 ? 'are' : 'is'} not listed: Start the day loads chat staff only. Their models load when they work.` : '';
   const rows = d.rows.filter(r => dayUi.ticks?.has(r.id));
@@ -234,6 +249,8 @@ function dayDraw() {
 
 /** @param {string} id @param {boolean} on */
 function dayTick(id, on) {
+  // A tick of his own: the ticks are no longer the set picked.
+  dayUi.set = '';
   dayUi.ticks ??= new Set();
   if (on) dayUi.ticks.add(id);
   else dayUi.ticks.delete(id);

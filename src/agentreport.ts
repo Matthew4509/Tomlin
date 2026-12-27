@@ -60,10 +60,23 @@ export function reportMarkdown(m: RunMeta, r: RunResult): string {
   return `${out.join('\n')}\n`;
 }
 
-/** The run folders to remove so only the newest `keep` stay (names are "YYYY-MM-DD-HHMM", sorted as dates). */
-export function toPrune(runs: string[], keep: number): string[] {
+/**
+ * The run folders to remove so only the newest `keep` stay (names are "YYYY-MM-DD-HHMM", sorted as dates). `written`: the folder
+ * just written, never removed. `bad`: the
+ * folders of failed and stopped runs (AJ11): they do not count towards `keep`, so a run of failures never pushes the
+ * last good reports out; the newest `keep` of them are kept as well, and older ones go.
+ */
+export function toPrune(runs: string[], keep: number, written?: string, bad: ReadonlySet<string> = new Set()): string[] {
   const dated = runs.filter(r => /^\d{4}-\d{2}-\d{2}-\d{4}( \d+)?$/.test(r)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-  return dated.slice(0, Math.max(0, dated.length - Math.max(1, keep)));
+  const most = Math.max(1, keep);
+  // `written`: the run folder just written (AJ12). It is always kept, whatever its name says (a clock that was wrong
+  // names it as the oldest), and counts as one of the newest.
+  const over = (xs: string[]) => {
+    if (!written || !xs.includes(written)) return xs.slice(0, Math.max(0, xs.length - most));
+    const rest = xs.filter(x => x !== written);
+    return rest.slice(0, Math.max(0, rest.length - (most - 1)));
+  };
+  return [...over(dated.filter(r => !bad.has(r))), ...over(dated.filter(r => bad.has(r)))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 }
 
 /** A run as Home's line says it: "Robin's price check: 2 prices changed." */

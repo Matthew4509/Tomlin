@@ -32,6 +32,17 @@ export function isPrivateAddress(raw: string | undefined): boolean {
   return false;
 }
 
+/**
+ * A PC's name (or a guest's, a model's) as kept and shown (T16): letters and digits of any script with their marks,
+ * spaces and _ . ' - (with `parens`, ( ) too), in Unicode's composed form, at most `max` characters. "Büro-PC" and
+ * "日本のPC" stay as written; before, every letter outside A-Z was dropped. Never put in an HTTP header as it is.
+ * Here because the laptop's camera helper may load only link.ts, share.ts and adminkey.ts.
+ */
+export function cleanName(v: unknown, max = 40, parens = false): string {
+  const kept = String(v ?? '').normalize('NFC').replace(parens ? /[^\p{L}\p{M}\p{N}_ .()'-]/gu : /[^\p{L}\p{M}\p{N}_ .'-]/gu, '').trim();
+  return [...kept].slice(0, max).join('');
+}
+
 export const newPin = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
 export const newToken = () => randomBytes(32).toString('hex');
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -179,6 +190,28 @@ export function cleanWorkerUrl(input: unknown, defaultPort = 8741): string | nul
   return `http://${isIP(host) === 6 ? `[${host}]` : host}:${port}`;
 }
 
+/** Name endings a home network's own names use (a router's local names); a public name is not one of them. */
+const HOME_NAME_ENDS = ['.local', '.lan', '.home', '.home.arpa', '.internal', '.localdomain'];
+
+/**
+ * The worker door answers its whoami only for a Host that is an address (IPv4 or IPv6), localhost, a one-part name (desk)
+ * or a home network name (desk.local, desk.lan): a web page that points a public name of its own at this PC (DNS
+ * rebinding) sends that name, and is refused (S2). Linked PCs dial by address or by such a name (cleanWorkerUrl).
+ */
+export function homeHostOk(hostHeader: string | undefined): boolean {
+  if (!hostHeader || hostHeader.length > 260 || /[@/?#\\\s]/.test(hostHeader)) return false;
+  let host: string;
+  try {
+    host = new URL(`http://${hostHeader}`).hostname;
+  } catch {
+    return false;
+  }
+  host = host.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (isIP(host)) return true;
+  if (host === 'localhost' || /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) return true;
+  return HOME_NAME_ENDS.some(end => host.endsWith(end) && host.length > end.length);
+}
+
 export interface ShareState {
   on: boolean;
   port: number;
@@ -226,7 +259,7 @@ export interface ShareState {
   passLastLength?: RenewLength;
   /** Someone at this PC pressed "I need to use the pc" (F7 E5): when, and the models loaded then (they load again at the restart). */
   away?: { since: string; held: { chat: string[]; image: string | null }; /** Logged out for the hours the main PC agreed to: it starts again by itself then. */ until?: string } | null;
-  /** Someone at this PC sent the main PC "I need to use the pc, please log out for N hours" from the lock screen: the main PC answers it. */
+  /** Someone at this PC sent the main PC "I need to use this PC, halt all use for N hours" from the lock screen: the main PC answers it. */
   ask?: PcAsk | null;
   /** Retired: the models once ticked for linked PCs. Kept in old files, never read (every model on a node is lent). */
   models?: string[];
@@ -237,18 +270,14 @@ export interface ShareState {
    * Windows folder for GPU compute (src/gpucompiler.ts): an ISO date. None until then; never set from another PC.
    */
   gpuCompilerAgreed?: string;
+  /** "CPU threads apps may use" (src/compute.ts cleanThreadsChoice): All but one unless changed, here or under Settings, API. */
+  computeThreads?: string;
   /** Max mode: minutes with nobody using this PC before it lends its card memory (src/maxlend.ts; 5 unless changed). */
   lendIdle?: number;
   /** "clock outdate sync [auto]" (src/clocksync.ts): whether a host may set this PC's clock to its own; Auto unless changed. */
   clockSync?: 'auto' | 'ask' | 'warn';
   /** Minutes a model loaded for a linked PC may sit unused while someone uses this PC before it is freed; 0 never (src/nodestaff.ts unusedRule; 10 unless changed). */
   freeUnused?: number;
-  /**
-   * "Allow unencrypted cluster links": a linked PC that asks for it (its own "Unencrypted cluster link" tick for this PC)
-   * borrows over a stream that is not sealed after its sealed opening (src/linkstream.ts plainPipe). Faster, but anything
-   * on the home network could read or change it. Off unless ticked here; both PCs must choose it.
-   */
-  plainLinks?: boolean;
   /** The last update a linked PC pushed here (src/update.ts): to which version, by whom, when; `pulled`: taken from that PC by someone here. */
   updated?: { version: string; by: string; at: string; pulled?: boolean } | null;
   /**
@@ -262,18 +291,12 @@ export interface ShareState {
    * When this PC's owner, at this PC, refused an app lock for the node and acknowledged the risks: the node then runs
    * with no PIN. A PC linked as admin (with the setup code) still holds the admin key it took with nothing typed
    * (src/hostpin.ts hostPinDoor), and that key opens update, turn off, delete models and permissions here; a guest's
-   * link never does. A PIN set later is asked for every change again. Never set from another PC.
+   * link never does. A PIN set later locks the page again, and opening it is what changes the node. Never set from another PC.
    */
   noPin?: string;
   /** The last PC that linked here: shown on the Network page with the new setup code; `dropped`: the oldest link it pushed out (10 at most). */
   lastLinked?: { name: string; at: string; dropped?: string } | null;
 }
-
-/**
- * A node lets the PC it works for choose an unencrypted cluster link: nothing to tick on the node any more (the owner's
- * choice, 26 Nov). The admin PC's Cluster page decides; a node either joins the cluster or does not.
- */
-export const NODE_PLAIN_LINKS = true;
 
 export const DEFAULT_SHARE: ShareState = { on: false, port: 8741, name: 'Worker PC', id: '', code: '', pinOn: false, pin: '', paired: [], models: [] };
 
@@ -365,10 +388,28 @@ export async function readStream(res: Response, onText: (text: string) => void, 
   }
 }
 
+/**
+ * Changes `state` and saves it (`save`); a save that throws puts back what it changed (third audit CR07, CR08), each
+ * part only while it still holds this change (a later change of the same part stays). The change is in `state` before
+ * the save, not after: another save of the same file in the gap (a peer or a guest pass seen, src/jobrun/node.ts
+ * saveShare) then writes it too, never the state without it over this one (round 2 F6).
+ */
+export async function changeSaved<T extends object>(state: T, edit: Partial<T>, save: (next: T) => Promise<unknown>): Promise<void> {
+  const keys = Object.keys(edit) as (keyof T)[];
+  const before = Object.fromEntries(keys.map(k => [k, state[k]])) as Partial<T>;
+  Object.assign(state, edit);
+  try {
+    await save(state);
+  } catch (e) {
+    for (const k of keys) if (state[k] === edit[k]) state[k] = before[k] as T[keyof T];
+    throw e;
+  }
+}
+
 // ---- "Send host": someone at a node asks the main PC to log out for a while (the main PC decides) ----
 
 /** The hours a request from the lock screen may ask for. */
-export const ASK_HOURS = [1, 2, 4] as const;
+export const ASK_HOURS = [1, 2, 4, 8] as const;
 
 export interface PcAsk {
   hours: number;
@@ -381,7 +422,7 @@ export interface PcAsk {
 }
 
 /** The request as it is sent and shown, word for word. */
-export const askText = (hours: number) => `I need to use the pc, please log out for ${hours} hour${hours === 1 ? '' : 's'}`;
+export const askText = (hours: number) => `I need to use this PC, halt all use for ${hours} hour${hours === 1 ? '' : 's'}`;
 
 /** A request still waiting for an answer, as a node's hello tells it; null when none. */
 export const askPending = (a: PcAsk | null | undefined): { hours: number; at: string } | null => (a && !a.answer ? { hours: a.hours, at: a.at } : null);

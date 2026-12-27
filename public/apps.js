@@ -117,6 +117,9 @@
     $('#apps-ticks').replaceChildren(...view.ticks.filter((/** @type {any} */ t) => t.group !== 'advanced').map((/** @type {any} */ t) => box('tick', t, on(t), t.about)));
     $('#apps-ticks-advanced').replaceChildren(...view.ticks.filter((/** @type {any} */ t) => t.group === 'advanced').map((/** @type {any} */ t) => box('tick', t, on(t), t.about)));
     $('#apps-advanced').open = view.ticks.some((/** @type {any} */ t) => t.group === 'advanced' && on(t));
+    // "CPU threads apps may use" on this PC: for every app's jobs here, saved at once (not with the key).
+    threadsShown(/** @type {HTMLSelectElement} */ ($('#apps-compute-threads')), view.computeThreads);
+    $('#apps-compute-threads-said').textContent = '';
     $('#apps-pcs').replaceChildren(...view.pcs.map((/** @type {any} */ p) => box('pc', p, k ? k.pcs.includes(p.id) : p.id === 'here', '')));
     $('#apps-days-label').textContent = k ? 'Ends after (days from today; empty: no change)' : 'Ends after (days)';
     $('#apps-days').required = !k;
@@ -175,6 +178,13 @@
   $('#apps-never').addEventListener('change', () => neverShown());
   $('#apps-tick-recommended').addEventListener('click', () => {
     for (const i of /** @type {NodeListOf<HTMLInputElement>} */ ($('#apps-ticks').querySelectorAll('input[name="tick"]'))) i.checked = view.recommended.includes(i.value);
+  });
+  $('#apps-compute-threads').addEventListener('change', async e => {
+    const sel = /** @type {HTMLSelectElement} */ (e.target);
+    // Through the node's save path (public/lib/nodepage.js): the app lock PIN when there is one, as for a key.
+    const ok = await nodeShare({ computeThreads: sel.value }, r => { if (view && r?.computeThreads) view.computeThreads = r.computeThreads; });
+    $('#apps-compute-threads-said').textContent = ok && view?.computeThreads ? `Saved: an app's job on this PC uses at most ${view.computeThreads.now} threads.` : '';
+    if (!ok) threadsShown(sel, view?.computeThreads);
   });
   $('#apps-tick-advanced').addEventListener('click', () => {
     for (const i of /** @type {NodeListOf<HTMLInputElement>} */ ($('#apps-ticks-advanced').querySelectorAll('input[name="tick"]'))) i.checked = true;
@@ -267,10 +277,24 @@
   function showAsk(/** @type {any} */ a) {
     asking = a;
     $('#apps-wants-text').textContent = `The app "${a.app}" wants to ${a.what}`;
+    // What it would set up (an agent job's whole recipe): shown in full, so Allow is for what is on screen.
+    const job = $('#apps-wants-job');
+    const lines = Array.isArray(a.lines) ? a.lines : [];
+    job.replaceChildren(...lines.map(l => { const d = document.createElement('div'); d.textContent = String(l); return d; }));
+    job.hidden = !lines.length;
+    const task = typeof a.task === 'string' ? a.task : '';
+    $('#apps-wants-task').textContent = task;
+    $('#apps-wants-task').hidden = !task;
+    $('#apps-wants-task-said').hidden = !task;
     $('#apps-wants-left').textContent = `Nothing happens until you press Allow. With no answer by ${new Date(a.until).toLocaleTimeString([], { timeStyle: 'short' })}, the answer is no.`;
     $('#apps-wants-fault').hidden = true;
     if (!wants.open) wants.showModal();
     $('#apps-wants-no').focus();
+    // Allow waits a moment before it takes a click: a double-click on the last Allow, or a click on its way as this
+    // question comes up, does not say yes to a question nobody has read (as the chat's cards do).
+    const yes = /** @type {HTMLButtonElement} */ ($('#apps-wants-yes'));
+    yes.disabled = true;
+    setTimeout(() => { if (asking === a) yes.disabled = false; }, 700);
   }
 
   async function answer(/** @type {boolean} */ allow) {
@@ -298,6 +322,11 @@
   wants.addEventListener('cancel', e => {
     e.preventDefault();
     void answer(false);
+  });
+  // The X closes the window too: a question still on screen is then a no, as Don't allow (the X only hid it, and the
+  // next look showed it again). After Allow, Don't allow or a question gone, `asking` is null and nothing is sent.
+  wants.addEventListener('close', () => {
+    if (asking) void answer(false);
   });
 
   async function look() {

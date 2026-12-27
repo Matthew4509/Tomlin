@@ -4,7 +4,7 @@
 // nobody has checked). Basic and Full come only from a test run here or a published function-calling score; a file's chat
 // format alone never gives more than Not tested. Pictures are a separate mark. Plan: docs/PLAN-2026-11-30-MODEL-TOOL-GROUPS.md.
 import { join } from 'node:path';
-import { readData, writeAtomic } from './atomic.ts';
+import { inFileTurn, readData, writeAtomic } from './atomic.ts';
 import type { Caps } from './capabilities.ts';
 
 export type ToolGroup = 'none' | 'basic' | 'full' | 'untested';
@@ -34,6 +34,8 @@ export interface GroupRecord {
   group: 'basic' | 'full' | 'none'; source: 'tested' | 'published'; at?: string; note?: string; /** The file's size when tested: a file that changed is not judged by an old test. */ bytes?: number;
   /** The helper part; unset for a test from before it, or a published score. */
   helper?: HelperResult;
+  /** The MCP part (src/mcp/tooltestpart.ts); unset for a test from before it. Like the helper part, apart from the group. */
+  mcp?: HelperResult;
   /** The calls counted in the test; unset when none was counted (not known). */
   calls?: CallCounts;
 }
@@ -149,7 +151,7 @@ export class ToolGroups {
     if (raw && typeof raw === 'object') {
       for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
         const r = v as Partial<GroupRecord> | null;
-        if (r && (r.group === 'basic' || r.group === 'full' || r.group === 'none') && r.source === 'tested') t.recs.set(k.toLowerCase(), { group: r.group, source: 'tested', ...(typeof r.at === 'string' ? { at: r.at } : {}), ...(typeof r.note === 'string' ? { note: r.note.slice(0, 80) } : {}), ...(Number.isSafeInteger(r.bytes) ? { bytes: r.bytes } : {}), ...helperOf(r.helper), ...callsOf(r.calls) });
+        if (r && (r.group === 'basic' || r.group === 'full' || r.group === 'none') && r.source === 'tested') t.recs.set(k.toLowerCase(), { group: r.group, source: 'tested', ...(typeof r.at === 'string' ? { at: r.at } : {}), ...(typeof r.note === 'string' ? { note: r.note.slice(0, 80) } : {}), ...(Number.isSafeInteger(r.bytes) ? { bytes: r.bytes } : {}), ...helperOf(r.helper), ...((m => (m.helper ? { mcp: m.helper } : {}))(helperOf(r.mcp))), ...callsOf(r.calls) });
       }
     }
     return t;
@@ -159,8 +161,20 @@ export class ToolGroups {
     const r = this.recs.get(recordKey(file)) ?? null;
     return r && bytes !== undefined && r.bytes !== undefined && r.bytes !== bytes ? null : r;
   }
-  async set(file: string, rec: GroupRecord): Promise<void> {
-    this.recs.set(recordKey(file), rec);
-    await writeAtomic(this.file, JSON.stringify(Object.fromEntries(this.recs), null, 2));
+  /** Keeps one file's test. One at a time, so a save that fails puts back only its own record, never over another's. */
+  set(file: string, rec: GroupRecord): Promise<void> {
+    return inFileTurn(this.file, async () => {
+      const key = recordKey(file);
+      const was = this.recs.get(key);
+      this.recs.set(key, rec);
+      try {
+        await writeAtomic(this.file, JSON.stringify(Object.fromEntries(this.recs), null, 2));
+      } catch (e) {
+        // Not saved, so not tested: the record as it was is put back (third audit R05).
+        if (was) this.recs.set(key, was);
+        else this.recs.delete(key);
+        throw e;
+      }
+    });
   }
 }

@@ -127,7 +127,7 @@ async function stopPort(port, onStopping) {
 }
 
 // ---- Projects made in TOMLIN (Lets create a project on Home, or Jobs): this page lists folders, so they are shown above
-// the list, with Open, and Add to this list for the scan, the backups and Push live. ----
+// the list, with Open, and Add to this list for the scan and the backups. ----
 let homeProjects = null;
 async function loadHomeProjects() {
   if (!inTomlin()) return;
@@ -155,7 +155,7 @@ function drawHomeProjects(box, after) {
     const dir = homeProjectDir(x);
     return h('div', { class: 'home-project' },
       h('div', { class: 'txt' }, h('b', null, x.name), h('span', { class: 'muted' }, dir || 'in the workspace folder')),
-      dir ? h('button', { class: 'btn', type: 'button', title: 'Puts this folder on the Projects list, for the scan, backups and Push live', onclick: async () => {
+      dir ? h('button', { class: 'btn', type: 'button', title: 'Puts this folder on the Projects list, for the scan and backups', onclick: async () => {
         try {
           const r = await api('/api/projects/add', { path: dir });
           if (!r.ok) return info(r.error, true);
@@ -355,7 +355,6 @@ function openMenu(r, anchor) {
   items.push(menuItem(0xEA18, 'Scan app (audit)', scanParts(r), () => scan(r)));
   if (r.audit) items.push(menuItem(0xE81C, 'Last audit', auditLabel(r.audit).when, () => showLastAudit(r)));
   items.push(menuItem(0xE909, 'Hosted live…', r.liveUrl ? hostOf(r.liveUrl) : 'add the address', () => liveDialog(r)));
-  items.push(menuItem(0xE898, 'Push live…', r.liveUrl ? 'to ' + hostOf(r.liveUrl) : 'send it to your web host', () => plOpen(r)));
   items.push(h('hr'));
   items.push(menuItem(0xE838, 'Open folder', r.folder, () => act('open-folder', r)));
   items.push(menuItem(0xE756, 'Open terminal here', null, () => act('open-terminal', r)));

@@ -9,7 +9,7 @@
 // written at once when the app closes. Only the start (openLog) and the close touch the disk while the app waits.
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { appendFile, readFile, readdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { onExit } from './exithook.ts';
 import * as clock from './clockguard.ts';
 
@@ -427,6 +427,26 @@ export const log = {
   /** A measurement worth keeping (what a model holds once loaded), not a fault. */
   info: (where: string, what: unknown) => write('info', where, said(what)),
 };
+
+/**
+ * For a write that may fail without stopping anything: `.catch(notSaved('where', file))` (or `notSaved(...)(e)` in a
+ * catch block) still writes one warning naming the file and the error's code, so a failed save is never silent. Only
+ * the file's own name is written, never its folder. `quiet`: codes that are expected there (ENOENT for a copy of a file
+ * that may not be there yet) and say nothing. It never throws and gives undefined, as the empty catch it replaces.
+ */
+export function notSaved(where: string, file: string, ...quiet: string[]): (e: unknown) => undefined {
+  return (e: unknown) => {
+    try {
+      const code = (e as { code?: unknown } | null)?.code;
+      if (typeof code === 'string' && quiet.includes(code)) return undefined;
+      const why = typeof code === 'string' && code ? code : (e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0].slice(0, 200);
+      write('warn', where, `${basename(file) || file} was not saved (${why}).`);
+    } catch {
+      // As above: never let the log stop the app.
+    }
+    return undefined;
+  };
+}
 
 /** console.error and console.warn also go to the log (they still print in the window). */
 export function logConsole(): void {

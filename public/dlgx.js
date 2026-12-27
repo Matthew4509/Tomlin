@@ -7,13 +7,16 @@
 'use strict';
 
 (() => {
-  const IDS = new Set(['sources', 'clips-dlg', 'voice-dlg', 'clip-viewer', 'viewer', 'report-dlg', 'person-chats', 'preview-big', 'notebook',
+  const IDS = new Set(['sources', 'clips-dlg', 'node-share-dlg', 'voice-dlg', 'clip-viewer', 'viewer', 'report-dlg', 'person-chats', 'preview-big', 'notebook',
     'chat-find', 'snippets-dlg', 'chat-sent', 'chat-menu', 'files', 'applock-new', 'scan-dlg', 'impact-dlg', 'gpuc-dlg', 'node-pin',
     'new-chat', 'face-pick', 'project-new', 'log-add', 'prompt-save-dlg', 'code-save', 'send-to']);
-  /** Filled by their scripts: Backup model, To Do, Test the graphics runner, This PC is a node. */
-  const BUILT = new Set(['backup-dlg', 'todo-dlg', 'runner-check-dlg', 'node-done']);
-  /** Made by their scripts with no id: Mute, Start from a picture, Employee of the month, Vending machine, Speed test. */
-  const CLASSES = ['mute-dlg', 'clip-picker', 'month-dlg', 'vend-dlg', 'speed-dlg'];
+  /** Filled by their scripts: Backup model, To Do, Test the graphics runner, This PC is a node, Recommended for this PC. */
+  const BUILT = new Set(['backup-dlg', 'todo-dlg', 'runner-check-dlg', 'node-done', 'mp-rec-dlg']);
+  /**
+   * Made by their scripts with no id: Mute, Start from a picture, Employee of the month, Vending machine, Speed test,
+   * Install onto a drive and its progress, Graphics card, Mint's progress, Delete this chat, the Arcade.
+   */
+  const CLASSES = ['mute-dlg', 'clip-picker', 'month-dlg', 'vend-dlg', 'speed-dlg', 'drive-dlg', 'drive-pop', 'gpu-dlg', 'usb-pop', 'del-dlg', 'arcade-box'];
 
   /** @param {HTMLDialogElement} dlg */
   const covered = dlg => IDS.has(dlg.id) || BUILT.has(dlg.id) || CLASSES.some(c => dlg.classList.contains(c));
@@ -30,16 +33,12 @@
     if (!covered(dlg) || dlg.querySelector('.dlg-x, .dlg-x-auto, .board-x')) return;
     // Filled by a script: only once there is a Close or Cancel to press.
     if (!IDS.has(dlg.id) && !footButton(dlg)) return;
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'btn quiet dlg-x dlg-x-auto';
-    b.title = 'Close';
-    b.setAttribute('aria-label', 'Close');
-    b.textContent = '✕';
-    b.addEventListener('click', () => {
+    // The page's one X (lib/closex.js), placed at the window's top right.
+    const b = closeX(() => {
       const foot = footButton(dlg);
       if (foot) foot.click(); else dlg.close();
     });
+    b.classList.add('dlg-x-auto');
     dlg.prepend(b);
   }
 

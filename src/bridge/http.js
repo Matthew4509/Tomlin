@@ -1,7 +1,6 @@
 // Answering the page: JSON replies with the Bridge's safety headers, request bodies, images, and the page's own files.
 'use strict';
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const cfg = require('./config');
 
@@ -10,19 +9,10 @@ const cfg = require('./config');
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': CSP };
 
-// Demo: real paths are shown as C:\Users\demo\... in every JSON answer.
-const DEMO_MASKS = cfg.DEMO ? [[cfg.DEFAULT_ROOT, 'C:\\Users\\demo\\Projects'], [cfg.HERE, 'C:\\Users\\demo\\myia-bridge'], [os.homedir(), 'C:\\Users\\demo']]
-  .flatMap(([real, shown]) => [[JSON.stringify(real).slice(1, -1), JSON.stringify(shown).slice(1, -1)], [real.replace(/\\/g, '/'), shown.replace(/\\/g, '/')]])
-  .sort((a, b) => b[0].length - a[0].length) : [];
-function demoMask(text) {
-  for (const [real, shown] of DEMO_MASKS) text = text.split(real).join(shown).split(real.toLowerCase()).join(shown);
-  return text;
-}
-
 function send(res, code, body, type = 'application/json; charset=utf-8') {
   res.writeHead(code, { 'Content-Type': type, ...HEADERS });
   const text = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-  res.end(cfg.DEMO && typeof body === 'object' && !Buffer.isBuffer(body) ? demoMask(text) : text);
+  res.end(text);
 }
 
 function readBody(req, limit = 10000) {

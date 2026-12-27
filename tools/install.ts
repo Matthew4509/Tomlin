@@ -116,7 +116,7 @@ async function closeRunning(why: string): Promise<boolean> {
   for (let k = 0, who; !DRY && (who = await answering()) !== 'none'; k++) {
     if (k === 0) say(inst.portTakenLine(process.env.TOMLIN_PORT ?? 8740, who === 'tomlin'));
     if (!rl || k > 60) {
-      say(who === 'tomlin' ? 'It is still running, so nothing was installed. Close it, then run Install TOMLIN.cmd again.' : `Port ${process.env.TOMLIN_PORT ?? 8740} is still in use, so nothing was installed. Close the program using it, then run Install TOMLIN.cmd again.`);
+      say(who === 'tomlin' ? 'It is still running, so nothing was installed. Close it, then run TOMLIN setup again.' : `Port ${process.env.TOMLIN_PORT ?? 8740} is still in use, so nothing was installed. Close the program using it, then run TOMLIN setup again.`);
       return false;
     }
     await rl.question(who === 'tomlin' ? ' Press Enter when its window is closed. ' : ' Press Enter when that program is closed. ');
@@ -285,6 +285,11 @@ async function install() {
   // The app: every file the release holds (src/update.ts), into its own folder beside the earlier ones.
   const files = await appFiles(SRC);
   const dest = await newFolder(P.root, version);
+  // A first install marks the folder before anything goes in, so setup run again after a cut knows it for TOMLIN's.
+  if (!was) await step(`mark ${P.root} as being installed`, async () => {
+    await mkdir(P.root, { recursive: true });
+    await writeFile(join(P.root, inst.INSTALLING), `TOMLIN ${version} is being installed here.\r\n`);
+  });
   say(`Copying TOMLIN ${version} to ${dest} …`);
   await step(`copy ${files.length} files to ${dest}`, async () => {
     for (const f of files) {
@@ -313,6 +318,7 @@ async function install() {
   const name = dest.slice(P.root.length).replace(/^[\\/]+/, '');
   // Written beside it and swapped in, so a kill or a power cut leaves the old current.txt whole, never an empty one.
   await step(`point current.txt at ${name}`, () => writeAtomic(join(P.root, inst.CURRENT), name));
+  await step('clear the being-installed mark', () => rm(join(P.root, inst.INSTALLING), { force: true }));
   await step('remember the install folder', writeLocation);
 
   // Shortcuts: the Start menu always; the desktop if wanted.
@@ -352,7 +358,7 @@ async function install() {
     const script = inst.firewallScript(port, RULE_NAME, OLD_RULE_NAMES);
     await step(`add the firewall rule for port ${port} (as administrator)`, async () => {
       const elevated = `Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','${Buffer.from(script, 'utf16le').toString('base64')}'`;
-      await powershell(elevated).catch(() => say('The firewall rule was not added (permission was not given). In TOMLIN, Network, "Can other PCs reach this one?" Check shows the line to run later.'));
+      await powershell(elevated).catch(() => say('The firewall rule was not added (permission was not given). In TOMLIN, Settings, This PC, "Can other PCs reach this one?" Check shows the line to run later.'));
     });
   }
 
@@ -393,6 +399,15 @@ async function uninstall() {
   // Checked again before anything is removed: an install folder that is the data home, or holds it, is never deleted whole.
   if (inst.holdsHome(P.root, home)) {
     say(`${P.root} also holds your chats, models and backups (${home}), so it is not deleted. Nothing was changed: move your data elsewhere first, or delete only the TOMLIN program files there yourself.`);
+    return 1;
+  }
+  // The install folder is deleted whole: a copy in it that still holds models TOMLIN uses there (kept by an update for
+  // that reason) would go with it. Checked before anything is removed, so nothing is changed when one is found.
+  const withModels = inst.copiesWithModels(P.root);
+  if (withModels.length) {
+    say(`Nothing was changed. Removing TOMLIN deletes ${P.root} whole, and these folders in it still hold models TOMLIN uses there:`);
+    for (const d of withModels) say(`  ${d}`);
+    say(`Move them first (in TOMLIN: Models, Storage), or move the model files into ${join(home, 'models')} yourself. Then remove TOMLIN again.`);
     return 1;
   }
   // --yes answers this one too (a script removing it); deleting the data always needs DELETE typed by hand, below.
@@ -507,6 +522,9 @@ async function status() {
   }
   const rule = process.platform === 'win32' && (await firewallRules()) > 0;
   const sdir = startupDir();
+  // For an update: whether a shortcut is on the desktop now (an update leaves a deleted one deleted), and whether the
+  // installed TOMLIN runs now (the window says it is closed first).
+  const desk = was ? P.desktop ?? (process.platform === 'win32' ? (await powershell("[Environment]::GetFolderPath('Desktop')").catch(() => ({ stdout: '' }))).stdout.trim() : '') : '';
   const lines: Record<string, string> = {
     version: (await versionOf(SRC)) ?? '',
     installed: was?.version ?? '',
@@ -517,6 +535,7 @@ async function status() {
     rule: rule ? 'yes' : 'no',
     autostart: sdir && existsSync(startupFileIn(sdir)) ? 'yes' : 'no',
     user: process.env.USERNAME ?? '',
+    ...(was ? { desktop: desk && [inst.LINK, ...inst.OLD_LINKS].some(n => existsSync(join(desk, n))) ? 'yes' : desk ? 'no' : '', running: (await trayRunning()) ? 'yes' : 'no' } : {}),
   };
   for (const [k, v] of Object.entries(lines)) console.log(`${k}=${v}`);
   if (was) {

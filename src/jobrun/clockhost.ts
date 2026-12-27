@@ -4,6 +4,7 @@
 import * as link from '../link.ts';
 import * as clock from '../clocksync.ts';
 import { log } from '../log.ts';
+import { pcLog } from '../pclog.ts';
 import type { Remote } from '../store.ts';
 import type { Hello } from '../jobrun.ts';
 import { helloHooks } from './links.ts';
@@ -21,7 +22,7 @@ export async function setClockOn(r: Remote, asked: boolean): Promise<{ status: n
     const a = await wireFor(r).ask(clock.CLOCK_DOOR, { time: new Date().toISOString(), ...(asked ? { asked: true } : {}) });
     const said = String(a.said ?? `"${r.name}"'s clock is set to this PC's time.`);
     if (a.set === true) {
-      log.info('clock', `"${r.name}"'s clock was ${clock.gapWords(gap, 'this PC')}: ${asked ? 'set from its card' : 'set by itself ("clock outdate sync [auto]" is on Auto there)'} to this PC's time.`);
+      log.info('clock', `${pcLog(r)}: its clock was ${clock.gapWords(gap, 'this PC')}: ${asked ? 'set from its card' : 'set by itself ("clock outdate sync [auto]" is on Auto there)'} to this PC's time.`);
       // Its next answer teaches the new gap: asked now, so the card shows it at once.
       void link.learnClock(r.url).catch(() => undefined);
     }
@@ -31,7 +32,7 @@ export async function setClockOn(r: Remote, asked: boolean): Promise<{ status: n
     const { status, said } = e as { status?: number; said?: string };
     const words = said || (e as Error).message;
     clock.clockTries.set(r.id, { at: Date.now(), ok: false, said: words });
-    log.warn('clock', `"${r.name}"'s clock (${clock.gapWords(gap, 'this PC')}) was not set: ${words}`);
+    log.warn('clock', `${pcLog(r)}: its clock (${clock.gapWords(gap, 'this PC')}) was not set: ${words}`);
     return { status: status && status >= 400 && status < 600 ? status : 409, body: { error: words } };
   } finally {
     going.delete(r.id);

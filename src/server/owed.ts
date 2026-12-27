@@ -1,23 +1,28 @@
 // Answers a linked PC still owes this PC's chats (src/outbox.ts): kept in data/owed.json from the moment one is asked
 // for until it is in its chat. Collected at Reconnect (the button under the answer), at every start, and once a minute
 // while any are owed. The node keeps each finished answer until it is collected (three days at most).
-import { cleanOwed, owedExpired, owedExpiredWhy, settle, withOwedLine, type Owed } from '../outbox.ts';
+import { cleanOwed, inAlready, owedExpired, owedExpiredWhy, reconnectSaid, settle, withOwedLine, type Collected, type Owed } from '../outbox.ts';
 import { cleanAnswer, isPlain } from '../staff.ts';
-import { takeSuggestion } from '../memory.ts';
+import { INBOX_GROUP, takeSuggestion } from '../memory.ts';
 import type { ChatInfo } from '../chats.ts';
-import { type Routes, byStaff, chats, json, ledger, staff, staffId, store } from './core.ts';
+import { type Routes, byStaff, chats, json, ledger, notebooks, staff, staffId, store } from './core.ts';
 import { cleanUsed, staffOfWho } from '../meter.ts';
 import { jobRoutes } from './jobs.ts';
+import { pageLines } from '../lastwork.ts';
 
 const FILE = 'owed.json';
 
 /**
  * A collected answer tidied as one that came in live is (src/server/chat.ts): a hire's answer is cleaned (a Default
- * hire's is kept as it came), and a "REMEMBER: ..." suggestion comes off (it was for Save / No, which is gone now).
+ * hire's is kept as it came, REMEMBER line and all: it was never sent the rule), and a hire's "REMEMBER: ..." line
+ * comes off as a suggestion, which waits in that hire's Inbox once the answer is in (it is never just dropped).
  */
-function tidyFor(c: ChatInfo, text: string): string {
+export function tidyFor(c: Pick<ChatInfo, 'who'>, text: string): { text: string; suggest: string | null; scope: string } {
   const member = staffId(c.who) ? staff.get(c.who.slice(6)) : undefined;
-  return takeSuggestion(member && !isPlain(member) ? cleanAnswer(text) : text).answer;
+  const scope = member ? `staff:${member.id}` : 'team';
+  if (member && isPlain(member)) return { text, suggest: null, scope };
+  const s = takeSuggestion(member ? cleanAnswer(text) : text);
+  return { text: s.answer, suggest: s.suggest, scope };
 }
 
 export async function owedList(): Promise<Owed[]> {
@@ -75,14 +80,14 @@ let round: Promise<unknown> = Promise.resolve();
  * into its chat. A chat whose stand-in line is missing (this PC stopped before it could write one) gets it first.
  * Says what happened: how many came in, how many are still being written, and which PCs did not answer.
  */
-export function collect(chatId?: string): Promise<{ got: number; working: number; off: string[]; gone: number }> {
+export function collect(chatId?: string): Promise<Collected> {
   const next = round.then(() => collectNow(chatId), () => collectNow(chatId));
   round = next.catch(() => undefined);
   return next;
 }
 
-async function collectNow(chatId?: string): Promise<{ got: number; working: number; off: string[]; gone: number }> {
-  const out = { got: 0, working: 0, off: [] as string[], gone: 0 };
+async function collectNow(chatId?: string): Promise<Collected> {
+  const out: Collected = { got: 0, working: 0, off: [], gone: 0, failed: 0 };
   const owed = (await owedList()).filter(o => (!chatId || o.chatId === chatId) && !live.has(o.rid));
   if (!owed.length) return out;
   // Each chat's mark as the list was read: a chat cleared while this round asks its PC is not written into again.
@@ -117,15 +122,26 @@ async function collectNow(chatId?: string): Promise<{ got: number; working: numb
       if (!out.off.includes(r.name)) out.off.push(r.name);
       continue;
     }
-    const tidy = said.state === 'gone' ? said : { ...said, text: tidyFor(c, said.text) };
-    await store.changeChat(file, lines => settle(lines, o.rid, tidy), marks.get(o.chatId));
+    const tidied = said.state === 'gone' ? null : tidyFor(c, said.text);
+    const tidy = said.state === 'gone' || !tidied ? said : { ...said, text: tidied.text };
+    // In already (CR01): a round before put it in, then could not clear it from owed.json. Not put in, nor counted, again.
+    let already = false;
+    await store.changeChat(file, lines => ((already = inAlready(lines, o.rid)), settle(lines, o.rid, tidy)), marks.get(o.chatId));
     if (said.state === 'working') {
       out.working++;
       continue;
     }
     await dropOwed(o.rid);
+    if (already) {
+      if (said.state !== 'gone') await jobRoutes.owedTaken(r, [o.rid]);
+      continue;
+    }
     if (said.state === 'gone') out.gone++;
-    else {
+    else if (said.state === 'error') {
+      // Stopped part-way there (CR02): its words so far are in, with the note; not counted as one that came in.
+      out.failed++;
+      await jobRoutes.owedTaken(r, [o.rid]);
+    } else {
       // What it used counts for that PC under the chat's project (its own log settles it at the next minute's read).
       const used = cleanUsed(said.done?.usage);
       if (used) {
@@ -133,6 +149,8 @@ async function collectNow(chatId?: string): Promise<{ got: number; working: numb
         byStaff.add(staffOfWho(c.who), used);
       }
       out.got++;
+      // Its REMEMBER line waits in the Inbox, as a live answer's does (src/server/chat.ts); never sent to a model there.
+      if (tidied?.suggest) await notebooks.add(tidied.scope, tidied.suggest, 'suggested', INBOX_GROUP).catch(() => null);
       await jobRoutes.owedTaken(r, [o.rid]);
     }
   }
@@ -145,16 +163,8 @@ export function startOwed(): void {
   setInterval(() => void owedList().then(l => (l.length ? collect() : null)).catch(() => undefined), 60_000).unref();
 }
 
-/** Reconnect's words: what came in, what is still being written, and who did not answer. */
-export function reconnectSaid(r: { got: number; working: number; off: string[]; gone: number }): string {
-  const parts: string[] = [];
-  if (r.got) parts.push(r.got === 1 ? 'The answer came in.' : `${r.got} answers came in.`);
-  if (r.working) parts.push(`${r.working === 1 ? 'It is' : `${r.working} are`} still being written: press Reconnect again in a while (it is also collected by itself once a minute).`);
-  if (r.off.length) parts.push(`${r.off.map(n => `"${n}"`).join(' and ')} did not answer: check that PC is on and TOMLIN is open there, then press Reconnect again.`);
-  if (r.gone && !r.got) parts.push('It could not be collected: see the note under it.');
-  // Nothing left to collect (the answer is in already): nothing said.
-  return parts.join(' ');
-}
+/** Reconnect's words (src/outbox.ts reconnectSaid, where they are tested). */
+export { reconnectSaid };
 
 export const owedPost: Routes = {
   '/api/chat/reconnect': async ({ res, b }) => {
@@ -162,6 +172,6 @@ export const owedPost: Routes = {
     const c = await chats.get(b.chatId);
     if (!c) return json(res, 404, { error: 'That chat is not there any more.' });
     const r = await collect(c.id);
-    return json(res, 200, { ...r, said: reconnectSaid(r), lines: await chats.lines(c.id) });
+    return json(res, 200, { ...r, said: reconnectSaid(r), lines: pageLines(await chats.lines(c.id)) });
   },
 };

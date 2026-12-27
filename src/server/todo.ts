@@ -47,9 +47,8 @@ export const todoPost: Routes = {
   '/api/todo/add': async ({ res, b }) => {
     const p = await projectOf(b.project);
     if (!p) return json(res, 404, notThere);
-    const r = await todo.add({ project: p.ref, name: p.name, size: b.size, note: b.note, zone: b.zone });
-    if (r.ok && (b.every === 'week' || b.every === 'month')) await todo.setCheck(p.ref, b.every, p.name);
-    return say(res, r);
+    // One write: a second write for the check that failed after the row was saved left a row a retry added again (third audit CR03).
+    return say(res, await todo.add({ project: p.ref, name: p.name, size: b.size, note: b.note, zone: b.zone, every: b.every }));
   },
   '/api/todo/set': async ({ res, b }) => say(res, await todo.set(itemId(b.item), { size: b.size, note: b.note, was: b.was })),
   '/api/todo/move': async ({ res, b }) => say(res, await todo.move(itemId(b.item), b.zone, itemId(b.before))),

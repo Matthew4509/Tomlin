@@ -9,7 +9,8 @@
 // Everything here sits in one block: page scripts share one global scope, so no name of this file can clash.
 'use strict';
 {
-  const qp = { timer: 0, /** @type {Record<string, string[]>} */ ticks: {}, sending: false };
+  /** `readFault`: the line under the page says a read failed (a good read clears that, and only that). */
+  const qp = { timer: 0, /** @type {Record<string, string[]>} */ ticks: {}, sending: false, readFault: false };
   const time = n => (n < 60 ? `${n} s` : n < 3600 ? `${Math.floor(n / 60)} min` : `${Math.floor(n / 3600)} h ${Math.floor((n % 3600) / 60)} min`);
 
   function say(text, bad = false) {
@@ -19,7 +20,10 @@
   }
 
   async function read() {
-    const [q, s, setup, split] = await Promise.all([api('/api/queue'), api('/api/staff').catch(() => null), api('/api/jobs/setup').catch(() => null), api('/api/queue/split').catch(() => null)]);
+    // W7: the staff as last known (?known=1): only names, roles and models are used here (the PCs' state is homeUi.pcs),
+    // and the full read waits on every linked PC's hello (about 4 s with PCs off), so the page was empty that long on
+    // opening, and each 4 s read sent a round of hellos.
+    const [q, s, setup, split] = await Promise.all([api('/api/queue'), api('/api/staff?known=1').catch(() => null), api('/api/jobs/setup').catch(() => null), api('/api/queue/split').catch(() => null)]);
     const items = q.items ?? [];
     const draws = new Set((setup?.artists ?? []).map(a => a.id));
     const staff = (s?.staff ?? []).map(m => ({ id: m.id, name: m.name, role: String(m.role ?? ''), model: m.model ?? '', draws: draws.has(m.id) }));
@@ -32,7 +36,9 @@
     }));
     const pcs = [{ id: 'here', label: app.pcLabel?.('here') ?? 'This PC', offline: false },
       ...(homeUi.pcs ?? []).map(p => ({ id: p.id, label: app.pcLabel?.(p.id) ?? p.name, offline: p.activity === 'offline' }))];
-    return { paused: !!q.paused, split: split?.cards ?? [], ...queueColumns(items, jobs, staff, pcs) };
+    const got = queueColumns(items, jobs, staff, pcs);
+    // The off system of a box whose other system answers now is that PC: no empty column of its own (UI walk P1-1, P3-7).
+    return { paused: !!q.paused, split: split?.cards ?? [], ...got, cols: got.cols.filter(c => c.cards.length || !app.pcIsTwin?.(c.id)) };
   }
 
   const card = c => el('li', { class: `qp-card st-${c.state}`, 'data-key': c.key },
@@ -64,11 +70,12 @@
     const box = $('#queue-page-split');
     box.hidden = !cards.length;
     for (const id of Object.keys(qp.ticks)) if (!cards.some(c => c.staff.id === id)) delete qp.ticks[id];
-    box.replaceChildren(...cards.map(c => {
+    // Drawn again every 4 s: the keyboard stays on the same tick or button (data-key).
+    keepPlace(box, () => box.replaceChildren(...cards.map(c => {
       const first = String(c.staff.name).split(/\s+/)[0];
       const ticked = qp.ticks[c.staff.id] ?? c.rows.filter(r => r.ticked).map(r => r.lane);
       const rows = c.rows.map(r => {
-        const pick = el('input', { type: 'checkbox', value: r.lane });
+        const pick = el('input', { type: 'checkbox', value: r.lane, 'data-key': `qp-tick:${c.staff.id}:${r.lane}` });
         pick.checked = r.can && ticked.includes(r.lane);
         pick.disabled = !r.can;
         pick.addEventListener('change', () => {
@@ -78,10 +85,10 @@
         });
         return el('li', { class: `qp-split-row${r.can ? '' : ' off'}` }, el('label', {}, pick, el('span', { text: r.name }), el('span', { class: 'qp-sub', text: r.words })));
       });
-      const go = el('button', { class: 'btn', type: 'button', text: 'Share the queue' });
+      const go = el('button', { class: 'btn', type: 'button', 'data-key': `qp-share:${c.staff.id}`, text: 'Share the queue' });
       go.disabled = !c.rows.some(r => r.can);
       go.addEventListener('click', () => share(c.staff.id, { lanes: qp.ticks[c.staff.id] ?? ticked }));
-      const stop = el('button', { class: 'btn quiet', type: 'button', text: 'Stop sharing' });
+      const stop = el('button', { class: 'btn quiet', type: 'button', 'data-key': `qp-stop:${c.staff.id}`, text: 'Stop sharing' });
       stop.hidden = !c.sharing.length;
       stop.addEventListener('click', () => share(c.staff.id, { stop: true }));
       return el('section', { class: 'qp-split-card', 'aria-label': `Split the queue: ${c.staff.name}` },
@@ -89,7 +96,7 @@
         el('p', { class: 'qp-sub', text: c.line }),
         rows.length ? el('ul', { class: 'qp-split-rows' }, ...rows) : el('p', { class: 'hint', text: 'No other PC is linked to this one.' }),
         el('div', { class: 'qp-split-go' }, go, stop));
-    }));
+    })));
   }
 
   function draw(d) {
@@ -105,12 +112,15 @@
       c.cards.length ? el('ol', { class: 'qp-cards' }, ...c.cards.map(card)) : el('p', { class: 'hint', text: c.offline ? 'Off: nothing can run here.' : 'Nothing lined up.' }))));
   }
 
-  async function refresh() {
+  /** `poll`: the 4 s look: a good answer leaves the line under the page as it is (the answer to Share the queue stays). */
+  async function refresh(poll = false) {
     try {
       draw(await read());
-      say('');
+      if (!poll || qp.readFault) say('');
+      qp.readFault = false;
     } catch (e) {
       say(e.message, true);
+      qp.readFault = true;
     }
   }
 
@@ -118,7 +128,7 @@
     clearTimeout(qp.timer);
     qp.timer = setTimeout(async () => {
       if (homeUi.view !== 'queue') return;
-      await refresh();
+      await refresh(true);
       tick();
     }, 4000);
   }

@@ -49,10 +49,16 @@ set TOMLIN_PREV=
 set TOMLIN_OPEN=
 goto run
 :next
-if not exist next-copy.txt (echo The new version's folder was not named. Start TOMLIN from its folder. & pause & exit /b 1)
+rem With no new copy to start (its folder not named, or gone: a virus scanner can take it), this copy starts again.
+if not exist next-copy.txt (echo The new version's folder was not named. Starting this version again... & set TOMLIN_OPEN=& goto run)
+rem next-copy.txt is UTF-8 (src/server/core.ts): read in that code page, so a folder with an accented letter is found.
+set SM_CP=
+for /f "tokens=2 delims=:." %%c in ('chcp') do set "SM_CP=%%c"
+chcp 65001 >nul
 set /p TOMLIN_NEXT=<next-copy.txt
+if defined SM_CP chcp %SM_CP% >nul
+if not exist "%TOMLIN_NEXT%\src\server.ts" (echo The new version is not in "%TOMLIN_NEXT%". Starting this version again... & del next-copy.txt & set TOMLIN_OPEN=& goto run)
 del next-copy.txt
-if not exist "%TOMLIN_NEXT%\src\server.ts" (echo The new version is not in "%TOMLIN_NEXT%". Start TOMLIN from its folder. & pause & exit /b 1)
 set "TOMLIN_PREV=%CD%"
 cd /d "%TOMLIN_NEXT%"
 rem The new copy runs on its own Node.js when it has one (the PATH above named the first copy's).

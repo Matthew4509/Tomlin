@@ -16,8 +16,8 @@
  */
 const $ = (/** @type {string} */ sel, /** @type {ParentNode} */ root = document) => /** @type {any} */ (root.querySelector(sel));
 const GB = 2 ** 30;
-/** A size in bytes as "3.4 GB". @param {number} n */
-const gb = n => `${(n / GB).toFixed(n >= 10 * GB ? 0 : 1)} GB`;
+/** A size in bytes as "3.4 GB" (public/lib/bytes.js gbShort, the rule src/bytes.ts uses). @param {number} n */
+const gb = n => gbShort(n);
 // el, which makes an element: public/lib/el.js.
 
 /**
@@ -62,7 +62,10 @@ function store(key, value) {
 /**
  * Asks a question on the page in place of a browser pop-up (confirm() can be blocked, and says nothing about where it
  * came from): `box` shows the words and two buttons until one is pressed, then empties. True = the first button.
- * @param {HTMLElement} box
+ * A danger question (the default: a delete, a removal, turning off) starts with the focus on `no`, so a held or
+ * doubled Enter cannot say yes before it is read; a question with danger false starts on `yes`. A key held down is
+ * never taken as a press (askKeys).
+ * @param {HTMLElement & { askOpen?: (() => void) | null, askNo?: (() => void) | null }} box
  * @param {string} text
  * @param {string} yes
  * @param {string} [no]
@@ -71,25 +74,85 @@ function store(key, value) {
  */
 function askHere(box, text, yes, no = 'Cancel', danger = true) {
   return new Promise(done => {
+    const back = askBack(box);
+    askReplace(box, () => done(false));
     const end = ok => {
+      box.askOpen = null;
+      box.askNo = null;
+      back();
       box.replaceChildren();
       box.hidden = true;
       done(ok);
     };
+    box.askNo = () => end(false);
     const go = el('button', { class: `btn ${danger ? 'danger' : 'primary'}`, type: 'button', text: yes, onclick: () => end(true) });
     app.askFor?.(box, () => end(false));
     box.classList.add('page-ask');
     box.setAttribute('role', 'alert');
-    box.replaceChildren(el('span', { text }), go, el('button', { class: 'btn quiet', type: 'button', text: no, onclick: () => end(false) }));
+    const stop = el('button', { class: 'btn quiet', type: 'button', text: no, onclick: () => end(false) });
+    askKeys(box);
+    box.replaceChildren(el('span', { text }), go, stop);
     box.hidden = false;
-    go.focus();
+    (danger ? stop : go).focus();
   });
 }
 
 /**
+ * A key held down repeats its keydown, and on a button each repeat is a press: in a question box only the first one
+ * counts, so Enter held from an earlier field cannot answer a question that has just come up. Set once on each box.
+ * @param {HTMLElement & { askKeysOn?: boolean, askNo?: (() => void) | null }} box
+ */
+function askKeys(box) {
+  if (box.askKeysOn || typeof box.addEventListener !== 'function') return;
+  box.askKeysOn = true;
+  box.addEventListener('keydown', e => {
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+    // Escape answers no, as the gear and the options menu close on it.
+    else if (e.key === 'Escape' && box.askNo) {
+      // Only the question is answered: the gear or menu around it stays open.
+      e.preventDefault();
+      e.stopPropagation?.();
+      box.askNo();
+    }
+  }, true);
+}
+
+/**
+ * Where the focus was before a question came up, given back when it is answered (the buttons that held it go), so a
+ * keyboard user carries on from the same place. A question that replaces an open one keeps the first one's place.
+ * Only taken back while the focus is still in the box or nowhere: a click elsewhere meanwhile keeps its own.
+ * @param {HTMLElement & { askOpen?: (() => void) | null, askBackTo?: Element | null }} box
+ * @returns {() => void}
+ */
+function askBack(box) {
+  if (typeof document === 'undefined') return () => undefined;
+  const to = box.askOpen && box.askBackTo ? box.askBackTo : document.activeElement;
+  box.askBackTo = to;
+  return () => {
+    const now = document.activeElement;
+    const free = !now || now === document.body || box.contains(now);
+    if (box.askBackTo === to) box.askBackTo = null;
+    if (free && to && to !== document.body && to.isConnected && !box.contains(to)) /** @type {HTMLElement} */ (to).focus?.();
+  };
+}
+
+/**
+ * A new question in a box that still holds one answers the old one no (its buttons are about to go), so its caller
+ * never waits on for good. `settle` answers the new one the same way if a third comes.
+ * @param {HTMLElement & { askOpen?: (() => void) | null }} box
+ * @param {() => void} settle
+ */
+function askReplace(box, settle) {
+  const old = box.askOpen;
+  box.askOpen = settle;
+  old?.();
+}
+
+/**
  * askHere with more than one way to say yes: `choices` are {label, value, danger}. The value picked, or null for `no`.
+ * When the first choice is a danger one the focus starts on `no`, as askHere's does.
  * @template T
- * @param {HTMLElement} box
+ * @param {HTMLElement & { askOpen?: (() => void) | null, askNo?: (() => void) | null }} box
  * @param {string} text
  * @param {{ label: string, value: T, danger?: boolean }[]} choices
  * @param {string} [no]
@@ -97,18 +160,26 @@ function askHere(box, text, yes, no = 'Cancel', danger = true) {
  */
 function askPick(box, text, choices, no = 'Cancel') {
   return new Promise(done => {
+    const back = askBack(box);
+    askReplace(box, () => done(null));
     const end = value => {
+      box.askOpen = null;
+      box.askNo = null;
+      back();
       box.replaceChildren();
       box.hidden = true;
       done(value);
     };
+    box.askNo = () => end(null);
     const buttons = choices.map(c => el('button', { class: `btn ${c.danger ? 'danger' : 'primary'}`, type: 'button', text: c.label, onclick: () => end(c.value) }));
     app.askFor?.(box, () => end(null));
     box.classList.add('page-ask');
     box.setAttribute('role', 'alert');
-    box.replaceChildren(el('span', { text }), ...buttons, el('button', { class: 'btn quiet', type: 'button', text: no, onclick: () => end(null) }));
+    const stop = el('button', { class: 'btn quiet', type: 'button', text: no, onclick: () => end(null) });
+    askKeys(box);
+    box.replaceChildren(el('span', { text }), ...buttons, stop);
     box.hidden = false;
-    buttons[0].focus();
+    (choices[0]?.danger ? stop : buttons[0]).focus();
   });
 }
 
@@ -143,6 +214,23 @@ function sayHere(box, text) {
   close.focus();
 }
 
+/**
+ * Where "Skip to page" goes: the part of the page on screen now (Home, Network, Settings, the chat ...), the first child
+ * of the shell after the left panel that shows. Null when none does.
+ * @param {Element} shell
+ * @returns {HTMLElement | null}
+ */
+function skipTarget(shell) {
+  return /** @type {HTMLElement | null} */ ([...shell.children].find(c => !c.matches('.rail') && c.getClientRects().length > 0) ?? null);
+}
+document.querySelector('.skip-link')?.addEventListener('click', e => {
+  const to = skipTarget($('#shell'));
+  if (!to) return;
+  e.preventDefault();
+  if (!to.hasAttribute('tabindex')) to.setAttribute('tabindex', '-1');
+  to.focus();
+});
+
 /** The box under the top bar for its questions and messages (it floats, so the page below does not move). */
 function barBox() {
   const box = $('#bar-ask');
@@ -155,12 +243,6 @@ const HIRE_FIRST = 'Hire someone first: Connect loads the model the person you t
 const STATE_TEXT = { disconnected: 'Disconnected', loading: 'Loading…', connected: 'Connected', unloading: 'Unloading…', failed: 'Failed' };
 const DEVICE_TEXT = { cpu: 'CPU', vulkan: 'graphics chip (Vulkan)', cuda: 'NVIDIA card (CUDA)' };
 
-/**
- * What the page knows now, and the hooks the scripts hang on it for each other (app.copyText, app.avatar, ...).
- * Each script adds its own, so beyond the three made at the start the shape is open. `status` and `models` are the last
- * /api/status and /api/models answers (null until the first one); `onStatus` is called with each new status.
- * @type {{ status: any, models: any, onStatus: ((status: any) => void)[], [hook: string]: any }}
- */
 /**
  * What the page knows now, and the hooks the scripts hang on it for each other (app.copyText, app.avatar, ...).
  * Each script adds its own, so beyond the three made at the start the shape is open. `status` and `models` are the last
@@ -206,11 +288,14 @@ function toolMarks(x) {
     g.broken ? el('span', { class: 'tool-mark tool-untested', title: g.broken.tip, text: g.broken.label }) : null,
     g.sees ? el('span', { class: 'tool-mark tool-sees', title: 'It can see pictures: its vision file is beside it.', text: 'Sees pictures' }) : null].filter(Boolean);
 }
-const TOOL_LEVELS = [['any', 'Any'], ['basic', 'Basic or better'], ['full', 'Full']];
-/** Whether a model passes the Tools filter: Any, Basic or better, or Full. Not tested and No tools pass only Any. */
+// One Tools choice: Uses tools is what the file says (a place for tools in its chat format); Basic and Full only what a
+// tools test or a published score says.
+const TOOL_LEVELS = [['any', 'Any'], ['file', 'Uses tools'], ['basic', 'Basic or better (tested)'], ['full', 'Full (tested)']];
+/** Whether a model passes the Tools filter. Not tested passes Any and Uses tools (when its file has tools); No tools only Any. */
 function toolLevelPass(x, level) {
   if (!level || level === 'any') return true;
   const g = toolGroupOf(x).group;
+  if (level === 'file') return g === 'basic' || g === 'full' || x?.caps?.tools === true;
   return level === 'full' ? g === 'full' : g === 'basic' || g === 'full';
 }
 /** The Tools filter: a label and a drop-down (Any / Basic or better / Full); `set` is called with the word picked. */
@@ -220,6 +305,10 @@ function toolFilter(id, level, set) {
   sel.value = level;
   sel.addEventListener('change', () => set(sel.value));
   return el('label', { class: 'field tool-filter' }, el('span', { text: 'Tools' }), sel);
+}
+/** The Tools choice as the list's heading says it ('' for Any). */
+function toolLevelText(level) {
+  return level && level !== 'any' ? (TOOL_LEVELS.find(([v]) => v === level)?.[1] ?? '') : '';
 }
 /**
  * The "Show hidden" tick of one pick list (`id` names it: the same element is given back each time, to be put beside
@@ -249,9 +338,6 @@ function hiddenTick(id, any) {
 const pair = (used, total) => `${(used / GB).toFixed(used >= 10 * GB ? 0 : 1)} / ${(total / GB).toFixed(total >= 10 * GB ? 0 : 1)} GB`;
 
 /** A ring in the top bar: filled to `fraction`, a short value inside, the whole story in its tooltip. */
-function meter(id, fraction, text, title) {
-  meterOf(id, fraction, text, title);
-}
 function meterOf(id, fraction, text, title) {
   const m = $(`#${id}`);
   m.classList.remove('off');
@@ -358,7 +444,7 @@ const shortModel = name => String(name ?? '').replace(/\.gguf$/i, '').replace(/[
 /** A linked PC beside this one on the bar: its name with the model loaded there under it, then its own four rings. */
 function drawPcBar(r) {
   const there = ` on "${r.name}"`;
-  const meter = (id, ...rest) => meterOf(id.replace(/^m-/, 'n-'), ...rest);
+  const pcRing = (id, ...rest) => meterOf(id.replace(/^m-/, 'n-'), ...rest);
   $('#bar-pc-name').textContent = r.name;
   // What that PC says is loaded there (r.loaded, null when it did not say), never the hire's choice (r.chosen).
   const ld = r.loaded;
@@ -385,11 +471,11 @@ function drawPcBar(r) {
   const st = r.state === 'on' ? r.stats : null;
   if (!st) {
     const why = r.state === 'old' ? `Its TOMLIN is too old to share its meters: update it.` : `It is not answering just now.`;
-    for (const [id, k] of [['m-cpu', 'CPU'], ['m-gpubusy', 'GPU'], ['m-ram', 'RAM'], ['m-gpu', 'Graphics memory']]) meter(id, 0, '–', `${k}${there}: ${why}`);
+    for (const [id, k] of [['m-cpu', 'CPU'], ['m-gpubusy', 'GPU'], ['m-ram', 'RAM'], ['m-gpu', 'Graphics memory']]) pcRing(id, 0, '–', `${k}${there}: ${why}`);
     return;
   }
-  meter('m-cpu', st.cpu / 100, `${st.cpu}%`, `CPU${there}: ${st.cpu}%`);
-  meter('m-ram', st.ram.total ? st.ram.used / st.ram.total : 0, pct(st.ram.used, st.ram.total), `RAM${there}: ${st.ram.total ? pair(st.ram.used, st.ram.total) : gb(st.ram.used)} in use`);
+  pcRing('m-cpu', st.cpu / 100, `${st.cpu}%`, `CPU${there}: ${st.cpu}%`);
+  pcRing('m-ram', st.ram.total ? st.ram.used / st.ram.total : 0, pct(st.ram.used, st.ram.total), `RAM${there}: ${st.ram.total ? pair(st.ram.used, st.ram.total) : gb(st.ram.used)} in use`);
   const g = st.gpu;
   const off = (id, title) => meterOff(id.replace(/^m-/, 'n-'), title);
   if (!g) {
@@ -401,8 +487,8 @@ function drawPcBar(r) {
     off('m-gpubusy', `GPU${there}: disconnected: ${unreadWhy(g.name)}.`);
     if (g.unread === 'all') return off('m-gpu', `Graphics memory${there}: disconnected: ${unreadWhy(g.name)}.`);
   }
-  meter('m-gpu', g.total ? g.used / g.total : 0, g.total ? pct(g.used, g.total) : gb(g.used), `Graphics memory${there}, ${g.name}: ${g.total ? pair(g.used, g.total) : gb(g.used)} in use${g.shared ? ' (built into the processor: it borrows from RAM)' : ''}`);
-  if (!g.unread) meter('m-gpubusy', (g.busy ?? 0) / 100, g.busy == null ? '–' : `${g.busy}%`, g.busy == null ? `How hard ${g.name}${there} is working: not read yet` : `How hard ${g.name}${there} is working: ${g.busy}%`);
+  pcRing('m-gpu', g.total ? g.used / g.total : 0, g.total ? pct(g.used, g.total) : gb(g.used), `Graphics memory${there}, ${g.name}: ${g.total ? pair(g.used, g.total) : gb(g.used)} in use${g.shared ? ' (built into the processor: it borrows from RAM)' : ''}`);
+  if (!g.unread) pcRing('m-gpubusy', (g.busy ?? 0) / 100, g.busy == null ? '–' : `${g.busy}%`, g.busy == null ? `How hard ${g.name}${there} is working: not read yet` : `How hard ${g.name}${there} is working: ${g.busy}%`);
 }
 
 function drawBar(s) {
@@ -414,18 +500,18 @@ function drawBar(s) {
   $('header.bar').setAttribute('aria-label', pcBar ? `This PC, and "${pcBar.name}" (a linked PC)` : 'This PC');
   if (pcBar) drawPcBar(pcBar);
   const h = s.hardware;
-  meter('m-cpu', h.cpu.percent / 100, `${h.cpu.percent}%`, `CPU ${h.cpu.percent}%. ${h.cpu.name}: ${h.cpu.cores} cores, ${h.cpu.threads} threads`);
-  meter('m-ram', h.ram.used / h.ram.total, pct(h.ram.used, h.ram.total), `RAM: ${pair(h.ram.used, h.ram.total)} in use`);
+  meterOf('m-cpu', h.cpu.percent / 100, `${h.cpu.percent}%`, `CPU ${h.cpu.percent}%. ${h.cpu.name}: ${h.cpu.cores} cores, ${h.cpu.threads} threads`);
+  meterOf('m-ram', h.ram.used / h.ram.total, pct(h.ram.used, h.ram.total), `RAM: ${pair(h.ram.used, h.ram.total)} in use`);
   const unread = h.gpu?.unread;
-  if (unread) meterOff('m-gpubusy', `GPU: disconnected: ${unreadWhy(h.gpu.name.replace(/\(R\)|\(TM\)/gi, ''))}.`);
-  if (unread === 'all') meterOff('m-gpu', `Graphics memory: disconnected: ${unreadWhy(h.gpu.name.replace(/\(R\)|\(TM\)/gi, ''))}.`);
+  if (unread) meterOff('m-gpubusy', `GPU: disconnected: ${unreadWhy(String(h.gpu.name ?? 'the graphics chip').replace(/\(R\)|\(TM\)/gi, ''))}.`);
+  if (unread === 'all') meterOff('m-gpu', `Graphics memory: disconnected: ${unreadWhy(String(h.gpu.name ?? 'the graphics chip').replace(/\(R\)|\(TM\)/gi, ''))}.`);
   if (h.gpu && unread !== 'all') {
     const total = h.gpu.total;
-    const chip = h.gpu.name.replace(/\(R\)|\(TM\)/gi, '');
-    meter('m-gpu', total ? h.gpu.used / total : 0, total ? pct(h.gpu.used, total) : gb(h.gpu.used),
+    const chip = String(h.gpu.name ?? 'the graphics chip').replace(/\(R\)|\(TM\)/gi, '');
+    meterOf('m-gpu', total ? h.gpu.used / total : 0, total ? pct(h.gpu.used, total) : gb(h.gpu.used),
       `Graphics memory, ${chip}: ${total ? pair(h.gpu.used, total) : gb(h.gpu.used)} in use${h.gpu.shared ? '. Built into the processor, it borrows from RAM (Windows lets it take up to half), so this is also counted in RAM' : ''}. How hard the chip works is the GPU ring.`);
     const busy = h.gpu.busy;
-    if (!unread) meter('m-gpubusy', (busy ?? 0) / 100, busy === null || busy === undefined ? '–' : `${busy}%`,
+    if (!unread) meterOf('m-gpubusy', (busy ?? 0) / 100, busy === null || busy === undefined ? '–' : `${busy}%`,
       busy === null || busy === undefined
         ? `How hard ${chip} is working: not read yet (Windows' counters start a few seconds after TOMLIN).`
         : `How hard ${chip} is working: ${busy}% (its busiest part, as Task Manager counts it). TOMLIN's models: ${h.gpu.models ?? 0}%.${h.gpu.shared ? ' It shares the processor chip\'s power and heat, so a busy GPU can slow the CPU too.' : ''}`);
@@ -497,7 +583,8 @@ $('#loaded').addEventListener('click', async e => {
     await api('/api/apps', { action: 'pause-here', on: b.dataset.on === '1' });
   } catch (err) {
     b.disabled = false;
-    b.title = `Not changed: ${err.message}`;
+    // Said under the bar, as Drop's failure is: the chips are drawn again within a second, so a tooltip would go with them.
+    sayHere(barBox(), `App jobs were not ${b.dataset.on === '1' ? 'paused' : 'let run again'}: ${err.message}`);
   }
 });
 $('#loaded').addEventListener('click', async e => {
@@ -574,7 +661,12 @@ function drawPane(name, v) {
   // Pressable with no model picked: the press says why (a greyed button explains nothing in Firefox or on a phone).
   p.connect.disabled = v.state === 'unloading';
   // While loaded, the list shows what is loaded (it may have been loaded by another program through the API).
-  if (on && v.model && p.model.value !== v.model && [...p.model.options].some(o => o.value === v.model)) p.model.value = v.model;
+  // The gear's context sizes are for the picked model, so they are drawn again when the list moves to another one.
+  if (on && v.model && p.model.value !== v.model && [...p.model.options].some(o => o.value === v.model)) {
+    p.model.value = v.model;
+    drawFit(name);
+    if (name === 'chat') drawContext();
+  }
   p.model.disabled = on || v.state === 'unloading';
   p.device.disabled = on || v.state === 'unloading';
 
@@ -668,12 +760,25 @@ function modelTag(m, pane) {
   return m.fit?.level === 'no' ? ' (too big now)' : m.fit?.level === 'tight' ? ' (tight)' : '';
 }
 
+/** The saved model of each pane at the last /api/models read, so a change made elsewhere is seen (keptModel). */
+const savedModels = { chat: undefined, image: undefined };
+/**
+ * The model a pane's list keeps after a read: this window's pick, unless the saved model changed since the last read
+ * (another window, the phone or the API picked another), then the saved one. The first read takes the pick, else the saved.
+ */
+function keptModel(seen, picked, saved) {
+  if (seen !== undefined && saved !== seen) return saved || picked;
+  return picked || saved;
+}
+
 async function loadModels() {
   app.models = await api('/api/models');
   for (const name of ['chat', 'image']) {
     const p = panes[name];
     const list = app.models[name];
-    const keep = p.model.value || app.models.settings[name].model;
+    const saved = app.models.settings[name].model;
+    const keep = keptModel(savedModels[name], p.model.value, saved);
+    savedModels[name] = saved;
     p.model.replaceChildren();
     // A hidden model is offered once "Show hidden" is ticked (beside the list), or while it is the one picked.
     const tick = hiddenTick(`show-hidden-${name}`, list.some(m => m.hidden));
@@ -735,6 +840,8 @@ function drawContext() {
   // A hire whose model runs on a linked PC: the box is about that PC, never this one's (drawFar, below).
   $('#pane-chat').classList.toggle('far-chat', !!app.farChat);
   $('#far-head').hidden = !app.farChat;
+  // The note about this PC's settings is for the model picked now: never words left from another chat's (UI walk P1-2).
+  drawShared(null);
   if (app.farChat) return drawFar(app.farChat);
   $('#ctx-kvram').disabled = $('#ctx-draft').disabled = $('#ctx-runner').disabled = false;
   const m = (app.models?.chat ?? []).find(x => x.id === panes.chat.model.value);
@@ -846,7 +953,7 @@ async function saveContext() {
 }
 
 // ---- A hire whose model runs on a linked PC: the gear is about that PC (POST /api/network/far-settings, lib/farsettings.js) ----
-const far = { key: '', data: /** @type {any} */ (null), at: 0, busy: false, drawn: '' };
+const far = { key: '', data: /** @type {any} */ (null), at: 0, busy: '', drawn: '' };
 const farKey = f => `${f.pc}|${f.model}`;
 /** What that PC says about the hire's model, asked again after 15 seconds or when forced; drawn when it comes. */
 async function loadFar(force = false) {
@@ -854,14 +961,19 @@ async function loadFar(force = false) {
   if (!f) return;
   const key = farKey(f);
   if (far.key !== key) Object.assign(far, { key, data: null, at: 0, drawn: '' });
-  if (far.busy || (!force && far.data && Date.now() - far.at < 15000)) return;
-  far.busy = true;
+  // busy holds the key being asked about, so a switch to another hire or PC can ask at once.
+  if (far.busy === key || (!force && far.data && Date.now() - far.at < 15000)) return;
+  far.busy = key;
+  let data;
   try {
-    far.data = f.model ? await api('/api/network/far-settings', { pc: f.pc, model: f.model }) : { reachable: true, model: null };
+    data = f.model ? await api('/api/network/far-settings', { pc: f.pc, model: f.model }) : { reachable: true, model: null };
   } catch (err) {
-    far.data = { reachable: false, said: `${f.name}'s settings could not be read: ${err.message}` };
+    data = { reachable: false, said: `${f.name}'s settings could not be read: ${err.message}` };
   }
-  far.busy = false;
+  if (far.busy === key) far.busy = '';
+  // The chat moved to another hire or PC while this was asked: its answer is not that one's, so it is dropped.
+  if (far.key !== key) return;
+  far.data = data;
   far.at = Date.now();
   // Drawn again only when its answer differs, so a list being chosen from is not rebuilt under the hand.
   const now = JSON.stringify(far.data);
@@ -976,37 +1088,97 @@ const hireModelHere = m => {
   return m.active && list.includes(m.active) ? m.active : m.model && !String(m.model).startsWith('remote:') ? m.model : null;
 };
 const shared = { at: 0, data: /** @type {any} */ (null) };
+/**
+ * This PC as every page names it (app.pcLabel, public/home.js: the name you gave it, else its make, else "My PC"), not
+ * its node name, which is "Worker PC" on a PC that is not a node (UI walk P1-2).
+ */
+const herePc = () => app.pcLabel?.('here') || 'this PC';
 /** This PC's name and the hires who run on the model here, from /api/staff (read again after 15 seconds). */
 async function sharers(id) {
   if (!shared.data || Date.now() - shared.at > 15000) {
     // known=1: linked PCs as they said last, so this never waits on them.
-    const [d, node] = await Promise.all([api('/api/staff?known=1'), api('/api/nodes').catch(() => null)]);
-    shared.data = { staff: d?.staff ?? [], pc: String(node?.name ?? '').trim() || 'this PC' };
+    const d = await api('/api/staff?known=1');
+    shared.data = { staff: d?.staff ?? [] };
     shared.at = Date.now();
   }
   const d = shared.data;
-  return { pc: d.pc, names: d.staff.filter(m => hireModelHere(m) === id).map(m => m.name) };
+  return { pc: herePc(), names: d.staff.filter(m => hireModelHere(m) === id).map(m => m.name) };
 }
-/** The folded note at the top of this PC's model settings: they are for this model on this PC, shared by everyone on it. */
+/**
+ * The folded note at the top of this PC's model settings: they are for this model on this PC, shared by everyone on it.
+ * `m` null (a model on a linked PC, or none): the note is emptied, so no other model's words are left in it.
+ */
 function drawShared(m) {
   const words = $('#ctx-shared-words');
-  const say = pc => { words.textContent = `These settings are for ${m.name} on ${pc}. Every staff member and chat that uses this model here gets them.`; };
-  say('this PC');
-  sharers(m.id).then(s => { if (panes.chat.model.value === m.id) say(s.pc); }).catch(() => {});
+  words.textContent = m ? `These settings are for ${m.name} on ${herePc()}. Every staff member and chat that uses this model here gets them.` : '';
 }
 /**
  * Loads a model (Connect). On a node, when that would push out a model a linked PC is using, "Using this can impact
- * connected users" is asked first; Cancel leaves everything as it was.
+ * connected users" is asked first; Cancel leaves everything as it was. With another chat model loaded, the load's own
+ * window asks first (askLoad).
  */
 async function loadModel(id, body) {
   const url = `/api/models/${encodeURIComponent(id)}/load`;
   try {
-    return await api(url, body);
+    return await api(url, { ...body, ask: true });
   } catch (e) {
+    // Another chat model answering, or one loaded and idle (src/loadrules.ts): asked in a window, then sent again with
+    // the choice. Closed or Cancel: nothing is loaded, and the card says why.
+    if (e.data?.loadAsk) {
+      const ask = e.data.loadAsk;
+      const decide = await askLoad(ask);
+      if (!decide) throw new Error(ask.cancel || 'Not loaded. Nothing changed.');
+      if (body?.decide) throw new Error(e.message);
+      return loadModel(id, { ...body, decide });
+    }
     if (!e.data?.impact) throw e;
-    if (await app.agreeImpact(e.data.impact)) return api(url, { ...body, agree: true });
+    // Agreed: sent again the same way, so the load's own window can still ask after it (the server asks each once).
+    if (!body?.agree && (await app.agreeImpact(e.data.impact))) return loadModel(id, { ...body, agree: true });
     throw new Error('Not loaded: left as it was, so the linked PC keeps its model.');
   }
+}
+
+/**
+ * The load's window: another model answering asks Load anyway, Load when it's done or Cancel; one loaded and idle asks
+ * to drop it, and goes ahead when its countdown runs out. The choice ('anyway', 'when-done', 'drop'), or null for
+ * Cancel or the window closed.
+ * @param {{ kind: 'active' | 'idle', title: string, text: string, seconds?: number }} ask
+ * @returns {Promise<string | null>}
+ */
+function askLoad(ask) {
+  return new Promise(resolve => {
+    const dlg = /** @type {HTMLDialogElement & { askOpen?: (() => void) | null }} */ ($('#loadask-dlg'));
+    $('#loadask-title').textContent = ask.title;
+    $('#loadask-text').textContent = ask.text;
+    let done = false;
+    let timer = 0;
+    const end = (/** @type {string | null} */ v) => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      dlg.askOpen = null;
+      if (dlg.open) dlg.close();
+      resolve(v);
+    };
+    // A second question while this window is open answers the first no, as the other windows do.
+    askReplace(dlg, () => end(null));
+    const button = (/** @type {string} */ text, /** @type {string | null} */ value, primary = false) => el('button', { class: `btn${primary ? ' primary' : ''}`, type: 'button', text, onclick: () => end(value) });
+    if (ask.kind === 'active') {
+      $('#loadask-buttons').replaceChildren(button('Load anyway', 'anyway', true), button("Load when it's done", 'when-done'), button('Cancel', null));
+    } else {
+      let left = Math.max(1, Number(ask.seconds) || 20);
+      const words = () => `Drop and load (${left} s)`;
+      const go = button(words(), 'drop', true);
+      $('#loadask-buttons').replaceChildren(go, button('Cancel', null));
+      timer = window.setInterval(() => {
+        left -= 1;
+        if (left <= 0) end('drop');
+        else go.textContent = words();
+      }, 1000);
+    }
+    dlg.onclose = () => end(null);
+    if (!dlg.open) dlg.showModal();
+  });
 }
 
 /**
@@ -1075,6 +1247,26 @@ async function offerElsewhere(box) {
   } else if (person && (d?.hireChoices?.chat ?? []).some(c => String(c.id).startsWith('remote:') && c.ok !== false)) {
     row.append(el('button', { class: 'btn primary', type: 'button', text: 'Choose a model on another PC', title: `Edit staff, at ${person.name}'s model: pick a PC, then a model on it`, onclick: () => app.editStaff?.(id) }));
   }
+  // None on any PC to use: Help's own small file for this PC (src/helpoffer.ts), one download for a first chat, Help and
+  // the runner test; Import models for a .gguf already downloaded.
+  if (!there && !row.childElementCount) {
+    const o = await api('/api/starter-model').catch(() => null);
+    if (o?.pick) {
+      const get = el('button', { class: 'btn primary', type: 'button', text: `Download ${o.pick.name} (${gb(o.pick.bytes)})`, title: `${o.note} ${o.why}`, onclick: async () => {
+        get.disabled = true;
+        try {
+          await api('/api/chatmodels/get', { repo: o.pick.repo, rev: o.pick.rev, name: o.pick.name });
+          app.refreshDownloads?.();
+          showFault(box, `Downloading ${o.pick.name} from Hugging Face: it shows in the list beside Connect once it is here (follow it on the Models page).`);
+        } catch (err) {
+          get.disabled = false;
+          showFault(box, err.message);
+        }
+      } });
+      row.append(get, el('button', { class: 'btn', type: 'button', text: 'Import models', title: 'A .gguf you downloaded yourself, or models from LM Studio or another program', onclick: () => app.openModels?.('import') }));
+      box.append(el('p', { class: 'hint', text: o.note }));
+    }
+  }
   row.append(el('button', { class: 'btn', type: 'button', text: 'Open Models', onclick: () => app.openModels?.() }));
   if (!box.hidden) box.append(row);
 }
@@ -1122,10 +1314,14 @@ async function drawRunner(m) {
     row.hidden = true;
     return;
   }
-  try {
-    runnerPins ??= (await api('/api/runner-pins')).pins;
-  } catch {
-    runnerPins = [];
+  if (!runnerPins) {
+    try {
+      runnerPins ??= (await api('/api/runner-pins')).pins;
+    } catch {
+      runnerPins = [];
+    }
+    // Another model was picked while the runners were read: its own drawRunner fills the list, not this one.
+    if (panes.chat.model.value !== m.id) return;
   }
   const cards = runnerPins.filter(p => p.device !== 'cpu');
   // Only a PC with more than one card runner to choose from.
@@ -1139,7 +1335,6 @@ async function drawRunner(m) {
 
 /** The guided notice under the gear's Test now after a fail (one at a time). */
 /** @type {HTMLElement | null} */
-/** @type {HTMLElement | null} */
 let runnerNotice = null;
 $('#ctx-runner-test').addEventListener('click', async () => {
   const id = panes.chat.model.value;
@@ -1150,7 +1345,7 @@ $('#ctx-runner-test').addEventListener('click', async () => {
     said.textContent = 'Pick a runner in the list first (Auto is not one runner).';
     return;
   }
-  if (!confirm(`Test this model on ${p.name}?\n\nTOMLIN loads it on that runner only, asks a short question, has it write a short answer, then gives it a long prompt (about 3,000 tokens). It passes when every answer comes back and the runner is still running. Chats wait meanwhile; the models that were loaded are loaded again afterwards. Nothing is changed.`)) return;
+  if (!(await askHere($('#ctx-runner-ask'), `Test this model on ${p.name}? TOMLIN loads it on that runner only, asks a short question, has it write a short answer, then gives it a long prompt (about 3,000 tokens). It passes when every answer comes back and the runner is still running. Chats wait meanwhile; the models that were loaded are loaded again afterwards. Nothing is changed.`, 'Test it', 'Not now', false))) return;
   const btn = $('#ctx-runner-test');
   btn.disabled = true;
   runnerNotice?.remove();
@@ -1224,7 +1419,6 @@ function drawTry() {
 }
 // One chain of asks at a time: each press of Try or Stop starts it again instead of adding another.
 /** @type {number | null} */
-/** @type {number | null} */
 let tryTimer = null;
 function pollTryIn(ms) {
   clearTimeout(tryTimer);
@@ -1235,6 +1429,8 @@ async function pollTry() {
   try {
     app.tryNow = (await api('/api/place/try')).job;
   } catch {
+    // A missed answer while a try runs is asked again, so the button does not stay on "Stop trying" after it ended.
+    if (app.tryNow?.state === 'running') pollTryIn(5000);
     return;
   }
   drawTry();
@@ -1313,7 +1509,9 @@ for (const name of ['chat', 'image']) {
         }
         // In the host's chat, the model connected there becomes the host's own (chats.js).
         if (name === 'chat') await app.chatModelPicked?.(p.model.value);
-        await loadModel(p.model.value, { device: p.device.value, threads: Number(p.threads.value) || 0 });
+        const got = await loadModel(p.model.value, { device: p.device.value, threads: Number(p.threads.value) || 0 });
+        // Load when it's done: a Load line in the queue, said under the card.
+        if (got?.said) showFault(p.said, got.said);
       }
     } catch (error) {
       showFault(p.said, error.message);
@@ -1370,37 +1568,48 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    const s = await api('/api/status');
+    let s;
+    try {
+      s = await api('/api/status');
+    } catch {
+      // Only a status that could not be fetched is the server being lost; a part that fails to draw is not.
+      serverLost = true;
+      $('#loaded').replaceChildren(el('span', { class: 'chip chip-down' }, 'TOMLIN is not answering (it may be restarting after an update).', el('br'), 'If it does not come back, close this window and open TOMLIN again.'));
+      return;
+    }
     app.status = s;
     if (serverLost) {
       serverLost = false;
       app.chatAgain().then(showChat).catch(() => undefined);
       app.loadChats?.();
     }
-    drawBar(s);
-    drawMax();
-    for (const name of ['chat', 'image']) {
-      drawPane(name, s.panes[name]);
-      threadsHint(name);
-    }
-    // A pane that just connected or disconnected changes what fits: refresh the lists.
-    const states = { chat: s.panes.chat.state, image: s.panes.image.state };
-    if (states.chat !== lastStates.chat || states.image !== lastStates.image) {
-      lastStates = states;
-      await loadModels().catch(() => undefined);
-    }
     // Each part drawn from the status on its own: one that fails is written to the console, and is not taken for the
     // server being lost (that fetched the open chat again every second: it jumped to the end while being scrolled).
-    for (const f of app.onStatus) {
+    const part = f => {
       try {
-        f(s);
+        f();
       } catch (e) {
         console.error('A part of the page could not follow the status:', e);
       }
+    };
+    part(() => drawBar(s));
+    part(() => drawMax());
+    for (const name of ['chat', 'image']) {
+      part(() => drawPane(name, s.panes[name]));
+      part(() => threadsHint(name));
     }
-  } catch {
-    serverLost = true;
-    $('#loaded').replaceChildren(el('span', { class: 'chip chip-down' }, 'TOMLIN is not answering (it may be restarting after an update).', el('br'), 'If it does not come back, close this window and open TOMLIN again.'));
+    // A pane that just connected or disconnected changes what fits: refresh the lists. The states are kept only once
+    // the lists came, so a list that failed is asked for again on the next poll.
+    const states = { chat: s.panes?.chat?.state, image: s.panes?.image?.state };
+    if (states.chat !== lastStates.chat || states.image !== lastStates.image) {
+      try {
+        await loadModels();
+        lastStates = states;
+      } catch {
+        /* asked again on the next poll */
+      }
+    }
+    for (const f of app.onStatus) part(() => f(s));
   } finally {
     polling = false;
   }
@@ -1415,27 +1624,34 @@ poll();
 function formatted(text) {
   // A tool call the model wrote as text (GLM's <tool_call>…</tool_call>, cut off or whole) is not words for the person.
   text = String(text ?? '').replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/g, '').trimEnd();
+  // A "[Done in this answer: …]" line the model wrote is shown as its own words, never as TOMLIN's record (lib/chatwords.js).
+  text = modelTraceMarked(text);
   const frag = document.createDocumentFragment();
   const inline = (line, into) => {
     let at = 0;
-    for (const m of line.matchAll(/(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|`[^`]+`)/g)) {
-      into.append(line.slice(at, m.index));
-      const t = m[0];
+    // **bold** and `code` (m[1]), or *italic* (m[3]): no space just inside either star, and no letter or digit just
+    // outside, so "*.js and *.ts" and "5*3 and 4*2" keep their stars. The character before an italic is matched (m[2])
+    // rather than looked behind for, which Safari before 16.4 cannot read.
+    const marks = /(\*\*[^*]+\*\*|`[^`]+`)|(^|[^\w*])(\*[^*\s](?:[^*]*[^*\s])?\*)(?![\w*])/g;
+    for (const m of line.matchAll(marks)) {
+      const start = m.index + (m[2] ?? '').length;
+      const t = m[1] ?? m[3];
+      into.append(line.slice(at, start));
       into.append(t.startsWith('**') ? el('strong', { text: t.slice(2, -2) }) : t.startsWith('`') ? el('code', { text: t.slice(1, -1) }) : el('em', { text: t.slice(1, -1) }));
-      at = m.index + t.length;
+      at = start + t.length;
     }
     into.append(line.slice(at));
   };
-  // Text, then each code block as [its language, its code, the text after]: a finished block (one whose closing fence
-  // has come) gets a Save button, which guesses the file name from the line above it and the language.
-  const bits = text.split(/```([^\n]*)\n?/);
+  // Text and code blocks in order (lib/codesave.js codeParts): a finished block (one whose closing fence has come) gets
+  // a Save button, which guesses the file name from the line above it and the language. The words after a block are
+  // drawn too (a split on every fence lost them, and drew a second block's language as its code).
   const drawCode = (code, lang, before, done) => {
     const pre = el('pre', { class: 'code', text: code.replace(/\n$/, '') });
     frag.append(done && code.trim() ? el('div', { class: 'code-wrap' }, pre, codeSaveButton(code.replace(/\n$/, ''), lang, before)) : pre);
   };
-  bits.forEach((part, i) => {
-    if (i % 3 === 1) return;
-    if (i % 3 === 2) return void drawCode(part, bits[i - 1], bits[i - 2], i + 1 < bits.length);
+  codeParts(text).forEach(bit => {
+    if (bit.kind === 'code') return void drawCode(bit.code, bit.lang, bit.before, bit.done);
+    const part = bit.text;
     /** @type {HTMLElement | null} */
     let list = null;
     for (const line of part.split('\n')) {
@@ -1514,7 +1730,8 @@ function codeSaveFault(text) {
 /** The button says what will happen: Save a new file, or Replace one that is there (the old one kept as .bak). */
 function codeSaveLabel() {
   const name = $('#code-save-name').value.trim().replace(/\\/g, '/').replace(/^\/+/, '');
-  const there = codeSaving.files.has(name);
+  // Windows file names ignore case: "Index.html" is the index.html already there.
+  const there = codeSaving.files.has(name.toLowerCase());
   $('#code-save-go').textContent = there ? `Replace ${name.split('/').pop()}` : 'Save';
   $('#code-save-where').textContent = `${there ? `${name} is already there: it is kept as ${name}.bak, then replaced. ` : ''}It goes in the Files folder${codeSaving.folder ? `, ${codeSaving.folder}` : ''}. To use another folder: Settings, Files and blog writer.`;
 }
@@ -1524,7 +1741,7 @@ async function openCodeSave(code, name) {
   $('#code-save-name').value = name;
   try {
     const r = await api('/api/files');
-    codeSaving.files = new Set(r.files.map(f => f.path));
+    codeSaving.files = new Set(r.files.map(f => String(f.path).toLowerCase()));
     codeSaving.folder = r.folder;
   } catch {
     codeSaving.files = new Set();
@@ -1546,6 +1763,7 @@ $('#code-save-form').addEventListener('submit', async e => {
     const r = await api('/api/files/save', codeSaveBody($('#code-save-name').value, codeSaving.code));
     codeDlg.close();
     app.chatNote(`Saved ${r.path}${codeSaving.folder ? ` in ${codeSaving.folder}` : ''}.${r.created ? '' : ` The earlier version is kept as ${r.path}.bak.`} Open it under Settings, Files and blog writer.`);
+    app.onFilesSaved?.();
   } catch (err) {
     codeSaveFault(err.message);
   }
@@ -1677,10 +1895,20 @@ function roundsFigures(m) {
   return [`read ${n(r.readTokens)} tokens${r.cached > 0 ? ` (${n(r.cached)} reused)` : ''}${r.readSeconds > 0 ? ` in ${s} s` : ''}`, r.rounds > 1 ? `${r.rounds} rounds` : ''];
 }
 
+/**
+ * How a linked PC's answer reached this PC (src/delivery.ts): "arrived in 832 steps, largest gap 0.8 s". A fine speed with
+ * long gaps is the delivery, not the model.
+ */
+function deliveryFigure(m) {
+  const d = m?.delivery;
+  if (!d || !(d.events > 0)) return '';
+  return `arrived in ${d.events.toLocaleString('en-GB')} steps, largest gap ${d.longestGap} s`;
+}
+
 function speedLine(m) {
   const first = m.firstWord > 0 ? `First word after ${m.firstWord} s` : '';
   const whole = m.seconds > 0 ? `whole answer ${m.seconds} s` : '';
-  return statsLine([first, whole, m.ran, m.perSecond ? `${m.perSecond.toFixed(1)} tokens a second` : '', ...roundsFigures(m)], [readSaid(m), ...webLine(m.tools), m.filesSaved ?? '', m.note ?? '']);
+  return statsLine([first, whole, m.ran, m.perSecond ? `${m.perSecond.toFixed(1)} tokens a second` : '', deliveryFigure(m), ...roundsFigures(m)], [readSaid(m), ...webLine(m.tools), m.filesSaved ?? '', m.note ?? '']);
 }
 
 /**
@@ -1705,7 +1933,6 @@ function sentLine(l) {
 function copyIcon(done = false) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' })) s.setAttribute(k, v);
-  /** @type {[string, Record<string, string>][]} */
   /** @type {[string, Record<string, string>][]} */
   const shapes = done ? [['path', { d: 'M5 12.5l4.5 4.5L19 7.5' }]] : [['rect', { x: '8', y: '8', width: '12', height: '13', rx: '2' }], ['path', { d: 'M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2' }]];
   for (const [tag, attrs] of shapes) {
@@ -1853,7 +2080,7 @@ const sentPic = src => el('a', { class: 'msg-pic', href: src, target: '_blank', 
 /** Where a picture sent in a chat is kept (src/server/chat.ts /api/chat/pic). */
 const sentPicUrl = (chat, file) => `/api/chat/pic?chat=${encodeURIComponent(chat)}&file=${encodeURIComponent(file)}`;
 /** A message he sent, with Copy in its top right corner, and the picture sent with it (a data: URL or its address). */
-const userBubble = (text, pic = null) => el('div', { class: 'msg user' }, copyButton(text), pic ? sentPic(pic) : null, text);
+const userBubble = (text, pic = null) => el('div', { class: 'msg user', role: 'article', 'aria-label': 'You' }, copyButton(text), pic ? sentPic(pic) : null, text);
 
 /** Under a message: Pin (into the notebook), Add to log (chatlog.js) and, under an answer, Send to… (hand it on). Any may be missing. */
 function msgActs(text, answer, who) {
@@ -1941,9 +2168,29 @@ function setThink(on) {
 thinkPick.addEventListener('click', e => {
   const b = /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('[data-think]'));
   if (!b) return;
+  const was = thinkOn();
   setThink(b.dataset.think === 'think');
-  api('/api/chat/think', { chatId: app.chatId ?? '', on: thinkOn() }).catch(() => undefined);
+  pickSaved('/api/chat/think', thinkOn(), was, setThink, 'Quick or Think');
 });
+
+/**
+ * A chat-box switch (Think, Web, Max) is flipped at the press and saved on the chat; a refused save flips it back (while
+ * the same chat is on screen) and says why in the chat, so the switch never says one thing and the chat another.
+ * @param {string} path
+ * @param {boolean} on
+ * @param {boolean} was
+ * @param {(on: boolean) => void} set
+ * @param {string} what
+ * @param {Record<string, unknown>} [more]
+ */
+function pickSaved(path, on, was, set, what, more = {}) {
+  const chatId = app.chatId ?? '';
+  return api(path, { chatId, on, ...more }).catch(error => {
+    if ((app.chatId ?? '') !== chatId) return;
+    set(was);
+    app.chatNote?.(`${what} was not changed: ${error.message}`);
+  });
+}
 
 /** Web for the chat on screen (the switch in the chat box): the model may search the web and read pages; kept on the chat by the server. */
 const webPick = $('#web-pick');
@@ -1953,8 +2200,9 @@ function setWeb(on) {
   webPick.textContent = on ? 'Web: on' : 'Web: off';
 }
 webPick.addEventListener('click', () => {
-  setWeb(!webOn());
-  api('/api/chat/web', { chatId: app.chatId ?? '', on: webOn() }).catch(() => undefined);
+  const was = webOn();
+  setWeb(!was);
+  pickSaved('/api/chat/web', !was, was, setWeb, 'Web');
 });
 
 /**
@@ -1989,8 +2237,65 @@ function drawMax() {
   const show = !!why && (maxOn() || maxPressed);
   maxWhyLine.hidden = !show;
   maxWhyLine.textContent = show ? `Max mode ${maxOn() ? 'is on but ' : ''}cannot run now: ${why}.` : '';
+  drawMaxLock();
 }
-maxPick.addEventListener('click', () => {
+
+/**
+ * The padlock beside the Max switch (src/jobrun/maxhost.ts plainStatus, in the status as max.lock): closed while Max mode
+ * runs encrypted, open while it does not. With no stream open it shows how the next load starts. Its tooltip says which
+ * it is, and what it means, in one sentence; a saved cluster's Encrypted links switch decides instead of the card.
+ */
+const maxLock = $('#max-lock');
+const LOCK_SHUT = 'M8 11V7a4 4 0 0 1 8 0v4';
+const LOCK_OPEN = 'M8 11V7a4 4 0 0 1 7.6-1.7';
+function drawMaxLock() {
+  const lock = app.status?.max?.lock;
+  const open = lock ? (lock.now ? lock.now === 'plain' : lock.plain === true) : false;
+  const by = lock?.by === 'cluster' ? ' (set by the cluster\'s Encrypted links switch, Network, Cluster)' : lock?.by === 'node' ? ' (set by the PC this one works for)' : '';
+  const tip = open ? `Not encrypted${by}: Max mode's links to the lending PCs are faster, but anything on your home network could read them.`
+    : lock?.plain && lock.kept ? `Encrypted: ${lock.kept}.`
+    : `Encrypted${by}: Max mode's links to the lending PCs are sealed, so nothing else on your network can read them.`;
+  maxLock.querySelector('.max-lock-arc')?.setAttribute('d', open ? LOCK_OPEN : LOCK_SHUT);
+  maxLock.classList.toggle('open', open);
+  maxLock.title = tip;
+  maxLock.setAttribute('aria-label', tip);
+}
+
+/**
+ * The small card that opens when Max mode is switched on: start it encrypted, or not encrypted (faster on your own
+ * network). The last choice is the one marked and focused, so it is one click (or Enter). Its value: true not encrypted,
+ * false encrypted, null for Cancel (Max stays off). It applies to every lending PC of the load, all or nothing.
+ * @param {boolean} lastPlain
+ * @returns {Promise<boolean | null>}
+ */
+function maxStartPick(lastPlain) {
+  const box = /** @type {HTMLElement & { askOpen?: (() => void) | null, askNo?: (() => void) | null }} */ ($('#chat-ask'));
+  return new Promise(done => {
+    const back = askBack(box);
+    askReplace(box, () => done(null));
+    const end = value => {
+      box.askOpen = null;
+      box.askNo = null;
+      back();
+      box.replaceChildren();
+      box.hidden = true;
+      done(value);
+    };
+    box.askNo = () => end(null);
+    askKeys(box);
+    const pick = (text, value) => el('button', { class: `btn${value === lastPlain ? ' primary' : ''}`, type: 'button', text, onclick: () => end(value) });
+    const shut = pick('Start Max mode encrypted', false);
+    const open = pick('Start Max mode not encrypted (faster on your own network)', true);
+    app.askFor?.(box, () => end(null));
+    box.classList.add('page-ask', 'max-start');
+    box.setAttribute('role', 'alert');
+    box.replaceChildren(el('span', { text: 'How should Max mode link to the PCs that lend? Not encrypted is faster, but anything on your home network could read the model\'s traffic. Every lending PC runs the same way.' }), shut, open, el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: () => end(null) }));
+    box.hidden = false;
+    (lastPlain ? open : shut).focus();
+  });
+}
+
+maxPick.addEventListener('click', async () => {
   const why = maxWhy();
   // Greyed: it can still be switched off, never on.
   if (why && !maxOn()) {
@@ -1998,8 +2303,18 @@ maxPick.addEventListener('click', () => {
     maxPressed = true;
     return drawMax();
   }
-  setMax(!maxOn());
-  api('/api/chat/max', { chatId: app.chatId ?? '', on: maxOn() }).catch(() => undefined);
+  if (maxOn()) {
+    setMax(false);
+    return void pickSaved('/api/chat/max', false, true, setMax, 'Max mode');
+  }
+  // Switched on: the card asks how it starts, unless a saved cluster's own switch (or the PC this one works for) decides.
+  const lock = app.status?.max?.lock;
+  const asks = !lock || lock.by === 'max';
+  const plain = asks ? await maxStartPick(lock?.plain === true) : undefined;
+  if (plain === null) return;
+  if (lock && typeof plain === 'boolean') lock.plain = plain;
+  setMax(true);
+  pickSaved('/api/chat/max', true, false, setMax, 'Max mode', typeof plain === 'boolean' ? { plain } : {});
 });
 
 /**
@@ -2020,7 +2335,7 @@ function webLine(uses) {
   const fold = web.length ? el('details', { class: 'web-used' }, el('summary', { text: `Completed web search: Sources${count ? ` (${count})` : ''}` }), el('ul', {}, ...web.map(u => el('li', { text: one(u) })))) : null;
   return [fold, other.length ? `Tools: ${other.map(step).join('; ')}` : ''];
 }
-const TOOL_WORDS = { list_files: 'listed', read_file: 'read', window_list: 'listed windows:', screen_look: 'looked at', window_focus: 'window:', click: 'click:', press_key: 'keys:', cam_menus: 'read the menus on', cam_window_state: 'read the window on', git_read: 'git:', run_command: 'ran', save_note: 'note:', suggest_finding: 'finding:' };
+const TOOL_WORDS = { list_files: 'listed', read_file: 'read', window_list: 'listed windows:', screen_look: 'looked at', window_focus: 'window:', click: 'click:', press_key: 'keys:', cam_menus: 'read the menus on', cam_window_state: 'read the window on', git_read: 'git:', run_command: 'ran', save_note: 'note:', suggest_finding: 'finding:', mcp: 'used', ask_helper: 'asked', check_helpers: 'checked', wait_for_helpers: 'waited for' };
 
 /** The newer kinds (src/permits.ts TIER_KINDS), in the order shown, with the tiers each one may have. */
 app.TIER_KINDS = [
@@ -2031,7 +2346,8 @@ app.TIER_KINDS = [
   { kind: 'git', name: 'Git (read)', what: 'read status, diff and history in a folder on your coding list', tiers: ['never', 'look', 'each', 'allowed'] },
   { kind: 'run', name: 'Run a command', what: 'run test, build, lint or typecheck in a folder on your coding list', tiers: ['never', 'each', 'allowed'] },
   { kind: 'notes', name: 'Notes', what: 'save a research note in the chat\'s folder, and suggest findings for you to save', tiers: ['never', 'look', 'each', 'allowed'] },
-  { kind: 'subagent', name: 'Subagent', what: 'have a second model check a draft against its quotes: on an available node, or queued on this PC after the answer', tiers: ['never', 'look', 'each', 'allowed'] },
+  { kind: 'subagent', name: 'Subagent', what: 'give tasks in words to other staff on your PCs (they can go on after the answer and read the web), and have a second model check a draft against its quotes: on an available node, or queued to run on this PC after the answer', tiers: ['never', 'look', 'each', 'allowed'] },
+  { kind: 'mcp', name: 'MCP tools', what: 'use the ticked tools of the servers in Settings, MCP servers. A tool that runs code, or that can change things and was not let run without a card on the MCP servers page, is asked each time', tiers: ['never', 'look', 'each', 'allowed'] },
 ];
 app.TIER_NAMES = { never: 'Never', look: 'Look only', each: 'Ask each time', allowed: 'Allowed' };
 
@@ -2044,7 +2360,7 @@ app.tierRows = save => {
   const now = () => ({ tiers: {}, windows: [], folders: [], commands: [], research: false, coding: false, ...(app.models?.settings?.permissions ?? {}) });
   const kinds = Object.fromEntries(app.TIER_KINDS.map(k => [k.kind, k]));
   const picks = {};
-  const icons = { screen: 'screen', machine: 'laptop', focus: 'front', input: 'click', git: 'git', run: 'run', notes: 'note', subagent: 'sub' };
+  const icons = { screen: 'screen', machine: 'laptop', focus: 'front', input: 'click', git: 'git', run: 'run', notes: 'note', subagent: 'sub', mcp: 'run' };
   // "Let the model click and type" is the Click and type row (it was a tick of its own as well, saying the same thing).
   const about = { input: 'Let the model click and type in the listed windows only; it asks before every click and key' };
   const tierRow = kind => {
@@ -2070,16 +2386,28 @@ app.tierRows = save => {
     });
     return row;
   };
-  const role = (icon, name, key, words) => app.setRow({ icon, name, about: words, side: app.setSwitch(now()[key] === true, name, on => save({ [key]: on })) });
+  const role = (icon, name, key, words) => app.setRow({ icon, name, about: words, side: app.setSwitch(now()[key] === true, name, async (on, box) => {
+    // Not saved: the switch goes back to what is saved, as the tier picks do.
+    if (!(await save({ [key]: on }))) box.checked = now()[key] === true;
+  }) });
 
   // The laptop helper: linked with the code its window shows on the laptop; the code is never sent.
   const helpers = el('div', { class: 'set-helpers' });
   const helperRow = app.setRow({ icon: 'laptop', name: 'Link a laptop helper', about: 'No laptop helper is linked', inside: [] });
+  const helperAsk = el('div', { hidden: true });
   const drawHelpers = list => {
     helperRow.about.textContent = list.length ? list.map(h => h.name).join(', ') : 'No laptop helper is linked';
     helpers.replaceChildren(...list.map(h => el('div', { class: 'set-line' },
       el('span', { text: `${h.name} at ${h.url.replace('http://', '')} · ${h.role} · reads ${h.tools.join(', ') || 'nothing'}` }),
-      app.setButton('Remove', async () => drawHelpers((await api('/api/helpers', { action: 'remove', id: h.id })).helpers)))));
+      app.setButton('Remove', async () => {
+        if (!(await askHere(helperAsk, `Remove the laptop helper ${h.name}? Linking it again needs the code its window shows.`, 'Remove it', 'Keep it'))) return;
+        try {
+          drawHelpers((await api('/api/helpers', { action: 'remove', id: h.id })).helpers);
+          linkSaid.textContent = `${h.name} removed.`;
+        } catch (error) {
+          linkSaid.textContent = `${h.name} was not removed: ${error.message}`;
+        }
+      }))));
   };
   api('/api/helpers').then(r => drawHelpers(r.helpers)).catch(() => undefined);
   const address = el('input', { type: 'text', placeholder: '192.168.1.20', 'aria-label': 'The laptop\'s address', size: 16 });
@@ -2095,7 +2423,7 @@ app.tierRows = save => {
       linkSaid.textContent = error.message;
     }
   });
-  helperRow.querySelector('.set-inside').append(helpers,
+  helperRow.querySelector('.set-inside').append(helpers, helperAsk,
     el('div', { class: 'set-line' }, el('label', { class: 'field' }, el('span', { text: 'The laptop\'s address' }), address), el('label', { class: 'field' }, el('span', { text: 'Setup code' }), code), link),
     linkSaid,
     el('p', { class: 'set-note', text: 'Start the helper on the laptop (docs/CAM-HELPER.md), then type its address and the code its window shows. It only reads menus and window text; it cannot click.' }));
@@ -2110,6 +2438,7 @@ app.tierRows = save => {
       lines('run', 'Your named commands', 'commands', 'command', 'None of your own: test, build, lint and typecheck come from package.json', 'One a line, as name=command. It must start with node, npm, npx, python or php, with no pipes, && or redirects.', 'docs=npm run docs')),
     research: app.setCard(role('research', 'Research role', 'research', 'In a chat with Web on: read more pages, save notes with their sources, and suggest findings'),
       tierRow('notes'), tierRow('subagent')),
+    mcp: app.setCard(tierRow('mcp'), app.setRow({ icon: 'list', name: 'MCP servers', about: 'Set up the servers, Test them and tick their tools', side: app.setButton('Open', () => app.openMcp?.()) })),
   };
 };
 
@@ -2164,13 +2493,21 @@ app.permissionsPage = () => {
     if (p) wait.value = String(p.permitWait);
   });
   return [
-    el('p', { class: 'set-lead', text: 'What a chat\'s model may do on its own. Ask first: it asks in the chat the first time in each answer. Pages on this PC or your home network are never opened, and files outside the chat\'s folder are never touched, whatever is chosen here.' }),
+    el('p', { class: 'set-lead', text: 'What a chat\'s model may do on its own. Whatever you choose, it never opens pages on this PC or your home network, nor touches files outside the chat\'s folder.' }),
+    el('details', { class: 'manage-more' }, el('summary', { text: 'More' }), el('p', { class: 'hint', text: 'Ask first: it asks in the chat the first time in each answer.' })),
     app.setPart('Files and web', app.setCard(askRow('files', 'file'), askRow('web', 'web'), ...app.webSearchRows(),
-      app.setRow({ icon: 'pause', name: 'Pause between pages', about: '1 to 5 seconds on the same site, so the site does not ban this PC', side: app.setSwitch(perms().webDelay !== false, 'Pause between pages', on => save({ webDelay: on })) }))),
-    app.setPart('Waiting for you', app.setCard(app.setRow({ icon: 'timer', name: 'Wait for your OK', about: 'How long a question in a chat waits for you before the answer carries on without that step. The question stays open: allow it later and a follow-up answer does it. Wait for me: the answer waits as long as it takes', side: wait }))),
+      app.setRow({ icon: 'pause', name: 'Pause between pages', about: '1 to 5 seconds on the same site, so the site does not ban this PC', side: app.setSwitch(perms().webDelay !== false, 'Pause between pages', async (on, box) => {
+        if (!(await save({ webDelay: on }))) box.checked = perms().webDelay !== false;
+      }) }))),
+    app.setPart('Waiting for you', app.setCard(app.setRow({ icon: 'timer', name: 'Wait for your OK', about: 'How long a question in a chat waits for you before the answer carries on without that step. The question stays open: allow it later and a follow-up answer does it. Wait for me: the answer waits as long as it takes', side: wait }),
+      // A helper's run goes on after the answer (src/helpers.ts); this lets a short one be waited for first (off by default).
+      app.setRow({ icon: 'timer', name: 'Wait for a quick helper', about: 'When a helper\'s model is loaded and its PC is free, the answer waits up to 1 minute for it. Past that, or off, the helper works on alone and its answer comes into the chat when it is done', side: app.setSwitch(perms().helperWait === true, 'Wait for a quick helper', async (on, box) => {
+        if (!(await save({ helperWait: on }))) box.checked = perms().helperWait === true;
+      }) }))),
     app.setPart('Screen', tiers.screen),
     app.setPart('Coding', tiers.coding),
     app.setPart('Research', tiers.research),
+    app.setPart('MCP tools', tiers.mcp),
     app.setPart('Rules', app.rulesBox()),
     said,
   ];
@@ -2186,15 +2523,30 @@ app.rulesBox = () => {
     return `${n} rule${n === 1 ? '' : 's'}, sent with every message`;
   };
   const row = app.setRow({ icon: 'rules', name: 'Standing rules', about: 'Reading…', side: sw, inside: [] });
-  const fill = r => {
-    text.value = r.text;
+  // P8-02: Save and the switch wait for the rules to be read: after a failed read the box is empty, and Save would
+  // write empty rules over the saved ones.
+  const saveBtn = app.setButton('Save rules', () => save({ text: text.value, on: sw.box.checked }), { main: true });
+  saveBtn.disabled = sw.box.disabled = true;
+  // The rules as last read or saved: a box changed since (typed and not saved) is left as it is when the switch saves
+  // (P8-01). Reset puts the defaults in whatever was typed.
+  let loaded = '';
+  const fill = (r, force = false) => {
+    if (force || text.value === loaded) text.value = r.text;
+    loaded = r.text;
     sw.box.checked = r.on;
+    saveBtn.disabled = sw.box.disabled = false;
     row.about.textContent = r.on ? count(r.text) : 'Off: no rules are sent';
   };
-  api('/api/rules').then(fill).catch(error => { said.textContent = `Could not read the rules: ${error.message}`; });
+  api('/api/rules').then(r => fill(r)).catch(error => {
+    said.textContent = `Could not read the rules: ${String(error.message).replace(/\.$/, '')}. Save is off, so the saved rules are not replaced: open Settings again to try again.`;
+    row.about.textContent = 'Could not be read';
+  });
+  // Reset's question, asked on the card (a browser pop-up can be blocked without a word).
+  const resetAsk = el('div', { hidden: true });
   const save = async body => {
     try {
-      fill(await api('/api/rules', body));
+      // Save rules and Reset show what was saved; the switch alone leaves typed rules in the box.
+      fill(await api('/api/rules', body), 'text' in body || body.reset === true);
       said.textContent = 'Saved. The rules go with the next message.';
     } catch (error) {
       said.textContent = `Not saved: ${error.message}`;
@@ -2204,8 +2556,9 @@ app.rulesBox = () => {
     el('p', { class: 'set-note', text: 'One rule per line, added to every message a model gets and to the Connect Claude prompt. A rule is a request, not a lock. Checked in code as well: files outside the chat folder are never touched, no tool can delete a file, and a save that would empty or gut a file (or hold a password or key) is refused.' }),
     text,
     el('div', { class: 'set-line' },
-      app.setButton('Save rules', () => save({ text: text.value, on: sw.box.checked }), { main: true }),
-      app.setButton('Reset to the 12 defaults', () => { if (confirm('Replace your rules with the 12 defaults?')) save({ reset: true }); })),
+      saveBtn,
+      app.setButton('Reset to the 12 defaults', async () => { if (await askHere(resetAsk, 'Replace your rules with the 12 defaults?', 'Replace them', 'Keep mine')) save({ reset: true }); })),
+    resetAsk,
     said);
   return app.setCard(row);
 };
@@ -2324,6 +2677,35 @@ app.setSwitch = (on, label, onChange) => {
   return sw;
 };
 /**
+ * A group of role="radio" buttons is one stop for Tab: the one picked (else the first that can be pressed) takes the
+ * keyboard, the rest are reached with the arrow keys (the keydown below). Run again whenever the pick changes.
+ * @param {Element} group
+ */
+function radioRove(group) {
+  const radios = /** @type {HTMLButtonElement[]} */ ([...group.querySelectorAll('[role="radio"]')]);
+  const live = radios.filter(b => !b.disabled && !b.hidden);
+  const stop = live.find(b => b.getAttribute('aria-checked') === 'true') ?? live[0];
+  for (const b of radios) b.tabIndex = b === stop ? 0 : -1;
+}
+// The arrow keys in a group of role="radio" buttons, as in a set of radio buttons: Right or Down picks the next one,
+// Left or Up the one before (round the ends), Home the first, End the last.
+document.addEventListener('keydown', e => {
+  const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest?.('[role="radio"]'));
+  const group = b?.closest('[role="radiogroup"]');
+  if (!b || !group || e.altKey || e.ctrlKey || e.metaKey) return;
+  const radios = /** @type {HTMLButtonElement[]} */ ([...group.querySelectorAll('[role="radio"]')]).filter(x => !x.disabled && !x.hidden && x.closest('[role="radiogroup"]') === group);
+  const i = radios.indexOf(b);
+  const n = radios.length;
+  const to = /** @type {Record<string, number>} */ ({ ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1 + n, ArrowUp: i - 1 + n, Home: 0, End: n - 1 })[e.key];
+  if (i < 0 || n < 2 || to === undefined) return;
+  e.preventDefault();
+  const next = radios[to % n];
+  next.focus();
+  if (next.getAttribute('aria-checked') !== 'true') next.click();
+  radioRove(group);
+});
+
+/**
  * A choice of two to four, side by side: the one picked is raised and white, the rest are plain words. `choices` is
  * [[value, words], …]; `onChange(value)` is told when another is pressed. `.value` reads or sets the one picked.
  */
@@ -2331,6 +2713,7 @@ app.setSeg = (choices, value, label, onChange) => {
   const group = /** @type {HTMLSpanElement & { value: string | undefined }} */ (el('span', { class: 'set-seg', role: 'radiogroup', 'aria-label': label }));
   const mark = v => {
     for (const b of /** @type {HTMLCollectionOf<HTMLElement>} */ (group.children)) b.setAttribute('aria-checked', String(b.dataset.value === v));
+    radioRove(group);
   };
   for (const [v, words] of choices) {
     group.append(el('button', { type: 'button', role: 'radio', 'data-value': v, 'aria-checked': 'false', text: words, onclick: () => {
@@ -2363,17 +2746,26 @@ app.emptyChat = EMPTY_CHAT;
 
 function drawChat(lines, chat) {
   log.replaceChildren();
-  chatSpeeds = lines.filter(l => l.role === 'assistant' && !l.picture && l.perSecond > 0).map(l => l.perSecond);
+  // A helper's line has its own PC's speed: not this chat's.
+  chatSpeeds = lines.filter(l => l.role === 'assistant' && !l.picture && !l.helper && l.perSecond > 0).map(l => l.perSecond);
   drawAverage();
   if (chat?.opening) log.append(openingNote(chat.opening));
+  // Who answers, by name for a screen reader (chat.who is an id such as staff:rita).
+  const whoName = (app.chatPerson && app.chatPerson.who === chat?.who && String(app.chatPerson.name ?? '').trim()) || 'TOMLIN';
   // Nobody to talk to (the host is off for now and nobody who chats is hired yet): says where to hire someone (home.js).
   if (!lines.length) log.append(el('p', { class: 'empty', text: !chat && app.nobodyToTalkTo ? NOBODY_YET : EMPTY_CHAT }));
-  for (const l of lines) log.append(el('div', { class: `msg ${l.failed ? 'system' : l.role}${l.refused ? ' refused' : ''}${l.recalled ? ' recalled' : ''}` }, l.role === 'user' && !l.picture && l.content ? copyButton(l.content) : null, l.thought?.text ? thoughtFold(l.thought.text, l.thought.seconds, true) : null, l.drafts?.length ? draftsFold(l.drafts) : null, l.attached && chat?.id ? sentPic(sentPicUrl(chat.id, l.attached.file)) : null, l.picture ? pictureBubble(l.picture, l.content) : l.clip ? clipBubble(l.clip, l.clip.prompt) : l.role === 'assistant' ? formatted(l.content) : l.content, l.picture ? (l.ran ? speedLine({ ran: `drawn ${l.ran}` }) : null) : l.clip ? (l.ran ? speedLine({ ran: `made ${l.ran}` }) : null) : l.failed ? null : speedLine(l), l.savePoint && chat?.id ? whatChanged(chat.id, l.savePoint) : null, sentLine(l), l.picture || l.clip || l.refused || l.failed || l.ran === 'written by the app, no model' ? null : msgActs(l.content, l.role === 'assistant', chat?.who)));
+  for (const l of lines) log.append(el('div', { class: `msg ${l.failed ? 'system' : l.role}${l.refused ? ' refused' : ''}${l.recalled ? ' recalled' : ''}`, role: 'article', 'aria-label': l.role === 'user' ? 'You' : l.role === 'assistant' ? whoName : 'TOMLIN', 'data-answer': l.role === 'assistant' && !l.picture && !l.clip && !l.failed && l.content ? l.content : null },l.role === 'user' && !l.picture && l.content ? copyButton(l.content) : null, l.thought?.text ? thoughtFold(l.thought.text, l.thought.seconds, true) : null, l.drafts?.length ? draftsFold(l.drafts) : null, l.attached && chat?.id ? sentPic(sentPicUrl(chat.id, l.attached.file)) : null, l.picture ? pictureBubble(l.picture, l.content) : l.clip ? clipBubble(l.clip, l.clip.prompt) : l.role === 'assistant' ? formatted(l.content) : l.content, l.picture ? (l.ran ? speedLine({ ran: `drawn ${l.ran}` }) : null) : l.clip ? (l.ran ? speedLine({ ran: `made ${l.ran}` }) : null) : l.failed ? null : speedLine(l), l.savePoint && chat?.id ? whatChanged(chat.id, l.savePoint) : null, sentLine(l), l.picture || l.clip || l.refused || l.failed || l.ran === 'written by the app, no model' ? null : msgActs(l.content, l.role === 'assistant', chat?.who)));
   // An answer a linked PC is still writing (the connection was lost part-way): Reconnect under it.
   lines.forEach((l, i) => { if (l.waiting) log.children[i + (chat?.opening ? 1 : 0)]?.append(reconnectLine(l.waiting)); });
   watchOwed(lines.some(l => l.waiting) ? chat?.id ?? '' : '');
-  const last = lines.at(-1);
-  if (last?.role === 'assistant' && last.cut) /** @type {Element} */ (log.lastElementChild).append(continueButton());
+  // Continue goes under the last answer that is not a helper's: a helper's line that came in after a cut answer stays
+  // after it, and the server carries that answer on in its place.
+  let at = lines.length - 1;
+  while (at >= 0 && lines[at].helper) at--;
+  const last = lines[at];
+  if (last?.role === 'assistant' && last.cut) log.children[at + (chat?.opening ? 1 : 0)]?.append(continueButton());
+  // An MCP answer that ran out of rounds, with no message of his after it: Carry on under it.
+  else if (last?.role === 'assistant' && last.outOfRounds > 0) log.children[at + (chat?.opening ? 1 : 0)]?.append(carryOnButton(last.outOfRounds));
   // This chat's answer is still coming (it was opened again from Home, or from the list): it carries on at the end.
   const live = streams.get(streamKey(chat?.id ?? '', chat?.who ?? app.chatWho?.())) ?? (chat?.id ? streamOf(chat.id) : undefined);
   if (live?.out) {
@@ -2518,6 +2910,7 @@ function saveAnswerAgain(chat, prompt, text) {
     try {
       const r = await api('/api/chats/keep-answer', { id: chat, prompt, text });
       said.textContent = `Saved as ${r.path.replace(/\//g, '\\')} in the workspace folder.`;
+      app.onFilesSaved?.();
       go.remove();
     } catch (err) {
       said.textContent = err.message;
@@ -2536,6 +2929,23 @@ function continueButton() {
     talk('/api/chat/continue', chatNamed(), bubble, '');
   });
   return el('div', { class: 'cut-line' }, el('span', { class: 'hint', text: 'Cut off at its length limit. ' }), b);
+}
+
+/** What Carry on sends: short, so the last answer's calls (carried with it by the server) say where it got to. */
+const CARRY_ON = 'Carry on from where you stopped.';
+/**
+ * Under an answer that used MCP tools and stopped at the limit of `rounds` rounds of tool calls (Q5): says so, and Carry on
+ * sends CARRY_ON as a message, as if typed, so the next answer picks up from the calls it made.
+ * @param {number} rounds
+ */
+function carryOnButton(rounds) {
+  const b = el('button', { class: 'btn quiet continue', type: 'button', text: 'Carry on', title: `Send "${CARRY_ON}": the next answer is given the calls this one made` });
+  b.addEventListener('click', () => {
+    if (streamingHere()) return;
+    b.closest('.cut-line')?.remove();
+    app.sendNow?.(CARRY_ON);
+  });
+  return el('div', { class: 'cut-line' }, el('span', { class: 'hint', text: `Stopped at the limit of ${rounds} rounds of tool calls for one answer, before it finished. ` }), b);
 }
 
 // ---- Reconnect: a linked PC lost part-way through an answer is still writing it (src/outbox.ts) ----
@@ -2598,7 +3008,9 @@ document.addEventListener('click', async e => {
   const b = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('[data-copy]'));
   const code = b?.closest('.cmd-box')?.querySelector('code');
   if (!b || !code) return;
-  const was = b.textContent;
+  // The button's own words, kept once: a second press within the reset time would otherwise keep "Copied".
+  b.dataset.label ??= b.textContent ?? '';
+  const was = b.dataset.label;
   try {
     await navigator.clipboard.writeText(code.textContent ?? '');
     b.textContent = 'Copied';
@@ -2608,4 +3020,10 @@ document.addEventListener('click', async e => {
     b.textContent = 'Press Ctrl+C';
   }
   setTimeout(() => (b.textContent = was), 1500);
+});
+// Update via zip is a real button (reached with Tab, pressed with Enter or space): it opens the hidden file picker,
+// not while a zip is being read (update.js marks it busy).
+$('#node-install-pick')?.addEventListener('click', e => {
+  if (/** @type {HTMLElement} */ (e.currentTarget).classList.contains('is-busy')) return;
+  /** @type {HTMLInputElement | null} */ ($('#node-install-file'))?.click();
 });

@@ -83,8 +83,11 @@ export interface HostAnswer {
   notes: string[];
 }
 
-/** The model's key across PCs: its file name (the same file has one name on every PC). */
-export const hostKey = (id: string): string => `chat:${String(id).replace(/\\/g, '/').split('/').pop()!.toLowerCase()}`;
+/**
+ * The model's key across PCs: its file name and size (the same file has one name and one size on every PC). Two files
+ * of one name and another size (one repo's Q4_K_M and another's) are two models, not copies of each other (third audit BC07).
+ */
+export const hostKey = (id: string, bytes: number): string => `chat:${String(id).replace(/\\/g, '/').split('/').pop()!.toLowerCase()}:${Math.max(0, Math.round(Number(bytes) || 0))}`;
 
 const STEP = 1e10;
 const steps: Record<Speed, number> = { nvme: 4, ssd: 3, hdd: 2, 'very slow': 1 };
@@ -102,10 +105,14 @@ export const speedWords = (s: Speed | null | undefined): string => (s ? WORDS[s]
  */
 export function modelHost(pcs: HostPcIn[], o: { want?: string; out: boolean; loader?: string; canLoad: string[] }): HostAnswer {
   const live = pcs.filter(p => p.ok);
+  const chats = live.flatMap(p => p.drives.flatMap(d => d.models.filter(m => m.kind === 'chat')));
+  // A copy whose size is not known (0) is taken for the first sized model of its file name, as before.
+  const sized = new Map<string, string>();
+  for (const m of chats) if (m.bytes > 0) { const k = hostKey(m.id, m.bytes); const name = k.slice(0, k.lastIndexOf(':')); if (!sized.has(name)) sized.set(name, k); }
+  const keyOf = (m: { id: string; bytes: number }) => { const k = hostKey(m.id, m.bytes); return m.bytes > 0 ? k : sized.get(k.slice(0, k.lastIndexOf(':'))) ?? k; };
   const all = new Map<string, HostModel>();
-  for (const p of live) for (const d of p.drives) for (const m of d.models) {
-    if (m.kind !== 'chat') continue;
-    const key = hostKey(m.id);
+  for (const m of chats) {
+    const key = keyOf(m);
     const was = all.get(key);
     all.set(key, { key, name: was?.name || String(m.name).split(' · ')[0]!, bytes: Math.max(was?.bytes ?? 0, m.bytes || 0) });
   }
@@ -115,7 +122,7 @@ export function modelHost(pcs: HostPcIn[], o: { want?: string; out: boolean; loa
   if (!model) return none;
 
   const placeOf = (p: HostPcIn, d: HostDriveIn): HostPlace | null => {
-    const m = d.models.find(x => x.kind === 'chat' && hostKey(x.id) === model.key);
+    const m = d.models.find(x => x.kind === 'chat' && keyOf(x) === model.key);
     return m ? { pc: p.id, pcName: p.name, here: p.here, drive: d.drive, speed: d.speed ?? null, read: d.read ?? 0, model: m.id } : null;
   };
   const where = live.flatMap(p => p.drives.map(d => placeOf(p, d)).filter((x): x is HostPlace => !!x)).sort((a, b) => rankOf(b) - rankOf(a));

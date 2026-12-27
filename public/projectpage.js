@@ -18,8 +18,13 @@
   };
   const sizeText = n => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
   const nameOf = path => path.split('/').pop();
-  /** The path inside the project folder, for a code file in a sub-folder ("src/game.js"). */
-  const inside = path => (ui.work?.folder ? path.slice(ui.work.folder.length + 1) : path);
+  /**
+   * The path inside the project folder, for a code file in a sub-folder ("src/game.js"). A project in an existing folder
+   * outside the workspace is listed with paths from that folder already, so nothing is cut (planner audit PR4).
+   */
+  const inside = path => (ui.work?.folder && !ui.work.external ? path.slice(ui.work.folder.length + 1) : path);
+  /** Files and the picture previews read the workspace only: a file of an existing folder outside it is listed, not opened. */
+  const outside = () => !!ui.work?.external;
 
   function say(text) {
     const s = $('#pp-said');
@@ -54,7 +59,7 @@
 
   const more = n => (n ? el('p', { class: 'hint', text: `and ${n} more: Open folder shows them all` }) : null);
   /** A file's line: a code file by its path in the project folder, the rest by name (their folder is in the heading). */
-  const fileRow = (f, opens, short = false) => el('li', {}, el('button', { class: 'pp-file', type: 'button', title: `${f.path} · ${sizeText(f.bytes)}${opens ? '\nPress to open it in Files' : ''}`, disabled: !opens, onclick: opens ? () => { dlg.close(); app.openFileAt?.(f.path); } : null },
+  const fileRow = (f, can, short = false, opens = can && !outside()) => el('li', {}, el('button', { class: 'pp-file', type: 'button', title: `${f.path} · ${sizeText(f.bytes)}${opens ? '\nPress to open it in Files' : outside() ? '\nIn the project\'s own folder: Open folder shows it' : ''}`, disabled: !opens, onclick: opens ? () => { dlg.close(); app.openFileAt?.(f.path); } : null },
     el('span', { class: 'pp-file-name', text: short ? nameOf(f.path) : inside(f.path) }), el('span', { class: 'pp-file-at', text: ago(f.at) })));
   /** Files opens text files only: a code file that is not text (a picture, a sound) is listed, not opened. */
   const TEXT = /\.(md|txt|html?|css|js|mjs|jsx|ts|tsx|json|csv|xml|ya?ml|py|php|sql|toml|java|c|h|cpp|cs|go|rs|rb|kt|swift|vue|scss|ini|sh|ps1)$/i;
@@ -128,7 +133,7 @@
     out.push(part('Code', `${w.folder}\\`, code.length ? [el('ul', { class: 'pp-files' }, ...code.map(f => fileRow(f, TEXT.test(f.path)))), more(left.code)] : [el('p', { class: 'hint', text: 'No code yet.' })],
       [w.play ? el('button', { class: 'btn', type: 'button', text: 'Play it', title: `Opens ${nameOf(w.play)} in a new tab, in the same safe preview as Jobs`, onclick: play }) : null, folderBtn('')].filter(Boolean)));
     const pics = pictures.filter(f => /\.(png|webp)$/i.test(f.path));
-    out.push(part('Pictures', 'specialists\\images\\', pictures.length ? [
+    out.push(part('Pictures', 'specialists\\images\\', pictures.length && outside() ? [el('ul', { class: 'pp-files' }, ...pictures.slice(0, 24).map(f => fileRow(f, false))), more(Math.max(0, pictures.length - 24) + left.pictures)] : pictures.length ? [
       el('div', { class: 'pp-pics' }, ...pics.slice(0, 24).map(f => {
         const src = `/api/files/picture?path=${encodeURIComponent(f.path)}`;
         return el('a', { class: 'pp-pic', href: src, target: '_blank', rel: 'noopener', title: `${nameOf(f.path)} · ${ago(f.at)}\nPress to see it full size` }, el('img', { src, alt: nameOf(f.path), loading: 'lazy' }));
@@ -177,14 +182,21 @@
     say('');
     draw();
     if (!dlg.open) dlg.showModal();
+    // Each answer is kept only while the page still shows this project (it was opened on another one meanwhile).
     try {
-      ui.work = await api(`/api/project/work?id=${encodeURIComponent(id)}`);
+      const work = await api(`/api/project/work?id=${encodeURIComponent(id)}`);
+      if (ui.id !== id) return;
+      ui.work = work;
       // Its characters and locations (src/server/cards.ts), shown above its work; none for a project at the top.
-      ui.cards = ui.work.top ? [] : (await api(`/api/cards?project=${encodeURIComponent(id)}`).catch(() => ({ cards: [] }))).cards;
+      const cards = work.top ? [] : (await api(`/api/cards?project=${encodeURIComponent(id)}`).catch(() => ({ cards: [] }))).cards;
+      if (ui.id !== id) return;
+      ui.cards = cards;
       // Its save points (Recent changes); none for a project at the top.
-      ui.recent = ui.work.top ? null : await api('/api/savepoints/recent', { project: id }).catch(e => ({ state: 'none', points: [], fault: e.message }));
+      const recent = work.top ? null : await api('/api/savepoints/recent', { project: id }).catch(e => ({ state: 'none', points: [], fault: e.message }));
+      if (ui.id !== id) return;
+      ui.recent = recent;
     } catch (e) {
-      say(e.message);
+      if (ui.id === id) say(e.message);
     }
     if (ui.id === id) draw();
   };

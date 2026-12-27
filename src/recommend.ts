@@ -18,6 +18,8 @@ export interface Rec {
   read: number;
   file: string;
   about: string;
+  /** A smaller file of another entry's model (that entry's repo): offered only on a PC where that one does not fit. */
+  instead?: string;
 }
 
 /** A speed measured in TOMLIN's own tests: the card it ran on (its model number), its file and words a second. */
@@ -35,6 +37,7 @@ export const RECS: Rec[] = [
   { repo: 'unsloth/Qwen3.5-4B-GGUF', name: 'Qwen3.5 4B', level: 6, bytes: 4482403488, read: 4482403488, file: 'Qwen3.5-4B-Q8_0.gguf', about: 'A step up in sense and writing.' },
   { repo: 'unsloth/gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B', level: 6, bytes: 4977171584, read: g(3.2), file: 'gemma-4-E4B-it-Q4_K_M.gguf', about: 'The bigger small Gemma 4: good writer; reads pictures too.' },
   { repo: 'LiquidAI/LFM2.5-24B-A2B-GGUF', name: 'LFM2.5 24B-A2B (MoE)', level: 6, bytes: 14526258464, read: g(1.4), file: 'LFM2.5-24B-A2B-Q4_K_M.gguf', about: 'A mixture of experts: big knowledge at small-model speed; wants about 16 GB.' },
+  { repo: 'unsloth/LFM2.5-24B-A2B-GGUF', name: 'LFM2.5 24B-A2B Q3 (MoE)', level: 6, bytes: 10947100928, read: g(1.05), file: 'LFM2.5-24B-A2B-UD-Q3_K_XL.gguf', instead: 'LiquidAI/LFM2.5-24B-A2B-GGUF', about: 'The same mixture of experts in a smaller file, for a PC with 16 GB: quick at summing up, rewriting and pulling facts out of long text; weaker at hard code and maths.' },
   { repo: 'unsloth/Qwen3.5-9B-GGUF', name: 'Qwen3.5 9B', level: 7, bytes: 5966095584, read: 5966095584, file: 'Qwen3.5-9B-UD-Q4_K_XL.gguf', about: 'Experienced level: solid writing and code; best on a card with 8 GB.' },
   { repo: 'unsloth/gemma-4-12b-it-GGUF', name: 'Gemma 4 12B', level: 7, bytes: g(7.3), read: g(7.3), file: 'gemma-4-12b-it-Q4_K_M.gguf', about: 'Strong writing; best on a card with 10 GB or more.' },
   { repo: 'unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF', name: 'Qwen3 30B-A3B Instruct (MoE)', level: 7, bytes: 13833048480, read: g(1.6), file: 'Qwen3-30B-A3B-Instruct-2507-UD-Q3_K_XL.gguf', about: 'A mixture of experts: expert knowledge, fast for its size; wants about 16 GB.' },
@@ -50,7 +53,14 @@ export const SEEN: Seen[] = [
 ].map(([repo, tps]) => ({ repo: String(repo), card: 'k1200', vram: 4 * GB, file: RECS.find(r => r.repo === repo)?.file ?? '', tps: Number(tps) }));
 
 /** The PC as the picks read it: RAM, the chat card (the biggest; null on the processor) and its reading speed (GB/s). */
-export interface PcFacts { ram: number; card: { name: string; total: number } | null; cardRate: number; ramRate: number }
+export interface PcFacts {
+  ram: number;
+  card: { name: string; total: number } | null;
+  cardRate: number;
+  ramRate: number;
+  /** An NVIDIA card here that chat cannot use yet: its runner is not installed (no `card` then). */
+  idle?: { name: string; total: number } | null;
+}
 /** A model file on this PC with its measured speed (words a second; null not timed). */
 export interface HereFile { id: string; tps: number | null }
 
@@ -71,9 +81,15 @@ export function place(rec: Rec, pc: PcFacts, here: HereFile[] = [], seen: Seen[]
   const room = pc.card ? Math.max(0, pc.card.total - AUTO_HELD) : 0;
   const where: Where = need > Math.max(0, pc.ram - OS_RAM) + room ? 'no' : !pc.card ? 'cpu' : need <= room ? 'card' : 'split';
   if (where === 'no') return { rec, where, tps: 0, basis: '' };
+  // The pick's own file first. Else another size of the same model, the slowest timed (to stay on the safe side), said
+  // as another size so it reads as an estimate; the order of the files here never matters.
   const stem = rec.repo.split('/')[1].replace(/-GGUF$/i, '').toLowerCase();
-  const mine = here.find(f => f.tps && stemOf(f.id.split('/').pop() ?? f.id).toLowerCase() === stem);
-  if (mine?.tps) return { rec, where, tps: mine.tps, basis: `measured on this PC (${mine.id.split('/').pop()})` };
+  const fileOf = (f: HereFile) => f.id.split('/').pop() ?? f.id;
+  const timed = here.filter(f => f.tps);
+  const mine = timed.find(f => fileOf(f).toLowerCase() === rec.file.toLowerCase());
+  if (mine?.tps) return { rec, where, tps: mine.tps, basis: `measured on this PC (${fileOf(mine)})` };
+  const kin = timed.filter(f => stemOf(fileOf(f)).toLowerCase() === stem).sort((a, b) => a.tps! - b.tps! || fileOf(a).localeCompare(fileOf(b)))[0];
+  if (kin?.tps) return { rec, where, tps: kin.tps, basis: `measured with ${fileOf(kin)}, another size` };
   const key = pc.card ? cardKey(pc.card.name) : '';
   const s = key && seen.find(x => x.repo === rec.repo && x.card === key && Math.abs(x.vram - pc.card!.total) <= GB);
   if (s) return { rec, where, tps: s.tps, basis: `measured on a ${pc.card!.name} in TOMLIN's tests` };
@@ -97,7 +113,9 @@ export const PATIENT = 2.5;
  * to the faster. One model picked twice shows once, with both labels.
  */
 export function picks(pc: PcFacts, here: HereFile[] = [], recs: Rec[] = RECS, seen: Seen[] = SEEN): Pick[] {
-  const ok = recs.map(r => place(r, pc, here, seen)).filter(p => p.where !== 'no');
+  const all = recs.map(r => place(r, pc, here, seen));
+  // A smaller file stands in only where its bigger one does not fit.
+  const ok = all.filter(p => p.where !== 'no' && !(p.rec.instead && all.some(q => q.rec.repo === p.rec.instead && q.where !== 'no')));
   const best = (xs: Placed[]) => [...xs].sort((a, b) => b.rec.level - a.rec.level || b.tps - a.tps)[0];
   const fast = [...ok.filter(p => p.rec.level >= 4)].sort((a, b) => b.tps - a.tps)[0];
   const bar = Math.max(COMFY, (fast?.tps ?? 0) * BALANCE_SHARE);
@@ -121,4 +139,6 @@ export function pickLine(p: Placed, pc: PcFacts): string {
   return `${gb(p.rec.bytes)} file, ${where} · about ${tpsText(p.tps)}, ${p.basis}.`;
 }
 /** The line over the picks: what they were picked for. */
-export const factsLine = (pc: PcFacts) => `Picked for this PC: ${gb(pc.ram)} of RAM${pc.card ? ` and a ${pc.card.name} with ${gb(pc.card.total)}` : ', no graphics card for chat'}.`;
+export const factsLine = (pc: PcFacts) => pc.card || !pc.idle
+  ? `Picked for this PC: ${gb(pc.ram)} of RAM${pc.card ? ` and a ${pc.card.name} with ${gb(pc.card.total)}` : ', no graphics card for chat'}.`
+  : `Picked for this PC: ${gb(pc.ram)} of RAM, for now on the processor. ${pc.idle.name} with ${gb(pc.idle.total)} is here: install its runner first (Models, Model runners) to use it.`;

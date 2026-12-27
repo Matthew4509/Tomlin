@@ -47,6 +47,12 @@ export function blogSlug(title: string): string {
   return words.slice(0, 6).join('-') || 'post';
 }
 
+/**
+ * A saved post's own name, as Save gives it back: blog/<slug>.md, or a numbered one (blog/<slug> 2.md, or blog/<slug>-2.md
+ * from before). Only these are saved over when the same post is saved again.
+ */
+export const isBlogPath = (p: unknown): p is string => typeof p === 'string' && /^blog\/[\w.-]+(?: \d+)?\.md$/.test(p);
+
 /** The text without its front matter. It ends at a `---` on its own line: a title can hold `---` too. */
 export const withoutFrontMatter = (text: string): string => text.replace(/^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n\s*|$)/, '');
 

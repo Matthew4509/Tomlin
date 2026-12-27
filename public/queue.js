@@ -5,7 +5,7 @@
 // Everything here sits in one block: page scripts share one global scope, so no name of this file can clash.
 'use strict';
 {
-  const KIND = { picture: 'Picture', project: 'Project', chat: 'Message', agent: 'Agent run' };
+  const KIND = { picture: 'Picture', project: 'Project', chat: 'Message', agent: 'Agent run', load: 'Load', helper: 'Helper task' };
   const STATE = { waiting: 'Waiting', running: 'Running now', done: 'Done', needs: 'Needs you', failed: 'Did not finish', cancelled: 'Cancelled' };
   const time = n => (n < 60 ? `${n} s` : n < 3600 ? `${Math.floor(n / 60)} min` : `${Math.floor(n / 3600)} h ${Math.floor((n % 3600) / 60)} min`);
   const picUrl = rel => `/api/images/file/${String(rel).split('/').map(encodeURIComponent).join('/')}`;
@@ -194,9 +194,13 @@
     const sel = $('#img-queue-project');
     return sel.value ? `for ${sel.selectedOptions[0]?.text ?? 'the project'}` : 'for the gallery';
   };
+  // One add a press: a second press while the first is sent (a double click) queues nothing more.
   $('#img-queue').addEventListener('click', async () => {
+    const btn = $('#img-queue');
+    if (btn.disabled) return;
     const prompt = $('#img-prompt').value.trim();
     if (!prompt) return imgNote('Type what to draw first, then Add to the queue.');
+    btn.disabled = true;
     try {
       const fields = pictureFields();
       const r = await add([{ ...fields, prompt }]);
@@ -206,12 +210,18 @@
       imgNote(`Added to the queue ${where()}${ahead > 0 ? `: ${ahead} ahead of it` : ''}. It is drawn by itself; Home says when it is back.`);
     } catch (e) {
       imgNote(e.message);
+    } finally {
+      btn.disabled = false;
     }
   });
+  // One list a press: a second press while the first is sent (a double click) queues no picture of it twice.
   $('#img-list-go').addEventListener('click', async () => {
+    const btn = $('#img-list-go');
+    if (btn.disabled) return;
     const lines = $('#img-list').value.split('\n').map(s => s.trim()).filter(Boolean);
     const line = $('#img-list-line');
     if (!lines.length) return void (line.textContent = 'Type one picture per line first.');
+    btn.disabled = true;
     try {
       const base = pictureFields();
       const r = await add(lines.map(prompt => ({ ...base, prompt })));
@@ -224,6 +234,8 @@
       if (base.chat) app.afterSend?.(base.chat);
     } catch (e) {
       line.textContent = e.message;
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -245,13 +257,22 @@
   /** Asked in the chat: add the message to the queue, send it now anyway, or not now. Resolves with the choice. */
   app.offerQueue = (data, message, think) => new Promise(done => {
     const box = $('#chat-ask');
+    let ended = false;
     const end = how => {
+      if (ended) return;
+      ended = true;
       box.replaceChildren();
       box.hidden = true;
       done(how);
     };
-    app.askFor?.(box, () => end('no'));
+    // Once Add to the queue is on its way it is the answer: opening another chat (which calls the question off) waits
+    // for it, so the message is never both back in the box and in the queue; one press adds it once (cold audit round 2).
+    let adding = false;
+    app.askFor?.(box, () => { if (!adding) end('no'); });
     const queueIt = el('button', { class: 'btn primary', type: 'button', text: 'Add to the queue', onclick: async () => {
+      if (adding) return;
+      adding = true;
+      for (const b of box.querySelectorAll('button')) b.disabled = true;
       try {
         await add([{ kind: 'chat', chat: data.chat, message, think }]);
         end('queued');

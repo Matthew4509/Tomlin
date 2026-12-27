@@ -274,6 +274,8 @@ export class RemoteDoor {
       res.on('close', () => {
         if (!res.writableFinished) mine.ac.abort();
       });
+      // It may have gone while the chat was read and written above, before the listener was there.
+      if (res.destroyed || res.socket?.destroyed) mine.ac.abort();
       line({ event: 'start', id, chat: chatId });
       let answer = '';
       let fault = '';

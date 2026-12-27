@@ -3,7 +3,7 @@
 // which a model's file tools or a copied folder could change, and a folder outside the workspace may only be set by this
 // PC's owner. Read at start; a change is written at once.
 import { readFileSync } from 'node:fs';
-import { writeAtomic } from './atomic.ts';
+import { inFileTurn, writeAtomic } from './atomic.ts';
 import { externalWhy } from './externalfolder.ts';
 
 let file: string | null = null;
@@ -26,10 +26,17 @@ export function initExternals(path: string | null): void {
 export const get = (project: string): string | null => held.get(project) ?? null;
 
 /** Sets (path) or clears ('') a project's folder; the caller has checked it with externalWhy. */
-export async function set(project: string, path: string): Promise<void> {
-  if (path) held.set(project, path);
-  else held.delete(project);
-  if (file) await writeAtomic(file, JSON.stringify(Object.fromEntries(held), null, 2));
+export function set(project: string, path: string): Promise<void> {
+  // One change at a time, each built from the list as the last one left it: two at once kept only the last.
+  return inFileTurn('externals', async () => {
+    // The new list is written first and used only once it is saved: a write that failed left the folder in use until a
+    // restart, and then quietly not (third audit R03).
+    const next = new Map(held);
+    if (path) next.set(project, path);
+    else next.delete(project);
+    if (file) await writeAtomic(file, JSON.stringify(Object.fromEntries(next), null, 2));
+    held = next;
+  });
 }
 
 /** The real folder to work in, checked again now; says in words why not when it cannot be used any more. */

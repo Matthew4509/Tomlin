@@ -29,6 +29,13 @@ export const EP_CARD_KEEP = 0.5 * GB;
 export const EP_BATCH = 128;
 /** The network until a round trip is measured: 1 ms there and back on gigabit (the sealed relay on the Z240 + Z820 link). */
 export const EP_NET: NetFacts = { rttMs: 1, bytesPerSec: GIGABIT };
+/**
+ * The round trip the honest estimate charges until one is measured per load: 2.8 ms a layer through the sealed relay on
+ * a 1 Gb home network (README, measured on the Z240 + Z820).
+ */
+export const EP_SEALED_NET: NetFacts = { rttMs: 2.8, bytesPerSec: GIGABIT };
+/** The same through an unencrypted cluster link (the host chose it, the lender agreed): 1.33 ms a layer (src/linkstream.ts plainPipe). */
+export const EP_PLAIN_NET: NetFacts = { rttMs: 1.33, bytesPerSec: GIGABIT };
 
 export interface EpModel {
   name: string;
@@ -67,6 +74,11 @@ export interface EpLender extends EpPc {
   capRam?: number | null;
   /** Its runner has the expert-skip patch (0001): it takes ":skip"; a stock lender gets the zero expert. */
   patched?: boolean;
+  /** Its stream for this load is unencrypted (the host chose it, every lender agreed): the honest figure charges it the plain round trip. */
+  plain?: boolean;
+  /** Its own card as the runner lists it, and how fast it reads weights: only for the estimate of that PC alone. */
+  card?: Listed | null;
+  cardSpeed?: number;
 }
 
 export interface EpLayout {
@@ -86,6 +98,18 @@ export interface EpLayout {
   tables: Record<string, string>;
   /** The time of a word by the speed tests (ms; an estimate), or null when a speed is not known. */
   msPerWord: number | null;
+  /**
+   * The same, charged as the runner really runs (review C3): every lender a sealed round trip in every layer, and a
+   * stock lender its zero expert, whether it holds a pick or not. Null when a speed is not known.
+   */
+  msCharged: number | null;
+  /** This PC alone by the same speed tests, placed as a load on it alone places it (aloneMs). Null when not known. */
+  msAlone: number | null;
+  /**
+   * The fastest lender alone by its own speed tests, when the whole model fits it (its card for the attention, the rest
+   * in its RAM). Only said: a Max load runs from this PC, so nothing is loaded there by it. Null when none is known.
+   */
+  msLender: { name: string; ms: number } | null;
   words: string;
   notes: string[];
 }
@@ -113,7 +137,7 @@ const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * The layout, or why expert parallel does not apply here. `host`: this PC (the main loader) with its card;
  * `lenders`: the lending PCs whose RAM the runner lists, in --rpc order.
  */
-export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFacts = EP_NET): EpLayout | { why: string } {
+export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFacts = EP_NET, charged: NetFacts = EP_SEALED_NET, chargedPlain: NetFacts = EP_PLAIN_NET): EpLayout | { why: string } {
   const p = m.parts;
   const L = p.layerRest.length;
   if (!(m.experts > 1) || !(m.used > 0) || !(p.expertLayer > 0) || !L) return { why: `${m.name} is not a mixture-of-experts model` };
@@ -208,9 +232,20 @@ export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFa
   // Every lender stays named: the runner's RPC device names follow the whole --rpc list, as it was listed.
   const usedLenders = lenders;
   const msPerWord = known && host.cardSpeed > 0 ? wordMs(p, card, kvPer, host, best.cost) : null;
+  // The honest figure and this PC alone, for the guard before a load (slowerThanAlone). The split itself is still chosen
+  // with the cheaper network figure: changing that changes the layouts the real runs were tuned on (left for later).
+  // Each lender its own link's round trip: the plain one when its stream is unencrypted for this load.
+  const wireOf = (i: number) => (i === 0 ? 0 : layerNetMs(m.hidden, lenders[i - 1].plain ? chargedPlain : charged));
+  const netAll = pcs.map((_, i) => wireOf(i));
+  const idle = pcs.map((_, i) => (i === 0 ? 0 : wireOf(i) + (lenders[i - 1].patched ? 0 : per[i])));
+  const msCharged = msPerWord !== null ? wordMs(p, card, kvPer, host, expectedLayerMs(best.owned, m.used, per, netAll, idle)) : null;
+  const msAlone = msPerWord !== null ? aloneMs(m, kvPer, host.card.free, host) : null;
+  const msLender = msPerWord !== null ? fastestLender(m, lenders, kvPer) : null;
   const notes: string[] = [];
   if (card.ngl < L) notes.push(`This PC's card holds the attention of ${card.ngl} of ${L} layers (${gbText(card.bytes)} of its ${gbText(host.card.free)} free); the other ${L - card.ngl} run on its processor.`);
-  if (!known) notes.push('A PC has no speed test figures for this kind of model yet, so the experts are shared by free RAM.');
+  // Named, as one PC with no figure shares out every PC's experts by room (outside audit MAX-08).
+  const unmeasured = pcs.filter(x => !(x.ramSpeed > 0)).map(x => (x === host ? 'this PC' : `"${x.name}"`));
+  if (!known) notes.push(`No speed test figures for this kind of model yet from ${unmeasured.join(' and ')}, so the experts are shared by free RAM: a slow PC with much RAM is given many.`);
   const words = `expert parallel: ${shares.map(s => `"${s.member}" holds experts ${s.from} to ${s.to - 1} of every layer`).join(', ')}; "${host.name}" does the attention on its card${Object.entries(tableAt).filter(([, w]) => w !== host.name).map(([t, w]) => `; ${t} in "${w}"'s RAM`).join('')}`;
   return {
     dev: [host.card.name, ...usedLenders.map(l => l.ram.name)],
@@ -223,9 +258,91 @@ export function planEp(m: EpModel, host: EpHost, lenders: EpLender[], net: NetFa
     shares,
     tables: tableAt,
     msPerWord,
+    msCharged,
+    msAlone,
+    msLender,
     words,
     notes,
   };
+}
+
+const tokS = (msPerWord: number) => (1000 / msPerWord).toFixed(1);
+
+/**
+ * Why an expert-parallel load would be slower than this PC alone ('' when it would not, or cannot be told): the guard
+ * before the load (review C3), so a split that cannot beat one PC is never loaded (each such load took 26 to 28 minutes
+ * and kept the slower speed). Only when the model fits this PC alone (`fitsAlone`); otherwise the split is for room.
+ */
+export function slowerThanAlone(layout: Pick<EpLayout, 'msCharged' | 'msAlone'>, fitsAlone: boolean | null | undefined): string {
+  if (fitsAlone !== true || !layout.msCharged || !layout.msAlone) return '';
+  if (layout.msCharged < layout.msAlone) return '';
+  return `by the speed tests it would write about ${tokS(layout.msCharged)} tok/s split (a round trip to every lender in every layer), and this PC alone about ${tokS(layout.msAlone)}`;
+}
+
+/**
+ * Words when a lender alone would write faster than both the split and this PC alone ('' when not, or not known): for
+ * the load's note and the log only, as a Max load runs from this PC (review C3). `fitsAlone`: as slowerThanAlone.
+ */
+export function fasterElsewhere(layout: Pick<EpLayout, 'msCharged' | 'msAlone' | 'msLender'>, fitsAlone: boolean | null | undefined): string {
+  const l = layout.msLender;
+  if (!l || !layout.msCharged) return '';
+  const here = fitsAlone === true && layout.msAlone ? layout.msAlone : Infinity;
+  if (l.ms >= layout.msCharged || l.ms >= here) return '';
+  return `by the speed tests "${l.name}" alone would write about ${tokS(l.ms)} tok/s, against about ${tokS(layout.msCharged)} split${Number.isFinite(here) ? ` and ${tokS(here)} on this PC alone` : ''}. Max mode runs the model from this PC, so it was not moved: to use that speed, chat with the model on "${l.name}"`;
+}
+
+/**
+ * Layers that fit a card whole, experts and all (the last layers, as llama.cpp's -ngl takes them from the end), with the
+ * output first: how a load of the model on one PC alone places it when the card has room for whole layers.
+ */
+export function wholeCardLayers(parts: TensorParts, kvPerLayer: number, cardFree: number, keep = EP_CARD_KEEP): { ngl: number; output: boolean } {
+  let room = Math.max(0, cardFree - keep);
+  const output = parts.output > 0 && parts.output <= room;
+  if (output) room -= parts.output;
+  let ngl = 0;
+  for (let i = parts.layerRest.length - 1; i >= 0; i--) {
+    const need = parts.layerRest[i] + kvPerLayer + parts.expertLayer;
+    if (need > room) break;
+    room -= need;
+    ngl++;
+  }
+  return { ngl, output };
+}
+
+/**
+ * One PC alone by its speed tests (MX2): the faster of the two ways a load on it alone can place the model. Whole
+ * layers on its card, experts and all, as many as fit (the whole model when it fits: a 17.5 GiB model on a 22 GiB card
+ * was rated 3.8 tok/s with every expert in RAM, where it writes near 90 on the card, so a split at 4.7 loaded anyway);
+ * or the attention of the layers on the card and every expert in its RAM. Chosen experts only are read each word.
+ */
+export function aloneMs(m: Pick<EpModel, 'parts' | 'experts' | 'used'>, kvPer: number, cardFree: number, pc: Pick<EpHost, 'cardSpeed' | 'ramSpeed'>): number {
+  const p = m.parts;
+  const L = p.layerRest.length;
+  const each = p.expertLayer / m.experts;
+  const attn = cardLayers(p, kvPer, cardFree);
+  const split = wordMs(p, attn, kvPer, pc, m.used * (each / pc.ramSpeed) * 1000);
+  if (!(pc.cardSpeed > 0)) return split;
+  const whole = wholeCardLayers(p, kvPer, cardFree);
+  // Every layer reads its chosen experts each word: the card's layers at the card's speed, the rest from RAM.
+  const wholeMs = wordMs(p, whole, kvPer, pc, 0) + m.used * each * 1000 * (whole.ngl / pc.cardSpeed + (L - whole.ngl) / pc.ramSpeed);
+  return Math.min(split, wholeMs);
+}
+
+/** The fastest lender alone (msLender): as one PC alone places the model (aloneMs), with its card when it has one. */
+function fastestLender(m: EpModel, lenders: EpLender[], kvPer: number): { name: string; ms: number } | null {
+  const p = m.parts;
+  const L = p.layerRest.length;
+  let best: { name: string; ms: number } | null = null;
+  for (const l of lenders) {
+    if (!(l.ramSpeed > 0)) continue;
+    const onCard = !!l.card && (l.cardSpeed ?? 0) > 0;
+    const card = onCard ? cardLayers(p, kvPer, l.card!.free) : { ngl: 0, output: false, bytes: 0 };
+    const ram = p.layerRest.slice(0, L - card.ngl).reduce((a, b) => a + b, 0) + kvPer * (L - card.ngl) + p.tokenTable + p.other + (card.output ? 0 : p.output) + p.expertLayer * L + p.tables.reduce((n, t) => n + t.bytes, 0);
+    if (ram > lendRamCap(l.ramFree)) continue;
+    const ms = aloneMs(m, kvPer, onCard ? l.card!.free : 0, { cardSpeed: onCard ? l.cardSpeed! : 0, ramSpeed: l.ramSpeed });
+    if (!best || ms < best.ms) best = { name: l.name, ms };
+  }
+  return best;
 }
 
 /** A first split: by speed when known (faster PCs more), else by room; within each cap, adding up to `total`. */
@@ -261,7 +378,7 @@ function fitShares(owned: number[], caps: number[], total: number, per: number[]
 }
 
 /** ms a word: the card's layers, the processor's layers, every layer's expert part (expected), and the output. */
-function wordMs(p: TensorParts, card: { ngl: number; output: boolean }, kvPer: number, host: EpHost, expertLayerMs: number): number {
+function wordMs(p: TensorParts, card: { ngl: number; output: boolean }, kvPer: number, host: Pick<EpHost, 'cardSpeed' | 'ramSpeed'>, expertLayerMs: number): number {
   const L = p.layerRest.length;
   let ms = 0;
   p.layerRest.forEach((b, i) => {

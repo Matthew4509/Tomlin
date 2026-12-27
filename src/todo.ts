@@ -118,9 +118,12 @@ const fault = (f: string, reason = '', wayOut = ''): Result => ({ ok: false, fau
 const findItem = (s: State, id: unknown) => (isId(id) ? s.items.find(x => x.id === id) ?? null : null);
 const gone = () => fault('That row is not on the To Do any more.', '', 'Reload the page.');
 
-export interface AddAsk { project?: unknown; name?: unknown; size?: unknown; note?: unknown; zone?: unknown }
+export interface AddAsk { project?: unknown; name?: unknown; size?: unknown; note?: unknown; zone?: unknown; every?: unknown }
 
-/** Add a row. Today's rows remember the day they came into Today. */
+/**
+ * Add a row. Today's rows remember the day they came into Today. With `every` ('week' or 'month') the project's quick
+ * check is set in the same change, so the row and the check are saved together or not at all (third audit CR03).
+ */
 export function add(s: State, o: AddAsk, today: string): Result {
   if (!isProject(o.project)) return fault('No project was named.', '', 'Pick a project, then Add.');
   const zone = ZONES.includes(o.zone as Zone) ? o.zone as Zone : 'today';
@@ -128,6 +131,7 @@ export function add(s: State, o: AddAsk, today: string): Result {
   if (s.items.length >= MAX_ITEMS) return fault('The To Do is full.', `It keeps ${MAX_ITEMS} rows.`, 'Remove some done or old rows, then Add again.');
   const item: Item = { id: newId(), project: o.project, name: cleanText(o.name, 100) || o.project, size, note: cleanText(o.note, NOTE_MAX), zone, kind: 'task', added: today, today: zone === 'today' ? today : null, done: false, doneAt: null };
   s.items.push(item);
+  if (o.every === 'week' || o.every === 'month') setCheck(s, o.project, o.every, o.name, today);
   return { ok: true, item };
 }
 

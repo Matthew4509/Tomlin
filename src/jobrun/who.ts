@@ -7,12 +7,13 @@ import { chatNeed, memOfReport, ramFit } from '../calc.ts';
 import type { Pane } from '../pane.ts';
 import { scope } from '../meter.ts';
 import { d, sleep } from './shared.ts';
-import { clusterHeld, hello, lastModel, remoteBrain, sharedGone, sharedName, sharedWhy } from './links.ts';
+import { clusterHeld, freshHello, hello, lastModel, remoteBrain, sharedGone, sharedName, sharedWhy } from './links.ts';
 import * as replacement from '../replacement.ts';
 import * as carry from '../carry.ts';
 import type { Brain, ChatSeat, HireBrain, Hello } from '../jobrun.ts';
 import { askerWords, loads, type LoadLine } from '../loadlog.ts';
 import { log } from '../log.ts';
+import { pcLogId } from '../pclog.ts';
 import { totalmem } from 'node:os';
 import { expectFor, kindWords, warmNow } from '../loadwarm.ts';
 import { MARGIN } from '../loadeta.ts';
@@ -30,6 +31,9 @@ export const LIVE_EVERY_MS = 15_000;
 export function localBrain(label: string, runner?: Pane): Brain {
   const seat = (): ChatSeat => runner ?? d.chat;
   const chat = async (turns: ChatTurn[], maxTokens: number, onText: (t: string) => void, signal: AbortSignal, opts: AskOpts = {}) => {
+    // Stop pressed before the call: the abort event has been and gone, so the listener below would never hear it, and
+    // the whole answer would be written (and its claim would take the runner from whoever has it).
+    if (signal.aborted) throw new Error('Stopped.');
     const r = seat();
     if (r.view.state !== 'connected' || !r.worker.base) throw new Error('The chat model is not connected any more (it was disconnected, or the PC ran out of memory).');
     const ac = new AbortController();
@@ -116,6 +120,9 @@ function imageMayGo(): boolean {
 /** How long a busy linked PC gets to answer the second time a chat asks whether it is there. */
 export const SLOW_HELLO_MS = 20_000;
 
+/** How long a send waits for a PC's hello when that PC said it can answer under 5 s ago (candidate). */
+export const HELLO_PEEK_MS = 300;
+
 /** Whether a brain can answer now, or could be loaded here, without loading anything. */
 /**
  * `slow` (a chat's send): a linked PC that ran out of time is asked once more with longer to answer, and `slow` is told
@@ -132,21 +139,41 @@ export async function candidate(ref: string, slow?: (pc: string) => void, stop?:
   if (b.kind === 'remote') {
     const r = s.remotes.find(x => x.id === b.pc);
     if (!r) return { ref, ready: false, loadable: false, why: 'its PC is no longer linked', gone: true };
+    // The PC as its card names it, never its own name (src/brains.ts pcShown).
+    const pcName = brains.pcShown(r, s.remotes);
     try {
-      const h = await hello(r, 3000, stop).catch(e => {
-        if (!slow || stop?.aborted || !(e as { timedOut?: boolean }).timedOut) throw e;
-        slow(r.name);
+      // It is always asked. When it said it can answer under 5 s ago (src/jobrun/links.ts freshHello), the answer is
+      // waited for only HELLO_PEEK_MS: a PC that has gone off since, or answers with a page, says so by then and takes
+      // the usual path (the slow wait, Pick a backup); a busy PC slow to answer goes ahead on what it said a moment ago,
+      // without the 3 s or more of a slow hello before the first word. One that said it cannot is waited for as before.
+      const recent = freshHello(r.id);
+      const ok = recent && (b.model ? !sharedWhy(r, recent, b.model) : !!recent.model) ? recent : null;
+      let late = false;
+      const asked = hello(r, 3000, stop).catch(e => {
+        if (late || !slow || stop?.aborted || !(e as { timedOut?: boolean }).timedOut) throw e;
+        slow(pcName);
         return hello(r, SLOW_HELLO_MS, stop);
       });
+      let h: Hello;
+      if (ok) {
+        const peek = await Promise.race([asked.then(x => ({ x }), (e: unknown) => ({ e })), sleep(HELLO_PEEK_MS).then(() => null)]);
+        if (peek && 'e' in peek) throw peek.e;
+        if (!peek) {
+          // Still asking: what it says later only updates what is kept (links.ts hello), and a slow wait is not told.
+          late = true;
+          void asked.catch(() => undefined);
+        }
+        h = peek ? peek.x : ok;
+      } else h = await asked;
       // One of the models it lets linked PCs use: it answers, loading it there first when it is not loaded.
       if (b.model) {
         const why = sharedWhy(r, h, b.model);
         return why ? { ref, ready: false, loadable: false, why, ...(sharedGone(r, h, b.model) ? { gone: true } : {}) } : { ref, ready: true, loadable: false, why: '', said: h };
       }
-      return h.model ? { ref, ready: true, loadable: false, why: '', said: h } : { ref, ready: false, loadable: false, why: `"${r.name}" has no chat model loaded` };
+      return h.model ? { ref, ready: true, loadable: false, why: '', said: h } : { ref, ready: false, loadable: false, why: `"${pcName}" has no chat model loaded` };
     } catch {
       // Named with its address when another linked PC has the same name (two "Worker PC"s).
-      return { ref, ready: false, loadable: false, why: `"${brains.pcLabels(s.remotes)[r.id] ?? r.name}" is off or not answering` };
+      return { ref, ready: false, loadable: false, why: `"${pcName}" is off or not answering` };
     }
   }
   if (b.kind !== 'here') return { ref, ready: false, loadable: false, why: '' };
@@ -170,6 +197,8 @@ export async function brainForRef(want: string, forWhat: string, change: string,
   if (b.kind === 'remote') {
     const r = s.remotes.find(x => x.id === b.pc);
     if (!r) throw new Error(`The PC chosen for ${forWhat} is no longer paired. Choose again ${change}.`);
+    // The PC as its card names it, never its own name (src/brains.ts pcShown).
+    const pcName = brains.pcShown(r, s.remotes);
     let h;
     try {
       // What it answered a moment ago (`said`, from candidate) is used as it is: a busy PC that needed the longer wait
@@ -177,20 +206,21 @@ export async function brainForRef(want: string, forWhat: string, change: string,
       h = said ?? (await hello(r, undefined, signal));
     } catch (e) {
       if (signal.aborted) throw new Error('Stopped.');
-      throw new Error(`The linked PC "${r.name}" did not answer at ${r.url}: ${(e as Error).message}. Check that TOMLIN is running there with "Use this PC as a node" on (This PC), or choose another model for ${forWhat}.`);
+      throw new Error(`The linked PC "${pcName}" did not answer at ${r.url}: ${(e as Error).message}. Check that TOMLIN is running there with Node picked at the top of its This PC page, or choose another model for ${forWhat}.`);
     }
     if (b.model) {
       const why = sharedWhy(r, h, b.model);
       if (why) throw new Error(`${why[0].toUpperCase()}${why.slice(1)}. Choose another model for ${forWhat} ${change}.`);
       const sh = h.models.find(x => x.id === b.model)!;
-      stage(`${forWhat[0].toUpperCase()}${forWhat.slice(1)} is ${sh.name} on the PC "${r.name}"${sh.loaded ? '' : ' (it loads there first)'}.`);
-      return { brain: remoteBrain(r, h, sh, stage), pc: r.name, model: sh.name, here: false };
+      const pcSaid = pcName;
+      stage(`${forWhat[0].toUpperCase()}${forWhat.slice(1)} is ${sh.name} on the PC "${pcSaid}"${sh.loaded ? '' : ' (it loads there first)'}.`);
+      return { brain: remoteBrain(r, h, sh, stage), pc: pcName, model: sh.name, here: false };
     }
-    if (!h.model) throw new Error(`The linked PC "${r.name}" has no chat model connected. On that PC, pick a model and press Connect, then try again.`);
-    stage(`${forWhat[0].toUpperCase()}${forWhat.slice(1)} is ${h.model} on the PC "${r.name}".`);
+    if (!h.model) throw new Error(`The linked PC "${pcName}" has no chat model connected. On that PC, pick a model and press Connect, then try again.`);
+    stage(`${forWhat[0].toUpperCase()}${forWhat.slice(1)} is ${h.model} on the PC "${pcName}".`);
     // `stage` goes with it, as for a model asked by name: what that PC says while this waits (its place in that PC's
     // line, a load, a lost connection) is shown in the chat. Without it a chat waiting behind another there said nothing.
-    return { brain: remoteBrain(r, h, undefined, stage), pc: r.name, model: h.model, here: false };
+    return { brain: remoteBrain(r, h, undefined, stage), pc: pcName, model: h.model, here: false };
   }
   const here = (label: string, model: string, runner?: Pane) => ({ brain: localBrain(label, runner), pc: 'this PC', model, here: true, pane: runner });
   if (b.kind === 'none') {
@@ -255,47 +285,59 @@ export function liveSender(name: string, stage: Stage, every = LIVE_EVERY_MS, cl
   };
 }
 
+/** How many loadedFor calls wait on each runner's load now: a Stop lets the load go only when it was the last one. */
+export const loadWaiters = new Map<Pane, number>();
+
 /** Loads chat model `id` here and waits until it is connected; throws with the reason when it does not load. */
 async function loadedFor(id: string, entry: { name: string }, forWhat: string, expected: number, connect: () => ReturnType<typeof d.connectChat>, stage: Stage, signal: AbortSignal): Promise<Pane> {
   const got = await connect();
   if ('error' in got) throw new Error(`${got.error.replace(/\.$/, '')} (for ${forWhat}).`);
   const runner = got.runner;
-  const t0 = Date.now();
-  // How far the load has got (the runner's own count, or the bytes read: src/loadeta.ts), and when it last went up.
-  let done = -1;
-  let movedAt: number | null = null;
-  // The live estimate (src/loadeta.ts, as this PC's loading screen has it), told every LIVE_EVERY_MS when it changed.
-  const live = liveSender(entry.name, stage);
-  for (;;) {
-    await sleep(400);
-    const view = runner.view.state === 'loading' && runner.view.model === id ? runner.worker?.track?.view(Date.now()) : undefined;
-    const now = view?.done;
-    if (typeof now === 'number' && now > done) {
-      done = now;
-      movedAt = Date.now();
+  loadWaiters.set(runner, (loadWaiters.get(runner) ?? 0) + 1);
+  try {
+    const t0 = Date.now();
+    // How far the load has got (the runner's own count, or the bytes read: src/loadeta.ts), and when it last went up.
+    let done = -1;
+    let movedAt: number | null = null;
+    // The live estimate (src/loadeta.ts, as this PC's loading screen has it), told every LIVE_EVERY_MS when it changed.
+    const live = liveSender(entry.name, stage);
+    for (;;) {
+      await sleep(400);
+      const view = runner.view.state === 'loading' && runner.view.model === id ? runner.worker?.track?.view(Date.now()) : undefined;
+      const now = view?.done;
+      if (typeof now === 'number' && now > done) {
+        done = now;
+        movedAt = Date.now();
+      }
+      if (view) live(view);
+      if (signal.aborted) {
+        // Let go only when nobody else waits on this load and it is still this model's: another step or hire asked for
+        // the same model goes on waiting, and a runner already loading another model is not this caller's to stop.
+        if (runner.view.state === 'loading' && runner.view.model === id && (loadWaiters.get(runner) ?? 0) <= 1) await runner.disconnect();
+        throw new Error('Stopped.');
+      }
+      const v = runner.view;
+      if (v.state === 'connected' && v.model === id) break;
+      if (v.state === 'failed') throw new Error(`${entry.name} did not load for ${forWhat}: ${v.error ?? 'the runner stopped.'}`);
+      // While the old model is unloading the runner still names it: only another model connected (or nothing at all
+      // for a while) means someone else took the runner.
+      if (v.model !== id && (v.state === 'connected' || (v.state === 'disconnected' && Date.now() - t0 > 30_000))) throw new Error(`Another model was loaded in place of ${entry.name} while it was loading. Try again.`);
+      // 15 minutes, or twice what this model took here before: a model known to take 16 minutes is not stopped at 15. Still
+      // reading by then: waited for, until it has not moved for 5 minutes.
+      if (loadGivenUp(Date.now() - t0, expected, movedAt === null ? null : Date.now() - movedAt)) {
+        // Given up on: the load is stopped too. Left running, it finished later with nobody waiting and no mark that a
+        // linked PC loaded it, so it was held as the owner's own and never let go (1 Dec: 144 GB on Worker PC).
+        if (runner.view.model === id) await runner.disconnect().catch(() => undefined);
+        throw new Error(`${entry.name} took over ${Math.round(loadWaitMs(expected) / 60_000)} minutes to load, so its load was stopped. Try a smaller model.`);
+      }
     }
-    if (view) live(view);
-    if (signal.aborted) {
-      if (runner.view.state === 'loading') await runner.disconnect();
-      throw new Error('Stopped.');
-    }
-    const v = runner.view;
-    if (v.state === 'connected' && v.model === id) break;
-    if (v.state === 'failed') throw new Error(`${entry.name} did not load for ${forWhat}: ${v.error ?? 'the runner stopped.'}`);
-    // While the old model is unloading the runner still names it: only another model connected (or nothing at all
-    // for a while) means someone else took the runner.
-    if (v.model !== id && (v.state === 'connected' || (v.state === 'disconnected' && Date.now() - t0 > 30_000))) throw new Error(`Another model was loaded in place of ${entry.name} while it was loading. Try again.`);
-    // 15 minutes, or twice what this model took here before: a model known to take 16 minutes is not stopped at 15. Still
-    // reading by then: waited for, until it has not moved for 5 minutes.
-    if (loadGivenUp(Date.now() - t0, expected, movedAt === null ? null : Date.now() - movedAt)) {
-      // Given up on: the load is stopped too. Left running, it finished later with nobody waiting and no mark that a
-      // linked PC loaded it, so it was held as the owner's own and never let go (1 Dec: 144 GB on Worker PC).
-      if (runner.view.model === id) await runner.disconnect().catch(() => undefined);
-      throw new Error(`${entry.name} took over ${Math.round(loadWaitMs(expected) / 60_000)} minutes to load, so its load was stopped. Try a smaller model.`);
-    }
+    stage(`${entry.name} loaded in ${runner.view.loadSeconds ?? Math.round((Date.now() - t0) / 1000)} s.`);
+    return runner;
+  } finally {
+    const n = (loadWaiters.get(runner) ?? 1) - 1;
+    if (n > 0) loadWaiters.set(runner, n);
+    else loadWaiters.delete(runner);
   }
-  stage(`${entry.name} loaded in ${runner.view.loadSeconds ?? Math.round((Date.now() - t0) / 1000)} s.`);
-  return runner;
 }
 
 /**
@@ -336,12 +378,12 @@ export async function hireBrain(m: StaffMember, stage: (text: string) => void, s
         if (signal.aborted) throw new Error('Stopped.');
         if (!/^not a model a stick holds/.test((e as Error).message)) {
           backWhy = (e as Error).message;
-          log.info('stick', `${first}: ${reload.name} was not streamed back to "${reload.pcName}": ${backWhy}.`);
+          log.info('stick', `${first}: ${reload.name} was not streamed back to ${pcLogId(reload.pc, reload.pcName)}: ${backWhy}.`);
         }
         return false;
       });
       if (back) {
-        log.info('stick', `${first}: ${reload.name} was streamed back into the memory of "${reload.pcName}" (it had been turned off or started again).`);
+        log.info('stick', `${first}: ${reload.name} was streamed back into the memory of ${pcLogId(reload.pc, reload.pcName)} (it had been turned off or started again).`);
         return hireBrain(m, stage, signal, only, true);
       }
     }
@@ -369,7 +411,7 @@ function goneNameOf(m: StaffMember, ref: string): string {
   const b = brains.parseRef(ref);
   if (b.kind === 'remote') return b.model ? sharedName(b.pc, b.model) : lastModel.get(b.pc) ?? 'their model';
   const id = b.kind === 'here' ? b.id : '';
-  return (d.chatList().find(x => x.id === id)?.name ?? id.split(/[\/]/).pop()!.replace(/.gguf$/i, '')) || ownModelName(m) || 'their model';
+  return (d.chatList().find(x => x.id === id)?.name ?? id.split(/[\\/]/).pop()!.replace(/\.gguf$/i, '')) || ownModelName(m) || 'their model';
 }
 
 /** The linked PC a ref's model was on (null: this PC). */

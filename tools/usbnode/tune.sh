@@ -11,7 +11,9 @@
 #   tune.sh notes ok|fail        the tune's notes, "Hz seconds" a line (0 Hz: a rest)
 #   tune.sh bytes <Hz>           one input_event for the speaker (tests)
 # Sound: the kernel's pcspkr driver (loaded here), driven through its input device with EV_SND / SND_TONE events. The
-# live image carries no beep program. No speaker found: nothing is played and nothing is said.
+# live image carries no beep program. No speaker found: nothing is played, and the setup log says so with what the PC
+# showed (its input devices, sound cards, the sound card's beeper and whether it is muted), once per boot, so a silent
+# PC says why. Each tune played says which device it went to there too.
 set -u
 JOB=${1:-}
 RUN=${TOMLIN_TUNE_RUN:-/run/tomlin-node-tune}
@@ -23,6 +25,9 @@ STEP=${TOMLIN_TUNE_STEP:-2}
 UP=${TOMLIN_TUNE_UP:-120}
 SETUP=${TOMLIN_TUNE_SETUP:-1350}
 ALL=${TOMLIN_TUNE_ALL:-1800}
+# The setup log (start.sh's). A test that names its speaker (TOMLIN_TUNE_DEV, even empty) logs only where it says.
+if [ -n "${TOMLIN_TUNE_DEV+x}" ]; then LOG=${TOMLIN_TUNE_LOG:-}; else LOG=${TOMLIN_TUNE_LOG:-/var/log/tomlin-node-setup.log}; fi
+SYS=${TOMLIN_TUNE_SYS:-}
 
 notes() {
   case "$1" in
@@ -58,11 +63,25 @@ speaker() {
   return 1
 }
 
+said() { [ -n "$LOG" ] || return 0; { echo "$(date -Is 2>/dev/null) Melody on startup: $*" >> "$LOG"; } 2>/dev/null; return 0; }
+# One line of what the PC showed, short: the names of its input devices, its sound cards, whether the pcspkr driver
+# loaded, the sound card's beep setting (snd_hda_intel beep_mode) and its beeper's amp (0x80 in it: muted).
+seen() {
+  names=$(cat "$SYS"/sys/class/input/event*/device/name 2>/dev/null | tr '\n' ';' | cut -c1-300)
+  cards=$(sed -n 's/^ *[0-9][0-9]* \[\([^]]*\)\].*/\1/p' "$SYS"/proc/asound/cards 2>/dev/null | tr -d ' ' | tr '\n' ';' | cut -c1-120)
+  spk=no; [ -d "$SYS"/sys/module/pcspkr ] && spk=yes
+  mode=$(cut -c1-20 "$SYS"/sys/module/snd_hda_intel/parameters/beep_mode 2>/dev/null)
+  amp=$(cat "$SYS"/proc/asound/card*/codec#* 2>/dev/null | sed -n '/Beep Generator/,/^Node /p' | sed -n 's/^ *\(Amp-[A-Za-z]* vals:\) */\1 /p' | head -n2 | tr '\n' ';' | cut -c1-60)
+  echo "input devices: ${names:-none}; sound cards: ${cards:-none}; pcspkr loaded: $spk; beep_mode: ${mode:-not set}; beeper amp: ${amp:-not found}"
+}
+
 # Each event is written whole in one write (the input device takes nothing shorter).
 tone() { bytes "$1" | dd of="$DEV" bs=24 count=1 iflag=fullblock oflag=append conv=notrunc 2>/dev/null; }
 
 play() {
-  DEV=$(speaker) || return 0
+  if ! DEV=$(speaker); then said "no speaker found, so the $1 tune was not played ($(seen))."; return 0; fi
+  ev=$(readlink -f "$DEV" 2>/dev/null) || ev=$DEV
+  said "the $1 tune is played on $DEV ($(cat "$SYS/sys/class/input/${ev##*/}/device/name" 2>/dev/null || echo 'name not read'); $(seen))."
   trap 'tone 0; exit 0' INT TERM
   notes "$1" | while read -r hz secs; do
     tone "$hz" || break

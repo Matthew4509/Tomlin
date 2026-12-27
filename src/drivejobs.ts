@@ -44,7 +44,9 @@ export function cleanPools(v: unknown): Pools {
 
 const readJson = (file: string): unknown => {
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    const text = readFileSync(file, 'utf8');
+    // A file saved by Notepad starts with a byte order mark (as readForChange).
+    return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {
     return null;
   }

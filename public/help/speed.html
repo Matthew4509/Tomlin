@@ -23,6 +23,19 @@
 <p><b>Test speed</b> runs one example prompt (about 150 words) on a person's model, a linked PC's or a model here, and times it; it is under Edit Staff, on This PC, and under Staff on other PCs.</p>
 <p>The left panel shows each person's expected speed ("17 tok/s"): the average of their last answers once there are three, else the test. A person's Speed shows the test as the baseline, the average, and a chart of the recent answers. Only numbers are kept (in <code>speed.json</code>), never what was asked or answered.</p>
     <p><b>Find the fastest setup</b> (beside Test speed on a model's row, on a linked PC's card, and under Edit staff; offered once after a hire) starts the same model a few different ways and times each with the same example prompts: a smaller card margin, more of a mixture-of-experts model on the card, a guessing model, flash attention, threads, copy-ahead. Quick takes about 5 minutes for a small model, Full longer; the time is shown first. It keeps the model's own context unless you tick other sizes to test. One is recommended only when it is more than 5% faster and leaves 0.5 GB of the card free. Nothing changes until <b>Go with this config</b>; <b>Undo</b> goes back. On a linked PC it runs there, once its owner ticks <b>Allow host to test and change model run settings</b>.</p>
+<h2 id="help-speed-tools">What tools cost</h2>
+<p>A model that may use tools is sent what each tool does at the start of its prompt, before your chat. In words that is about 960 tokens for the file tools and the picture tool (every hire on a model of 4B or more), and about 1,350 with Web on as well. Subagents, MCP servers and the screen, git and notes tools add more, but only when they are switched on. Test speed is run with no tools, so its figure is the model alone.</p>
+<p>That text is read once a chat, when the chat starts; after that the model keeps it, so a message does not read it again. Its cost is a slightly later first word and a slightly longer context to write with. Measured on 27 Dec 2026 with answers of about 900 tokens, five each way, taken in turn:</p>
+<div class="table-wrap"><table class="help-table">
+<thead><tr><th scope="col">Model, PC</th><th scope="col">No tools</th><th scope="col">Tools offered</th><th scope="col">First word</th></tr></thead>
+<tbody>
+<tr><td>Qwen3-Coder-30B, 12 GB graphics card</td><td>18.7 tokens a second</td><td>19.0</td><td>1.6 s, with tools 2.1 s</td></tr>
+<tr><td>Qwen3.5-9B, 5 GB graphics card (partly on the processor)</td><td>4.6</td><td>4.9</td><td>1.3 s, with tools 1.6 s</td></tr>
+<tr><td>gpt-oss-20b, 12 GB graphics card</td><td>37.9</td><td>38.1</td><td>4.8 s, with tools 4.3 s</td></tr>
+</tbody>
+</table></div>
+<p>The small differences either way are the usual spread from one answer to the next: offering tools did not slow the writing. The first word came up to half a second later.</p>
+<p>So if a chat is slow, tools are rarely why. Look first at the model's size against your graphics card (a model that does not fit runs partly on the processor), a long chat or long pages filling the context, and whether the model is still loading. Tick <b>Enable live stats</b> in the chat's gear to see how fast each answer read and wrote.</p>
 </article>
 <!--nav-bottom--><nav class="pager" aria-label="Previous and next topic"><a class="prev" href="files-blog.html" rel="prev"><span>&larr; Previous</span><b>Files and the blog writer</b></a><a class="next" href="costs.html" rel="next"><span>Next &rarr;</span><b>Tokens and costs</b></a></nav><!--/nav-bottom-->
 </main>

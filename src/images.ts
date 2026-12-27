@@ -29,6 +29,7 @@ import type { ImageSource, Made } from './sources.ts';
 import { PROMPT_MOST, PROMPT_TYPED_MOST } from './cards.ts';
 import { isSeed as isSeedAsked, seedWhy } from './drawrefs.ts';
 import { pickedStyle, presetOf } from './styles.ts';
+import { notSaved } from './log.ts';
 
 /** Told when a picture model finished a picture (the server keeps its last-used time, src/lastused.ts). */
 export const drawings: { drawn: ((model: string) => void) | null } = { drawn: null };
@@ -150,9 +151,16 @@ export interface ImagesDeps {
   fit: (bytes: number, pane: 'chat' | 'image') => { level: 'ok' | 'tight' | 'no'; need: number; free: number; otherOn: boolean };
   /** This TOMLIN's version, written into each picture's image source. */
   version?: string;
+  /** True while a clip is being made on this PC's graphics card (src/video.ts videoBusy): no picture model goes on it then. */
+  clipOnCard?: () => boolean;
+  /** Before a picture model loads: an early chat load still loading gives way to it (src/server/panes.ts, P1-1). */
+  beforeLoad?: () => Promise<void>;
 }
 
-const DEVICE_WORDS: Record<Device, string> = { cpu: 'CPU', vulkan: 'graphics chip', cuda: 'NVIDIA card' };
+/** Said when a picture or a picture model on the card is asked for while a clip has the card (pictures audit VID-01). */
+export const CLIP_HAS_CARD = 'This PC is busy making a clip on its graphics card, so no picture is drawn on the card now. Try again once the clip is done.';
+
+const DEVICE_WORDS: Record<Device, string> = { cpu: 'CPU', vulkan: 'graphics chip', cuda: 'NVIDIA card', rocm: 'AMD card' };
 /** The runner's words when a picture came to nothing (on a card: it ran out of memory part-way). */
 const NO_RESULTS = /returned no results/i;
 /** The runner's words when memory ran out. Not "memory" or "alloc" alone: the lines of every load say both. */
@@ -201,7 +209,13 @@ export class Images {
   /** Ends what the current picture is asking the runner (Cancel). */
   private asking: AbortController | null = null;
   private used = 0;
+  /** Restarts asked for and not yet done: one runs at a time, a new one waits for the one before (S5-02). */
+  private restartsOpen = 0;
+  private restartTurn: Promise<unknown> = Promise.resolve();
+  /** True while a restart is asked for or running (restartsOpen above 0). */
   private restarting = false;
+  /** Clips that have (or are making room on) the graphics card now: keepCardFor. */
+  private clipsOnCard = 0;
   /** The card ran out of memory with this model: its weights wait in RAM from now on (until another model is loaded). */
   private forceOffload = false;
   /** The last picture failed inside the runner: the next one starts it again first, as a failed runner can fail every picture after (2 Nov). */
@@ -307,7 +321,7 @@ export class Images {
     return { by, path };
   }
 
-  private args(m: RegistryModel, port: number, threads: number, decoder: Decoder, device: Device = 'cpu', backend: string | null = null): string[] {
+  private args(m: RegistryModel, port: number, threads: number, decoder: Decoder, device: Device = 'cpu', backend: string | null = null, host = '127.0.0.1'): string[] {
     const { path } = this.files(m);
     const args: string[] = [];
     // The card it runs on, when the runner sees more than one graphics chip (src/devices.ts pickSdDevice).
@@ -330,16 +344,23 @@ export class Images {
     this.upscalerDir = up ? dirname(up.path) : '';
     if (up) args.push('--hires-upscalers-dir', this.upscalerDir);
     // Every weight is read at Connect (not on the first picture), so the memory shown is what the model really holds.
-    args.push('--eager-load', ...(m.args ?? []), '--listen-ip', '127.0.0.1', '--listen-port', String(port), '-t', String(threads > 0 ? threads : pictureThreads()));
+    // The address is a private loopback one, new at each start (src/worker.ts pictureHost): sd-server takes no key.
+    args.push('--eager-load', ...(m.args ?? []), '--listen-ip', host, '--listen-port', String(port), '-t', String(threads > 0 ? threads : pictureThreads()));
     return args;
   }
 
   async connect(id: string, asked: Asked, threads: number, devices?: Device[], note?: string): Promise<{ ok: true } | { error: string }> {
     const m = this.registry.get(id);
     if (!m || m.kind !== 'image') return { error: `There is no image model ${id}.` };
+    // A clip has the card: nothing is loaded on it beside the clip (VID-01). The CPU is still free to draw on. A restart of
+    // a picture already under way goes on (the clip waits for it: freeCard).
+    if (this.cardTaken() && !this.restarting && (devices ? devices.some(d => d !== 'cpu') : asked !== 'cpu')) return { error: CLIP_HAS_CARD };
     if (!this.registry.installed(m)) return { error: `${m.name} is not downloaded yet. Download it under Models first.` };
+    await this.deps.beforeLoad?.();
     const long = tooLongPath(m.files.map(f => this.registry.filePath(m, f)));
     if (long) return { error: `The picture runner cannot open ${m.name}: the path to its file is ${long.length} characters long, and it stops at 259. Keep the models in a folder with a shorter path.` };
+    // A new runner is started: the last one's failure is not a reason to start this one again too (PC-04).
+    this.broken = false;
     // Another model starts without the last one's lesson about the card.
     if (this.lastConnect?.id !== id) this.forceOffload = false;
     this.lastConnect = { id, asked, threads };
@@ -368,8 +389,8 @@ export class Images {
       expectedSeconds: s.loadSeconds[`image:${id}`] ?? Math.round(this.registry.bytes(m) / (200 * 2 ** 20)) + 4,
       build: device => ({
         exe: this.deps.runtimes.exe('sd', device)!,
-        args: port => this.args(m, port, threads, decoder, device, backends.get(device) ?? null),
-        ready: async port => (await fetch(`http://127.0.0.1:${port}/sdcpp/v1/capabilities`)).ok,
+        args: (port, _key, host) => this.args(m, port, threads, decoder, device, backends.get(device) ?? null, host),
+        ready: async (port, host) => (await fetch(`http://${host}:${port}/sdcpp/v1/capabilities`)).ok,
         device,
         timeoutSeconds: 900,
       }),
@@ -380,25 +401,79 @@ export class Images {
   }
 
   /** Starts the same model again (Cancel, or switching between the fast and the full decoder). */
-  private async restart(decoder: Decoder, stage: string, devices?: Device[], note?: string): Promise<boolean> {
-    if (!this.lastConnect) return false;
+  private restart(decoder: Decoder, stage: string, devices?: Device[], note?: string): Promise<boolean> {
+    this.restartsOpen++;
     this.restarting = true;
-    try {
-      this.decoder = decoder;
-      await this.pane.disconnect();
-      const { id, asked, threads } = this.lastConnect;
-      const r = await this.connect(id, asked, threads, devices, note);
-      if ('error' in r) return false;
-      this.pane.worker.view.stage = stage;
-      while (this.pane.view.state === 'loading') await sleep(300);
-      return this.pane.view.state === 'connected';
-    } finally {
-      this.restarting = false;
-    }
+    const p = this.restartTurn.then(() => this.restartNow(decoder, stage, devices, note)).finally(() => {
+      this.restartsOpen--;
+      this.restarting = this.restartsOpen > 0;
+    });
+    this.restartTurn = p.catch(() => undefined);
+    return p;
+  }
+
+  private async restartNow(decoder: Decoder, stage: string, devices?: Device[], note?: string): Promise<boolean> {
+    if (!this.lastConnect) return false;
+    this.decoder = decoder;
+    await this.pane.disconnect();
+    const { id, asked, threads } = this.lastConnect;
+    const r = await this.connect(id, asked, threads, devices, note);
+    if ('error' in r) return false;
+    this.pane.worker.view.stage = stage;
+    while (this.pane.view.state === 'loading') await sleep(300);
+    return this.pane.view.state === 'connected';
   }
 
   busy(): boolean {
     return !!this.current || this.jobs.length > 0;
+  }
+
+  /**
+   * The picture model this pane holds now, for the memory watcher (src/picmemory.ts): loaded, loading or ending, and
+   * through a restart (a decoder switch, Cancel, a broken runner, the out-of-memory fallback) the model it is started
+   * again with, so a model streamed into memory is never let go in the gap between its end and its load (pictures audit PC-02).
+   */
+  /** Whether a clip has the graphics card now (keepCardFor, or one made here by any runner). */
+  private cardTaken(): boolean {
+    return this.clipsOnCard > 0 || !!this.deps.clipOnCard?.();
+  }
+
+  /**
+   * Runs `make` (a clip on this PC's card) with the card kept for it: until it ends, no picture is drawn on the card and
+   * no picture model is loaded there (each is refused as busy, so the queue tries it again later). Pictures that would
+   * not fit beside it are done first (`freeCard`).
+   */
+  async keepCardFor<T>(make: () => Promise<T>): Promise<T> {
+    this.clipsOnCard++;
+    try {
+      return await make();
+    } finally {
+      this.clipsOnCard--;
+    }
+  }
+
+  /**
+   * Before a clip on this PC (inside keepCardFor): a picture model on the graphics card is let go, once the pictures it
+   * is drawing or has waiting are done (at most `waitMs`, or until `signal`: the clip's Stop). Gives back its name, or ''
+   * when none was on the card. One still drawing after the wait is left alone (''), and the clip goes on beside it.
+   */
+  async freeCard(signal?: AbortSignal, o: { waitMs?: number; tickMs?: number } = {}): Promise<string> {
+    const onCard = () => {
+      const v = this.pane.view;
+      return (v.state === 'connected' || v.state === 'loading' || this.restarting) && !!v.device && v.device !== 'cpu';
+    };
+    const until = Date.now() + (o.waitMs ?? 10 * 60_000);
+    while (onCard() && (this.busy() || this.restarting || this.pane.view.state === 'loading') && !signal?.aborted && Date.now() < until) await sleep(o.tickMs ?? 1000);
+    if (!onCard() || this.busy() || signal?.aborted) return '';
+    const name = this.pane.view.modelName || this.pane.view.model || 'the picture model';
+    await this.pane.disconnect();
+    return name;
+  }
+
+  holding(): string | null {
+    const v = this.pane.view;
+    if (this.restarting) return this.lastConnect?.id ?? v.model ?? null;
+    return v.state === 'connected' || v.state === 'loading' || v.state === 'unloading' ? v.model ?? null : null;
   }
 
   lastUsedAt(pane: string): number {
@@ -510,8 +585,11 @@ export class Images {
   async generate(opts: GenerateOptions): Promise<Job | { error: string; status: number }> {
     // A runner that died part way through the last picture is started again by the next one (broken), not refused until
     // Connect is pressed: every picture after one runner crash was refused (stress test MEDIA-S3, 5 Dec 2026).
-    if (this.pane.view.state !== 'connected' && !this.restarting && !(this.broken && this.lastConnect)) return { error: 'The picture model is not loaded. Press Connect beside it (in an artist\'s chat) first; nothing loads by itself.', status: 409 };
+    // One unloaded since (Unload, the idle unload, the lock: 'disconnected') is not loaded again by itself (pictures audit PC-04).
+    if (this.pane.view.state !== 'connected' && !this.restarting && !(this.broken && this.lastConnect && this.pane.view.state !== 'disconnected')) return { error: 'The picture model is not loaded. Press Connect beside it (in an artist\'s chat) first; nothing loads by itself.', status: 409 };
     // Between the old runner ending and the new one asked for (just after a Cancel), the pane names no model for a moment.
+    // A clip has the card: a picture model on it is not drawn with until the clip is done (VID-01).
+    if (this.cardTaken() && this.pane.view.device && this.pane.view.device !== 'cpu') return { error: CLIP_HAS_CARD, status: 409 };
     const m = this.registry.get(this.pane.view.model ?? this.lastConnect?.id ?? '');
     if (!m) return { error: 'The picture model is loading again. Try again in a moment.', status: 409 };
     let base: Picture | undefined;
@@ -743,7 +821,7 @@ export class Images {
     if (job.perStep) {
       const decode = decodeStart ? (Date.now() - decodeStart) / 1000 / job.count : job.perStep;
       // A speed note that cannot be saved is not worth losing the picture over.
-      await this.deps.store.saveSettings({ timings: { [this.timingKey()]: { perStep: job.perStep, decode } } }).catch(() => undefined);
+      await this.deps.store.saveSettings({ timings: { [this.timingKey()]: { perStep: job.perStep, decode } } }).catch(notSaved('images', 'the picture speed note'));
     }
     if (cancelled()) return;
     if (!result?.images?.length) return this.fail(job, 'The image runner finished but sent no picture back.');
@@ -938,7 +1016,11 @@ export class Images {
       ...(o.chat ? { chat: o.chat } : {}),
       ...(o.queued ? { queued: o.queued } : {}),
     };
-    await this.gallery.add(picture);
+    // Not listed, so not kept: files nothing lists could never be seen or deleted.
+    await this.gallery.add(picture).catch(async (error: unknown) => {
+      for (const rel of [original, output].filter(Boolean)) await rm(join(this.gallery.dir, rel), { force: true }).catch(() => undefined);
+      throw error;
+    });
     await this.gallery.saveSource(picture, { model: made?.model ?? '', modelFile: made?.modelFile ?? '', licence: made?.licence ?? '', tomlin: made?.tomlin ?? '' });
     return picture;
   }
@@ -978,7 +1060,7 @@ export class Images {
       return { restarted: false };
     }
     job.note = 'Cancelled. The image runner cannot stop part-way, so it was ended and the model loaded again.';
-    if (this.pane.view.state === 'connected') void this.restart(this.decoder, 'Loading again after Cancel');
+    if (this.pane.view.state === 'connected') void this.restart(this.decoder, 'Loading again after Cancel').catch(e => console.error(`The image model did not load again after Cancel: ${(e as Error).message}`));
     return { restarted: true };
   }
 
@@ -1109,6 +1191,9 @@ export class Images {
       if (Array.isArray(b.ids)) {
         const want = new Set(b.ids.filter((x): x is string => typeof x === 'string').slice(0, 500));
         pick = live.filter(p => want.has(p.id));
+      } else if (b.chat === '' && (b.which === 'recent' || b.which === 'all')) {
+        // No chat open: never every kept picture that is in no chat (PIC29-18).
+        return void (send(res, 400, { error: 'Open the chat whose pictures to delete first: no chat is open.' }));
       } else if (typeof b.chat === 'string' && (b.which === 'recent' || b.which === 'all')) {
         const since = new Date();
         since.setHours(0, 0, 0, 0);
@@ -1171,22 +1256,40 @@ export class Images {
   }
 
   /** POST /v1/images/generations (OpenAI-style): waits for the pictures and returns them. */
-  async openAi(_req: IncomingMessage, res: ServerResponse, b: Record<string, unknown>): Promise<void> {
+  async openAi(req: IncomingMessage, res: ServerResponse, b: Record<string, unknown>): Promise<void> {
     const size = /^(\d{2,4})x(\d{2,4})$/.exec(String(b.size ?? ''));
     const n = clampInt(b.n, 1, 4) ?? 1;
     const opts = optionsFrom({ ...b, width: size ? Number(size[1]) : undefined, height: size ? Number(size[2]) : undefined, drafts: n, negative: b.negative_prompt }, 'api');
     const r = await this.generate(opts);
     if (!('id' in r)) return send(res, r.status, { error: { message: r.error, type: r.status === 409 ? 'model_not_loaded' : 'invalid_request_error', code: r.status === 409 ? 'model_not_loaded' : null } });
+    // A caller that hangs up before the pictures are drawn: they are cancelled, so the card is free again.
+    const hungUp = () => void this.cancel(r.id);
+    res.once('close', hungUp);
+    if (res.destroyed) hungUp();
     await r.done;
+    res.off('close', hungUp);
     if (r.state !== 'done') return send(res, 500, { error: { message: r.error ?? (r.state === 'cancelled' ? 'Cancelled in TOMLIN.' : 'The picture failed.'), type: 'server_error' } });
     const asUrl = b.response_format === 'url';
+    // A full address: an OpenAI client downloads `url` as it is, and a bare path cannot be fetched.
+    const base = asUrl ? origin(req) : '';
     const data = await Promise.all(r.results.map(async p => ({
-      ...(asUrl ? { url: `/api/images/file/${p.output}` } : { b64_json: (await readFile(join(this.gallery.dir, p.output))).toString('base64') }),
+      ...(asUrl ? { url: `${base}/api/images/file/${p.output.split('/').map(encodeURIComponent).join('/')}` } : { b64_json: (await readFile(join(this.gallery.dir, p.output))).toString('base64') }),
       revised_prompt: p.modelPrompt,
       seed: p.seed,
     })));
     send(res, 200, { created: Math.floor(Date.now() / 1000), data });
   }
+}
+
+/**
+ * This server's address as the caller reached it (`http://127.0.0.1:8788`): the Host it asked for when that is a plain
+ * host and port, else the address the call came in on.
+ */
+export function origin(req: Pick<IncomingMessage, 'headers' | 'socket'>): string {
+  const host = String(req.headers.host ?? '');
+  if (/^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/.test(host)) return `http://${host}`;
+  const a = req.socket.localAddress ?? '127.0.0.1';
+  return `http://${a.includes(':') ? `[${a}]` : a}:${req.socket.localPort ?? ''}`;
 }
 
 /** A POST to the local runner that may take minutes to answer (fetch gives up on an answer after 5): its status and text. */

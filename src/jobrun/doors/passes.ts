@@ -1,8 +1,10 @@
 // Doors of the network door for guest passes (src/guestpass.ts): a guest whose pass ended asks for more time, the host
 // that made the pass answers, and a host sends its passes for this PC.
 import { randomBytes } from 'node:crypto';
+import { hostLog } from '../../pclog.ts';
 import * as guestpass from '../../guestpass.ts';
 import { d } from '../shared.ts';
+import { int } from '../../bodyfields.ts';
 import type { Door } from './door.ts';
 
 // An expired guest asks its host for more (src/guestpass.ts): only a guest link whose pass expired gets here (the
@@ -47,7 +49,7 @@ export const passesPut: Door = async (c, n) => {
   const { res, body, who } = c;
   const { workerJson, saveShare, keepOf, noted } = n;
   if (who.role !== undefined) return workerJson(res, 403, { error: 'only a host linked here can send guest passes.' });
-  const gen = Number(body.gen);
+  const gen = int(body.gen);
   if (!Number.isSafeInteger(gen) || gen <= 0) return workerJson(res, 400, { error: 'the guest passes sent were not in the expected form.' });
   const by = keepOf(who);
   const was = n.shareState.passes ?? [];
@@ -59,7 +61,7 @@ export const passesPut: Door = async (c, n) => {
     n.shareState.paired = guestpass.dropEnded(guestpass.stampEnded(n.shareState.paired, ended));
     n.shareState.passGens = { ...n.shareState.passGens, [by]: gen };
     await saveShare();
-    if (got.taken) noted(`"${who.name}" sent its guest passes for this PC (${got.taken} changed).`);
+    if (got.taken) noted(`${hostLog(who)} sent its guest passes for this PC (${got.taken} changed).`);
   }
   return workerJson(res, 200, { ok: true, gen: got.stale ? n.shareState.passGens?.[by] ?? gen : gen, stale: got.stale, held: (n.shareState.passes ?? []).filter(x => x.by === by && !x.revoked).length });
 };

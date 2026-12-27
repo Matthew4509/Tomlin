@@ -2,7 +2,7 @@
 // RAM (a tmpfs), not to its drive. Nothing is written to a Bootable USB stick, the model is gone at power-off, and it
 // is copied again when next needed. The other way, "Copy file", writes it to the node's models folder as before.
 // Only Linux has such a folder for the plain user; a Windows PC does not say MEMORY_CAN and is not offered the choice.
-import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { chatNeed } from './calc.ts';
 
@@ -69,10 +69,53 @@ export function memoryDir(o: { platform?: string; env?: Record<string, string | 
  * A linked PC as the choice needs it: what it understands, the room in its memory folder (null: not said), and its
  * memory as its hello says (RAM in use and in all, and the models loaded there now).
  */
+/**
+ * Removes every <name>.failed file in the memory folder (and one folder down, where a picture model's files are), and
+ * gives back how many bytes that freed. A stream that failed its check was kept there as .failed up to TOMLIN 2.3.51;
+ * memory is not swept as a drive is, and the linked PC's room check refuses the next stream before this PC could let it
+ * go, so it held the model's whole size until the PC restarted (seen on a USB stick: 16.3 GB of its 31 GB after an
+ * update, which restarts TOMLIN but not the stick). Run when TOMLIN starts here.
+ */
+export function dropFailedCopies(dir: string | null): number {
+  if (!dir) return 0;
+  let freed = 0;
+  const walk = (at: string, depth: number) => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(at);
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const p = join(at, n);
+      let s;
+      try {
+        s = statSync(p);
+      } catch {
+        continue;
+      }
+      if (s.isDirectory()) {
+        if (depth < 1) walk(p, depth + 1);
+      } else if (n.endsWith('.failed')) {
+        try {
+          rmSync(p, { force: true });
+          freed += s.size;
+        } catch {
+          // Held by something: left for the next start.
+        }
+      }
+    }
+  };
+  walk(dir, 0);
+  return freed;
+}
+
 export interface StreamPc {
   name: string;
   can: string[];
   memModels?: { total: number; free: number } | null;
+  /** The drive its models are on, as its hello says ("F:" on Windows, '' on Linux or when not said). */
+  modelsDrive?: string;
   /** As the hello sends it: { ram: { total, used }, held: [{ ram }] } (read with care, an older TOMLIN sends less). */
   memory?: unknown;
 }
@@ -82,6 +125,9 @@ const LOAD_LEEWAY = 2 * 2 ** 30;
 
 /** Why a model cannot be streamed into a linked PC's memory at all ('' when it can). */
 export function streamWhy(pc: StreamPc): string {
+  // A Windows node has no folder in RAM for the plain user, whatever its RAM or version: its models drive is a letter
+  // (a Linux node says none). Said plainly, so it is not read as too little RAM or an old TOMLIN.
+  if (!pc.can.includes(MEMORY_CAN) && /^[A-Z]:$/i.test(pc.modelsDrive ?? '')) return 'Streaming is not available for a Windows node';
   if (!pc.can.includes(MEMORY_CAN)) return `"${pc.name}" cannot hold a model in memory: a Bootable USB or Linux node with a newer TOMLIN can`;
   return '';
 }

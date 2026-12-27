@@ -26,6 +26,29 @@ export const ROLL = 5;
 /** Steps a clip takes at each quality until one has been made (the runner's own count replaces it). */
 export const STEPS_GUESS: Record<VideoQuality, number> = { draft: 12, normal: 20, best: 30 };
 
+/**
+ * Camera moves a shot can ask for: plain words added to the end of its prompt when the clip is made, the way video
+ * models are steered (Wan follows them often, not always: a preset steers, it does not command). 'none' adds nothing.
+ */
+export const CAMERAS = [
+  { id: 'none', label: 'As written', words: '' },
+  { id: 'still', label: 'Still camera', words: 'static camera, locked-off shot, no camera movement' },
+  { id: 'pan-left', label: 'Pan left', words: 'the camera pans slowly to the left' },
+  { id: 'pan-right', label: 'Pan right', words: 'the camera pans slowly to the right' },
+  { id: 'push-in', label: 'Push in', words: 'the camera slowly pushes in towards the subject' },
+  { id: 'pull-out', label: 'Pull out', words: 'the camera slowly pulls back from the subject' },
+  { id: 'orbit', label: 'Orbit', words: 'the camera orbits slowly around the subject' },
+  { id: 'tilt-up', label: 'Tilt up', words: 'the camera tilts slowly upwards' },
+  { id: 'handheld', label: 'Handheld', words: 'handheld camera, slight natural shake' },
+] as const;
+export type CameraId = (typeof CAMERAS)[number]['id'];
+export const cleanCamera = (v: unknown): CameraId => (CAMERAS.find(c => c.id === v)?.id ?? 'none');
+/** The prompt as the clip is asked for: the shot's words, then its camera move's. */
+export const withCamera = (prompt: string, camera: CameraId | undefined): string => {
+  const w = CAMERAS.find(c => c.id === camera)?.words ?? '';
+  return w ? `${prompt.replace(/[\s.]+$/, '')}. ${w.charAt(0).toUpperCase()}${w.slice(1)}.` : prompt;
+};
+
 /** A picture already on this PC: a gallery picture (its id) or a project's (its workspace path). */
 export type StartFrom = { gallery: string } | { project: string };
 /**
@@ -55,6 +78,8 @@ export interface Take {
 export interface Shot {
   id: string;
   prompt: string;
+  /** Its camera move (CAMERAS); unset on a shot from an older version: as written. */
+  camera?: CameraId;
   seconds: number;
   size: string;
   /** The quality asked for this shot (a Draft pass makes it at Draft first). */
@@ -84,6 +109,11 @@ export interface Shot {
    */
   link?: string;
   resume?: string;
+  /**
+   * How many times its words and settings were changed (Edit). A page sends the count it was drawn with, so an edit made
+   * from a page that has not seen another window's edit is refused, never laid over it (outside audit D09).
+   */
+  edits?: number;
 }
 
 export interface ShotList {
@@ -199,7 +229,7 @@ export function durationWords(s: number): string {
 }
 
 /** A shot's words as the page sent them, made safe. */
-export function cleanShot(b: Record<string, unknown>): { prompt: string; seconds: number; size: string; quality: VideoQuality; start: ShotStart } | { refused: string } {
+export function cleanShot(b: Record<string, unknown>): { prompt: string; camera: CameraId; seconds: number; size: string; quality: VideoQuality; start: ShotStart } | { refused: string } {
   const prompt = String(b.prompt ?? '').replace(/\s+/g, ' ').trim();
   if (!prompt) return { refused: 'Type what the shot should show first.' };
   if (prompt.length > PROMPT_MAX) return { refused: `That is too long for a shot (over ${PROMPT_MAX.toLocaleString('en-GB')} characters): say what it shows in a few lines.` };
@@ -209,7 +239,7 @@ export function cleanShot(b: Record<string, unknown>): { prompt: string; seconds
   const quality = CLIP_QUALITIES.find(q => q.id === b.quality)?.id ?? 'normal';
   const start = cleanStart(b.start);
   if ('refused' in start) return start;
-  return { prompt, seconds, size, quality, start };
+  return { prompt, camera: cleanCamera(b.camera), seconds, size, quality, start };
 }
 
 /** A start picture kept for the shot list: a name it gave (data/shots/pictures). */
@@ -263,6 +293,7 @@ export function mendLists(raw: unknown): Record<string, ShotList> {
       shots.push({
         ...(s as unknown as Shot),
         prompt: String(s.prompt ?? ''),
+        camera: cleanCamera(s.camera),
         quality,
         state: SHOT_STATES.includes(s.state as ShotState) ? (s.state as ShotState) : 'waiting',
         want: Number.isFinite(s.want) ? Number(s.want) : 1,
@@ -386,11 +417,13 @@ export class Shots {
     const f = this.shot(chat, id);
     if ('refused' in f) return f;
     if (!['waiting', 'failed', 'skipped'].includes(f.s.state)) return { refused: 'Only a shot not made yet can be changed: press Redo to make it again.' };
+    // `was`: the edit count the page was drawn with. Another window changed the shot since: refused, not laid over it.
+    if (b.was !== undefined && Number(b.was) !== (f.s.edits ?? 0)) return { refused: 'This shot was changed in another window, so your change was not saved: its new words are shown. Press Edit to change it again.' };
     const c = cleanShot(b);
     if ('refused' in c) return c;
     const big = sizeRefused(sizeOf(c.size).width, sizeOf(c.size).height, f.l.model);
     if (big) return { refused: big };
-    Object.assign(f.s, c, { next: { quality: c.quality, seed: null, keep: false } });
+    Object.assign(f.s, c, { next: { quality: c.quality, seed: null, keep: false }, edits: (f.s.edits ?? 0) + 1 });
     delete f.s.resume;
     await this.save();
     return f.s;
@@ -445,20 +478,32 @@ export class Shots {
     return f.s;
   }
 
-  async remove(chat: string, id: string): Promise<boolean> {
+  /**
+   * Takes a shot off the list. Saved first: a Delete that could not be saved puts the shot back where it was, leaves its
+   * clip running and its pictures alone, and says so; only a saved Delete stops its clip and removes the pictures no other
+   * shot uses (outside audit D08: the shot came back after a restart pointing at a start picture that was gone).
+   */
+  async remove(chat: string, id: string): Promise<boolean | { refused: string }> {
     const f = this.shot(chat, id);
     if ('refused' in f) return false;
-    if (f.s.job) this.deps.clips.stop(f.s.job);
+    const at = f.l.shots.indexOf(f.s);
     f.l.shots = f.l.shots.filter(x => x !== f.s);
-    await this.save();
+    try {
+      await this.saveOrThrow();
+    } catch (error) {
+      if (!f.l.shots.includes(f.s)) f.l.shots.splice(Math.min(at, f.l.shots.length), 0, f.s);
+      return { refused: `The shot was not deleted: the shot list could not be saved (${(error as Error).message}). Free some disk space, then delete it again.` };
+    }
+    if (f.s.job) this.deps.clips.stop(f.s.job);
     await this.dropUnused([f.s]);
     this.turn();
     return true;
   }
 
   /**
-   * A chat was deleted: its list goes, the shot being made is stopped, and the pictures kept only for it are removed.
-   * A turn already under way finds the list gone and puts nothing more in line for it.
+   * A chat was deleted: its list goes and the shot being made is stopped. The pictures it kept (start pictures and
+   * carried-on frames) stay, as the person's work does. A turn already under way finds the list gone and puts nothing
+   * more in line for it.
    */
   async dropChat(chat: string): Promise<void> {
     const l = this.data.lists[chat];
@@ -466,8 +511,11 @@ export class Shots {
     delete this.data.lists[chat];
     l.run = 'idle';
     for (const s of l.shots) if (s.job) this.deps.clips.stop(s.job);
-    await this.save();
-    await this.dropUnused(l.shots);
+    try {
+      await this.saveOrThrow();
+    } catch (error) {
+      console.warn(`A deleted chat's shot list could not be saved: ${(error as Error).message}.`);
+    }
   }
 
   /** The pictures these shots kept for the list (a start picture, a carried-on frame) that no other shot still uses. */
@@ -683,7 +731,7 @@ export class Shots {
     const called = () => this.data.lists[l.chat] !== l || l.run !== 'running' || !l.shots.includes(s) || s.state !== 'waiting';
     const filled = (await this.deps.expand?.(s.prompt, l.chat).catch(() => s.prompt)) ?? s.prompt;
     if (called()) return true;
-    const prompt = typeof filled === 'string' ? filled : filled.prompt;
+    const prompt = withCamera(typeof filled === 'string' ? filled : filled.prompt, s.camera);
     const avoid = typeof filled === 'string' ? '' : filled.avoid?.trim() ?? '';
     // A take cut by a restart is asked for by its old link id (the linked PC follows it); any other take gets a new one.
     const linkId = s.resume && LINK_ID.test(s.resume) ? s.resume : randomBytes(16).toString('hex');

@@ -7,6 +7,7 @@
 import type { ToolDef } from './webtools.ts';
 import { stamped } from './webtools.ts';
 import * as ws from './workspace.ts';
+import { wsReadForChange } from './readforchange.ts';
 import { checkSave } from './rules.ts';
 
 export const NOTE_TOOLS: ToolDef[] = [
@@ -116,8 +117,10 @@ export class NoteTurn {
       const slug = noteSlug(title);
       for (let n = 1; n <= 50; n++) {
         const path = `${RESEARCH_DIR}/${slug}${n > 1 ? `-${n}` : ''}.md`;
-        const was = await ws.read(this.o.root, path);
-        if (!('error' in was)) {
+        const was = await wsReadForChange(this.o.root, path);
+        // One there but unreadable (over 1 MB, held) is a different note: never written over, the next name is tried.
+        if ('error' in was) continue;
+        if (was.text !== null) {
           // The same note again (a model that repeats a call) is not a second file; a different one is never written over.
           if (was.text === whole) return done('save_note', true, title, path, `That note is already saved as ${path}.`);
           continue;
@@ -151,11 +154,14 @@ export async function keepFinding(root: string, f: { text: unknown; source: unkn
   if (!text) return { error: 'There is no finding to save.' };
   const source = typeof f.source === 'string' && /^https?:\/\/\S{1,2000}$/.test(f.source) ? f.source : '';
   const path = `${RESEARCH_DIR}/findings.md`;
-  const was = await ws.read(root, path);
-  const old = 'error' in was ? '# Findings\n' : was.text.replace(/\s*$/, '\n');
+  // A findings file that is there but cannot be read (over 1 MB, held) is left as it is: it was once taken as no file and
+  // written over with this one finding (S6-09).
+  const was = await wsReadForChange(root, path);
+  if ('error' in was) return { error: `Not saved: ${path} is there but could not be read (${was.error}), so it was left as it is. Move or rename it to start a new one.` };
+  const old = was.text === null ? '# Findings\n' : was.text.replace(/\s*$/, '\n');
   const day = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const whole = `${old}\n- ${day}: ${text}${source ? ` (${source})` : ''}\n`;
-  const refused = checkSave('error' in was ? null : was.text, whole);
+  const refused = checkSave(was.text, whole);
   if (refused) return { error: refused };
   const r = await ws.save(root, path, whole, true, true);
   return 'error' in r ? r : { path: r.path };

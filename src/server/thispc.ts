@@ -4,7 +4,7 @@ import { open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { hostname } from 'node:os';
-import { diskOf, modelRoom, partsPresent, removeWhy, unproved } from '../carry.ts';
+import { diskOf, modelRoom, partsPresent, removeWhy, sameCopy, unproved } from '../carry.ts';
 import * as cleanup from '../cleanup.ts';
 import { assignedTo, staffLines } from '../assigned.ts';
 import { nowModel } from '../staff.ts';
@@ -22,11 +22,12 @@ import { drawings } from '../images.ts';
 import { chatList, images, main, runnerFor, runners, watchedPids } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
 import { pcWarnings } from '../pcwarnings.ts';
-import { lastLines, log } from '../log.ts';
+import { lastLines, log, notSaved } from '../log.ts';
 import { jobRoutes } from './jobs.ts';
 import { hostPinsHere } from './locks.ts';
 import { memoryLow } from '../jobrun/maxnode.ts';
-import { copiesWords, onShow, sameFiles } from '../models.ts';
+import { copiesWords, onShow, partPaths, sameFiles } from '../models.ts';
+import { gbText } from '../bytes.ts';
 import { diskFacts } from './slowdisk.ts';
 import { testingWords } from './finder.ts';
 import { makeNow, readMake } from '../pcmake.ts';
@@ -135,7 +136,7 @@ readings.seen = (model, tokens, perSecond) => {
     if (big === was.big) return;
     all[model] = { ...was, ...(big ? { big } : {}) };
   } else all[model] = { perSecond: Math.round(perSecond * 10) / 10, tokens, at, ...(big ? { big } : {}) };
-  writeAtomic(READ_FILE(), JSON.stringify(all)).catch(() => undefined);
+  writeAtomic(READ_FILE(), JSON.stringify(all)).catch(notSaved('reading', READ_FILE()));
 };
 
 const CALC_FILE = () => join(DATA_DIR, 'calc-test.json');
@@ -332,6 +333,9 @@ export async function deleteModelHere(kind: unknown, id: string, proved?: string
   // A file another program holds open is found before anything goes, so a split model is never left with some parts deleted.
   const held: string[] = [];
   for (const f of got.files) if (await heldOpen(f)) held.push(basename(f));
+  // The other whole copies, as last listed, before any file goes (said after: the model stays when one does).
+  const mine = new Set(got.files.map(f => f.toLowerCase()));
+  const others = kind === 'chat' && !proved ? chatModels.copiesOf(id).filter(p => !mine.has(p.toLowerCase())) : [];
   if (held.length) return { status: 409, body: { error: `${got.name} was not deleted: ${parts ? `the part${held.length === 1 ? '' : 's'} ${held.join(', ')} ${held.length === 1 ? 'is' : 'are'}` : `${held[0]} is`} open in another program. Close that program, then try again. Nothing was deleted.` } };
   const gone: string[] = [];
   for (const f of got.files) {
@@ -348,12 +352,92 @@ export async function deleteModelHere(kind: unknown, id: string, proved?: string
     }
   }
   chatModels.forget();
-  lastUsed.forget(id);
+  // Its use is kept while another copy keeps the model here.
+  if (!others.length) lastUsed.forget(id);
   // A picture model held in memory: its record goes with its files (src/picmemory.ts).
   if (kind === 'image') picmemory.forget(chatModels.memory, id);
   // Said in this PC's own log, whoever asked (this PC's page, or a linked PC at the end of a move): outside audit G6.
   log.info('storage', `${got.name} was deleted from this PC${proved?.length ? ` (the end of a move: ${proved.length} checked file${proved.length === 1 ? '' : 's'})` : ''}.`);
+  // Another whole copy (Model storage shows it on its drive): the model stays under the same name, and its staff load
+  // that one; a copy in another program's folder is listed as a model of its own, so its staff are told theirs is gone.
+  const from = cleanup.driveOf(got.files[0] ?? '') || 'that drive';
+  if (kind === 'chat' && !proved && others.length) {
+    const left = chatModels.path(id);
+    if (left) return { status: 200, body: { ok: true, said: `${got.name} was deleted from ${from}. Its copy on ${cleanup.driveOf(left) || dirname(left)} stays, and staff given it use that one now.` } };
+    return { status: 200, body: { ok: true, said: `${got.name} was deleted from ${from}. A copy stays in ${dirname(others[0])}, another program's folder, which TOMLIN lists as a model of its own: staff given it now say their model is gone. Pick that copy for them in Edit staff.` } };
+  }
   return { status: 200, body: { ok: true, said: `${got.name} was deleted from this PC.` } };
+}
+
+/** A copy this size or less is read through for a delete while it waits; a bigger one in the background (R2). */
+const PROVE_NOW = 4 * 2 ** 30;
+
+/**
+ * Deletes the other whole copy of a chat model on drive `drive` of this PC (Model storage's Delete on a drive marked
+ * "another copy"), never the copy TOMLIN lists: when `drive` is the listed copy's drive, the ordinary delete runs. Only
+ * while the listed copy stays whole, with every part of the same name and size, so the model and its staff keep working
+ * from it (a load picks the fastest whole copy, src/models.ts loadPath). Refused as the ordinary delete is: loaded, in a
+ * speed test, hidden, seeding, or a file open in another program.
+ */
+export async function deleteCopyHere(kind: unknown, id: string, drive: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const want = cleanup.driveOf(drive);
+  if (!want || drive.trim().length > 3) return { status: 400, body: { error: 'Say which drive, as a letter (for example C:).' } };
+  if (kind !== 'chat') return deleteModelHere(kind, id);
+  if (hidden.has(id)) return { status: 409, body: { error: 'That model is hidden, which keeps it from being deleted. Press Unhide first, then Delete.' } };
+  const got = await filesOfAny(kind, id);
+  if ('error' in got) return { status: got.status, body: { error: got.error } };
+  const base = chatModels.path(id);
+  if (!base) return { status: 404, body: { error: 'That model is not on this PC any more.' } };
+  if (cleanup.driveOf(base) === want) return deleteModelHere(kind, id);
+  const there = chatModels.copiesOf(id).filter(p => p.toLowerCase() !== base.toLowerCase() && cleanup.driveOf(p) === want);
+  if (!there.length) return { status: 404, body: { error: `${got.name} has no other copy on ${want} now. Press Look again if the page is old.` } };
+  if (there.length > 1) return { status: 409, body: { error: `${got.name} has ${there.length} copies on ${want}, in ${there.map(p => dirname(p)).join(' and ')}. Delete the one you do not want in File Explorer. Nothing was deleted.` } };
+  const match = await sameCopy(base, there[0]);
+  if (match.why === 'keep') return { status: 409, body: { error: `${got.name} was not deleted from ${want}: the copy on ${cleanup.driveOf(base)} is not whole now (a part is missing), so this one may be the only good copy. Nothing was deleted.` } };
+  if (match.why === 'gone') return { status: 409, body: { error: `${got.name} on ${want} could not be read whole now. Nothing was deleted.` } };
+  if (match.why === 'differ') return { status: 409, body: { error: `${got.name} on ${want} is not the same as the copy on ${cleanup.driveOf(base)} (its parts or sizes differ). Nothing was deleted.` } };
+  if (!('files' in match)) return { status: 409, body: { error: `${got.name} on ${want} could not be checked. Nothing was deleted.` } };
+  const files = match.files;
+  // Names and sizes are not enough: the copy that stays could be damaged at the same size, or another version (R2).
+  // Both are held byte for byte (each part's SHA-256, remembered, src/copyproof.ts) before this one goes.
+  const keepParts = partPaths(basename(base), files.length > 1 ? files.length : undefined).map(n => join(dirname(base), n));
+  const keepOf = (f: string) => keepParts.find(k => basename(k).toLowerCase() === basename(f).toLowerCase()) ?? '';
+  const pairs = files.map(keepOf);
+  let same = pairs.every(Boolean) ? chatModels.proof.said(pairs, files) : false;
+  if (same === undefined) {
+    const bytes = (await Promise.all(files.map(f => stat(f).then(s => s.size, () => 0)))).reduce((n, x) => n + x, 0);
+    // A small model is read through now; a big one in the background, and Delete is pressed again once it is proved.
+    if (bytes <= PROVE_NOW) same = await chatModels.proof.prove(pairs, files);
+    else {
+      chatModels.proof.later(pairs, files);
+      return { status: 409, body: { error: `${got.name} was not deleted from ${want} yet: TOMLIN is first reading both copies through to prove they are the same byte for byte (${gbText(bytes * 2)} to read; it pauses while a model loads or answers, or a speed test runs). Press Delete again in a few minutes. Nothing was deleted.` } };
+    }
+  }
+  if (same !== true) return { status: 409, body: { error: `${got.name} on ${want} is not the same as the copy on ${cleanup.driveOf(base)}: their names and sizes match, but their bytes differ, so one of them may be damaged or another version. Check both before you delete either. Nothing was deleted.` } };
+  await heldRefresh();
+  const seeding = seedingWhy(got.name, files);
+  if (seeding) return { status: 409, body: { error: seeding } };
+  const parts = files.length > 1;
+  const held: string[] = [];
+  for (const f of files) if (await heldOpen(f)) held.push(basename(f));
+  if (held.length) return { status: 409, body: { error: `${got.name} was not deleted from ${want}: ${parts ? `the part${held.length === 1 ? '' : 's'} ${held.join(', ')} ${held.length === 1 ? 'is' : 'are'}` : `${held[0]} is`} open in another program. Close that program, then try again. Nothing was deleted.` } };
+  const done: string[] = [];
+  for (const f of files) {
+    try {
+      await rm(f, { force: true });
+      done.push(basename(f));
+    } catch (e) {
+      chatModels.forget();
+      const left = files.map(x => basename(x)).filter(n => !done.includes(n));
+      const said = (e as Error).message.split('\n')[0].slice(0, 160);
+      return { status: 500, body: { error: done.length
+        ? `${got.name} on ${want} was only partly deleted: ${done.join(', ')} ${done.length === 1 ? 'was' : 'were'} deleted, and ${left.join(', ')} could not be (${said}). The copy on ${cleanup.driveOf(base)} is whole and still used. Close any program using the rest, then press Delete again.`
+        : `${got.name} could not be deleted from ${want}: ${said}. Nothing was deleted.` } };
+    }
+  }
+  chatModels.forget();
+  log.info('storage', `${got.name}: the copy on ${want} (${dirname(there[0])}) was deleted; the copy on ${cleanup.driveOf(base)} stays.`);
+  return { status: 200, body: { ok: true, said: `${got.name} was deleted from ${want}. Its copy on ${cleanup.driveOf(base)} stays, and staff given it use that one now.` } };
 }
 
 // ---- Free up space (src/cleanup.ts, public/cleanup.js) ----
@@ -422,7 +506,8 @@ async function cleanupView(pcId: unknown, wanted: { name: string; bytes: number 
     why = !h ? `"${r.name}" is off or not answering: its list is as last seen.`
       : h.allow && h.can.includes('model-remove') && !h.allow.receive ? `Tick "Accept models from linked PCs" on "${r.name}" (This PC) to remove models there.`
         : removeWhy({ id: r.id, name: r.name, ok: true, away: h.away, can: h.can, allow: h.allow, models: [] });
-    if (why) why = `${why.charAt(0).toUpperCase()}${why.slice(1).replace(/.$/, '')}.`;
+    // One full stop at the end: removeWhy's lines have none, so only a full stop is taken off, never a last letter.
+    if (why) why = `${why.charAt(0).toUpperCase()}${why.slice(1).replace(/\.$/, '')}.`;
     canDelete = !why;
   }
   const rows = cleanup.prepare(inputs);
@@ -505,7 +590,9 @@ export const thispcPost: Routes = {
   },
   // Deletes a model's files from this PC (the page asks first, naming the hires who use it).
   '/api/models/delete': async ({ res, b }) => {
-    const r = await deleteModelHere(b.kind, typeof b.id === 'string' ? b.id : '');
+    // `drive`: one drive's copy (Model storage); none deletes the copy TOMLIN lists, as before.
+    const id = typeof b.id === 'string' ? b.id : '';
+    const r = typeof b.drive === 'string' && b.drive ? await deleteCopyHere(b.kind, id, b.drive) : await deleteModelHere(b.kind, id);
     return json(res, r.status, r.body);
   },
   // A linked PC's own hires are retired (2.0.31): a page from before asking to switch one is told why.

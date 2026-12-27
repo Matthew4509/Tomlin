@@ -24,6 +24,7 @@ import { readFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { newStick } from './adminkey.ts';
+import { cleanName } from './share.ts';
 import { flatDevices, type Dev } from './debianscan.ts';
 import type { StickConfig } from './usbnode.ts';
 
@@ -136,6 +137,9 @@ function holdsWords(parts: Dev[]): string {
   return kinds.length === 1 ? kinds[0] : `${kinds.slice(0, -1).join(', ')} and ${kinds[kinds.length - 1]}`;
 }
 
+/** Why a drive whose serial number another drive here also reports is not offered. */
+export const sameSerialWhy = (serial: string) => `Another drive here reports the same serial number (${serial}), so TOMLIN cannot be sure which one it would wipe. Unplug the other one, then list the drives again.`;
+
 /**
  * Every whole drive of the PC, judged: ok, or refused with plain words. In order: a PC started in legacy BIOS mode
  * refuses every drive; so does a stick that cannot be found among them; then the stick itself, a drive with anything
@@ -145,6 +149,10 @@ export function judgeDrives(f: DriveFacts): DriveList {
   const devs = flatDevices(f.lsblk);
   const stickDisk = f.stick ? devs.find(d => d.path === f.stick)?.disk ?? null : null;
   const all = !f.uefi ? LEGACY_WHY : !stickDisk ? NO_STICK_WHY : '';
+  // Drives are told apart by serial number (the door and driveinstall.sh check it again before wiping): two that report
+  // the same one (cheap USB bridges can) could be swapped by a replug, so neither is offered.
+  const serials = new Map<string, number>();
+  for (const d of devs) if (d.type === 'disk' && d.disk === d.path && !notADrive(d) && d.serial) serials.set(d.serial.trim(), (serials.get(d.serial.trim()) ?? 0) + 1);
   const drives: Drive[] = [];
   for (const disk of devs) {
     if (disk.type !== 'disk' || disk.disk !== disk.path || notADrive(disk)) continue;
@@ -157,6 +165,7 @@ export function judgeDrives(f: DriveFacts): DriveList {
     if (!why && mounted.length) why = `In use now (${mounted.slice(0, 3).join(', ')}${mounted.length > 3 ? ', ...' : ''}): TOMLIN does not wipe a drive that is in use.`;
     if (!why && disk.size < MIN_DRIVE) why = `Only ${driveSize(disk.size)}: TOMLIN needs a drive of ${driveSize(MIN_DRIVE)} or more.`;
     if (!why && !disk.serial) why = SERIAL_WHY;
+    if (!why && (serials.get(disk.serial!.trim()) ?? 0) > 1) why = sameSerialWhy(disk.serial!.trim());
     drives.push({
       path: disk.path, size: disk.size, sizeWords: driveSize(disk.size), model: disk.model ?? '', serial: disk.serial ?? '', tran: disk.tran ?? '', usb,
       parts: parts.map(p => ({ path: p.path, fstype: p.fstype, label: p.label ?? '', size: p.size })),
@@ -239,7 +248,7 @@ export const installFraction = (v: Pick<DriveInstallView, 'state' | 'step' | 'st
  */
 export function driveNodeConfig(stick: StickConfig, name: string, now = new Date()): StickConfig {
   const { voucher: _voucher, ...rest } = stick;
-  return { ...rest, stick: newStick(), name: name.replace(/[^\w .'-]/g, '').trim().slice(0, 40) || stick.name, minted: now.toISOString() };
+  return { ...rest, stick: newStick(), name: cleanName(name) || stick.name, minted: now.toISOString() };
 }
 
 /** The host name the drive's Debian is given: "tomlin-" and the first 8 of its node id. */

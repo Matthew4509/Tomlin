@@ -51,9 +51,20 @@ export function plainFault(e: unknown): string {
   return withoutPaths(message) || 'it did not work, and said nothing about why';
 }
 
-/** A message with every full path in it cut to its last part ('C:\Users\x\TOMLIN\a.txt' -> 'a.txt'). */
+/**
+ * A message with every full path in it cut to its last part ('C:\Users\x\TOMLIN\a.txt' -> 'a.txt'). A Windows path
+ * may hold spaces (D:\My Notes\notes.txt): a quoted one runs to its closing quote, an unquoted one to a
+ * quote, the line's end or ": ", and its last part then ends at its file type ("notes.txt is missing" keeps "is
+ * missing" as words).
+ */
 export function withoutPaths(text: string): string {
   return text
-    .replace(/'?[A-Za-z]:\\[^'"\n]*?([^\\'"\n]+)'?(?=[\s,.;)]|$)/g, '"$1"')
+    .replace(/(['"]?)([A-Za-z]:\\(?:(?!: )[^'"\n])*)\1/g, (_all, quote: string, path: string) => {
+      const last = path.slice(path.lastIndexOf('\\') + 1);
+      if (quote) return `"${last.trim()}"`;
+      const named = /^(.*?\.[A-Za-z0-9]{1,8})(?=[,;:)]?(?:\s|$)|\.(?:\s|$))/.exec(last)?.[1];
+      const name = (named ?? last).replace(/[\s,.;)]+$/, '');
+      return `"${name}"${last.slice(name.length)}`;
+    })
     .replace(/'?\/(?:[^/'"\s]+\/)+([^/'"\s]+)'?/g, '"$1"');
 }

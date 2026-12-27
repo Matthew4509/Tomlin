@@ -8,14 +8,23 @@ import { startSeconds } from '../loadlimit.ts';
 import { timingsOf } from '../finderrun.ts';
 import { runnerFetch } from '../engine.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
-import { checkDue, checkWord, EXPLAIN, failedWhy, judge, modelFileFault, pickModel, questionBody, SKIP_WARNING, summary, type Answer, type Question } from '../runnercheck.ts';
+import { chatWith, checkDue, checkWord, EXPLAIN, WHY, failedWhy, fitsCard, judge, modelFileFault, pickModel, questionBody, SKIP_WARNING, summary, type Answer, type Question } from '../runnercheck.ts';
+import type { HelpOffer } from '../helpoffer.ts';
 import { crashedHere, cudaOrder, type Device } from '../runtimes.ts';
-import { chatModels, hardware, hwKey, json, runnerChecks, runtimes, store, type Routes } from './core.ts';
+import { chatModels, hardware, hwKey, json, runnerChecks, runtimes, staff, store, type Routes } from './core.ts';
 import { connectChat, main, runnerFor, runners } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
 import { finderBusy } from './finder.ts';
 import { incompleteWords } from '../models.ts';
+import { log } from '../log.ts';
 import { matchView } from '../jobrun/maxhost.ts';
+
+/**
+ * The starter file for this PC (Help's offer), handed in by src/server/recommend.ts at start: this file is on the
+ * src/server/ cycle through panes.ts, so importing it would put recommend.ts on that cycle too.
+ */
+let starterView: () => HelpOffer & { note: string } = () => { throw new Error('starter file not handed in yet'); };
+export const setStarterView = (f: typeof starterView) => { starterView = f; };
 
 const stateOf = (r: Row): Row['state'] => r.state;
 const nameOf = (file: string) => file.split('/').pop()!.replace(/\.gguf$/i, '');
@@ -35,7 +44,9 @@ export function trialPins(): { pin: string; device: Device; name: string }[] {
   const driver = hardware.nvidiaDriver ?? null;
   const cuda = hardware.gpus.some(g => g.vendor === 'nvidia' && !g.integrated) ? cudaOrder(runtimes.pins, 'llama', hardware.gpus, driver).filter(id => !crashedHere(runtimes.pins[id], hardware.gpus, driver)) : [];
   const vulkan = runtimes.idsOf('llama', 'vulkan');
-  return [...cuda.map(pin => ({ pin, device: 'cuda' as Device })), ...vulkan.map(pin => ({ pin, device: 'vulkan' as Device }))]
+  // ROCm after Vulkan, as Auto has them: an AMD card whose Vulkan runner passes keeps Vulkan.
+  const rocm = hardware.gpus.some(g => g.vendor === 'amd' && !g.integrated) ? runtimes.idsOf('llama', 'rocm') : [];
+  return [...cuda.map(pin => ({ pin, device: 'cuda' as Device })), ...vulkan.map(pin => ({ pin, device: 'vulkan' as Device })), ...rocm.map(pin => ({ pin, device: 'rocm' as Device }))]
     .filter(x => runtimes.installedPin(x.pin))
     .map(x => ({ ...x, name: runtimes.pins[x.pin].name }));
 }
@@ -53,8 +64,25 @@ export interface Row {
   seconds: number | null;
 }
 
-let job: { model: string; name: string; by: string; started: string; state: 'running' | 'done' | 'stopped'; now: string; rows: Row[]; kept: string | null; said: string; stop: boolean } | null = null;
+let job: { model: string; name: string; by: string; started: string; state: 'running' | 'done' | 'stopped'; now: string; rows: Row[]; kept: string | null; said: string; stop: boolean; chatted?: boolean } | null = null;
 let answer: AbortController | null = null;
+
+/** Start chat is offered once the test passed (a runner kept) with a chat model that is still on this PC. */
+const canChat = (): boolean => !!job && job.state === 'done' && !!job.kept && chatModels.list().some(m => m.id === job!.model);
+
+/**
+ * Start chat, in the finished test's window: who to talk to on the test model, or the hire to make first (the window
+ * hires through Hire staff's own route, /api/staff). Refused until the PC is put back as it was.
+ */
+export function chatPick(): { status: number; body: Record<string, unknown> } {
+  if (!job || !canChat()) return { status: 409, body: { error: 'Start chat is offered once a runner has passed the test with a chat model.' } };
+  if (job.now) return { status: 409, body: { error: 'Wait a moment: the PC is being put back as it was.' } };
+  // A chat starts on it: it stays loaded as any chat's model does.
+  job.chatted = true;
+  if (keptDrop) clearTimeout(keptDrop);
+  keptDrop = null;
+  return { status: 200, body: chatWith({ id: job.model, name: job.name }, staff.list()) };
+}
 
 export const checkBusy = (): string => (job?.state === 'running' ? `a runner test of ${job.name} is running here${job.by !== 'this PC' ? ` (asked by "${job.by}")` : ''}` : '');
 export const checkTesting = (): string | null => (job?.state === 'running' ? job.model : null);
@@ -74,14 +102,18 @@ function view() {
   return {
     due: s.due,
     // Nothing to test with: no chat model that fits the card, or no card runner unpacked.
-    cannot: !s.pins.length ? 'No graphics runner is unpacked on this PC yet. Download one under Models, Model runners, then this test can run.' : !s.model ? 'There is no chat model on this PC that fits the card, so there is nothing to test with. Download a small one under Models, then this test can run.' : '',
+    cannot: !s.pins.length ? 'No graphics runner is unpacked on this PC yet. Download one under Models, Model runners, then this test can run.' : !s.model ? 'There is no chat model on this PC that fits the card, so there is nothing to test with yet.' : '',
+    // No chat model that fits: Help's own file is offered (one download for the test, Help and a first chat), and whether
+    // that file fits this card for the test (a 4 GB card: it is still for Help and chat, the test then needs a smaller one).
+    starter: s.pins.length && !s.model ? (o => ({ ...o, fitsTest: fitsCard(o.pick.bytes, biggestCard()) }))(starterView()) : null,
     model: name,
     plan: s.pins.map(p => ({ pin: p.pin, name: p.name, device: p.device })),
     explain: name ? EXPLAIN(name, s.pins.length) : '',
+    why: WHY,
     skipWarning: SKIP_WARNING,
     skipped: s.rec?.state === 'skipped',
     last: s.rec ? { at: s.rec.at, state: s.rec.state, keep: s.rec.keep ?? null, results: Object.entries(s.rec.results).map(([pin, r]) => ({ pin, name: runtimes.pins[pin]?.name ?? pin, ...r })) } : null,
-    job: job ? { model: job.name, by: job.by, started: job.started, state: job.state, now: job.now, rows: job.rows, kept: job.kept, said: job.said } : null,
+    job: job ? { model: job.name, by: job.by, started: job.started, state: job.state, now: job.now, rows: job.rows, kept: job.kept, said: job.said, chat: canChat() } : null,
   };
 }
 
@@ -91,7 +123,9 @@ export async function tryRunner(row: Row, model: { id: string; bytes: number }, 
   if (holder) await holder.disconnect();
   const answers: Answer[] = [];
   let fault = '';
-  const c = await connectChat(model.id, 'auto', threads, false, undefined, { pin: row.pin });
+  // `side`: the test model never becomes the model picked beside Connect (on a new install none is picked yet, and an
+  // early load would then load the test model at every start).
+  const c = await connectChat(model.id, 'auto', threads, false, undefined, { pin: row.pin }, { side: true });
   if ('error' in c) {
     row.state = 'failed';
     row.why = c.error;
@@ -147,11 +181,12 @@ export async function start(by: string): Promise<{ status: number; body: Record<
   if (!v.pins.length) return { status: 409, body: { error: view().cannot } };
   if (!v.model) return { status: 409, body: { error: view().cannot } };
   if (answeringBusy()) return { status: 409, body: { error: 'Something is answering on this PC now. Wait for it to finish, then start the test.' } };
-  const s = await store.settings();
   const entry = chatModels.list().find(m => m.id === v.model!.id)!;
   const hw = hwKey();
   const me = { model: v.model.id, name: nameOf(entry.file), by, started: new Date().toISOString(), state: 'running' as 'running' | 'done' | 'stopped', now: 'Starting…', rows: v.pins.map(p => ({ pin: p.pin, name: p.name, device: p.device, state: 'waiting' as Row['state'], why: '', write: null, seconds: null })), kept: null as string | null, said: '', stop: false };
+  // Claimed before the first wait (S1-51), so a second start in that gap is refused.
   job = me;
+  const s = await store.settings().catch(e => { if (job === me) job = null; throw e; });
   // What is loaded now: put back afterwards (the test may swap one out to make room, as the speed finder does).
   const before = runners.filter(p => p.view.model && p.view.state === 'connected').map(p => ({ model: p.view.model!, main: p === main() }));
   void (async () => {
@@ -190,7 +225,15 @@ export async function start(by: string): Promise<{ status: number; body: Record<
     }
     me.now = 'Putting the PC back as it was…';
     try {
-      for (const p of runners.filter(r => r.view.model === me.model)) await p.disconnect();
+      // A pass with nothing else loaded before (or this model itself): the test model stays loaded on the runner kept,
+      // so Start chat answers at once. Otherwise it gives way to what was loaded before.
+      const keepTest = me.state === 'done' && !!me.kept && (!before.length || before.some(b => b.model === me.model));
+      for (const p of runners.filter(r => r.view.model === me.model)) if (!keepTest || p.view.state !== 'connected') await p.disconnect();
+      if (keepTest) {
+        if (keptDrop) clearTimeout(keptDrop);
+        keptDrop = setTimeout(() => void dropKept('nobody started a chat on it within 5 minutes').catch(() => undefined), KEPT_FOR_MS);
+        keptDrop.unref?.();
+      }
       for (const b of before) {
         if (!runnerFor(b.model)) {
           const c = await connectChat(b.model, s.chat.asked, s.chat.threads, b.main);
@@ -203,6 +246,28 @@ export async function start(by: string): Promise<{ status: number; body: Record<
     me.now = '';
   })();
   return { status: 202, body: { job: view().job } };
+}
+
+/** How long a test model kept loaded for Start chat stays when nobody starts the chat (it reloads fast). */
+export const KEPT_FOR_MS = 5 * 60_000;
+let keptDrop: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * The test model kept loaded for Start chat is let go: when its window is closed without Start chat, or KEPT_FOR_MS after
+ * the test. Not once a chat was started on it, nor while something answers on this PC.
+ */
+export async function dropKept(why: string): Promise<{ dropped: boolean }> {
+  const me = job;
+  if (keptDrop) clearTimeout(keptDrop);
+  keptDrop = null;
+  if (!me || me.chatted || !me.kept || answeringBusy()) return { dropped: false };
+  let dropped = false;
+  for (const p of runners.filter(r => r.view.model === me.model && r.view.state === 'connected')) {
+    await p.disconnect();
+    dropped = true;
+  }
+  if (dropped) log.info('runner check', `${me.name}, kept loaded after the graphics runner test, was let go (${why}).`);
+  return { dropped };
 }
 
 export function stop() {
@@ -251,5 +316,11 @@ export const runnerCheckPost: Routes = {
   },
   '/api/runner-check/stop': ({ res }) => json(res, 200, stop()),
   '/api/runner-check/skip': async ({ res }) => json(res, 200, await skip()),
+  // The finished test's window closed without Start chat: the test model kept for it goes now.
+  '/api/runner-check/release': async ({ res }) => json(res, 200, await dropKept('its window was closed without Start chat')),
+  '/api/runner-check/chat': ({ res }) => {
+    const r = chatPick();
+    return json(res, r.status, r.body);
+  },
 };
 

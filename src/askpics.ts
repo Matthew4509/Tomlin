@@ -106,16 +106,35 @@ export interface PicTurn {
 export function withPictures<T extends { role: string; content: unknown }>(messages: T[], pics: readonly PicTurn[]): Array<T | (Omit<T, 'content'> & { content: unknown[] })> {
   if (!pics.length) return messages;
   const at = new Map<number, string[]>();
-  for (const p of pics) {
+  // CN-02 (pictures audit): newest picture first, each on the latest message not after the one the newer picture went
+  // on, and a message takes a picture once for each time its words are in it, so two pictures sent with "what is this?"
+  // go on their own two messages. A message whose words are the picture's (alone, or one of the messages joined into it)
+  // goes before one that only holds them, so a picture sent with "this" is not put on a later "is this a dog?".
+  const used = new Map<number, Map<string, number>>();
+  const times = (hay: string, needle: string) => hay.split(needle).length - 1;
+  const own = (content: string, text: string) => content === text || content.startsWith(`${text}\n\n`) || content.endsWith(`\n\n${text}`) || content.includes(`\n\n${text}\n\n`);
+  let upTo = messages.length - 1;
+  for (const p of [...pics].reverse()) {
     const text = p.text.trim();
     if (!text) continue;
-    for (let i = messages.length - 1; i >= 0; i--) {
+    const room = (i: number) => {
       const m = messages[i];
-      if (m.role === 'user' && typeof m.content === 'string' && m.content.includes(text)) {
-        at.set(i, [...(at.get(i) ?? []), p.url]);
-        break;
+      return m.role === 'user' && typeof m.content === 'string' && times(m.content, text) > (used.get(i)?.get(text) ?? 0) ? m.content : null;
+    };
+    let found = -1;
+    for (const exact of [true, false]) {
+      for (let i = upTo; i >= 0 && found < 0; i--) {
+        const c = room(i);
+        if (c !== null && (!exact || own(c, text))) found = i;
       }
+      if (found >= 0) break;
     }
+    if (found < 0) continue;
+    const mine = used.get(found) ?? new Map<string, number>();
+    mine.set(text, (mine.get(text) ?? 0) + 1);
+    used.set(found, mine);
+    upTo = found;
+    at.set(found, [p.url, ...(at.get(found) ?? [])]);
   }
   return messages.map((m, i) => {
     const urls = at.get(i);

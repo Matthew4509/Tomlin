@@ -47,6 +47,7 @@ const SHOW_ME_OPEN = {
   allstaff: () => app.seeAllStaff?.(),
   agents: () => app.openAgents?.(),
   roles: () => app.openRoles?.(),
+  mcp: () => app.openMcp?.(),
   memory: () => app.openMemory?.('team', { choose: true }),
   models: () => app.openModels?.(),
   thispc: () => app.openThisPc?.(),

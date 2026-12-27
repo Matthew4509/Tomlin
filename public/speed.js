@@ -45,23 +45,39 @@ async function speedRun(who) {
   if (speedRuns.size) throw new Error('A speed test is running already. Wait for it to finish.');
   speedRuns.add(who);
   speedLock();
+  // Stop ends the test (POST /api/speed/stop: its load and its prompt; a model it loaded is let go again) and nothing is
+  // kept. The window can also be closed while it runs, by Close or Esc: the test carries on, and the window opens again
+  // with the results when it ends.
   const dlg = el('dialog', { class: 'small-dlg ask-pop speed-dlg', 'aria-labelledby': 'speed-dlg-title' });
-  dlg.addEventListener('cancel', e => { if (speedRuns.has(who)) e.preventDefault(); });
   const title = el('h2', { id: 'speed-dlg-title', text: 'Testing in progress' });
-  const body = el('div', { role: 'status', 'aria-live': 'polite' });
+  const body = el('div');
   dlg.append(el('div', { class: 'help-body' }, title, body));
   document.body.append(dlg);
   dlg.showModal();
   const began = Date.now();
+  // Drawn once; each second only the words change, in place. Only the step line is read out (when it changes): the
+  // time and the speed are not, or a screen reader would say them every second.
+  const step = el('p', { class: 'hint', role: 'status' });
+  const dd = () => el('dd');
+  const [model, node, time, speed] = [dd(), dd(), dd(), dd()];
+  const put = (/** @type {HTMLElement} */ e, /** @type {string} */ text) => { if (e.textContent !== text) e.textContent = text; };
+  const stop = /** @type {HTMLButtonElement} */ (el('button', { class: 'btn', type: 'button', text: 'Stop the test', title: 'Ends the test now. Nothing is kept; a model it loaded is unloaded again.' }));
+  stop.addEventListener('click', async () => {
+    stop.disabled = true;
+    stop.textContent = 'Stopping…';
+    // The test's own call then answers "The test was stopped." and the window closes (below).
+    try { await api('/api/speed/stop', {}); } catch (e) { stop.disabled = false; stop.textContent = 'Stop the test'; put(step, e.message); }
+  });
+  body.replaceChildren(step,
+    el('dl', { class: 'speed-detail' }, el('dt', { text: 'Model' }), model, el('dt', { text: 'Node' }), node, el('dt', { text: 'Time' }), time, el('dt', { text: 'Speed now' }), speed),
+    el('div', { class: 'team-actions' }, stop, el('button', { class: 'btn', type: 'button', text: 'Close (the test carries on)', onclick: () => dlg.close() })));
   const paint = live => {
     const secs = live ? live.seconds : Math.round((Date.now() - began) / 1000);
-    body.replaceChildren(
-      el('p', { class: 'hint', text: live?.loaded ? 'Writing about 150 words. The speed below is a live guess; the kept figures come from the model.' : 'Loading the model first if it is not loaded. A big model takes minutes.' }),
-      el('dl', { class: 'speed-detail' },
-        el('dt', { text: 'Model' }), el('dd', { text: live?.model || 'working out which…' }),
-        el('dt', { text: 'Node' }), el('dd', { text: live?.node || '…' }),
-        el('dt', { text: 'Time' }), el('dd', { text: speedSecs(secs) }),
-        el('dt', { text: 'Speed now' }), el('dd', { text: live?.tps > 0 ? `about ${speedTok(live.tps)} tok/s` : 'waiting for the first word' })));
+    put(step, live?.loaded ? 'Writing about 150 words. The speed below is a live guess; the kept figures come from the model.' : 'Loading the model first if it is not loaded. A big model takes minutes.');
+    put(model, live?.model || 'working out which…');
+    put(node, live?.node || '…');
+    put(time, speedSecs(secs));
+    put(speed, live?.tps > 0 ? `about ${speedTok(live.tps)} tok/s` : 'waiting for the first word');
   };
   paint(null);
   const timer = setInterval(async () => {
@@ -86,6 +102,9 @@ async function speedRun(who) {
       el('p', { class: 'hint', text: `${t.model?.name ?? ''} on ${t.snap?.node ?? 'this PC'}. Kept with the hardware it ran on: press the ! beside it in the test history.${r.unloaded ? ` ${r.unloaded}` : ''}` }),
       el('form', { method: 'dialog', class: 'team-actions' }, el('button', { class: 'btn primary', type: 'submit', text: 'Close' })));
     dlg.addEventListener('close', () => dlg.remove());
+    // Closed while it ran: opened again for the results. The keyboard (and a screen reader) is taken to them.
+    if (!dlg.open) dlg.showModal();
+    /** @type {HTMLElement | null} */ (dlg.querySelector('button[type=submit]'))?.focus();
     return r;
   } catch (e) {
     clearInterval(timer);

@@ -13,12 +13,14 @@
   const box = document.createElement('div');
   box.className = 'load-screen big';
   box.id = 'load-screen';
-  box.setAttribute('role', 'status');
+  // Only the step (reading from the drive, sending to a lending PC, placing it on the card) is read out when it changes:
+  // the whole card was a status region, and its time lines changed on every status poll, so a screen reader said them
+  // again and again. The bar has a name of its own.
   box.hidden = true;
   box.innerHTML = `
     <h3 class="ls-name"></h3>
-    <div class="ls-doing"></div>
-    <div class="ls-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="ls-fill"></div></div>
+    <div class="ls-doing" role="status"></div>
+    <div class="ls-bar" role="progressbar" aria-label="Loading the chat model" aria-valuemin="0" aria-valuemax="100"><div class="ls-fill"></div></div>
     <div class="ls-time"></div>
     <div class="ls-left"></div>
     <div class="ls-how"></div>

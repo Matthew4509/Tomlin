@@ -13,13 +13,17 @@ import { drawsPictures, roleOf } from '../staff.ts';
 import { log } from '../log.ts';
 import { HOME, type Routes, chats, json, notifier, staff, staffId, store } from './core.ts';
 import { expandForProject, pictureToCard, withAvoid } from './cards.ts';
-import { chat, images } from './panes.ts';
-import { answeringBusy, imageSpecialist } from './answering.ts';
+import { chat, connectChat, images, loadHooks } from './panes.ts';
+import type { Held } from '../loadrules.ts';
+import type { QueuedLine } from '../helpers.ts';
+import { answeringBusy, answeringChats, imageSpecialist } from './answering.ts';
 import { jobRoutes } from './jobs.ts';
+import { editHooks } from '../jobrun/actions.ts';
 import { awayBusy, queuedPicture } from './pictures.ts';
 import { isArtistWho } from './people.ts';
 import { ridOf } from '../outbox.ts';
 import { promptWhy, typedWhy } from '../images.ts';
+import { videoBusy } from '../video.ts';
 import { seedWhy } from '../drawrefs.ts';
 import { handInOnce, replaceCopy } from './places.ts';
 import { picturePrompt, stepArtist } from '../picturestep.ts';
@@ -29,11 +33,26 @@ import { queuedMessage } from './chat.ts';
 import { pickedStyle, SAMPLE_PROMPT, sampleItems, sampleStyles } from '../styles.ts';
 import { keepSample, sampleSide } from './stylesamples.ts';
 import { inUse } from '../pcbusy.ts';
-import { choicesFor, type Share } from '../queuesplit.ts';
+import { choicesFor, lanesNow, type Share } from '../queuesplit.ts';
 
 const FILE = join(HOME.data, 'queue.json');
 /** Runs an agent's item (set by src/server/agents.ts at start, which imports this file). */
-export const queueHooks: { agent: null | ((runId: string, signal: AbortSignal, st: { stage: string }) => Promise<{ state: 'done' | 'failed'; result?: string; error?: string }>) } = { agent: null };
+export const queueHooks: {
+  agent: null | ((runId: string, signal: AbortSignal, st: { stage: string }) => Promise<{ state: 'done' | 'failed'; result?: string; error?: string }>);
+  /** Lines cancelled or cleared on the Queue page: the agents part ends their waiting runs (AJ4). */
+  linesEnded: () => void;
+} = { agent: null, linesEnded: () => undefined };
+/** Whether the queue was read at start: before it, no agent line is called gone. */
+let queueRead = false;
+/** Whether the agent line `id` is still waiting in the queue, not started (AJ8: only such a line is skipped for waiting too long). */
+export function agentLineWaiting(id: string): boolean {
+  return !live.has(id) && now.items.some(x => x.id === id && x.state === 'waiting');
+}
+/** Whether the agent line `id` is still waiting or running in the queue; null before the queue is read at start. */
+export function agentLineLive(id: string): boolean | null {
+  if (!queueRead) return null;
+  return now.items.some(x => x.id === id && (x.state === 'waiting' || x.state === 'running'));
+}
 /** Why the queue holds an agent's run on this PC now (a person is using it: src/pcbusy.ts), or '' when it does not. */
 export const agentHold = { why: '' };
 /** The list as saved last (every change goes through `change`, which saves it). */
@@ -41,13 +60,20 @@ let now: Queue = Q.EMPTY;
 /** The items running now: Stop or Cancel reaches each through its controller (the reason says which). */
 const live = new Map<string, { ac: AbortController; why: 'cancel' | 'stop' | null; stage: string; step?: number; steps?: number; eta?: number | null; since: number }>();
 
+/** Counted as each save begins and ends: a pump's read that a save went past, or overlapped, is not kept (S1-40). */
+let saves = 0;
 async function change(fn: (q: Queue) => void): Promise<Queue> {
-  now = await updateData<Queue>(FILE, Q.EMPTY, raw => {
-    const q = Q.cleanQueue(raw);
-    fn(q);
-    return q;
-  }, 1, Q.FILE_SHAPE);
-  return now;
+  saves++;
+  try {
+    now = await updateData<Queue>(FILE, Q.EMPTY, raw => {
+      const q = Q.cleanQueue(raw);
+      fn(q);
+      return q;
+    }, 1, Q.FILE_SHAPE);
+    return now;
+  } finally {
+    saves++;
+  }
 }
 const find = (q: Queue, id: string) => q.items.find(x => x.id === id);
 const newId = () => randomBytes(6).toString('hex');
@@ -83,6 +109,10 @@ async function lanesOf(it: QItem): Promise<{ lanes: string[]; name: string; staf
     const m = it.as ? staff.get(it.as) : undefined;
     return ofRefs(m ? brains.refsOf(m) : []);
   }
+  // A Load line loads on this PC (Load when it's done is pressed on this PC's card).
+  if (it.kind === 'load') return { lanes: ['here'], name: 'this PC' };
+  // A helper's line runs on the helper's PC, as it was when the lead asked.
+  if (it.kind === 'helper') return { lanes: it.lanes?.length ? it.lanes : ['here'], name: it.laneName || 'a linked PC' };
   if (it.kind === 'chat') {
     const info = it.chat ? await chats.get(it.chat) : null;
     const m = info && staffId(info.who) ? staff.get(info.who.slice(6)) : undefined;
@@ -95,7 +125,7 @@ async function lanesOf(it: QItem): Promise<{ lanes: string[]; name: string; staf
   return { lanes: lane ? ['jobs', lane] : ['jobs'], name: lane ? await pcName(lane) : 'this PC' };
 }
 
-/** Lanes in use by work outside the queue: a job action from the Jobs window, a picture or a chat answer he started. */
+/** Lanes in use by work outside the queue: a job action from the Jobs window, a picture or a chat answer he started, the chats answering now. */
 function busyOutside(): Set<string> {
   const busy = new Set<string>();
   const ours = [...now.items].some(x => x.state === 'running' && x.kind === 'project');
@@ -103,6 +133,9 @@ function busyOutside(): Set<string> {
   const ourHere = now.items.some(x => x.state === 'running' && x.lanes?.includes('here'));
   if (!ourHere && (images.busy() || answeringBusy())) busy.add('here');
   for (const pc of awayBusy()) busy.add(`pc:${pc}`);
+  // A chat answering now (a message typed there): its queued lines wait for that answer to end, in their order, and are
+  // never tried beside it (each answer reads the one before). Lines of other chats go on.
+  for (const c of answeringChats()) busy.add(`chat:${c}`);
   return busy;
 }
 
@@ -114,8 +147,11 @@ async function pump(): Promise<void> {
   if (pumping) return;
   pumping = true;
   try {
-    const q = Q.cleanQueue(await readData(FILE, Q.EMPTY, Q.FILE_SHAPE));
-    now = q;
+    // The file as it is (a hand edit is seen), unless a save was made while it was read: that save's list is newer.
+    const before = saves;
+    const read = Q.cleanQueue(await readData(FILE, Q.EMPTY, Q.FILE_SHAPE));
+    if (saves === before) now = read;
+    const q = now;
     if (q.paused) return;
     const lanes = new Map<string, { lanes: string[]; name: string; staff?: string }>();
     for (const it of q.items) if (it.state === 'waiting') lanes.set(it.id, await lanesOf(it));
@@ -128,8 +164,13 @@ async function pump(): Promise<void> {
     if (look || !agentHere) agentHold.why = use.busy ? use.why : '';
     // A shared queue (Split the queue): a message may start on another PC that holds its hire's model when its own is taken.
     const shares = q.shares ?? [];
-    const choices = (it: QItem) => { const at = lanes.get(it.id); return at ? choicesFor(it, at.staff, at.lanes, shares).filter(c => !busy.has(c.lane)) : []; };
-    const start = Q.startsOf(q, it => lanes.get(it.id)?.lanes ?? ['here'], busy, Date.now(), it => use.busy && it.kind === 'agent' && (lanes.get(it.id)?.lanes ?? []).includes('here'), choices);
+    // Only the linked PCs that answer (as last heard, never a wait here): a share's PC that is off or unlinked is passed
+    // over, so a message never starts there to fail and come back (planner audit PQ4).
+    const sharing = shares.length > 0 && q.items.some(it => it.state === 'waiting' && it.kind === 'chat');
+    const answering = sharing ? new Set((await jobRoutes.remoteStatus({ known: true })).filter(r => r.ok).map(r => `pc:${r.id}`)) : new Set<string>();
+    const choices = (it: QItem) => { const at = lanes.get(it.id); return at ? lanesNow(choicesFor(it, at.staff, at.lanes, shares), answering).filter(c => !busy.has(c.lane)) : []; };
+    // An agent's line also waits until the agents part has started (AJX-P2-3): started before it, it failed and its run ended.
+    const start = Q.startsOf(q, it => lanes.get(it.id)?.lanes ?? ['here'], busy, Date.now(), it => (it.kind === 'agent' && !queueHooks.agent) || (use.busy && it.kind === 'agent' && (lanes.get(it.id)?.lanes ?? []).includes('here')), choices);
     for (const { item: it, share } of start) {
       const own = lanes.get(it.id)!;
       const at = share ? { lanes: [share.lane], name: share.name } : own;
@@ -164,7 +205,7 @@ async function run(id: string): Promise<void> {
   live.set(id, state);
   let out: Partial<QItem> & { state: QItem['state'] };
   try {
-    out = it.kind === 'picture' ? await runPicture(it, ac.signal, state) : it.kind === 'project' ? await runProject(it, ac.signal, state) : it.kind === 'agent' ? await runAgentItem(it, ac.signal, state) : await runChat(it, ac.signal, state);
+    out = it.kind === 'picture' ? await runPicture(it, ac.signal, state) : it.kind === 'project' ? await runProject(it, ac.signal, state) : it.kind === 'agent' ? await runAgentItem(it, ac.signal, state) : it.kind === 'load' ? await runLoad(it, state) : it.kind === 'helper' ? await runHelperItem(it, ac.signal, state) : await runChat(it, ac.signal, state);
   } catch (e) {
     out = { state: 'failed', error: (e as Error).message };
   } finally {
@@ -173,8 +214,9 @@ async function run(id: string): Promise<void> {
   // Stop (pause) puts it back to run again on Resume; Cancel ends it; busy or off for now: tried again in a while.
   if (state.why === 'stop') out = { state: 'waiting', note: 'Stopped: it runs again when you press Resume.' };
   else if (state.why === 'cancel') out = { state: 'cancelled' };
-  // An agent's run is never put back by the queue: its run says how it ended (src/server/agents.ts).
-  else if (it.kind !== 'agent') out = Q.againLater(out, it.tries);
+  // An agent's run is never put back by the queue: its run says how it ended (src/server/agents.ts). Nor is a helper's
+  // task: the answer that asked for it hears how it ended.
+  else if (it.kind !== 'agent' && it.kind !== 'helper') out = Q.againLater(out, it.tries, Date.now(), it.on ? it.shareTries ?? 0 : false, videoBusy());
   const ended = Q.isFinished(out as QItem) ? new Date().toISOString() : undefined;
   await change(q => {
     const y = find(q, id);
@@ -264,14 +306,16 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
   // not done (it failed, or was cancelled), the project waits for him with the reason.
   if (it.waitFor) {
     const pic = find(now, it.waitFor);
-    const n = pic?.step ?? 0;
-    if (pic?.state !== 'done') return { state: 'needs', waitFor: undefined, error: `Step ${n + 1}'s picture ${pic?.state === 'cancelled' ? 'was cancelled' : `did not come out${pic?.error ? ` (${pic.error.replace(/\.$/, '')})` : ''}`}. Draw it in an artist's chat and press Mark done in the job, then add the project to the queue again.` };
+    // Its item was taken out of the plan while it waited (Q.followEdit), or its line was cleared: no step to mark, and
+    // the pictures below are read again (one with no line is drawn again), never "Step 1's picture" (planner audit PQ10).
+    const n = pic?.step ?? -1;
+    if (n >= 0 && pic?.state !== 'done') return { state: 'needs', waitFor: undefined, error: `Step ${n + 1}'s picture ${pic?.state === 'cancelled' ? 'was cancelled' : `did not come out${pic?.error ? ` (${pic.error.replace(/\.$/, '')})` : ''}`}. Draw it in an artist's chat and press Mark done in the job, then add the project to the queue again.` };
     // Already done: the project is running again after a Stop, a restart or a busy PC, and this was seen to the first time.
     // A plan edited while it waited may have another kind of step at that number now (the picture step taken out): that
     // step is never marked done from the picture, it runs below as any other step.
-    const job = await jobRoutes.loadJob(it.project);
+    const job = n >= 0 && pic ? await jobRoutes.loadJob(it.project) : undefined;
     const s = job?.steps[n];
-    if (!job || (s?.status === 'todo' && !workerRole(s))) {
+    if (n >= 0 && pic && (!job || (s?.status === 'todo' && !workerRole(s)))) {
       const marked = await jobRoutes.changeJob({ id: it.project, action: 'mark', n, status: 'done', summary: `${pic.result ?? 'Drawn by the queue.'}${pic.handed && !pic.handed.startsWith('Not ') ? ` ${pic.handed}` : ''}` });
       // Busy for now: it keeps waiting for this picture, so the step is marked done when it is tried again.
       if (marked.status !== 200) {
@@ -300,7 +344,7 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
   const planned = await jobRoutes.loadJob(it.project);
   const drawing: number[] = [];
   if (planned) {
-    const ps = Q.pictureSteps(now, it.project, planned.steps, n => !workerRole(planned.steps[n]));
+    const ps = Q.pictureSteps(now, it.project, planned.steps, n => !workerRole(planned.steps[n]), it.added);
     for (const { n, item } of ps.done) {
       const marked = await jobRoutes.changeJob({ id: it.project, action: 'mark', n, status: 'done', summary: `${item.result ?? 'Drawn by the queue.'}${item.handed && !item.handed.startsWith('Not ') ? ` ${item.handed}` : ''}` });
       if (marked.status !== 200) return Q.markRefused(n, marked.status, marked.body);
@@ -344,7 +388,7 @@ async function runProject(it: QItem, signal: AbortSignal, st: { stage: string })
   if (r.kind === 'finished') return { state: 'done', result: `${count.skipped ? count.words : `All ${total} step${total === 1 ? '' : 's'} done`}${saved ? `, ${saved} saved by the queue` : ''}.` };
   if (r.kind === 'pictures') {
     // Only steps that need its pictures are left: it waits for the first one still being drawn, then goes on.
-    const wait = Q.pictureSteps(now, it.project, job?.steps ?? [], n => !!job && !workerRole(job.steps[n])).drawing.find(x => x.n === r.n) ?? Q.pictureSteps(now, it.project, job?.steps ?? [], n => !!job && !workerRole(job.steps[n])).drawing[0];
+    const wait = Q.pictureSteps(now, it.project, job?.steps ?? [], n => !!job && !workerRole(job.steps[n]), '').drawing.find(x => x.n === r.n) ?? Q.pictureSteps(now, it.project, job?.steps ?? [], n => !!job && !workerRole(job.steps[n]), '').drawing[0];
     if (!wait) return { state: 'waiting', note: `Its pictures are back: it goes on (${far}).` };
     return { state: 'waiting', waitFor: wait.item.id, note: `Waiting for step ${wait.n + 1}'s picture (${far}).` };
   }
@@ -377,6 +421,112 @@ async function runChat(it: QItem, signal: AbortSignal, st: { stage: string }): P
   if ('error' in r) return { state: 'failed', error: r.error };
   // Shared out (Split the queue): its line says which PC answered.
   return { state: 'done', result: `${r.who} answered${it.on ? ` on ${it.laneName || 'a linked PC'}` : ''} (${r.ran}).` };
+}
+
+/**
+ * A Load line (Load when it's done): its turn has come, so what answered before it on this PC has ended; the model loads
+ * by the load rules as that choice says (src/loadrules.ts makeWay 'when-done': an answer still going is waited for,
+ * never cut, and the idle models make way). A load once begun is not cut by Cancel: the line ends when the load does.
+ */
+async function runLoad(it: QItem, st: { stage: string }): Promise<Partial<QItem> & { state: QItem['state'] }> {
+  if (!it.model) return { state: 'failed', error: 'This Load line names no model.' };
+  const name = it.title.replace(/^Load /, '');
+  st.stage = `Loading ${name}`;
+  const r = await connectChat(it.model, it.device ?? 'auto', it.threads ?? 0, it.main !== false, undefined, undefined, { manual: true, decide: 'when-done' });
+  if ('error' in r) return { state: 'failed', error: r.error };
+  return { state: 'done', result: `${name} is loaded on this PC.`, seen: true };
+}
+
+// ---- A helper's task for a busy PC (src/helpers.ts HelperDeps.queue) ----
+
+/** Each helper line still to run, by its id: how its task hears its turn, how the line hears the task end, and its stop. */
+const helperLines = new Map<string, { go: (yes: boolean) => void; finished: Promise<{ state: string; error?: string }>; stop: () => void }>();
+
+/** Lines taken out of the queue (Cancel, Clear): a helper's task still waiting for one hears it is not coming. */
+function sweepHelpers(): void {
+  for (const [id, h] of helperLines) {
+    if (now.items.some(x => x.id === id && (x.state === 'waiting' || x.state === 'running'))) continue;
+    helperLines.delete(id);
+    h.go(false);
+  }
+}
+
+/**
+ * ask_helper picked a PC that is busy now: the task is a line on that PC's queue, and starts when its turn comes. The
+ * line is the task's (a hire's id in `as`): when it runs, the helper's own run does the work (src/helpers.ts work), and
+ * the line ends with it. Seen at once: the lead's chat has the answer, or why none came.
+ */
+export async function queueHelper(o: { chat: string; staff: { id: string; name: string }; pc: { id: string; name: string }; title: string }): Promise<QueuedLine | { error: string }> {
+  const it = Q.helperLine({ id: newId(), ...o });
+  if (!it) return { error: 'That helper\'s task could not be put in the queue.' };
+  let full = false;
+  await change(q => {
+    if (!Q.makeRoom(q, 1)) full = true;
+    else q.items.push(it);
+  });
+  if (full) return { error: `The queue holds ${Q.MAX_ITEMS} lines and they are all still to do.` };
+  let go!: (yes: boolean) => void;
+  const turn = new Promise<boolean>(r => { go = r; });
+  let finish!: (v: { state: string; error?: string }) => void;
+  const finished = new Promise<{ state: string; error?: string }>(r => { finish = r; });
+  let stopTask: () => void = () => undefined;
+  helperLines.set(it.id, { go, finished, stop: () => stopTask() });
+  void pump();
+  return {
+    id: it.id,
+    turn,
+    onStop: fn => { stopTask = fn; },
+    end: (state, error) => {
+      finish({ state, ...(error ? { error } : {}) });
+      // Ended before its turn (its own Stop, the chat's, or the wait given up): the line is taken out, marked seen.
+      if (!live.has(it.id)) {
+        helperLines.delete(it.id);
+        go(false);
+        void change(q => {
+          const y = find(q, it.id);
+          if (y && y.state === 'waiting') Object.assign(y, { state: 'cancelled', ended: new Date().toISOString(), error: `The helper's task ended before its turn (${state}).`, seen: true });
+        });
+      }
+    },
+  };
+}
+
+/** A helper's line: its turn has come, so the helper's run starts its task, and the line ends when the task does. */
+async function runHelperItem(it: QItem, signal: AbortSignal, st: { stage: string }): Promise<Partial<QItem> & { state: QItem['state'] }> {
+  const h = helperLines.get(it.id);
+  if (!h) return { state: 'cancelled', error: 'Its helper task is not waiting any more (TOMLIN was restarted, or the task was stopped).', seen: true };
+  st.stage = 'The helper is working on it';
+  const stop = () => h.stop();
+  signal.addEventListener('abort', stop, { once: true });
+  h.go(true);
+  try {
+    const out = await h.finished;
+    if (out.state === 'done') return { state: 'done', result: 'The helper answered: its answer is in the chat that asked for it.', seen: true };
+    if (out.state === 'stopped') return { state: 'cancelled', error: 'The helper\'s task was stopped.', seen: true };
+    return { state: 'failed', error: out.error ? `The helper could not do it: ${out.error}` : 'The helper could not do it.', seen: true };
+  } finally {
+    signal.removeEventListener('abort', stop);
+    helperLines.delete(it.id);
+  }
+}
+
+/**
+ * "Load when it's done" on this PC's card (src/server/panes.ts loadModel): a Load line on this PC's queue, behind what is
+ * answering. One for the same model already in line is not added twice.
+ */
+export async function addLoadLine(o: { model: string; name: string; device: QItem['device']; threads: number; main: boolean; busy: Held | null }): Promise<{ id: string; paused: boolean; again?: true } | { error: string }> {
+  const it = Q.loadLine({ id: newId(), ...o });
+  let had: QItem | undefined;
+  let full = false;
+  await change(q => {
+    had = Q.loadWaiting(q, o.model);
+    if (had) return;
+    if (!Q.makeRoom(q, 1)) full = true;
+    else q.items.push(it);
+  });
+  if (full) return { error: `Not loaded: the queue holds ${Q.MAX_ITEMS} lines and they are all still to do, so the Load line could not be added.` };
+  void pump();
+  return had ? { id: had.id, paused: now.paused, again: true } : { id: it.id, paused: now.paused };
 }
 
 /**
@@ -470,10 +620,15 @@ export async function addToQueue(list: Record<string, unknown>[]): Promise<{ sta
     items.push(got);
   }
   let full = false;
+  let twice: QItem | undefined;
   await change(q => {
+    // Looked at again in the queue's own turn: "Queue it" pressed twice read the list before either was added (planner audit PQ9).
+    twice = Q.projectTwice(q, items);
+    if (twice) return;
     if (!Q.makeRoom(q, items.length)) full = true;
     else q.items.push(...items);
   });
+  if (twice) return { status: 409, body: { error: `${twice.projectName || 'That project'} is in the queue already.${list.length > 1 ? ' Nothing was added.' : ''}` } };
   if (full) return { status: 409, body: { error: `The queue holds ${Q.MAX_ITEMS} lines and they are all still to do. Wait for some to finish, or cancel some.` } };
   // An artist's chat still unnamed takes its name from the first picture queued in it, as Draw names it (chats.touch).
   const named = new Set<string>();
@@ -620,26 +775,32 @@ export async function queueHome() {
  * over that picture of the project. The words go back to the model: what was queued, or why not.
  */
 export async function askArtist(o: { chat: string; prompt: string; replace: string; forPerson?: boolean }): Promise<string> {
+  return (await artistAsked(o)).said;
+}
+
+/** askArtist with how it ended: `nobody` when there is no artist, or nothing here can draw it (S1-06: a code to test, not the words). */
+export async function artistAsked(o: { chat: string; prompt: string; replace: string; forPerson?: boolean }): Promise<{ said: string; nobody: boolean }> {
+  const said = (text: string, nobody = false) => ({ said: text, nobody });
   const info = await chats.get(o.chat).catch(() => null);
   const project = info?.project ?? '';
   const job = project ? await jobRoutes.loadJob(project).catch(() => null) : null;
-  if (o.replace && !job) return 'Not queued: a picture can be replaced only in a planned project, and this chat is not in one. Ask without `replace` for a new picture.';
+  if (o.replace && !job) return said('Not queued: a picture can be replaced only in a planned project, and this chat is not in one. Ask without `replace` for a new picture.');
   const replace = o.replace && job ? `${job.folder ? `${job.folder}/` : ''}${o.replace}` : '';
-  if (replace && !Q.replaceOf(replace)) return `Not queued: ${o.replace} is not a picture in this project's specialists/images folder. Give the path the page uses, such as specialists/images/<name>.png.`;
-  if (replace && now.items.some(x => x.replace === replace && (x.state === 'waiting' || x.state === 'running'))) return `Not queued again: ${o.replace} is being redrawn already.`;
+  if (replace && !Q.replaceOf(replace)) return said(`Not queued: ${o.replace} is not a picture in this project's specialists/images folder. Give the path the page uses, such as specialists/images/<name>.png.`);
+  if (replace && now.items.some(x => x.replace === replace && (x.state === 'waiting' || x.state === 'running'))) return said(`Not queued again: ${o.replace} is being redrawn already.`);
   const hires = staff.list().map(m => ({ id: m.id, role: m.role, draws: drawsPictures(m.role) }));
   const as = stepArtist('artist', hires, (await imageSpecialist())?.id, job?.team?.artist);
-  if (!as) return 'Not queued: there is no artist on the team. Tell the person to hire one under Staff.';
+  if (!as) return said('Not queued: there is no artist on the team. Tell the person to hire one under Staff.', true);
   // An artist with no picture model of their own draws on the one this PC has: none at all, and nothing could draw it.
   const artist = staff.get(as);
-  if (!artist || (!brains.refsOf(artist).length && !images.list().length)) return `Not queued: ${artist?.name.split(/\s+/)[0] ?? 'the artist'} has no picture model. Tell the person to give them one under Staff.`;
+  if (!artist || (!brains.refsOf(artist).length && !images.list().length)) return said(`Not queued: ${artist?.name.split(/\s+/)[0] ?? 'the artist'} has no picture model. Tell the person to give them one under Staff.`, true);
   const r = await addToQueue([{ kind: 'picture', prompt: o.prompt, as, chat: o.chat, ...(project ? { project } : {}), ...(replace ? { replace } : {}) }]);
-  if (r.status !== 200) return `Not queued: ${String((r.body as { error?: unknown }).error ?? r.status)}`;
+  if (r.status !== 200) return said(`Not queued: ${String((r.body as { error?: unknown }).error ?? r.status)}`);
   const who = staff.get(as)?.name.split(/\s+/)[0] ?? 'The artist';
   // Asked by the person in a chat (src/server/chat.ts): the words are for them, not for a model.
-  if (o.forPerson) return queuedPictureWords(who, o.prompt, project ? 'project' : 'gallery');
+  if (o.forPerson) return said(queuedPictureWords(who, o.prompt, project ? 'project' : 'gallery'));
   const where = replace ? `The new picture goes over ${o.replace}, so the pages that show it get the new one; the old one stays in the gallery.` : project ? 'It goes into the project\'s specialists/images folder.' : 'It is kept in the gallery.';
-  return `Queued: ${who} draws it on their PC when it is free (a few minutes). ${where} It shows in this chat once drawn. Do not wait for it and do not save a picture file yourself: tell the person it is queued.`;
+  return said(`Queued: ${who} draws it on their PC when it is free (a few minutes). ${where} It shows in this chat once drawn. Do not wait for it and do not save a picture file yourself: tell the person it is queued.`);
 }
 
 export const queueGet: Routes = {
@@ -713,12 +874,16 @@ export const queuePost: Routes = {
         // A project waiting for this picture then runs, sees it cancelled, and waits for him with the reason.
         if (y && y.state === 'waiting') Object.assign(y, { state: 'cancelled', ended: new Date().toISOString() });
       });
+      queueHooks.linesEnded();
+      sweepHelpers();
     }
     return json(res, 200, await view());
   },
   '/api/queue/again': async ({ res, b }) => {
     // An agent's run is started again from the Agents page, which checks its job first.
     if (find(now, String(b.id ?? ''))?.kind === 'agent') return json(res, 409, { error: "Start an agent's job again with Run now on the Agents page." });
+    // A helper's task belongs to the answer that asked for it: asked again there, not put back here.
+    if (find(now, String(b.id ?? ''))?.kind === 'helper') return json(res, 409, { error: 'A helper\'s task goes back only by asking the helper again in its chat.' });
     // A line that did not finish (or was cancelled) goes back in line, at the end.
     let why = null as string | null;
     await change(q => { why = Q.putBack(q, String(b.id ?? '')); });
@@ -729,17 +894,17 @@ export const queuePost: Routes = {
     // Stop: what runs now stops and goes back in line, and nothing new starts until Resume.
     const paused = b.paused !== false;
     await change(q => { q.paused = paused; });
-    if (paused) for (const l of live.values()) { l.why = 'stop'; l.ac.abort(); }
+    // A line cancelled a moment before stays cancelled (S1-41), never put back in line as a stopped one.
+    // A helper's task running now goes on (the answer that asked for it waits for it); only Cancel stops it.
+    if (paused) for (const [id, l] of live) { if (find(now, id)?.kind === 'helper') continue; if (l.why !== 'cancel') l.why = 'stop'; l.ac.abort(); }
     else void pump();
     return json(res, 200, await view());
   },
   '/api/queue/clear': async ({ res, b }) => {
-    // Finished lines (and, with all, every line still waiting); what runs now is left running.
-    // A finished picture a project still in line is to carry on from stays too: its step is marked done from it.
-    await change(q => {
-      const needed = Q.stillNeeded(q);
-      q.items = q.items.filter(x => x.state === 'running' || (b.all !== true && (x.state === 'waiting' || needed.has(x.id))));
-    });
+    // Finished lines, or with all every line still waiting (src/queue.ts cleared); what runs now is left running.
+    await change(q => { q.items = Q.cleared(q, b.all === true); });
+    queueHooks.linesEnded();
+    sweepHelpers();
     return json(res, 200, await view());
   },
   '/api/queue/seen': async ({ res, b }) => {
@@ -751,7 +916,12 @@ export const queuePost: Routes = {
 
 /** At start: what was running when TOMLIN stopped goes back in line; then the queue is looked at every 3 s. */
 export async function startQueue(): Promise<void> {
+  // A plan edited: its picture lines follow their steps' new numbers (planner audit PQ2).
+  editHooks.moved = async (project, moved) => void (await change(q => Q.followEdit(q, project, moved)));
+  // Load when it's done on a model's card adds a Load line here (src/server/panes.ts, which cannot import this file).
+  loadHooks.queue = addLoadLine;
   await change(q => Object.assign(q, Q.afterRestart(q)));
+  queueRead = true;
   setInterval(() => void pump(), 3000).unref();
   void pump();
 }

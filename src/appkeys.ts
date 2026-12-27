@@ -4,6 +4,7 @@
 // may use, when it ends and how many calls a minute it may make. Every call is noted in a short log
 // (data/app-calls.json, the last 500) that Settings, API shows.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { notSaved } from './log.ts';
 
 export const KEYS_FILE = 'app-keys.json';
 export const CALLS_FILE = 'app-calls.json';
@@ -38,8 +39,8 @@ export const TICKS = [
   { id: 'staff', kind: 'tick', group: 'recommended', label: 'See staff', about: 'Names, roles and models.' },
   { id: 'chat', kind: 'tick', group: 'recommended', label: 'Chat with staff', about: 'Waits its turn like a person would; never jumps the queue.' },
   { id: 'modelLoad', kind: 'tick', group: 'recommended', label: 'Load or free a model', about: 'Never while it is answering, and frees a model only after it sat unused for the minutes below.' },
-  { id: 'staffCreate', kind: 'tick', group: 'advanced', label: 'Create staff', about: 'Only on models already in the list.' },
-  { id: 'staffChange', kind: 'tick', group: 'advanced', label: 'Change staff', about: 'Name, role, model and their own instructions.' },
+  { id: 'staffCreate', kind: 'tick', group: 'advanced', label: 'Create staff', about: 'Only on models already in the list. Giving them their own instructions is asked on screen first.' },
+  { id: 'staffChange', kind: 'tick', group: 'advanced', label: 'Change staff', about: 'Name, role, model and their own instructions (new instructions are asked on screen first).' },
   { id: 'download', kind: 'tick', group: 'advanced', label: 'Download a model', about: 'From Hugging Face only, to the drive TOMLIN would pick. Over 10 GB, TOMLIN asks you each time.' },
   { id: 'forceFree', kind: 'tick', group: 'advanced', label: 'Force-free a model', about: 'Frees a model at any time, without waiting for its unused minutes. Still never while it is answering.' },
   { id: 'compute', kind: 'tick', group: 'advanced', label: 'Run compute on PCs', about: 'Runs a WebAssembly program the app sends on the CPU and memory of the PCs ticked below, with no files, network or other programs, and reserves a PC for it. Each linked PC must also allow it.' },
@@ -286,7 +287,7 @@ export class AppKeys {
     // "Last used", kept in the keys file: saved at most once a minute for each key, so a busy app writes little.
     const lastAt = key.last ? Date.parse(key.last) : 0;
     key.last = new Date(now).toISOString();
-    if (now - lastAt >= 60_000) this.saving = this.saving.then(() => this.io.saveKeys(this.keys)).catch(() => undefined);
+    if (now - lastAt >= 60_000) this.saving = this.saving.then(() => this.io.saveKeys(this.keys)).catch(notSaved('apps', 'the app keys'));
     return { ok: true, key };
   }
 
@@ -297,7 +298,7 @@ export class AppKeys {
     if (this.calls.length > LOG_MAX) this.calls.splice(0, this.calls.length - LOG_MAX);
     // One save at a time, each of the list as it is then; a save that fails loses only log lines.
     const calls = [...this.calls];
-    this.saving = this.saving.then(() => this.io.saveCalls(calls)).catch(() => undefined);
+    this.saving = this.saving.then(() => this.io.saveCalls(calls)).catch(notSaved('apps', 'the app call list'));
   }
 
   /** Waits until the log is saved (tests). */
@@ -319,6 +320,10 @@ export interface AppAsk {
   app: string;
   /** Exactly what it wants, in words. */
   what: string;
+  /** What it would set up, line by line, shown under the question (an agent job's whole recipe). */
+  lines?: string[];
+  /** An agent job's Task, in full: shown in a block of its own under the lines. */
+  task?: string;
   at: string;
   /** When it turns into a no by itself. */
   until: string;
@@ -349,7 +354,7 @@ export class AppAsks {
    * Asks on screen and waits: 'allow' or 'refuse' as pressed, 'timeout' when nobody answered in time, 'gone' when the
    * app stopped waiting (`signal`), 'full' when too many questions wait already. Nothing is done until it says 'allow'.
    */
-  ask(app: string, what: string, signal?: AbortSignal): Promise<AskAnswer> {
+  ask(app: string, what: string, signal?: AbortSignal, lines?: string[], task?: string): Promise<AskAnswer> {
     if (this.waiting.size >= ASKS_MAX) return Promise.resolve('full');
     if (signal?.aborted) return Promise.resolve('gone');
     return new Promise(resolve => {
@@ -365,7 +370,7 @@ export class AppAsks {
       const gone = () => end('gone');
       const timer = setTimeout(() => end('timeout'), this.ms);
       const now = Date.now();
-      this.waiting.set(id, { ask: { id, app, what, at: new Date(now).toISOString(), until: new Date(now + this.ms).toISOString() }, done: end, timer, shown: now });
+      this.waiting.set(id, { ask: { id, app, what, ...(lines?.length ? { lines: [...lines] } : {}), ...(task ? { task } : {}), at: new Date(now).toISOString(), until: new Date(now + this.ms).toISOString() }, done: end, timer, shown: now });
       signal?.addEventListener('abort', gone, { once: true });
     });
   }

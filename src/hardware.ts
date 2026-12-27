@@ -265,48 +265,9 @@ const runProgram: Run = (exe, args, opts) => {
  * array; and the readings' programs (nvidia-smi, tasklist, typeperf, PowerShell), started here so a slow process start
  * holds this thread, never the server's. { id, run } runs one to its end and posts { id, stdout, error }; { id, perf }
  * keeps typeperf running, posts { id, pid } and then { id, data } for its output; { id, kill } stops it.
+ * The code is in src/cpureader.worker.ts.
  */
-export const CPU_READER = `
-const { parentPort } = require('node:worker_threads');
-const { cpus } = require('node:os');
-const { execFile, spawn } = require('node:child_process');
-let every = 1000;
-let timer = null;
-const read = () => { parentPort.postMessage(cpus().map(c => c.times)); timer = setTimeout(read, every); };
-const perfs = new Map();
-parentPort.on('message', m => {
-  if (m && typeof m === 'object') {
-    if (m.run) {
-      try {
-        execFile(m.exe, m.args, { windowsHide: true, timeout: m.timeout, ...(m.maxBuffer ? { maxBuffer: m.maxBuffer } : {}) }, (error, stdout) => {
-          parentPort.postMessage({ id: m.id, stdout: String(stdout ?? ''), error: error ? String(error.message || error) : null });
-        });
-      } catch (error) {
-        parentPort.postMessage({ id: m.id, stdout: '', error: String((error && error.message) || error) });
-      }
-    } else if (m.perf) {
-      try {
-        const tp = spawn('typeperf.exe', m.args, { windowsHide: true });
-        perfs.set(m.id, tp);
-        if (tp.pid) parentPort.postMessage({ id: m.id, pid: tp.pid });
-        tp.stdout.on('data', b => parentPort.postMessage({ id: m.id, data: b.toString() }));
-        tp.on('error', () => undefined);
-        tp.on('exit', () => { if (perfs.get(m.id) === tp) perfs.delete(m.id); });
-      } catch {
-        // no readings from it: the chip's figures stay unread, as when typeperf is missing
-      }
-    } else if (m.kill) {
-      perfs.get(m.id)?.kill();
-      perfs.delete(m.id);
-    }
-    return;
-  }
-  every = Number(m) || 1000;
-  clearTimeout(timer);
-  read();
-});
-read();
-`;
+export const CPU_READER = new URL('./cpureader.worker.ts', import.meta.url);
 
 /** The hardware thread as the server holds it: its processor times, and the programs it starts. */
 export interface HardwareThread {
@@ -328,7 +289,7 @@ let thread: HardwareThread | null | undefined;
 export function offThread(): HardwareThread | null {
   if (thread !== undefined) return thread;
   try {
-    thread = hardwareThread(new Worker(CPU_READER, { eval: true }));
+    thread = hardwareThread(new Worker(CPU_READER));
   } catch {
     thread = null;
   }

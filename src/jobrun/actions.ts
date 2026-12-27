@@ -6,6 +6,7 @@ import * as jobs from '../jobs.ts';
 import type { Job } from '../jobs.ts';
 import * as ws from '../workspace.ts';
 import * as folders from '../folders.ts';
+import * as externals from '../externalstore.ts';
 import { runTests, syntaxCheck } from '../checks.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
 import * as home from '../home.ts';
@@ -14,7 +15,7 @@ import { log } from '../log.ts';
 import { inScope } from '../meter.ts';
 import { type Send, d } from './shared.ts';
 import { chatHires, seatBrain, teamOf, workersFor } from './sizing.ts';
-import { addEvent, allJobs, clearBeforeRepair, clearWaiting, jobView, left, jobRoot, loadBeforeRepair, loadEvents, loadJob, loadWaiting, packetFront, projectCards, saveBeforeRepair, saveJob, saveWaiting, webFiles } from './jobfiles.ts';
+import { addEvent, allJobs, clearBeforeRepair, clearWaiting, jobView, left, jobRoot, loadBeforeRepair, loadEvents, loadJob, loadWaiting, noteRepairWrote, packetFront, projectCards, repairSnapshot, sameWaiting, saveBeforeRepair, saveJob, saveWaiting, undoRepair, undoWords, webFiles } from './jobfiles.ts';
 import { acceptStep, doStep, reviewStep } from './steps.ts';
 import * as verify from '../verify.ts';
 import { pictureOnlyPlan, plainPictureAsk, tieUnmadeFiles } from '../picturestep.ts';
@@ -193,8 +194,8 @@ export async function step(res: ServerResponse, b: Record<string, unknown>) {
       if (job.steps.length !== steps) await clearWaiting(job.id);
       st.send('error', { text: r.error });
     } else {
-      await saveWaiting(job.id, i, r.result);
-      st.send('done', r.result);
+      const at = await saveWaiting(job.id, i, r.result);
+      st.send('done', { ...r.result, at });
     }
   } catch (e) {
     // A file that could not be written ends the step with words, not a window left half way.
@@ -282,15 +283,16 @@ async function verifyJob(id: string, send: Send, signal: AbortSignal): Promise<{
   }
   const problems = [...testProblems, ...probeProblems];
   const rounds = job.verify?.rounds ?? 0;
-  // A repair that made it worse (more faults, or it no longer starts) is undone: the files go back as they were before it.
+  // A repair that made it worse (more faults, or it no longer starts) is undone: the files its steps may write go back as
+  // they were before it, and the ones it made are removed.
   const before = await loadBeforeRepair(id);
   if (before && job.verify?.last.length && verify.isWorse(job.verify.last, problems)) {
-    for (const [p, t] of Object.entries(before)) await ws.save(root, p, t);
+    const words = undoWords(await undoRepair(root, before));
     await clearBeforeRepair(id);
     await saveJob(job);
     await addEvent(job.id, { type: 'verify', ok: false, halted: true, rounds });
-    send('stage', { text: 'The last repair made it worse, so the files were put back as they were before it.' });
-    return { added: 0, halt: `The last repair made the project worse (${problems[0]}), so its files were put back as they were before that repair.\n\n${verify.haltReport(job.verify.last, job.steps.filter(s => /^Fix (what running|the failing tests)/.test(s.title)).map(s => s.title))}` };
+    send('stage', { text: `The last repair made it worse: ${words}` });
+    return { added: 0, halt: `The last repair made the project worse (${problems[0]}): ${words}\n\n${verify.haltReport(job.verify.last, job.steps.filter(s => /^Fix (what running|the failing tests)/.test(s.title)).map(s => s.title))}` };
   }
   const decision = verify.verifyDecision(problems, rounds, job.verify?.last);
   if (decision === 'ok') {
@@ -308,10 +310,13 @@ async function verifyJob(id: string, send: Send, signal: AbortSignal): Promise<{
     await addEvent(job.id, { type: 'verify', ok: false, halted: true, rounds });
     return { added: 0, halt: verify.haltReport(problems, tried) };
   }
-  await saveBeforeRepair(id, texts);
   const steps: jobs.Step[] = [];
   if (testProblems.length) steps.push(jobs.testFixStep(job, testLabel, testOutput, listed, texts));
   if (probeProblems.length && steps.length < room) steps.push(verify.probeFixStep(job, probeProblems, listed, texts));
+  // Every file the repair's steps may write, of any kind or length, kept as it is now (null: one the repair would make).
+  // Its step numbers too, so what each one saves is noted (noteRepairWrote) and a hand edit after it is never undone.
+  const snap = await repairSnapshot(root, steps.slice(0, room).flatMap(s => s.files));
+  await saveBeforeRepair(id, { ...snap, repair: steps.slice(0, room).map((_, k) => job.steps.length + k), wrote: {} });
   job.steps.push(...steps.slice(0, room));
   job.verify = { rounds: rounds + 1, last: problems };
   await saveJob(job);
@@ -382,8 +387,8 @@ async function runSteps(id: string, review: boolean, send: Send, signal: AbortSi
       if (review && !blockers.length) {
         const rv = await reviewStep(job, i, result.files, [], send, signal);
         if ('error' in rv) {
-          await saveWaiting(job.id, i, result);
-          send('stopped', { n: i, reason: rv.error, result, ...(await jobView(job)) });
+          const at = await saveWaiting(job.id, i, result);
+          send('stopped', { n: i, reason: rv.error, result: { ...result, at }, ...(await jobView(job)) });
           return { kind: 'stopped', n: i, reason: rv.error, needs: true, saved };
         }
         result.review = rv;
@@ -395,17 +400,18 @@ async function runSteps(id: string, review: boolean, send: Send, signal: AbortSi
         continue;
       }
       if (blockers.length) {
-        await saveWaiting(job.id, i, result);
+        const at = await saveWaiting(job.id, i, result);
         const reason = `Step ${i + 1} needs you: ${blockers.length === 1 ? blockers[0] : `${blockers.length} things to look at.`}`;
-        send('stopped', { n: i, reason, result, blockers, ...(await jobView(job)) });
+        send('stopped', { n: i, reason, result: { ...result, at }, blockers, ...(await jobView(job)) });
         return { kind: 'stopped', n: i, reason, needs: true, saved };
       }
       const kept = await acceptStep(job, i, result.files, result.summary, true, result.base);
       if ('error' in kept) {
-        await saveWaiting(job.id, i, result);
-        send('stopped', { n: i, reason: kept.error, result, ...(await jobView(job)) });
+        const at = await saveWaiting(job.id, i, result);
+        send('stopped', { n: i, reason: kept.error, result: { ...result, at }, ...(await jobView(job)) });
         return { kind: 'stopped', n: i, reason: kept.error, needs: true, saved };
       }
+      await noteRepairWrote(job.id, await jobRoot(kept.job), i, kept.job.steps[i].wrote);
       saved++;
       send('saved', { n: i, title: job.steps[i].title, files: result.files.map(f => f.path), summary: result.summary, tries: result.tries, worker: result.worker, ...(await jobView(kept.job)) });
     }
@@ -435,7 +441,8 @@ export async function review(res: ServerResponse, b: Record<string, unknown>) {
     else {
       // The reviewer's answer is kept with the waiting result, so it is still there after a reload.
       const w = await loadWaiting(job.id);
-      if (w && w.n === i) await saveWaiting(job.id, i, { ...w.result, review: rv });
+      // Kept under the same time: the page's Save still names this result.
+      if (w && w.n === i) await saveWaiting(job.id, i, { ...w.result, review: rv }, w.at);
       st.send('done', rv);
     }
   } catch (e) {
@@ -503,26 +510,40 @@ async function changeNow(b: Record<string, unknown>): Promise<{ status: number; 
   if (!job) return { status: 404, body: { error: 'There is no such job in this workspace.' } };
   const i = Number(b.n);
   const step = job.steps[i];
+  // What waits is cleared only once the plan is saved: a plan save that fails keeps it to save or throw away (third audit CR14).
+  let clear = false;
+  let moved: Map<number, number> | null = null;
   if (b.action === 'edit') {
-    const steps = jobs.applyEdit(job, b.steps);
-    if ('error' in steps) return { status: 400, body: steps };
-    job.steps = steps;
+    // The page names the steps to do it read: a step that finished since is never put back to do (planner audit PQ1).
+    if (!Array.isArray(b.seen)) return { status: 409, body: { error: OLD_PAGE_EDIT } };
+    const r = jobs.editPlan(job, b.steps, b.seen);
+    if ('error' in r) return { status: r.stale ? 409 : 400, body: { error: r.error, ...(r.stale ? { stale: true } : {}) } };
+    job.steps = r.steps;
     // The step numbers may have moved: a waiting result no longer belongs to its step.
-    await clearWaiting(job.id);
-    await addEvent(job.id, { type: 'edit', steps: steps.length });
+    clear = true;
+    moved = r.moved;
+    await addEvent(job.id, { type: 'edit', steps: r.steps.length });
   } else if (b.action === 'accept') {
+    // Only the result waiting now, as the page names it (its step and time): a page left open on a result already saved,
+    // thrown away or run again in another window never saves its old text over newer files, nor clears another step's
+    // result (third audit CR11, CR12).
     const w = await loadWaiting(job.id);
-    const r = await acceptStep(job, i, Array.isArray(b.files) ? (b.files as { path?: unknown; text?: unknown }[]) : [], b.summary, false, w?.n === i ? w.result.base : undefined);
-    if (!('error' in r)) await clearWaiting(job.id);
+    if (!sameWaiting(w, i, b.at)) return { status: 409, body: { error: staleWords(b.at) } };
+    const r = await acceptStep(job, i, Array.isArray(b.files) ? (b.files as { path?: unknown; text?: unknown }[]) : [], b.summary, false, w!.result.base);
+    if (!('error' in r)) {
+      await clearWaiting(job.id);
+      await noteRepairWrote(job.id, await jobRoot(r.job), i, r.job.steps[i].wrote);
+    }
     return 'error' in r ? { status: r.status, body: { error: r.error } } : { status: 200, body: await jobView(r.job) };
   } else if (b.action === 'discard') {
     const w = await loadWaiting(job.id);
+    if (!sameWaiting(w, b.n, b.at)) return { status: 409, body: { error: staleWords(b.at) } };
     await clearWaiting(job.id);
-    if (w) await addEvent(job.id, { type: 'discard', n: w.n });
+    await addEvent(job.id, { type: 'discard', n: w!.n });
     return { status: 200, body: await jobView(job) };
   } else if (b.action === 'mark') {
     if (!step) return { status: 404, body: { error: 'There is no such step.' } };
-    if ((await loadWaiting(job.id))?.n === i) await clearWaiting(job.id);
+    if ((await loadWaiting(job.id))?.n === i) clear = true;
     const to = b.status === 'done' || b.status === 'skipped' ? b.status : 'todo';
     if (to !== 'todo' && step.status !== 'todo') return { status: 409, body: { error: 'That step is already finished.' } };
     step.status = to;
@@ -546,13 +567,15 @@ async function changeNow(b: Record<string, unknown>): Promise<{ status: number; 
     await addEvent(job.id, { type: 'mark', n: i, status: to, left: left(job) });
   } else if (b.action === 'delete') {
     // For good: the job's own folder goes (its plan, room, notes, handoffs and review). Files its steps wrote elsewhere
-    // in the workspace stay: they are the person's work, not the job's.
-    if (running?.jobId === job.id) return { status: 409, body: { error: 'This job is running. Press Stop first, then delete it.' } };
+    // in the workspace stay: they are the person's work, not the job's. Never while it runs: change refuses while any job
+    // action runs (its busy check at the top, J2-22).
     await rm(join(await d.workspaceDir(), 'jobs', job.id), { recursive: true, force: true });
+    // An existing folder it worked in is its owner's, and stays; the project's tie to it goes, so a chat left in the
+    // deleted project never works there again (planner audit PR2).
+    if (externals.get(job.id)) await externals.set(job.id, '');
     return { status: 200, body: { deleted: job.id } };
   } else if (b.action === 'hide') {
     // Hidden, not deleted: the job's folder and the files its steps wrote stay in the workspace.
-    if (running?.jobId === job.id) return { status: 409, body: { error: 'This job is running. Press Stop first, then hide it.' } };
     job.hidden = b.hidden !== false;
     if (!job.hidden) delete job.hidden;
   } else if (b.action === 'team') {
@@ -588,15 +611,32 @@ async function changeNow(b: Record<string, unknown>): Promise<{ status: number; 
     await addEvent(job.id, { type: 'addfix', n: job.steps.length - 1 });
   } else return { status: 400, body: { error: 'TOMLIN does not know that job action: it is older than this page (it was updated while running). Close its window, start it again with Start TOMLIN.cmd, then try again.' } };
   await saveJob(job);
+  // Still this action's turn (busy): the queue's picture lines follow their steps before a project run can read them.
+  if (moved) await editHooks.moved?.(job.id, moved).catch(e => log.warn('jobs', `the queue's picture lines did not follow the edit of ${job.id}: ${(e as Error).message}`));
+  if (clear) await clearWaiting(job.id);
   return { status: 200, body: await jobView(job) };
 }
 
+/** Said to a page from before this TOMLIN that saves an edit (it names no steps it read). */
+export const OLD_PAGE_EDIT = 'This page is from before TOMLIN was updated, so it cannot say which steps it read. Nothing was saved. Reload this page (press F5), then make the change again.';
+/**
+ * Told when a plan's steps moved (an edit): old step number to new, a step taken out left out. The queue moves its
+ * picture lines with them, so a picture is never credited to the step that took its number (planner audit PQ2).
+ */
+export const editHooks: { moved: null | ((project: string, moved: Map<number, number>) => Promise<void>) } = { moved: null };
+/** Said to a Save or Throw away from a page showing a result that is no longer the one waiting. */
+export const STALE_WAITING = 'What this window shows is no longer what waits for this step: it was saved, thrown away or run again in another window. Nothing was changed. Open the job again to see what waits now.';
+/** Said to a page from before this TOMLIN (it names no time): that page only needs loading again. */
+export const OLD_PAGE_WAITING = 'This page is from before TOMLIN was updated, so it cannot say which result it shows. Nothing was changed. Reload this page (press F5), then save or throw it away again.';
+const staleWords = (at: unknown) => (typeof at === 'string' && at ? STALE_WAITING : OLD_PAGE_WAITING);
+
 export async function tests(b: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
-  const job = await loadJob(b.id);
-  if (!job) return { status: 404, body: { error: 'There is no such job in this workspace.' } };
   if (busy) return { status: 409, body: { error: 'A step is running. Wait for it before running the tests.' } };
+  // Taken before the plan is read: a Mark done that started and ended while it was read would be saved over (third audit CR15).
   busy = true;
   try {
+    const job = await loadJob(b.id);
+    if (!job) return { status: 404, body: { error: 'There is no such job in this workspace.' } };
     const r = await runTests(String(b.test), await jobRoot(job));
     if ('error' in r) return { status: 400, body: r };
     job.tests = { label: r.label, ok: r.ok, at: new Date().toISOString(), output: r.output, seconds: r.seconds };

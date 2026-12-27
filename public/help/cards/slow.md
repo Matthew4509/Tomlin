@@ -24,3 +24,6 @@ A slow drive slows loading, not the writing once loaded, unless RAM is short and
 2. A mixture of experts model (35B-A3B) writes faster than a dense one of its size.
 3. A smaller Context is a little faster and needs less memory.
 4. Think mode writes its thinking first: Quick answers sooner.
+
+## 5. Tools and a full context
+Tools are read once a chat, so rarely slow it. A long chat fills the context: start a new one.

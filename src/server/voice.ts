@@ -2,7 +2,7 @@
 // (src/gallery.ts VoiceShelf, data/voice), and one made from a project's chat is copied into that project. The voice
 // model is a helper in the picture registry (registry/kokoro-82m.json), downloaded as other helpers are. Tests set a
 // pretend engine with setVoiceEngine (test/fakevoice.ts).
-import { createReadStream } from 'node:fs';
+import { sendRanged } from '../rangesend.ts';
 import { stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -153,20 +153,7 @@ export async function voiceFile(req: IncomingMessage, res: ServerResponse, p: st
   const path = rel === null ? null : await voiceShelf.file(rel);
   const size = path ? await stat(path).then(s => s.size, () => -1) : -1;
   if (!path || size < 0) return json(res, 404, { error: 'That voice-over is not on the shelf any more.' }), true;
-  const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
   const head = { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', ...SECURITY_HEADERS, 'cache-control': 'no-store' };
-  if (range && (range[1] || range[2])) {
-    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
-    const end = range[1] && range[2] ? Math.min(size - 1, Number(range[2])) : size - 1;
-    if (start > end || start >= size) {
-      res.writeHead(416, { 'content-range': `bytes */${size}`, ...SECURITY_HEADERS });
-      return res.end(), true;
-    }
-    res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
-    createReadStream(path, { start, end }).pipe(res);
-    return true;
-  }
-  res.writeHead(200, { ...head, 'content-length': size });
-  createReadStream(path).pipe(res);
+  sendRanged(req, res, path, size, head, { ...SECURITY_HEADERS });
   return true;
 }

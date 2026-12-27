@@ -2,15 +2,15 @@
 // linking.ts; giving way to its owner ("I need to use the pc") is giveway.ts.
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, statSync, writeFile, writeFileSync } from 'node:fs';
-import { access, appendFile, rename, writeFile as writeFileNow } from 'node:fs/promises';
+import { access, appendFile, readFile, rename, writeFile as writeFileNow } from 'node:fs/promises';
 import { TooLarge, readBody } from '../bodyread.ts';
-import { COMPUTE_BODY, COMPUTE_DOOR } from '../compute.ts';
+import { COMPUTE_BODY, COMPUTE_DOOR, appThreads, cleanThreadsChoice, threadChoicesFor } from '../compute.ts';
 import { GPU_BODY, GPU_DOOR, gpuHooks } from '../gpu.ts';
 import { agreeGpu, compilerPlaces } from '../gpucompiler.ts';
 import { callWords, cleanWebAsk, WEB_ROUNDS, WEB_TOOLS, WebTurn } from '../webtools.ts';
 import { webGuard } from '../promptscan.ts';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { cpus, freemem, networkInterfaces, totalmem } from 'node:os';
+import { availableParallelism, cpus, freemem, networkInterfaces, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import * as share from '../share.ts';
@@ -22,11 +22,14 @@ import * as nodeline from '../nodeline.ts';
 import * as slotsLib from '../slots.ts';
 import { callingWords, everyFew, noteTemplate, paced, runnerFetch, type AskOpts, type ChatTurn, type ToolBox } from '../engine.ts';
 import * as tooltalk from './tooltalk.ts';
+import { TOOL_PICS_BYTES } from '../toolpics.ts';
 import { LOOP_WAIT_MS, LoopWaits, nodeAsks } from './loopask.ts';
 import { runnerHeaders } from '../runnerkeys.ts';
+import { startedPlain } from '../llama.ts';
 import * as brains from '../brains.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
 import * as nodestaff from '../nodestaff.ts';
+import { leftWords, ownWorkWords } from '../loadrules.ts';
 import { assignedTo } from '../assigned.ts';
 import type { Place } from '../runners.ts';
 import * as carry from '../carry.ts';
@@ -48,23 +51,27 @@ import { lastStart } from '../worker.ts';
 import { loads } from '../loadlog.ts';
 import { cleanRid, GUEST_KEPT, HOST_KEPT, Outbox, replayOf, type Follower, type Kept, type Lock } from '../outbox.ts';
 import { inScope, scope } from '../meter.ts';
-import { log } from '../log.ts';
+import { log, notSaved } from '../log.ts';
+import { hostLog } from '../pclog.ts';
 import { faultHook } from '../faults.ts';
 import { PICTURE_DROP_MS, unloadWhileLocked } from '../picturelock.ts';
 import { type Send, d, sleep } from './shared.ts';
+import { ownInProgress, rootJobsNow } from '../updatebusy.ts';
+import { holdWhile } from './lendhold.ts';
 import { brainForRef } from './who.ts';
 import { actionBusy } from './actions.ts';
 import { comeBack, goAway } from './giveway.ts';
 import { awake, nodeBusy } from '../keepawake.ts';
-import { agentDoor } from '../agentdoor.ts';
-import { endLoan, lendingTo, lendView, lentTo, loanBusyNow, loanEndedFor, maxUpgrade } from './maxnode.ts';
+import { agentDoor, linksAreRead } from '../agentdoor.ts';
+import { borrowerStillLinked, endLoan, lendView, lentTo, loanBusyNow, loanEndedFor, maxUpgrade } from './maxnode.ts';
 import { maxPcs, setNodeLenders } from './maxhost.ts';
 import { hasCluster } from '../cluster/members.ts';
 import * as peercluster from './peercluster.ts';
 import { clusterTestUpgrade, isClusterTest } from '../cluster/testdoor.ts';
-import { checkSpeed } from '../speedtest.ts';
+import { checkSpeed, speedTestRunning } from '../speedtest.ts';
+import { hookRam, ramSeen } from './ramnode.ts';
 import { nodeTestDeps } from '../cluster/testdoornode.ts';
-import { PresenceReader, cacheDirOf, cleanLendIdle, nobodyThere, presenceWords, pruneCache } from '../maxlend.ts';
+import { PresenceReader, cacheDirOf, cleanLendIdle, linuxDesktop, nobodyThere, presenceWords, pruneCache } from '../maxlend.ts';
 import { oncePerFile } from '../models.ts';
 import { VIDEO_MAKE, VIDEO_MAKE_BODY, VideoNode } from '../videolink.ts';
 import { DRAW_BODY, DRAW_REFS_CAN, cleanRefImages } from '../drawrefs.ts';
@@ -74,9 +81,11 @@ import { startDiskLog } from '../disklog.ts';
 import { keptNow as stickKeeps, memBreakdown } from '../memlog.ts';
 import { startReadings } from '../worklog.ts';
 import { DOORS } from './doors/table.ts';
+import { holdPreload, LINKED_WORK_DOORS } from '../preload.ts';
 import { clockNode } from './clocknode.ts';
 import { WIN_ASK_FILE, cleanClockMode } from '../clocksync.ts';
 import { pair } from './doors/pairing.ts';
+import { RULES_CAN, withAskerRules } from '../rules.ts';
 
 /** A change a linked PC made here, or one made for it, that the owner may want to read later: in the window and the log. */
 const noted = (line: string) => {
@@ -92,6 +101,7 @@ const clockHere = clockNode({
   mode: () => cleanClockMode(shareState.clockSync),
   pcName: () => shareState.name,
   askFile: () => join(d.store.dir, WIN_ASK_FILE),
+  stick: () => !!usbStick,
   warn: line => {
     console.log(line);
     log.warn('clock', line);
@@ -123,6 +133,8 @@ async function chatCharsHere(): Promise<number> {
 }
 /** The bytes of a chat request for that many characters: sealed (base64), JSON-escaped, and up to 3 bytes a character. */
 const chatBytesFor = (chars: number) => Math.max(600_000, chars * 4 + 65_536);
+/** Room a tool's result is given past a chat's for the pictures it may bring (src/toolpics.ts TOOL_PICS_BYTES, as base64). */
+const TOOL_RESULT_PICS_BODY = Math.ceil((TOOL_PICS_BYTES * 4) / 3) + 65_536;
 /**
  * Link-request nonces already answered (the newest PAIR_NONCES_KEPT): a request sent twice is refused. Kept on the disk
  * too (keepPairNonces), so a guest's link request recorded on the network cannot be sent again after a restart: a guest
@@ -151,8 +163,9 @@ function writePairNonces(): void {
     writeFileSync(`${pairFile}.new`, [...pairNonces].map(n => `${n}\n`).join(''));
     renameSync(`${pairFile}.new`, pairFile);
     pairLines = pairNonces.size;
-  } catch {
+  } catch (e) {
     // The disk refused: they are still held here while this app runs.
+    notSaved('link', pairFile)(e);
   }
 }
 /** The nonce file's writes while the app runs, one after another, so a rewrite never loses a line added meanwhile. */
@@ -178,8 +191,9 @@ export async function usePairNonce(nonce: string): Promise<boolean> {
       try {
         await appendFile(file, `${nonce}\n`);
         if (++pairLines > PAIR_NONCES_KEPT * 2) await rewritePairNonces(file);
-      } catch {
+      } catch (e) {
         // Held here while this app runs.
+        notSaved('link', file)(e);
       }
     }));
   }
@@ -219,7 +233,7 @@ function clusterHello(local: string | undefined): { borrows: string[]; via: stri
 export const shareListening = () => !!shareServer;
 
 export function shareView() {
-  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: myAllow(), gpuCompiler: { windows: process.platform === 'win32', agreed: shareState.gpuCompilerAgreed ?? null }, kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, clock: clockHere.view(), lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), usbNode: !!usbStick || shareState.usbNode === true, plainLinks: share.NODE_PLAIN_LINKS, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
+  return { claims: claimsWaiting(), on: shareState.on, listening: !!shareServer, error: shareError, linkPaused: guard.pausedFor(), port: shareState.port, name: shareState.name, code: shareState.code, pinOn: shareState.pinOn, pin: shareState.pinOn ? shareState.pin : '', addresses: lanList().map(n => ({ address: `${n.address}:${shareState.port}`, via: n.via, kind: adapterKind(n.via) })), paired: shareState.paired.map(({ name, at, key, hash, role, passId, expires }) => ({ name, at, old: !key, id: String(hash ?? '').slice(0, 12), ...(role === 'guest' ? { guest: true, passId, expires: expires ?? null } : {}) })), passes: guestpass.passView(shareState.passes, Date.now(), shareState.paired), passNodes: passHooks.nodes(), passesMade: !!shareState.passGen, passLastLength: shareState.passLastLength ?? 'week', peerLinks: peerHooks.view(), peersHere: peersHereView(), renewLengths: guestpass.RENEW_LENGTHS, line: line.view(id => d.chatList().find(m => m.id === id)?.name ?? pictureName(d.pictureModels().find(m => m.id === id)) ?? id), guestCaps: nodeline.cleanCaps(shareState.guestCaps), hostFirst: shareState.hostFirst !== false, atOnce: slotsLib.cleanAtOnce(shareState.atOnce), slotsNow: d.chatList().filter(m => d.runnerFor(m.id)?.view.state === 'connected').map(m => ({ name: m.name, slots: d.slotsOf?.(m.id) ?? 1, note: d.slotNote?.(m.id) ?? '' })), passAsks: [...ownAsks(), ...(passHooks.asks() as object[])], away: shareState.away?.since ?? null, autostart, appLock: d.appLockOn(), allow: myAllow(), gpuCompiler: { windows: process.platform === 'win32', agreed: shareState.gpuCompilerAgreed ?? null }, computeThreads: computeThreadsView(), kept: keptNow, projects: projectsNow.map(({ key, name, at, files, backups, folder }) => ({ key, name, at, files, backups, folder })), restarts: d.update.restarts, updated: shareState.updated?.version === d.version ? shareState.updated : null, noPin: !d.appLockOn() && !!shareState.noPin, clock: clockHere.view(), lastLinked: shareState.lastLinked ?? null, inUse: linkedUse(), runChanges, permChanges, lend: lendView(), freeUnused: nodestaff.cleanFreeUnused(shareState.freeUnused), usbNode: !!usbStick || shareState.usbNode === true, shareable: [...oncePerFile(d.chatList()).map(m => ({ id: m.id, name: m.name, bytes: m.bytes, kind: 'chat' })), ...d.pictureModels().filter(m => m.installed).map(m => ({ id: m.id, name: pictureName(m), bytes: m.bytes ?? 0, kind: 'image' }))] };
 }
 
 /** Requests for more time from guests on passes made here (the node's own), for this PC's page. */
@@ -240,6 +254,11 @@ const readKept = () => Promise.all([
   carry.projectsHere(d.carry.keptRoot).then(k => void (projectsNow = k), () => undefined),
 ]);
 
+/** The threads an app's CPU job may use here: this PC's logical processors, by its owner's "CPU threads apps may use". */
+export const computeThreadsHere = () => appThreads(availableParallelism(), shareState.computeThreads);
+/** That setting for the page: the choice, the choices this PC offers (numbers below its logical processors), the threads now. */
+export const computeThreadsView = () => ({ choice: cleanThreadsChoice(shareState.computeThreads), choices: threadChoicesFor(availableParallelism()), now: computeThreadsHere() });
+
 /**
  * For the lock screen: whether this PC is a node, since when (and until when) it is logged out, the request sent to the
  * main PC and its answer, and an update coming in ("Keep this window open").
@@ -250,7 +269,7 @@ export function nodeView() {
 }
 
 /**
- * "Send host" on the lock screen (no PIN): "I need to use the pc, please log out for N hours" goes to the main PC in
+ * "Send host" on the lock screen (no PIN): "I need to use this PC, halt all use for N hours" goes to the main PC in
  * its next hello (within a minute; at once while its page is open). The main PC decides: nothing changes here until
  * it says yes. A new request takes the place of one still waiting.
  */
@@ -279,8 +298,9 @@ function installedAt(): string | null {
   return folderMade || null;
 }
 
-export async function saveShare() {
-  await d.store.writeJson('share.json', shareState);
+/** Saves this PC's sharing state (`state`: a changed copy saved before it is made the state here, src/jobrun/giveway.ts). */
+export async function saveShare(state: share.ShareState = shareState) {
+  await d.store.writeJson('share.json', state);
 }
 
 /** Set once share.json has been read at start: a change asked for before that waits, so it never saves the defaults over it. */
@@ -328,7 +348,7 @@ export const passHooks: { changed: () => void; nodes: () => unknown[]; asks: () 
 };
 
 /** What a guest's hello says this PC can do (src/guestpass.ts GUEST_DOORS): using its pass's models and pulling updates. */
-const GUEST_CAN = ['turns', 'draw', 'draw-outbox', DRAW_REFS_CAN, 'stats', 'models', 'draw-models', 'think', 'outbox', 'usage', 'web', 'give', 'tooltalk'];
+const GUEST_CAN = ['turns', 'draw', 'draw-outbox', DRAW_REFS_CAN, 'stats', 'models', 'draw-models', 'think', 'outbox', 'usage', 'web', 'give', 'give-signed', 'tooltalk', RULES_CAN];
 /** A guest asking for a model its pass does not name. */
 const notOnPass = () => ({ error: `your guest pass on "${shareState.name}" does not include that model. Its owner can make a pass that does.`, guest: 'scope' });
 
@@ -346,9 +366,12 @@ const answerTimes = new nodeline.AnswerTimes();
 const lineEnds = new Map<ServerResponse, () => void>();
 /** Requests whose work started (runFor or drawFor): their end comes from there. */
 const lineStarted = new WeakSet<ServerResponse>();
+/** The request of each entry still waiting its turn, so the line can see one that went away (the sweep below). */
+const lineOwners = new Map<string, ServerResponse>();
 /** Woken when the line moves (a turn ended, one left). */
 let lineWaiters: (() => void)[] = [];
-function lineKick(): void {
+/** Wakes every request waiting in the line, so each looks again now (a turn ended, one left, or the PC gave way: N2). */
+export function lineKick(): void {
   const w = lineWaiters;
   lineWaiters = [];
   for (const f of w) f();
@@ -397,21 +420,40 @@ async function lineReady(what: 'chat' | 'picture', b: Record<string, unknown>, g
 /**
  * A request from a linked PC that knows the line: it joins, its answer is opened at once and it is told its place
  * (and again as it moves up); its work starts here when its turn comes. Gone (closed, Stopped) or waiting too long: it
- * leaves. Null: answered already (refused or gone); else its turn came.
+ * leaves. False: not to be served (refused, said so, or gone, with nothing written); true: its turn came.
  */
 async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][number], b: Record<string, unknown>, what: 'chat' | 'picture'): Promise<boolean> {
   const model = typeof b.model === 'string' && b.model ? b.model : what === 'chat' ? d.chat.view.model ?? '' : d.imagePane.view.model ?? '';
   const guest = who.role === 'guest';
-  const entry = line.join({ link: keepOf(who), name: who.name, guest, what, model });
+  // Gone already (closed while this PC read what it holds for that request id): it never joins. Its 'close' came
+  // before a handler could hear it, so an entry made now stayed at the head of the line for good, and this PC served
+  // no linked PC until it restarted (22 Dec 2026: Stop pressed as a fold summary was asked).
+  if (res.destroyed || res.closed) return false;
+  // `rid`: asked again with the same request id soon after its connection dropped, it gets its place back (N6).
+  const rid = cleanRid(b.rid) ?? undefined;
+  const entry = line.join({ link: keepOf(who), name: who.name, guest, what, model, ...(rid ? { rid } : {}) });
   if ('error' in entry) return workerJson(res, 409, { error: `${entry.error} (${nodeline.ordinal(entry.place)} in line).`, busy: true }), false;
+  lineOwners.set(entry.id, res);
   let gone = false;
+  let started = false;
+  /** Its connection dropped while it waited, and its place is kept a moment for the same request asked again (N6). */
+  let held = false;
   res.on('close', () => {
     if (lineStarted.has(res) || lineEnds.has(res)) return;
     gone = true;
-    line.leave(entry.id);
+    held = line.hold(entry.id);
     lineKick();
   });
-  const send = streamTo(res);
+  let send: ReturnType<typeof streamTo>;
+  try {
+    send = streamTo(res);
+  } catch (e) {
+    // Its answer could not be opened (no sealed link): it leaves the line before the fault goes on.
+    lineOwners.delete(entry.id);
+    line.leave(entry.id);
+    lineKick();
+    throw e;
+  }
   const beat = setInterval(() => { if (!res.destroyed) res.write(': still waiting\n\n'); }, 20_000);
   let said = '';
   // `ahead`: how many are in front of it (running or waiting), for the asking PC to say in its own words; an older one reads only the text.
@@ -421,9 +463,24 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
     if (what === 'chat') send('status', { text, ...(ahead === undefined ? {} : { ahead }) });
     else send('progress', { state: 'queued', text });
   };
+  /**
+   * Someone at this PC pressed "I need to use the pc" while it waited (stable review N2): it starts nothing here, and
+   * is told so in the door's words, so its work goes to other PCs; before, it still started when its turn came, up to
+   * 20 minutes later, and could load a model over theirs. True when it was let go.
+   */
+  const awayNow = (): boolean => {
+    const away = shareState.away;
+    if (!away) return false;
+    line.leave(entry.id);
+    lineKick();
+    send('error', { text: nodeline.awayWords(shareState.name, away.since, guest), away: away.since });
+    res.end();
+    return true;
+  };
   try {
     for (;;) {
       if (gone || res.destroyed) return false;
+      if (awayNow()) return false;
       if (Date.now() - entry.at > nodeline.LINE_WAIT_MS) {
         line.leave(entry.id);
         lineKick();
@@ -434,8 +491,16 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
       if (line.mayStart(entry.id)) {
         const v = await lineReady(what, b, guest, who.name, keepOf(who));
         if (gone || res.destroyed) return false;
+        // Taken out of the line while it waited for room (the sweep, past the wait limit): it starts nothing, or it
+        // would run with no place and the next one would start beside it on the same card.
+        if (!line.has(entry.id)) {
+          send('error', { text: nodeline.STUCK_WORDS });
+          res.end();
+          return false;
+        }
         // A guest's pass is checked again as its turn comes (guest audit P2-2): one removed or ended while it waited (up
         // to 20 minutes) starts nothing.
+        if (awayNow()) return false;
         const ended = v === 'go' && guest ? guestpass.doorRefusal(shareState, who, what === 'chat' ? '/worker/run' : '/worker/draw') : null;
         if (ended) {
           line.leave(entry.id);
@@ -454,6 +519,7 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
             answerTimes.note(model, Date.now() - began);
             lineKick();
           });
+          started = true;
           return true;
         }
         if ('refuse' in v) {
@@ -469,6 +535,14 @@ async function lineTurn(res: ServerResponse, who: share.ShareState['paired'][num
     }
   } finally {
     clearInterval(beat);
+    // The place may be another request's now: the same one asked again took it back (N6).
+    if (lineOwners.get(entry.id) === res) lineOwners.delete(entry.id);
+    // Every way out that did not start its work leaves the line (gone, let go, refused, or a fault on the way), but
+    // a place held for its request asked again.
+    if (!started && !held) {
+      line.leave(entry.id);
+      lineKick();
+    }
   }
 }
 
@@ -493,11 +567,19 @@ function lineNotStarted(res: ServerResponse): void {
   if (!lineStarted.has(res)) lineEnd(res);
 }
 
-// A request that waited too long is let go even when nothing wakes the line.
-setInterval(() => { if (line.stuck().length) lineKick(); }, 30_000).unref();
+// A request that waited too long is let go even when nothing wakes the line; one whose request is gone, or whose own
+// wait ended without leaving, is taken out (a place held for nobody blocked every linked PC until a restart).
+setInterval(() => {
+  const out = line.sweep(id => { const r = lineOwners.get(id); return !r || r.destroyed || r.writableEnded; });
+  for (const x of out) lineOwners.delete(x.id);
+  if (out.length) log.warn('node', `Took ${out.length} place${out.length === 1 ? '' : 's'} out of the line: ${out.map(x => `${x.name} (${x.why === 'gone' ? 'its request was gone' : `waited past ${Math.round((nodeline.LINE_WAIT_MS + 60_000) / 60_000)} minutes`})`).join(', ')}.`);
+  if (out.length || line.stuck().length) lineKick();
+}, 30_000).unref();
 
 /** Where a link's restore points and pushed update are kept here (see share.ts `keep`). */
 const keepOf = (who: share.ShareState['paired'][number]) => who.keep ?? who.from ?? who.hash.slice(0, 16);
+/** The links of the admin PCs linked to this PC now (not guests): the ones whose standing jobs run here. */
+const hostLinks = () => shareState.paired.filter(x => x.role === undefined).map(keepOf);
 
 /**
  * A PC started from a Bootable USB stick has no app lock (nobody sits at it; its screen is not TOMLIN's). There, a link
@@ -643,8 +725,46 @@ const linuxNode = linuxSide({
 let updateNode: ReturnType<typeof update.updateSide>;
 /** A host turning this PC off (src/poweroff.ts). */
 let powerOffNode: ReturnType<typeof powerOffSide>;
+/**
+ * When a linked PC last asked this PC for work (a chat, a load, a picture, a Stop: src/preload.ts LINKED_WORK_DOORS) or
+ * last had an answer or a load end here; now while one runs. 0: never since TOMLIN started. Load early waits on it (P1-1).
+ */
+let linkedAt = 0;
+export const linkedAskedAt = (): number => (lending.size || drawing || videoNode.working() ? Date.now() : linkedAt);
 /** What this PC is busy with itself now (answering, drawing, a job, a model loading), or null; lending aside. Set by startNode. */
 export let ownWorkNow: () => string | null = () => null;
+/** How long one part of ownWorkList may take to read: an answer is never held up for long by it. */
+const OWN_WORK_READ_MS = 4000;
+/**
+ * This PC's own work a restart or a turn-off would cut, in words (src/updatebusy.ts ownInProgress): its downloads, its
+ * transfers with linked PCs, a move or copy of models between its drives, an update a linked PC is putting in. A part
+ * that cannot be read is left out. Asked by Update now (src/server/selfupdate.ts) and a host's Shut down (U2, L3).
+ */
+export async function ownWorkList(): Promise<string[]> {
+  // Each wait's timer is cleared once its part has answered (and never holds TOMLIN open): round 2 F9.
+  const late = <T>(p: Promise<T>): Promise<T | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<null>(ok => {
+      timer = setTimeout(() => ok(null), OWN_WORK_READ_MS);
+      timer.unref?.();
+    });
+    return Promise.race([p.catch(() => null), limit]).finally(() => clearTimeout(timer));
+  };
+  const [dl, copies] = await Promise.all([late(d.fetch('/worker/dl-queue', {}, 'This PC')), late(import('./copies.ts'))]);
+  const lines = Array.isArray(dl?.json?.lines) ? (dl.json.lines as unknown[]).map(x => (x && typeof x === 'object' ? (x as Record<string, unknown>) : {})) : null;
+  let move: { state: string; to?: string; got?: number; bytes?: number } | null = null;
+  try {
+    move = d.driveMove?.() ?? null;
+  } catch {
+    // Not readable now: left out.
+  }
+  return ownInProgress({
+    downloads: lines?.map(x => ({ name: String(x.name ?? ''), state: String(x.state ?? ''), got: Number(x.got) || 0, bytes: Number(x.bytes) || 0 })) ?? null,
+    transfers: copies?.transfers.view() ?? null,
+    driveMove: move,
+    incoming: updateNode?.incoming() ?? null,
+  });
+}
 let permNode: ReturnType<typeof permSetSide>;
 /** The doors a linked PC pulls this PC's TOMLIN through, behind "Let linked PCs pull TOMLIN updates from here". Made by startNode. */
 let giveNode: ReturnType<typeof update.giveSide>;
@@ -664,6 +784,7 @@ async function rawBody(req: IncomingMessage, limit: number): Promise<Buffer> {
 /** Each answer to a linked PC is sealed with that link's keys (src/link.ts); set per request once its token and seal are checked. */
 const sealers = new WeakMap<ServerResponse, { keys: Buffer; id: string; n: number }>();
 export const taken = new link.Seen();
+taken.onSaveFault = (file, e) => notSaved('link', file)(e);
 
 /**
  * The direct links on this PC, for its owner (Network, Direct links between PCs): one line a PC, nothing secret. A link in
@@ -712,7 +833,7 @@ async function peerDoor(req: IncomingMessage, res: ServerResponse, p: string, pe
   sealers.set(res, { keys, id: opened.id, n: 0 });
   const no = peerlink.peerRefusal({ id: shareState.id, name: shareState.name, allowPeers: carry.cleanAllow(shareState.allow).peer === true, paired: shareState.paired, passes: shareState.passes }, peer, p, req.socket.remoteAddress);
   if (no) return workerJson(res, no.status, no);
-  if (peerlink.touchPeer(peer)) void saveShare().catch(() => undefined);
+  if (peerlink.touchPeer(peer)) void saveShare().catch(notSaved('link', 'the sharing settings'));
   if (p === peerlink.PEER_HELLO) return workerJson(res, 200, { name: shareState.name, id: shareState.id, version: d.version, scopes: peer.scopes, expires: peer.expires, ...(peer.scopes.includes('cluster') ? peerClusterHello(peer.hash) : {}) });
   // The read side of a copy (a model this PC shares: its "Sharing of models" tick is asked inside, as for a linked PC):
   // what the model's files are, a piece of one, and the sum of a range of one so the PC that pulled it can check the copy.
@@ -786,6 +907,14 @@ function replay(res: ServerResponse, k: Kept) {
 }
 
 /**
+ * Work asked before with this request id is handed back on `res`: followed while it still runs, or given at once when
+ * it is kept (src/outbox.ts). False when neither is here. Asked at the door, and again when a turn in the line comes
+ * (stable review N3): a copy asked again while the first still waited in the line got past the door, and its turn
+ * started the answer a second time beside the first.
+ */
+const collectHere = (who: share.ShareState['paired'][number], rid: string, keys: Buffer, res: ServerResponse): Promise<boolean> => box.collect(keepOf(who), rid, lockOf(keys), () => followerOf(res), k => replay(res, k));
+
+/**
  * Answers a linked PC asked for with a request id finish here even when that PC goes away, and wait in this outbox
  * (data/outbox, sealed with that link's keys) until it collects them (src/outbox.ts). Made by startNode.
  */
@@ -797,13 +926,17 @@ type KeepAt = { owner: string; rid: string; lock: Lock };
  * Runs work for a linked PC. With a request id (`keep`) it runs to its end when that PC goes away, and what it wrote is
  * kept for it; without (an older PC) it stops when that PC's connection closes, as before. `label`: this PC's page line.
  */
-/** Who work on this PC is for: the linked PC's name, its link (this PC logs the work under "for-<link>"), and the project it said. */
-type ForPc = { pc: string; link: string; project: string };
+/**
+ * Who work on this PC is for: the linked PC's name, its link (this PC logs the work under "for-<link>"), the project it
+ * said, and the standing rules it sent (src/rules.ts rulesNow: this PC's own never go into its answers).
+ */
+type ForPc = { pc: string; link: string; project: string; rules?: unknown };
 
 /** The project a linked PC says a request is for (its job id), or '' (it said none, or an older PC). */
 const projectOf = (b: Record<string, unknown>) => (typeof b.project === 'string' && /^[\w-]{1,40}$/.test(b.project) ? b.project : '');
 
-function runFor(res: ServerResponse, keep: KeepAt | null, label: string, forPc: ForPc, work: (send: Send, signal: AbortSignal) => Promise<void>): Promise<void> {
+/** Says whether `work` started: false when the same request was running already and this one only follows it (F1). */
+function runFor(res: ServerResponse, keep: KeepAt | null, label: string, forPc: ForPc, work: (send: Send, signal: AbortSignal) => Promise<void>): Promise<boolean> {
   lineStarted.add(res);
   const served0 = servingFor(label);
   const served = () => {
@@ -813,19 +946,21 @@ function runFor(res: ServerResponse, keep: KeepAt | null, label: string, forPc: 
   // Work for a linked PC: what its answers use is added up for the done line (src/meter.ts), not to a project here.
   if (keep) {
     let sig: AbortSignal | null = null;
-    box.start(keep.owner, keep.rid, keep.lock, followerOf(res, () => !!sig?.aborted), (send, signal) => {
+    const started = box.start(keep.owner, keep.rid, keep.lock, followerOf(res, () => !!sig?.aborted), (send, signal) => {
       sig = signal;
-      return inScope({ project: '', forPc: forPc.pc, forLink: forPc.link, forProject: forPc.project }, () => work(send, signal)).finally(served);
+      return inScope({ project: '', forPc: forPc.pc, forLink: forPc.link, forProject: forPc.project }, () => withAskerRules(forPc.rules, () => work(send, signal))).finally(served);
     });
-    return Promise.resolve();
+    // The same request was running here already (N3): this one follows it, and lets its own turn go.
+    if (!started) served();
+    return Promise.resolve(started);
   }
   const ac = new AbortController();
   const f = followerOf(res, () => ac.signal.aborted);
   res.on('close', () => ac.abort());
-  return inScope({ project: '', forPc: forPc.pc, forLink: forPc.link, forProject: forPc.project }, () => work(f.send, ac.signal)).finally(() => {
+  return inScope({ project: '', forPc: forPc.pc, forLink: forPc.link, forProject: forPc.project }, () => withAskerRules(forPc.rules, () => work(f.send, ac.signal))).finally(() => {
     served();
     f.end();
-  });
+  }).then(() => true);
 }
 
 /** What the answers of the work running now used on this PC (its scope's tally), for the done line; null when nothing. */
@@ -884,6 +1019,17 @@ class Counts implements Iterable<string> {
   }
 }
 const lending = new Counts();
+/**
+ * Chat model `id` answers (or loads) for a linked PC now: for whom, as a load's window names it ('' when it does not).
+ * A load beside it never cuts it (src/loadrules.ts).
+ */
+export function lendingFor(id: string): string {
+  if (!lending.has(id)) return '';
+  const pc = [...(loadedForPc.get(id)?.by ?? [])][0];
+  return pc ? `"${pc}"` : 'a linked PC';
+}
+/** This PC was started from a Bootable USB stick (or set up as one): one chat model at a time (src/loadrules.ts). */
+export const stickNode = (): boolean => !!usbStick || shareState.usbNode === true;
 /** Tool calls this PC's model made for an asking PC, waiting for that PC to run them (src/jobrun/tooltalk.ts). */
 const toolWaits = new tooltalk.ToolWaits();
 /** Suspected loops put to the PC that asked, waiting for its answer through LOOP_DOOR (src/jobrun/loopask.ts, 2 Dec 2026). */
@@ -947,59 +1093,39 @@ export function impactOf(id: string | null, image = false): string | null {
 /** Every model on this PC: linked PCs may use any of them (share.json's old list of ticked models is no longer read). */
 const onThisPc = () => [...d.chatList().map(m => m.id), ...d.pictureModels().filter(m => m.installed).map(m => m.id)];
 
+type Room = { total: number; free: number };
+/**
+ * A disk's size and room as last read (null until the first read is in: "not known"), read again in the background at
+ * most every `ms`, so a hello never waits for a disk (one block for the three below: J2-09).
+ */
+function roomEvery(ms: number): (dir: string) => Room | null {
+  let kept: Room | null = null;
+  let at = 0;
+  let reading = false;
+  return dir => {
+    if (!reading && Date.now() - at > ms) {
+      reading = true;
+      void carry.diskOf(dir).then(x => {
+        kept = x;
+        at = Date.now();
+      }, () => undefined).finally(() => {
+        reading = false;
+      });
+    }
+    return kept;
+  };
+}
+
 /**
  * The backup disk's size and room as last read. A hello has 3 s and a hard disk that has spun down can take longer than
- * that to wake, which made an on PC look off: so a hello never waits for it. Read again in the background, at most
- * every 30 s (null until the first read is in: "not known").
+ * that to wake, which made an on PC look off: so a hello never waits for it (read again at most every 30 s).
  */
-let keptDisk: { total: number; free: number } | null = null;
-let keptDiskAt = 0;
-let keptDiskReading: Promise<void> | null = null;
-function keptDiskNow(): { total: number; free: number } | null {
-  if (!keptDiskReading && Date.now() - keptDiskAt > 30_000) {
-    keptDiskReading = carry.diskOf(d.carry.keptRoot).then(x => {
-      keptDisk = x;
-      keptDiskAt = Date.now();
-    }, () => undefined).finally(() => {
-      keptDiskReading = null;
-    });
-  }
-  return keptDisk;
-}
-
-/** The room on the disk that holds the models folder, as last read (read again in the background, at most every 15 s; null until the first read is in). */
-let modelsRoom: { total: number; free: number } | null = null;
-let modelsRoomAt = 0;
-let modelsRoomReading = false;
-function modelsRoomNow(dir: string): { total: number; free: number } | null {
-  if (!modelsRoomReading && Date.now() - modelsRoomAt > 15_000) {
-    modelsRoomReading = true;
-    void carry.diskOf(dir).then(x => {
-      modelsRoom = x;
-      modelsRoomAt = Date.now();
-    }, () => undefined).finally(() => {
-      modelsRoomReading = false;
-    });
-  }
-  return modelsRoom;
-}
-
-/** The room in the memory folder streamed models are kept in (src/memmodels.ts), as last read: read again in the background, at most every 10 s. */
-let memRoom: { total: number; free: number } | null = null;
-let memRoomAt = 0;
-let memRoomReading = false;
-function memRoomNow(dir: string): { total: number; free: number } | null {
-  if (!memRoomReading && Date.now() - memRoomAt > 10_000) {
-    memRoomReading = true;
-    void carry.diskOf(dir).then(x => {
-      memRoom = x;
-      memRoomAt = Date.now();
-    }, () => undefined).finally(() => {
-      memRoomReading = false;
-    });
-  }
-  return memRoom;
-}
+const keptDiskRoom = roomEvery(30_000);
+const keptDiskNow = (): Room | null => keptDiskRoom(d.carry.keptRoot);
+/** The room on the disk that holds the models folder, as last read (read again at most every 15 s). */
+const modelsRoomNow = roomEvery(15_000);
+/** The room in the memory folder streamed models are kept in (src/memmodels.ts), as last read (at most every 10 s). */
+const memRoomNow = roomEvery(10_000);
 
 /**
  * The video models downloaded here (each whole), told in the hello as their own list: `models` holds chat and picture
@@ -1055,13 +1181,13 @@ async function runSetHere(b: Record<string, unknown>, by: string): Promise<{ sta
   const { draft: _was, spec: wasSpec, ...rest } = d.runOf(s, model.id);
   const builtIn = draft === runset.BUILT_IN;
   const spec = builtIn ? 'mtp' : wasSpec === 'mtp' ? undefined : wasSpec;
-  await d.store.saveSettings({ run: { [model.id]: { ...rest, ...(spec ? { spec } : {}), ...(draft && !builtIn ? { draft } : {}) } } });
+  await d.store.saveSettings({ run: { [model.id]: runset.asSaved(s, model.id, { ...rest, ...(spec ? { spec } : {}), ...(draft && !builtIn ? { draft } : {}) }) } });
   const draftName = builtIn ? 'its own built-in guesser (MTP)' : chats.find(m => m.id === draft)?.name ?? '';
   runChanges.unshift({ model: model.id, name: model.name, draft, draftName, by, at: new Date().toISOString() });
   runChanges.length = Math.min(runChanges.length, 5);
-  noted(`"${by}" set the guessing model for ${model.name} on this PC to ${draftName || 'none'}.`);
+  noted(`${byLog(by)} set the guessing model for ${model.name} on this PC to ${draftName || 'none'}.`);
   const p = d.runnerFor(model.id);
-  const letGo = !!p && p.view.state === 'connected' && !d.busy(p);
+  const letGo = !!p && p.view.state === 'connected' && !d.busy(p) && !lending.has(model.id);
   if (letGo) await p!.disconnect();
   const when = letGo ? 'It was loaded there and not answering, so it was let go: its next answer starts it with this.' : p ? 'It is answering there now: it uses this from its next load.' : 'It uses this from its next load.';
   return { status: 200, json: { said: `${model.name} on "${shareState.name}": guessing model ${draftName || 'none'}. ${when}`, letGo } };
@@ -1080,15 +1206,15 @@ async function runnerSetHere(b: Record<string, unknown>, by: string): Promise<{ 
   const { runner: was, fallback: wasFallback, ...rest } = d.runOf(s, ask.model.id);
   const runner = ask.runner === null ? was : ask.runner || undefined;
   const fallback = ask.fallback ?? wasFallback;
-  await d.store.saveSettings({ run: { [ask.model.id]: { ...rest, ...(runner ? { runner } : {}), ...(fallback ? { fallback: true } : {}) } } });
+  await d.store.saveSettings({ run: { [ask.model.id]: runset.asSaved(s, ask.model.id, { ...rest, ...(runner ? { runner } : {}), ...(fallback ? { fallback: true } : {}) }) } });
   if (ask.runner === null) {
-    noted(`"${by}" turned the automatic runner fallback for ${ask.model.name} on this PC ${fallback ? 'on' : 'off'}.`);
+    noted(`${byLog(by)} turned the automatic runner fallback for ${ask.model.name} on this PC ${fallback ? 'on' : 'off'}.`);
     return { status: 200, json: { said: `${ask.model.name} on "${shareState.name}": ${fallback ? 'after a crash it moves to the next runner on its own, and says so' : 'after a crash the notice asks again'}.` } };
   }
   const name = ask.runner ? rt.pins[ask.runner]?.name ?? ask.runner : 'Auto';
-  noted(`"${by}" set the runner for ${ask.model.name} on this PC to ${name}.`);
+  noted(`${byLog(by)} set the runner for ${ask.model.name} on this PC to ${name}.`);
   const p = d.runnerFor(ask.model.id);
-  const letGo = !!p && p.view.state === 'connected' && !d.busy(p);
+  const letGo = !!p && p.view.state === 'connected' && !d.busy(p) && !lending.has(ask.model.id);
   if (letGo) await p!.disconnect();
   const when = letGo ? 'It was loaded there and not answering, so it was let go: its next answer starts it on this runner.' : p ? 'It is answering there now: it uses this runner from its next load.' : 'It uses this runner from its next load.';
   return { status: 200, json: { said: `${ask.model.name} on "${shareState.name}": runner ${name}. ${when}`, letGo } };
@@ -1104,8 +1230,8 @@ async function forceSetHere(b: Record<string, unknown>, by: string): Promise<{ s
   if ('error' in ask) return { status: ask.status, json: { error: ask.error } };
   const s = await d.store.settings();
   const { force: _was, ...rest } = d.runOf(s, ask.model.id);
-  await d.store.saveSettings({ run: { [ask.model.id]: { ...rest, ...(ask.force ? { force: true } : {}) } } });
-  noted(`"${by}" set ${ask.model.name} on this PC to ${ask.force ? 'load even if it does not seem to fit' : 'load only when it fits'}.`);
+  await d.store.saveSettings({ run: { [ask.model.id]: runset.asSaved(s, ask.model.id, { ...rest, ...(ask.force ? { force: true } : {}) }) } });
+  noted(`${byLog(by)} set ${ask.model.name} on this PC to ${ask.force ? 'load even if it does not seem to fit' : 'load only when it fits'}.`);
   const said = ask.force
     ? `${ask.model.name} on "${shareState.name}": it loads even if it does not seem to fit. Parts of it are then read from the disk while it answers, so it can be very slow.`
     : `${ask.model.name} on "${shareState.name}": it loads only when it fits in the memory free there.`;
@@ -1167,12 +1293,12 @@ export async function cacheSetHere(b: Record<string, unknown>, by: string): Prom
   // A smaller cache needs flash attention, which the runner then turns on itself; "off" is kept only with f16.
   const fa = cache === 'f16' ? rest.fa : rest.fa === 'on' ? 'on' : undefined;
   const { fa: _fa, ...kept } = rest;
-  await d.store.saveSettings({ run: { [ask.model.id]: { ...kept, cache, ...(fa ? { fa } : {}), ...(kvRam ? { kvRam: true } : {}) } } });
+  await d.store.saveSettings({ run: { [ask.model.id]: runset.asSaved(s, ask.model.id, { ...kept, cache, ...(fa ? { fa } : {}), ...(kvRam ? { kvRam: true } : {}) }) } });
   const words = runset.cacheWords(cache, kvRam);
-  noted(`"${by}" set the context of ${ask.model.name} on this PC to a ${words}.`);
+  noted(`${byLog(by)} set the context of ${ask.model.name} on this PC to a ${words}.`);
   const p = d.runnerFor(ask.model.id);
   const loading = loadingNow(ask.model.id);
-  const letGo = !loading && !!p && p.view.state === 'connected' && !d.busy(p);
+  const letGo = !loading && !!p && p.view.state === 'connected' && !d.busy(p) && !lending.has(ask.model.id);
   if (letGo) await p!.disconnect();
   else void cacheAfterLoad(ask.model.id).catch(e => log.info('node', `The context setting of ${ask.model.name} could not be checked after its load: ${(e as Error).message}`));
   const when = letGo ? 'It was loaded there and not answering, so it was let go: its next answer starts it with this.' : loading ? 'It is loading there now with the setting it had: once that load is done, and it is not answering, it is let go, so its next answer starts with this.' : p ? 'It is answering there now: it uses this from its next load.' : 'It uses this from its next load.';
@@ -1204,7 +1330,7 @@ async function ctxSetHere(b: Record<string, unknown>, by: string): Promise<{ sta
     if (asked !== run.ctx && !forced && !fits(asked)) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${asked.toLocaleString('en-GB')} tokens would not fit in the memory free on "${shareState.name}", so ${model.name} stays at ${run.ctx.toLocaleString('en-GB')}.` } };
     if (asked === run.ctx) return { status: 200, json: { changed: false, exact: true, ctx: run.ctx, said: `${model.name} on "${shareState.name}" already runs with ${run.ctx.toLocaleString('en-GB')} tokens.` } };
     await d.store.saveSettings({ run: { [id]: { ...run, ctx: asked } } });
-    noted(`"${by}" set the context for ${model.name} on this PC to ${asked} (it was ${run.ctx}).`);
+    noted(`${byLog(by)} set the context for ${model.name} on this PC to ${asked} (it was ${run.ctx}).`);
     const q = d.runnerFor(id);
     const let_ = !!q && q.view.state === 'connected' && !d.busy(q);
     if (let_) await q!.disconnect();
@@ -1213,9 +1339,9 @@ async function ctxSetHere(b: Record<string, unknown>, by: string): Promise<{ sta
   const plan = planWebContext({ current: run.ctx, contexts: CONTEXT_SIZES, trained: model.trained ?? null, fits, want: asked });
   if (!plan.change) return { status: 200, json: { changed: false, ctx: run.ctx, said: plan.limit || `${model.name} on "${shareState.name}" already runs with ${run.ctx.toLocaleString('en-GB')} tokens.` } };
   await d.store.saveSettings({ run: { [id]: { ...run, ctx: plan.ctx } } });
-  noted(`"${by}" set the context for ${model.name} on this PC to ${plan.ctx} (it was ${run.ctx}), for the web.`);
+  noted(`${byLog(by)} set the context for ${model.name} on this PC to ${plan.ctx} (it was ${run.ctx}), for the web.`);
   const p = d.runnerFor(id);
-  const letGo = !!p && p.view.state === 'connected' && !d.busy(p);
+  const letGo = !!p && p.view.state === 'connected' && !d.busy(p) && !lending.has(id);
   if (letGo) await p!.disconnect();
   return { status: 200, json: { changed: true, ctx: plan.ctx, was: run.ctx, letGo, said: `${model.name} on "${shareState.name}": context ${plan.ctx.toLocaleString('en-GB')} tokens (it was ${run.ctx.toLocaleString('en-GB')}). ${plan.limit} ${letGo ? 'It was loaded and not answering, so it was let go: its next answer starts it with this.' : p ? 'It is answering there now: it uses this from its next load.' : 'It uses this from its next load.'}`.replace(/\s+/g, ' ').trim() } };
 }
@@ -1252,6 +1378,7 @@ async function letGoHere(link: string, kind: 'chat' | 'image', id: string): Prom
 async function freeHere(by: string): Promise<{ status: number; json: Record<string, unknown> }> {
   const freed: string[] = [];
   const busy: string[] = [];
+  const testing: string[] = [];
   const v = d.imagePane.view;
   if (pictureFor && v.model === pictureFor.id && v.state === 'connected') {
     const name = pictureName(d.pictureModels().find(m => m.id === pictureFor!.id)) ?? pictureFor.id;
@@ -1269,6 +1396,11 @@ async function freeHere(by: string): Promise<{ status: number; json: Record<stri
       continue;
     }
     const name = d.chatList().find(m => m.id === id)?.name ?? id;
+    // A speed test on it is named as one (L8), not as an answer.
+    if (d.finderTesting?.() === id) {
+      testing.push(name);
+      continue;
+    }
     if (lending.has(id) || d.busy(r)) {
       busy.push(name);
       continue;
@@ -1277,21 +1409,32 @@ async function freeHere(by: string): Promise<{ status: number; json: Record<stri
     await r.disconnect();
     freed.push(name);
   }
+  // A model this PC loaded early by itself that nobody has asked since is not its owner's own model yet: let go too,
+  // and Load early holds until the next chat, so it is not loaded again at once.
+  const early = d.earlyUnasked?.() ?? null;
+  const er = early ? d.runnerFor(early) : null;
+  if (early && er && er.view.state === 'connected' && !loadedForPc.has(early) && !d.busy(er) && d.finderTesting?.() !== early) {
+    holdPreload();
+    await er.disconnect();
+    freed.push(`${d.chatList().find(m => m.id === early)?.name ?? early} (loaded early, not asked yet)`);
+  }
   if (freed.length) await sleep(1500);
   // Still loaded and not let go: this PC's own owner loaded it (or it is the one being used).
   const own: string[] = [];
   if (d.imagePane.view.state === 'connected' && !busy.length && !freed.length) own.push(d.imagePane.view.modelName ?? d.imagePane.view.model ?? 'a picture model');
   for (const m of d.chatList()) {
     const r = d.runnerFor(m.id);
-    if (r && r.view.state === 'connected' && !loadedForPc.has(m.id) && !busy.includes(m.name)) own.push(m.name);
+    if (!r || r.view.state === 'disconnected' || loadedForPc.has(m.id) || busy.includes(m.name) || testing.includes(m.name)) continue;
+    if (d.finderTesting?.() === m.id) testing.push(m.name);
+    else if (r.view.state === 'connected') own.push(m.name);
   }
-  if (freed.length) noted(`"${by}" asked this PC to let go of ${freed.join(' and ')}: done.`);
+  if (freed.length) noted(`${byLog(by)} asked this PC to let go of ${freed.join(' and ')}: done.`);
   const parts = [
     freed.length ? `Let go on "${shareState.name}": ${freed.join(', ')}.` : `Nothing to let go on "${shareState.name}" that a linked PC loaded.`,
-    busy.length ? `Left to finish (answering or drawing): ${busy.join(', ')}.` : '',
+    ...leftWords(busy, testing),
     own.length ? `Loaded by its own owner, left alone: ${own.join(', ')}.` : '',
   ].filter(Boolean);
-  return { status: 200, json: { said: parts.join(' '), freed, busy, own } };
+  return { status: 200, json: { said: parts.join(' '), freed, busy, testing, own } };
 }
 
 /**
@@ -1308,7 +1451,11 @@ function askOpts(b: Record<string, unknown>, send: Send, link = '', rid: string 
   // The context filled even after compacting: this PC's runner may be started again larger, only with its owner's tick
   // for run settings (src/jobrun/raise.ts), and never for a guest. What happens is said up the answer's stream.
   const raiseGate = guest ? null : { pc: shareState.name, why: () => (carry.cleanAllow(shareState.allow).tune ? '' : runset.tuneRefused(shareState.name)), say: (text: string) => send('status', { text }) };
-  return { plain: b.plain === true, think: b.think === true, ...(loopAsk ? { loopAsk } : {}), ...(raiseGate ? { raiseGate } : {}), onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)), onCalling: everyFew(1000, (name: string, chars: number) => send('status', { text: callingWords(name, chars) })) };
+  // A fold's summary from the host goes without this PC's rules; never a guest's ask.
+  const noRules = b.noRules === true && !guest ? { noRules: true } : {};
+  return {
+    plain: b.plain === true, ...noRules, think: b.think === true, ...(loopAsk ? { loopAsk } : {}), ...(raiseGate ? { raiseGate } : {}),
+    onThought: everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds })), onReading: everyFew(1000, r => send('reading', r)), onCalling: everyFew(1000, (name: string, chars: number) => send('status', { text: callingWords(name, chars) })) };
 }
 
 /**
@@ -1332,11 +1479,11 @@ const ownerWaitMs = (): number => {
   return Number.isFinite(s) && s >= 1 ? s * 1000 : nodeline.OWNER_WAIT_MS;
 };
 
-function hostToolsFor(b: Record<string, unknown>, send: Send, link: string, rid: string | undefined, guest = false): ToolBox | null {
+function hostToolsFor(b: Record<string, unknown>, send: Send, link: string, rid: string | undefined, guest = false, sees = false): ToolBox | null {
   const wire = tooltalk.cleanWire(b.tools);
   // A call waits only while the asking PC still follows this answer: gone for good, the answer is ended (tooltalk TOOL_GONE_MS).
   const asker: tooltalk.Asker | undefined = rid ? { present: () => box.followed(link, rid), giveUp: () => void box.stop(link, rid) } : undefined;
-  return wire && rid ? tooltalk.nodeBox(wire, send, toolWaits, `${link}|${rid}|`, guest ? tooltalk.GUEST_TOOL_WAIT_MS : tooltalk.TOOL_WAIT_MS, asker, goneMsHere()) : null;
+  return wire && rid ? tooltalk.nodeBox(wire, send, toolWaits, `${link}|${rid}|`, guest ? tooltalk.GUEST_TOOL_WAIT_MS : tooltalk.TOOL_WAIT_MS, asker, goneMsHere(), sees) : null;
 }
 
 /** Whether the model loaded at `base` can call tools (its chat format says so): the same question the asking PC puts to its own. */
@@ -1388,9 +1535,11 @@ async function pictureMakesWay(): Promise<boolean> {
 async function chatsMakeRoomFor(id: string, pc: string, link: string, refused: Place): Promise<Place> {
   const out: string[] = [];
   let at = refused;
-  for (const other of nodestaff.makeWayOrder(loadedForPc, link, id, x => { const r = d.runnerFor(x); return !!r && r.view.state === 'connected' && !d.busy(r) && !lending.has(x); })) {
+  const free = (x: string) => { const r = d.runnerFor(x); return !!r && r.view.state === 'connected' && !d.busy(r) && !lending.has(x); };
+  for (const other of nodestaff.makeWayOrder(loadedForPc, link, id, free)) {
+    // Looked at again before each: during the last one's 1.5 s an answer may have started on this one, or it was let go.
     const r = d.runnerFor(other);
-    if (!r) continue;
+    if (!r || !loadedForPc.has(other) || !free(other)) continue;
     out.push(d.chatList().find(m => m.id === other)?.name ?? other);
     loadedForPc.delete(other);
     await r.disconnect();
@@ -1398,7 +1547,7 @@ async function chatsMakeRoomFor(id: string, pc: string, link: string, refused: P
     at = d.place(id);
     if (!('error' in at)) break;
   }
-  if (out.length) noted(`Unloaded ${out.join(' and ')} (loaded for "${pc}", not answering) to make room for a chat model it asked for.`);
+  if (out.length) noted(`Unloaded ${out.join(' and ')} (loaded for ${byLog(pc)}, not answering) to make room for a chat model it asked for.`);
   return at;
 }
 
@@ -1429,6 +1578,12 @@ function boxFor(box: ToolBox | undefined, guestRoom: number | null): ToolBox | u
 async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, ask: { system: string; user: string }, maxTokens: number, res: ServerResponse, forPc: string, keep: KeepAt | null, link: string, guestRoom: number | null = null, isGuest = false) {
   const id = String(b.model ?? '');
   const runner = d.runnerFor(id);
+  // Refused before anything is unloaded to make room for it (J2-03), as loadHere is: a model not shared or lent out, or
+  // a message refused. Whether it is busy is asked again below, once its place is known.
+  const first = nodestaff.modelRefusal(id, { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy: false, pcName: shareState.name, lentTo: lentTo() });
+  if (first) return workerJson(res, first.busy || first.lent ? 409 : 403, first);
+  const verdict = checkMessage(turns ? turns.at(-1)!.content : ask.user, { recent: [] });
+  if (!verdict.ok) return workerJson(res, 400, { error: REFUSAL[verdict.reason] });
   let at = runner ? null : d.place(id);
   if (at && 'error' in at && b.queue === true && (await pictureMakesWay())) at = d.place(id);
   if (at && 'error' in at && d.chatList().some(m => m.id === id)) at = await chatsMakeRoomFor(id, forPc, link, at);
@@ -1436,18 +1591,17 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
   // At once: a runner with a slot free takes another answer beside the ones it writes (the line let it in).
   const slots = runner ? atOnceFor(id) : 1;
   const busy = slots > 1 ? lending.count(id) >= slots : lending.has(id) || (!!runner && d.busy(runner)) || (!!swapped && (d.busy(swapped) || lending.has(swapped.view.model ?? '')));
-  const why = nodestaff.modelRefusal(id, { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy, pcName: shareState.name });
-  if (why) return workerJson(res, why.busy ? 409 : 403, why);
+  const why = nodestaff.modelRefusal(id, { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy, pcName: shareState.name, lentTo: lentTo() });
+  if (why) return workerJson(res, why.busy || why.lent ? 409 : 403, why);
   // The asking PC names this one before it ("Worker PC": ...): said once, not twice.
   if (at && 'error' in at) return workerJson(res, 409, { error: at.error });
-  const verdict = checkMessage(turns ? turns.at(-1)!.content : ask.user, { recent: [] });
-  if (!verdict.ok) return workerJson(res, 400, { error: REFUSAL[verdict.reason] });
   const name = d.chatList().find(m => m.id === id)!.name;
   const fresh = runner?.view.state !== 'connected';
-  lending.add(id);
   let answered = false;
   const asked = Date.now();
-  await runFor(res, keep, `Answering for ${forPc}`, { pc: forPc, link, project: projectOf(b) }, async (send, signal) => {
+  // Counted as answering while it runs; a copy of a request already running here only follows it, and its count goes at
+  // once (src/jobrun/lendhold.ts, F1).
+  await holdWhile(lending, id, () => runFor(res, keep, `Answering for ${forPc}`, { pc: forPc, link, project: projectOf(b), rules: b.rules }, async (send, signal) => {
     // The answer so far is sealed and sent as it grows, not at every word-piece (src/engine.ts paced).
     const words = paced(text => send('text', { text }));
     try {
@@ -1460,9 +1614,13 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
         const waited = await nodeline.waitForOwner(() => d.busy(pane), signal, { limitMs: ownerWaitMs(), sleep, told: () => send('status', { text: `${name} is answering someone at that PC first.` }) });
         if (waited === 'timeout') throw new Error(nodeline.ownerWaitWords(name));
       }
-      const web = got.here ? await webFor(b, send) : null;
+      // A model started without its own chat template (--no-jinja) is offered no tools: llama-server refuses them (T8).
+      const plain = startedPlain(got.pane ?? d.runnerFor(id) ?? d.chat);
+      const web = got.here && !plain ? await webFor(b, send) : null;
       // The asking PC's own tools (files, web, research ...): this model calls them, that PC runs them.
-      const offered = got.here ? hostToolsFor(b, send, link, keep?.rid, isGuest) : null;
+      // A picture a tool of the asking PC sends back is shown to this model when it was started with its vision add-on.
+      const seat = got.pane ?? d.runnerFor(id);
+      const offered = got.here && !plain ? hostToolsFor(b, send, link, keep?.rid, isGuest, !!seat && !!d.sees?.(seat)) : null;
       const hostTools = offered && (await callsTools(got.pane?.worker.base ?? d.runnerFor(id)?.worker.base ?? d.chat.worker.base)) ? offered : null;
       const box = boxFor(hostTools ?? web?.box, guestRoom);
       if (turns) await got.brain.chat(turns, maxTokens, words.push, signal, { ...askOpts(b, send, link, keep?.rid, isGuest), ...(box ? { tools: box } : {}) });
@@ -1480,12 +1638,13 @@ async function modelChat(b: Record<string, unknown>, turns: ChatTurn[] | null, a
       }
     } finally {
       lending.delete(id);
+      linkedAt = Date.now();
       // Stopped (or failed) after it had loaded but before it was counted: still loaded for that PC, so it drops too.
       if (fresh && !loadedForPc.has(id) && d.runnerFor(id)?.view.state === 'connected') loadedFor(id, forPc, link, true);
       nodestaff.afterRun(loadedForPc, link, answered, Date.now());
       if (answered && pictureFor?.links.has(link)) pictureFor.at = Date.now();
     }
-  });
+  }));
 }
 
 /** Chat models a linked PC asked to have loaded before any question, while each loads or after it failed (and why). */
@@ -1505,8 +1664,8 @@ async function loadHere(id: string, only: boolean, forPc: string, link: string):
     return { state: st === 'connected' ? 'loaded' : st === 'loading' ? 'loading' : 'none' };
   };
   if (only) return { status: 200, json: now() };
-  const why = nodestaff.modelRefusal(id, { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy: false, pcName: shareState.name });
-  if (why) return { status: 403, json: why };
+  const why = nodestaff.modelRefusal(id, { onPc: x => d.chatList().find(m => m.id === x)?.name ?? null, busy: false, pcName: shareState.name, lentTo: lentTo() });
+  if (why) return { status: why.lent ? 409 : 403, json: why };
   const runner = d.runnerFor(id);
   if (runner?.view.state === 'connected') {
     loadsAsked.delete(id);
@@ -1515,10 +1674,14 @@ async function loadHere(id: string, only: boolean, forPc: string, link: string):
   }
   // Loading already (asked twice, or a question is loading it): followed, not started again.
   if (loadsAsked.get(id)?.state === 'loading' || lending.has(id)) return { status: 200, json: { state: 'loading' } };
-  let at = runner ? null : d.place(id);
-  if (at && 'error' in at) at = await chatsMakeRoomFor(id, forPc, link, at);
-  if (at && 'error' in at) return { status: 409, json: { error: at.error } };
+  // Claimed before room is made (J2-08): a second ask meanwhile follows this load, never starts one beside it.
   loadsAsked.set(id, { state: 'loading' });
+  let at = runner ? null : d.place(id);
+  if (at && 'error' in at) at = await chatsMakeRoomFor(id, forPc, link, at).catch(e => { loadsAsked.delete(id); throw e; });
+  if (at && 'error' in at) {
+    loadsAsked.delete(id);
+    return { status: 409, json: { error: at.error } };
+  }
   lending.add(id);
   void (async () => {
     try {
@@ -1530,6 +1693,7 @@ async function loadHere(id: string, only: boolean, forPc: string, link: string):
       loadsAsked.set(id, { state: 'failed', error: (e as Error).message });
     } finally {
       lending.delete(id);
+      linkedAt = Date.now();
     }
   })();
   return { status: 200, json: { state: 'loading' } };
@@ -1545,7 +1709,7 @@ export const videoNode = new VideoNode({
   name: () => shareState.name,
   away: () => shareState.away ?? null,
   // A chat model answering a linked PC holds the card too: the clip waits for it (the shot list holds and asks again).
-  busy: () => (drawing || d.imageBusy() ? 'it is drawing a picture' : chatAnswering() ? 'it is answering a chat for a linked PC' : null),
+  busy: () => (lentTo() ? `it is lending its card memory to "${lentTo()}" (Max mode)` : drawing || d.imageBusy() ? 'it is drawing a picture' : chatAnswering() ? 'it is answering a chat for a linked PC' : null),
   makeRoom: () => modelsMakeWayForClip(),
 });
 
@@ -1614,8 +1778,8 @@ async function workerDraw(b: Record<string, unknown>, res: ServerResponse, forPc
   if (want) {
     const v = d.imagePane.view;
     const busy = drawing || d.imageBusy() || (v.state === 'loading' && v.model !== want);
-    const why = nodestaff.modelRefusal(want, { onPc: x => pictureName(models.find(m => m.id === x && m.installed)), busy, pcName: shareState.name });
-    if (why) return workerJson(res, why.busy ? 409 : 403, why.busy ? { ...why, error: why.error.replace('is answering something else', 'is drawing something else') } : why);
+    const why = nodestaff.modelRefusal(want, { onPc: x => pictureName(models.find(m => m.id === x && m.installed)), busy, pcName: shareState.name, lentTo: lentTo() });
+    if (why) return workerJson(res, why.busy || why.lent ? 409 : 403, why.busy ? { ...why, error: why.error.replace('is answering something else', 'is drawing something else') } : why);
     return drawShared(models.find(m => m.id === want)!, { prompt, style, width: size(b.width), height: size(b.height), ...choices, ...(refData.length ? { refData } : {}) }, res, forPc, link, keep);
   }
   const v = d.imagePane.view;
@@ -1625,8 +1789,8 @@ async function workerDraw(b: Record<string, unknown>, res: ServerResponse, forPc
   if (!loaded) return workerJson(res, 409, { error: 'its connected picture model is not one TOMLIN knows.' });
   if (!may(loaded.id)) return workerJson(res, 403, notOnPass());
   // The connected picture model draws for them; a swap for the style goes to another installed one.
-  const notLent = nodestaff.modelRefusal(loaded.id, { onPc: x => pictureName(models.find(m => m.id === x && m.installed)), busy: false, pcName: shareState.name });
-  if (notLent) return workerJson(res, 403, notLent);
+  const notLent = nodestaff.modelRefusal(loaded.id, { onPc: x => pictureName(models.find(m => m.id === x && m.installed)), busy: false, pcName: shareState.name, lentTo: lentTo() });
+  if (notLent) return workerJson(res, notLent.lent ? 409 : 403, notLent);
   drawFor(res, keep, `Drawing for ${forPc}`, async (send, signal) => {
     try {
       // A guest's style swap goes only to a picture model its pass names.
@@ -1661,10 +1825,16 @@ function drawFor(res: ServerResponse, keep: KeepAt | null, label: string, work: 
   };
   if (keep) {
     let sig: AbortSignal | null = null;
-    box.start(keep.owner, keep.rid, keep.lock, followerOf(res, () => !!sig?.aborted), (send, signal) => {
+    const started = box.start(keep.owner, keep.rid, keep.lock, followerOf(res, () => !!sig?.aborted), (send, signal) => {
       sig = signal;
       return work(send, signal).finally(end);
     });
+    // The same drawing was running here already (N3): this one follows it and lets its own turn go (the drawing mark
+    // is that drawing's to clear).
+    if (!started) {
+      served();
+      lineEnd(res);
+    }
     return;
   }
   // The follower writes a line every 20 s while the model works, so the manager PC does not give up on a long silence.
@@ -1747,10 +1917,10 @@ const nodeSide = {
   get powerOffNode() { return powerOffNode; },
   get permNode() { return permNode; },
   clockHere,
-  workerJson, saveShare, keepOf, lockOf, noted, sharedNow, stickApps, LINUX_DOOR, line, GUEST_CAN, installedAt,
+  workerJson, saveShare, keepOf, lockOf, noted, sharedNow, stickApps, LINUX_DOOR, line, lineKick, GUEST_CAN, installedAt,
   keptDiskNow, memRoomNow, modelsRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere,
   loadedForPc, ownerSet, claimAsk, claimView, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, letGoHere, loadHere,
-  usbAdminCheck, notOnPass, lineTurn, lineOld, lineNotStarted, workerDraw, modelChat, runFor, projectOf, webFor,
+  usbAdminCheck, notOnPass, lineTurn, lineOld, lineNotStarted, collectHere, workerDraw, modelChat, runFor, projectOf, webFor,
   hostToolsFor, callsTools, boxFor, askOpts, usedHere, toolWaits, loopWaits, guard, nodePairKey, usePairNonce,
   readPeerHellos: readNodeClusterHellos,
 };
@@ -1759,6 +1929,8 @@ export type NodeSide = typeof nodeSide;
 // ---- A cluster this node runs for the PC it works for (src/jobrun/peercluster.ts) ----
 
 /** Whether the admin link that set a node cluster is still linked here (it counts only while it is). */
+/** A host named by the name it is linked under here (`by`, as the doors pass it), in this PC's log: with its mode (src/pclog.ts hostLog). */
+const byLog = (by: string): string => hostLog(shareState.paired.find(l => l.name === by) ?? { hash: '', name: by });
 const adminHere = (by: string) => shareState.paired.some(l => l.role === undefined && keepOf(l) === by);
 /** Asks each member of this node's cluster for its lending facts now. */
 function readNodeClusterHellos(): Promise<void> {
@@ -1773,7 +1945,7 @@ let nodeClusterHooked = false;
 function hookNodeCluster(): void {
   if (nodeClusterHooked) return;
   nodeClusterHooked = true;
-  setNodeLenders(() => ({ on: peercluster.nodeClusterOn(shareState.nodeCluster, adminHere), lenders: peercluster.peerLenders(shareState.nodeCluster, shareState.peers ?? peerlink.NO_PEERS, adminHere), read: readNodeClusterHellos }));
+  setNodeLenders(() => ({ on: peercluster.nodeClusterOn(shareState.nodeCluster, adminHere), lenders: peercluster.peerLenders(shareState.nodeCluster, shareState.peers ?? peerlink.NO_PEERS, adminHere), read: readNodeClusterHellos, plain: shareState.nodeCluster?.plain === true }));
   setInterval(() => void readNodeClusterHellos().catch(() => undefined), 60_000).unref();
   void readNodeClusterHellos().catch(() => undefined);
 }
@@ -1790,6 +1962,8 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     // secret: it is in every hello, and only the link's keys prove it) tells apart two systems on one box at one address.
     // `guests`: the guest networks this PC takes guests for (src/guestpass.ts guestNets), so a guest's scan finds a host's PCs as one.
     if (req.method === 'GET' && p === '/worker/whoami') {
+      // Asked by this PC's address or a home network name only: a web page that points a public name at this PC is refused (S2).
+      if (!share.homeHostOk(req.headers.host)) return workerJson(res, 403, { error: 'Ask this worker by its address or its name on the home network.' });
       const guests = shareState.on ? guestpass.guestNets(shareState) : [];
       return workerJson(res, 200, { app: 'smart-manager', name: shareState.name, version: d.version, pin: shareState.pinOn, link: link.LINK_VERSION, id: shareState.id, ...(guests.length ? { guests } : {}), ...whoamiExtra() });
     }
@@ -1804,12 +1978,12 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     }
     // Every message from here on is sealed both ways (F7 E1): one that does not open is refused.
     const keys = link.keysOf(who.key);
-    if (!keys) return workerJson(res, 401, { error: 'this link was made before links were encrypted. Link this PC again from the main PC (Network, Find PCs on my network, then the setup code).' });
+    if (!keys) return workerJson(res, 401, { error: 'this link was made before links were encrypted. Link this PC again from the main PC (Settings, Add another PC, Find PCs on my network, then the setup code).' });
     if (req.method !== 'POST') return workerJson(res, 405, { error: 'this PC only takes sealed messages. Update TOMLIN on the main PC.' });
     // A piece of a file (a model or a restore point sent here): the request rides in a header, the piece is the body.
     const putDoor = p === '/worker/carry-put' || p === '/worker/backup-put' || p === '/worker/backups-put' || p === '/worker/update-put' || p === '/worker/git-put' || p === '/worker/runner-put' || p === '/worker/linux-put';
     // A project backup's file list and the ids asked about are long (up to 100,000 files); a clip's job may carry its start picture.
-    const limit = p === COMPUTE_DOOR ? COMPUTE_BODY : p === GPU_DOOR ? GPU_BODY : p === '/worker/run' || p === '/worker/tool-result' ? chatBytesFor(await chatCharsHere()) : p === '/worker/update-offer' ? 4 << 20 : p === VIDEO_MAKE ? VIDEO_MAKE_BODY : p === '/worker/draw' ? DRAW_BODY : p === '/worker/git-commit' ? 32 << 20 : p === '/worker/git-have' || p === '/worker/passes-put' || p === '/worker/peer-put' ? 1 << 20 : 16_384;
+    const limit = p === COMPUTE_DOOR ? COMPUTE_BODY : p === GPU_DOOR ? GPU_BODY : p === '/worker/run' ? chatBytesFor(await chatCharsHere()) : p === '/worker/tool-result' ? chatBytesFor(await chatCharsHere()) + TOOL_RESULT_PICS_BODY : p === '/worker/update-offer' ? 4 << 20 : p === VIDEO_MAKE ? VIDEO_MAKE_BODY : p === '/worker/draw' ? DRAW_BODY : p === '/worker/git-commit' ? 32 << 20 : p === '/worker/git-have' || p === '/worker/passes-put' || p === '/worker/peer-put' ? 1 << 20 : 16_384;
     // Read whole before the seal can be checked: refused at once when it says it is larger than this door takes, or when
     // this link (or all of them) already has that much being read (S4). A piece is read only after its header opens.
     const declared = Number(req.headers['content-length']);
@@ -1839,7 +2013,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     const guest = who.role === 'guest';
     if (guest) {
       const used = guestpass.passOf(shareState, who);
-      if (used && guestpass.touchSeen(used)) void saveShare().catch(() => undefined);
+      if (used && guestpass.touchSeen(used)) void saveShare().catch(notSaved('link', 'the sharing settings'));
     }
     /** Whether this link may use model `id` here (a guest: only its pass's). */
     const may = (id: string | null | undefined) => guestpass.modelAllowed(shareState, who, id);
@@ -1853,7 +2027,7 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
       // sealed wrongly apart; a host from before it sends none, and is answered as before.
       const sent = link.openPieceSum(keys, req.headers[link.PIECE_SUM], opened.id);
       const { why, got } = link.pieceWhy(raw, sent);
-      log.warn('link', `A piece from "${who.name}" for ${p} did not open (${why ?? 'no check sent'}): ${got.len} bytes came${sent ? ` of ${sent.len} sent` : ''}, content-length ${String(req.headers['content-length'] ?? 'none')}, crc ${got.crc}${sent ? ` (sent ${sent.crc})` : ''}, from ${String(opened.body.from ?? '?')}.`);
+      log.warn('link', `A piece from ${hostLog(who)} for ${p} did not open (${why ?? 'no check sent'}): ${got.len} bytes came${sent ? ` of ${sent.len} sent` : ''}, content-length ${String(req.headers['content-length'] ?? 'none')}, crc ${got.crc}${sent ? ` (sent ${sent.crc})` : ''}, from ${String(opened.body.from ?? '?')}.`);
       return workerJson(res, 400, { error: link.pieceRefusedWords(why), ...(why ? { why, got } : {}) });
     }
     const body = opened.body;
@@ -1864,10 +2038,13 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     // is kept (src/outbox.ts). Also while this PC's owner uses it, or a speed test runs: it is done (or being done)
     // already, so a host that was away gets what it is owed whatever this PC is doing now.
     const askedRid = p === '/worker/run' || p === '/worker/draw' ? cleanRid(body.rid) : null;
-    if (askedRid && (await box.collect(keepOf(who), askedRid, lockOf(keys), () => followerOf(res), k => replay(res, k)))) return;
+    if (LINKED_WORK_DOORS.has(p)) linkedAt = Date.now();
+    // A RAM test running here stops for work that comes in; a copy that failed its check has the kernel's log read (src/jobrun/ramnode.ts).
+    ramSeen(p);
+    if (askedRid && (await collectHere(who, askedRid, keys, res))) return;
     // A guest is told only that this PC is busy, not when its owner came to it.
-    if (away && guest && (p === '/worker/draw' || p === '/worker/run')) return workerJson(res, 503, { error: `"${shareState.name}" is busy for now. Try again later.` });
-    if (away && (carryDoor || ['/worker/switch', '/worker/draw', '/worker/run'].includes(p))) return workerJson(res, 503, { error: `I need to log off for now: someone is using ${shareState.name} (since ${new Date(away.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}). Its work goes to other PCs until it is started again.`, away: away.since });
+    if (away && guest && (p === '/worker/draw' || p === '/worker/run')) return workerJson(res, 503, { error: nodeline.awayWords(shareState.name, away.since, true) });
+    if (away && (carryDoor || ['/worker/switch', '/worker/draw', '/worker/run'].includes(p))) return workerJson(res, 503, { error: nodeline.awayWords(shareState.name, away.since, false), away: away.since });
     // Each door answered by its exact path is in the table (src/jobrun/doors): the checks above come first for all of them.
     if (Object.hasOwn(DOORS, p)) return await DOORS[p]({ req, res, p, ip, body, who, keys, sealId: opened.id, guest, may, away, askedRid, piece: piece ?? undefined }, nodeSide);
     // The doors matched by how their path starts come after the table, in this order.
@@ -1909,9 +2086,10 @@ async function workerRoute(req: IncomingMessage, res: ServerResponse) {
     }
     return workerJson(res, 404, { error: 'Not found.' });
   } catch (e) {
-    // A system fault (a full disk, a file held) is said plainly over the link; its detail, with this PC's folders, stays in this log.
-    if (typeof (e as NodeJS.ErrnoException).code === 'string') console.error(`A linked PC's request (${String(req.url ?? '').split('?')[0]}) failed here:`, e);
-    if (!res.headersSent) workerJson(res, 400, { error: carry.doorFault(e) });
+    // Every fault is said plainly over the link; its detail, with this PC's folders, stays in this log.
+    console.error(`A linked PC's request (${String(req.url ?? '').split('?')[0]}) failed here:`, e);
+    const said = carry.doorFaultAnswer(e);
+    if (!res.headersSent) workerJson(res, said.status, { error: said.error });
     else res.end();
   }
 }
@@ -1960,7 +2138,10 @@ async function applyNow(): Promise<void> {
 export async function startShare() {
   try {
     const saved = await d.store.readJson<Partial<share.ShareState> | null>('share.json', null, { kind: 'object' });
-    shareState = { ...share.DEFAULT_SHARE, ...(saved ?? {}) };
+    // The node's old "Allow unencrypted cluster links" (2.3.45 and before) is read no more and dropped: the host decides
+    // for the streams it opens here (src/jobrun/maxhost.ts plainWanted). The next save writes share.json without it.
+    const { plainLinks: _gone, ...kept } = (saved ?? {}) as Partial<share.ShareState> & { plainLinks?: unknown };
+    shareState = { ...share.DEFAULT_SHARE, ...kept };
     // Started from a Bootable USB stick: node mode on and the admin key from the stick (src/usbnode.ts).
     const stick = usbnode.readStick();
     if (stick) {
@@ -1989,6 +2170,12 @@ export async function startShare() {
     if (!Number.isSafeInteger(shareState.passGen)) delete shareState.passGen;
   } finally {
     shareRead();
+    // The links read: a job set over a link that is not here any more (removed while TOMLIN was closed, pushed out by a
+    // newer link, or dropped as it started) does not run from now (AJ3). Nothing is deleted here: a share.json that
+    // could not be read reads as no links at all, and the person deletes such a job on its card. Set here even when the
+    // read failed part-way, so linked jobs never wait for ever.
+    agentDoor.hostLinks = hostLinks;
+    linksAreRead();
   }
   claims = owner.cleanClaims(await d.store.readJson<unknown>(CLAIMS_FILE, []).catch(() => []));
   // Each PC has its own setup code, made the first time and kept.
@@ -2076,7 +2263,7 @@ async function passScope(ask: Record<string, unknown>): Promise<{ scope: { id: s
 export async function setShare(b: Record<string, unknown>) {
   // A node must have the app lock (F7 E3): other PCs reach it, so it is never open without one. Turning it on needs a PIN
   // set AND typed (it opens this PC to the network: once it went on with no PIN asked while turning it off asked for
-  // one); while it is a node, every change here (turning it off too) needs that PIN typed again.
+  // one); while it is a node, a change here (turning it off too) needs that PIN: the page unlocked here has given it.
   const turningOn = b.on === true && !shareState.on;
   // What the link part listens with, before this change: it restarts only when one of them changes (below).
   const was = { on: shareState.on, port: shareState.port };
@@ -2111,7 +2298,8 @@ export async function setShare(b: Record<string, unknown>) {
   const removeHere = typeof b.peerRemoveHere === 'string' && !!b.peerRemoveHere;
   const peerChange = (!!b.peerIntroduce && typeof b.peerIntroduce === 'object') || (!!b.peerRemove && typeof b.peerRemove === 'object') || removeHere;
   const passChange = peerChange || (b.passMake && typeof b.passMake === 'object') || (typeof b.passRemove === 'string' && !!b.passRemove) || (!!b.passFolders && typeof b.passFolders === 'object') || (!!b.passAnswer && typeof b.passAnswer === 'object');
-  if (passChange && !pinChecked && d.appLockOn()) {
+  // And "CPU threads apps may use" on a PC that is not a node (Settings, API): with the PIN, as a key's change is there.
+  if ((passChange || 'computeThreads' in b) && !pinChecked && d.appLockOn()) {
     const ok = await d.appPinCheck(b.appPin);
     if ('error' in ok) return { status: ok.status, body: { error: ok.error, needAppPin: true } };
   }
@@ -2205,7 +2393,7 @@ export async function setShare(b: Record<string, unknown>) {
     autostart = await d.autostart.on().catch(() => false);
   }
   if ('on' in b && b.on !== true) shareState.away = null;
-  if ('name' in b) shareState.name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'Worker PC';
+  if ('name' in b) shareState.name = share.cleanName(b.name) || 'Worker PC';
   shareState.port = port;
   if ('pinOn' in b) shareState.pinOn = b.pinOn === true;
   // "Set up clock sync" (Windows): one Windows prompt makes the task that may set this PC's clock (src/clocksync.ts).
@@ -2229,10 +2417,11 @@ export async function setShare(b: Record<string, unknown>) {
     if (!was && shareState.allow.lend === true) void checkSpeed('ticked');
   }
   if ('lendIdle' in b) shareState.lendIdle = cleanLendIdle(b.lendIdle);
+  // "CPU threads apps may use" (src/compute.ts): for an app's job here, from this PC's apps or a linked admin PC's.
+  if ('computeThreads' in b) shareState.computeThreads = cleanThreadsChoice(b.computeThreads);
   // "clock outdate sync [auto]" (src/clocksync.ts): Auto, Ask first or Only warn; Auto unless changed.
   if ('clockSync' in b) shareState.clockSync = cleanClockMode(b.clockSync);
   if ('freeUnused' in b) shareState.freeUnused = nodestaff.cleanFreeUnused(b.freeUnused);
-  if ('plainLinks' in b) shareState.plainLinks = b.plainLinks === true;
   if ('guestCaps' in b) shareState.guestCaps = nodeline.cleanCaps(b.guestCaps);
   if ('hostFirst' in b) shareState.hostFirst = b.hostFirst !== false;
   if ('atOnce' in b) shareState.atOnce = slotsLib.cleanAtOnce(b.atOnce);
@@ -2271,11 +2460,14 @@ export async function setShare(b: Record<string, unknown>) {
     shareState = asSaved;
     throw e;
   }
-  const unlinked = before.filter(x => !shareState.paired.includes(x)).map(x => `"${x.name}"`);
+  const unlinked = before.filter(x => !shareState.paired.includes(x)).map(x => hostLog(x));
   if (unlinked.length) log.info('link', `The link${unlinked.length > 1 ? 's' : ''} to ${unlinked.join(', ')} ended on this PC (removed under Network, or a guest pass ran out).`);
-  // A PC borrowing this one's card whose link was just removed: its loan ends now, not at the next check.
+  // An admin PC's link removed: the standing jobs it set here end with it, so none runs again (AJ3).
+  for (const gone of before.filter(x => x.role === undefined && !shareState.paired.includes(x))) await agentDoor.linkGone(keepOf(gone), hostLinks()).catch(() => 0);
+  // A PC borrowing this one's card whose link was just removed: its loan ends now, not at the next check. A peer of a
+  // node-hosted cluster is never in the paired list: it is read as the per-second check reads it (MX5).
   const borrower = lentTo();
-  if (borrower && !shareState.paired.some(p => lendingTo(String(p.hash ?? '')))) await endLoan(`the link to "${borrower}" was removed`);
+  if (borrower && !borrowerStillLinked()) await endLoan(`the link to "${borrower}" was removed`);
   // The link part restarts only when it has to (turned on or off, a new port, or not listening): a restart cuts every
   // answer, step and picture the host is waiting for, and a name, a code or "Start when this PC starts" is read live.
   if (shareState.on !== was.on || shareState.port !== was.port || (shareState.on && !shareServer)) await applyShare();
@@ -2367,8 +2559,22 @@ export function startNode(): void {
     if (until && Date.now() >= Date.parse(until)) void comeBack(true, 'the end of the time asked for').catch(() => undefined);
   }, 30_000).unref();
   /** Why this PC cannot restart or go off now (someone at it, or work for a linked PC), or null. */
-  ownWorkNow = () => [...serving.values()][0] ?? (lending.size || drawing ? 'answering for a linked PC' : d.busy() ? 'someone at that PC is getting an answer' : d.imageBusy() ? 'someone at that PC is drawing a picture' : actionBusy() ? 'a job is running on that PC' : d.chat.view.state === 'loading' || d.imagePane.view.state === 'loading' ? 'a model is loading on that PC' : null);
+  // A speed test running here is named as one (L12): its tries answer on the model, which read as someone getting an answer.
+  ownWorkNow = () => ownWorkWords({ serving: [...serving.values()][0], speedTest: d.tuneBusy?.() ?? '', lending: lending.size > 0 || drawing, busy: d.busy(), imageBusy: d.imageBusy(), job: actionBusy(), loading: d.chat.view.state === 'loading' || d.imagePane.view.state === 'loading' });
   const nodeBusyNow = () => loanBusyNow() ?? ownWorkNow();
+  // RAM checks on a Linux node (src/jobrun/ramnode.ts): the kernel's memory errors in the log once settled after the
+  // start, and the admin PC's RAM test, never while this PC works, loads, or runs a speed test.
+  hookRam({
+    // Not `&& usbStick`: startNode runs before startShare has read the stick, so usbStick is still null here and no stick
+    // ever got a tester ("cannot run the RAM test"). The door asks for a stick itself, when it is asked.
+    linux: process.platform === 'linux',
+    busy: async () => {
+      const why = nodeBusyNow() ?? (speedTestRunning() ? 'its speed test is running' : null);
+      if (why) return why;
+      const job = d.tune ? ((await d.tune('state', {}, '').catch(() => null))?.json.job as { run?: { state?: string } | null } | null | undefined) : null;
+      return job && (!job.run || job.run.state === 'running') ? 'a speed test is running there' : null;
+    },
+  });
   // "Anyway" on the admin PC (Update now anyway, Shut down anyway): the work this PC runs for linked PCs is ended, as
   // Stop would end it, and waited on up to 20 s to let go. Its own owner's work is never ended this way. An answer stuck
   // for hours held an update and a shutdown both (5 Dec 2026).
@@ -2387,6 +2593,11 @@ export function startNode(): void {
     pinCheck: (pin, who, host) => (usbStick ? stickAdminOnly(who) : d.updatePinCheck(pin, who, false, host)),
     // A stick minted before 2.2.5: its start script runs only the TOMLIN on the stick.
     blocked: () => (usbStick && !stickApps ? `"${shareState.name}" runs TOMLIN from a Bootable USB stick minted before 2.2.5, so it is updated by minting the stick again (Settings, Bootable USB, Mint). From then on, Update works for it.` : null),
+    // A pushed TOMLIN is taken by the release's signed app list it comes with, or with this PC's own PIN typed for one
+    // with none: the admin key alone never starts unsigned code here (security audit L-1).
+    appList: (raw, version, files) => stickupdate.signedOfferWhy(files, stickupdate.checkAppList(raw, version)),
+    // And the signed lists file that comes with them carries that very list (P3-7).
+    appFile: (sent, text, version) => stickupdate.appFileWhy(sent, text, version),
     // A stick takes only the release-signed list of a stick's files (src/stickupdate.ts), into its persistent part.
     ...(stickApps ? {
       stick: {
@@ -2405,7 +2616,7 @@ export function startNode(): void {
     done: async (dir, version, by, pulled) => {
       shareState.updated = { version, by: String(by).slice(0, 40), at: new Date().toISOString(), ...(pulled ? { pulled: true } : {}) };
       await saveShare();
-      noted(pulled ? `TOMLIN ${version} was pulled here from "${by}": starting it from ${dir}.` : `"${by}" updated TOMLIN here to ${version}: starting it from ${dir}.`);
+      noted(pulled ? `TOMLIN ${version} was pulled here from ${byLog(by)}: starting it from ${dir}.` : `${byLog(by)} updated TOMLIN here to ${version}: starting it from ${dir}.`);
       // A stick: its start script reads "next" and starts that copy (after the service's 30 seconds), and goes back to
       // the copy before it if the new one never says it started (stickupdate.confirmCopy).
       if (usbStick && stickApps) {
@@ -2424,6 +2635,9 @@ export function startNode(): void {
     away: () => !!shareState.away,
     busy: nodeBusyNow,
     endWork,
+    // Its own downloads, copies, moves and transfers, and an update coming in (L3); on a Linux node also the jobs its
+    // start script runs as root: Linux updates, NVIDIA's driver, an install onto a drive (unread-areas audit ST4).
+    held: async () => [...(await ownWorkList()), ...(process.platform === 'linux' ? await rootJobsNow(rel => readFile(`/run/tomlin-node/${rel}`, 'utf8')) : [])],
     inUse: async () => {
       const p = offPresence.now() ?? (await offPresence.first(4000));
       return p && !nobodyThere(p, USED_MINUTES) ? presenceWords(p) : null;
@@ -2432,6 +2646,10 @@ export function startNode(): void {
     // A stick node (Linux) turns off with systemd; the service is let do it by polkit's rule for its user (start.sh).
     // Read when asked: startNode runs before startShare finds the stick, so a value fixed here was always false on a stick.
     get supported() { return process.platform === 'win32' || !!usbStick; },
+    windows: process.platform === 'win32',
+    // Linux with no desktop running: in use can only be a terminal (src/poweroff.ts), and Shut down anyway may pass it.
+    terminalOnly: () => process.platform !== 'win32' && !linuxDesktop(),
+    noted,
     // Linux: the stick's start script turns it off as root when asked (no question to answer); a stick minted before that
     // asks logind, which says first whether it would.
     cannot: async () => {
@@ -2439,7 +2657,7 @@ export function startNode(): void {
       return new Promise<string | null>(done => execFile('busctl', ['call', 'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'CanPowerOff'], { timeout: 4000 }, (e, out) => done(e ? null : linuxOffWhy(String(out)))));
     },
     run: (seconds, by) => {
-      noted(`"${by}" turned this PC off: it shuts down in ${seconds} seconds.`);
+      noted(`${byLog(by)} turned this PC off: it shuts down in ${seconds} seconds.`);
       const failed = (how: string) => (e: Error | null, _out?: unknown, err?: unknown) => { if (e) noted(`This PC did not turn off (${how}): ${String(err || e.message).trim().slice(0, 300)}`); };
       if (process.platform === 'win32') execFile('shutdown.exe', shutdownArgs(seconds, by), { windowsHide: true }, failed('shutdown.exe'));
       else setTimeout(() => void access(STICK_OFF_DOOR).then(() => true, () => false).then(there => {
@@ -2458,13 +2676,12 @@ export function startNode(): void {
     pinCheck: usbAdminCheck((pin, who, host) => d.updatePinCheck(pin, who, 'perms', host)),
     current: () => {
       const a = carry.cleanAllow(shareState.allow);
-      return Object.fromEntries(PERM_KEYS.map(k => [k, k === 'plainLinks' ? shareState.plainLinks === true : a[k] === true])) as Record<PermKey, boolean>;
+      return Object.fromEntries(PERM_KEYS.map(k => [k, a[k] === true])) as Record<PermKey, boolean>;
     },
     apply: async (set, said) => {
       const asSaved = shareState;
       const was = carry.cleanAllow(shareState.allow);
-      const { plainLinks, ...allow } = set;
-      shareState = { ...shareState, allow: carry.cleanAllow({ ...was, ...allow }), ...(plainLinks === undefined ? {} : { plainLinks }) };
+      shareState = { ...shareState, allow: carry.cleanAllow({ ...was, ...set }) };
       try {
         await saveShare();
       } catch (e) {

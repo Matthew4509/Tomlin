@@ -16,6 +16,7 @@ import * as netfacts from './netfacts.ts';
 import type { AskOpts, ChatTurn, ThoughtStop } from './engine.ts';
 import type { RoundsSummary } from './speedline.ts';
 import type { SentRecord } from './sentlast.ts';
+import type { DeliveryRead } from './delivery.ts';
 import * as brains from './brains.ts';
 import type { Staff, StaffMember } from './staff.ts';
 import * as nodestaff from './nodestaff.ts';
@@ -35,11 +36,13 @@ import { d, useDeps } from './jobrun/shared.ts';
 import { canKeep, canThink, canTools, canWeb, drawOn, hello, lastHello, pcAsks, lastSaid, linkCount, lostOf, syncUsage, nodeStats, nodeLog, owedNow, owedTaken, pictureDrawer, remoteStatus, sharedName, startLinks } from './jobrun/links.ts';
 import { backupChoices, brainForRef, hireBrain } from './jobrun/who.ts';
 import { laneOfRef, nextLane, planLane, setup, strongestHire } from './jobrun/sizing.ts';
-import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, farSettings, ctxSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
+import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeFailedOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, farSettings, ctxSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
+import { melodySetOn } from './jobrun/melodyhost.ts';
 import { clockSetOn, startClockHost } from './jobrun/clockhost.ts';
 import { driveInstallOn, driveListOn } from './jobrun/drivehost.ts';
 import { gpuCheckOn, gpuFixOn } from './jobrun/nvfixhost.ts';
-import { jobView, listJobs, loadJob, loadWaiting, projectCards } from './jobrun/jobfiles.ts';
+import { ramTestOn } from './jobrun/ramhost.ts';
+import { jobView, listJobs, listJobsAndMore, loadJob, loadWaiting, projectCards } from './jobrun/jobfiles.ts';
 import { hardwareScan } from './jobrun/hwscan.ts';
 import { actionBusy, change, finalReview, homeJobs, plan, planQueued, review, runQueued, runRest, step, tests, unplanned } from './jobrun/actions.ts';
 import { startPassSync } from './jobrun/passsync.ts';
@@ -48,7 +51,7 @@ import { hostPinOn, notFromPage } from './jobrun/hostpins.ts';
 import { goingAdd, queueAsk, modelMap, modelsDriveHere, moveOnPc, torrentFolderOn } from './jobrun/modelmap.ts';
 import { driveJobsOn, modelsWhereOn, poolModeOn, storageView } from './jobrun/storage.ts';
 import { downloadLineOn, downloadsView, storeGetOn } from './jobrun/downloads.ts';
-import { applyShare, askHost, claimsWaiting, impactOf, lanList, linkedUse, nodeView, peerHooks, projectsCopy, serving, setShare, shareListening, shareState, shareView, startNode, startShare } from './jobrun/node.ts';
+import { applyShare, askHost, claimsWaiting, computeThreadsHere, computeThreadsView, impactOf, lanList, linkedUse, nodeView, peerHooks, projectsCopy, serving, setShare, shareListening, shareState, shareView, startNode, startShare } from './jobrun/node.ts';
 import { remotes, startStickRelink } from './jobrun/linking.ts';
 import { goAway } from './jobrun/giveway.ts';
 import { clusterGaps, labelOf, membersFacts } from './jobrun/maxhost.ts';
@@ -99,6 +102,8 @@ export interface JobDeps {
   chat: ChatSeat;
   /** The runner holding chat model `id` (connected or loading), or null (two or more chat models can be loaded). */
   runnerFor: (id: string) => Pane | null;
+  /** Whether a runner was started with its model's vision add-on, so it can look at pictures (src/server/panes.ts seesPictures). */
+  sees?: (p: Pane) => boolean;
   /** What a runner's model was started with (its context size). */
   runOn: (p: Pane) => RunOptions;
   /** Where a chat model would load (src/runners.ts), or why it cannot, in plain words. */
@@ -113,7 +118,7 @@ export interface JobDeps {
   json: (res: ServerResponse, status: number, value: unknown) => void;
   body: (req: IncomingMessage, limit?: number) => Promise<Record<string, unknown>>;
   workspaceDir: () => Promise<string>;
-  chatList: () => { id: string; name: string; bytes: number; trained?: number | null; memory?: boolean; reading?: { perSecond: number } | null }[];
+  chatList: () => { id: string; name: string; bytes: number; trained?: number | null; memory?: boolean; reading?: { perSecond: number } | null; /** Why a split model with a part missing cannot load ('' or absent: whole). */ incomplete?: string }[];
   /** Starts loading a chat model in the runner `place` picks (returns at once; the runner's state shows progress). */
   connectChat: (id: string, asked: Settings['chat']['asked'], threads: number, main?: boolean, tryRun?: RunOptions, want?: undefined, o?: { ctx?: number }) => Promise<{ ok: true; runner: Pane } | { error: string }>;
   /** How many answers (chat, steps, a linked PC's) use `pane` now: an emergency context raise needs it to be one (src/jobrun/raise.ts). */
@@ -217,13 +222,15 @@ export interface JobDeps {
   /** This PC's app lock PIN typed on a linked PC sending it an update (audit X2), counted per link (src/server/locks.ts); or the host PIN that link gave (`host`). */
   updatePinCheck: (pin: unknown, who: string, forDelete?: boolean | 'power' | 'host' | 'perms', host?: { pin: unknown; link: string | undefined }) => Promise<{ ok: true } | { status: number; error: string }>;
   /** The host PIN doors (src/hostpin.ts): a linked host gives this PC its host PIN, or takes it away. */
-  hostPinDoor: (p: string, b: Record<string, unknown>, who: { key: string; link: string; name: string; guest: boolean }, pcName: () => string) => Promise<{ status: number; json: Record<string, unknown> }>;
+  hostPinDoor: (p: string, b: Record<string, unknown>, who: { key: string; link: string; name: string; guest: boolean; at?: string; byKey?: boolean }, pcName: () => string) => Promise<{ status: number; json: Record<string, unknown> }>;
   /** Whether that link (its whole id) gave this PC a host PIN. */
   hostPinHeld: (link: string | undefined) => boolean;
   /** The short id of the host key that link gave this PC, or empty. */
   hostKeyHeld: (link: string | undefined) => string;
   /** This PC's owner took that link's key away here: it is asked this PC's own PIN again before it holds one. */
   hostKeyTaken?: (link: string | undefined) => boolean;
+  /** That link may take a host key now with nothing typed: linked minutes ago, or it holds one already (security audit L-1). */
+  hostKeyFree?: (who: { hash?: string; at?: string; byKey?: boolean }) => boolean;
   /** This PC's owner takes a host PIN away, by the link's id as the page shows it. */
   hostPinDrop: (id: string, byOwner?: boolean) => Promise<boolean>;
   /** Unloads every model on this PC (F7 E5: the node gives way). */
@@ -239,13 +246,17 @@ export interface JobDeps {
   tuneBusy?: () => string;
   /** The chat model the speed finder is testing here now, or null: it stays counted as loaded for a linked PC while it reloads. */
   finderTesting?: () => string | null;
+  /** The model this PC loaded early that nobody has asked since (src/server/panes.ts earlyUnasked), or null. */
+  earlyUnasked?: () => string | null;
+  /** The model being loaded early now (src/server/panes.ts earlyLoading), or null: not work an update would cut. */
+  earlyLoading?: () => string | null;
   /** Max mode (src/maxlend.ts): the RPC server beside this PC's best chat runner, what it lends, its threads; null with none. */
   rpcProgram?: (want?: string) => import('./maxlend.ts').RpcProgram | null;
   /** The llama.cpp builds this PC can lend with ("b12250"), told in its hello so a borrower can check before it loads. */
   rpcBuilds?: () => string[];
   /** Told when a linked PC says "I need to log off for now" (its name). */
   onNodeAway?: (name: string) => void;
-  /** Told when someone at a linked PC sends "I need to use the pc, please log out for N hours" (its name, the hours). */
+  /** Told when someone at a linked PC sends "I need to use this PC, halt all use for N hours" (its name, the hours). */
   onNodeAsk?: (name: string, hours: number) => void;
   /** A guest whose pass expired asks for more (`pc`: the node it is linked to; '' when this PC is that node). */
   onPassAsk?: (pc: string, guest: string) => void;
@@ -347,6 +358,8 @@ export interface Hello {
   memory: unknown;
   /** It runs from a Bootable USB stick (Linux): updated by minting the stick again, not by an update sent from here. */
   usb?: boolean;
+  /** How it started (src/pclog.ts bootOfHello): from TOMLIN 2.4 on; an older one says nothing of it. */
+  boot?: import('./pclog.ts').BootMode;
   /** What this worker understands: 'turns' (a whole chat), 'draw' (pictures). An older worker sends none. */
   can: string[];
   image: { model: string | null; name: string | null; styles: string[]; swaps: boolean; coverage: ReturnType<typeof brains.styleCoverage> } | null;
@@ -356,11 +369,14 @@ export interface Hello {
   videos?: string[];
   /** Set while someone at that PC pressed "I need to use the pc": when they pressed it. */
   away: string | null;
-  /** "I need to use the pc, please log out for N hours", sent from that PC's lock screen and not answered yet (2.0.44 on). */
+  /** "I need to use this PC, halt all use for N hours", sent from that PC's lock screen and not answered yet (2.0.44 on). */
   ask: { hours: number; at: string } | null;
   /** What that PC lets linked PCs do there (copy shared models, keep restore points, send models); null from one before 2.0.32. */
   allow: carry.Allow | null;
-  /** Its owner ticked "Allow unencrypted cluster links" there (src/jobrun/plainlinks.ts); false from an older TOMLIN. */
+  /**
+   * It takes an unencrypted Max mode or Cluster stream when the host asks (true from every TOMLIN since 26 Nov 2026; an
+   * older one says its owner's own tick there, false from one older still). Read by the host's all-or-nothing rule.
+   */
   plainLinks?: boolean;
   /** The most characters of a whole chat it takes in one request (src/brains.ts chatCharsFor); 0 from a TOMLIN before 2.1.9 (it takes 230,000). */
   chatChars?: number;
@@ -382,6 +398,8 @@ export interface Hello {
   modelDrives?: Record<string, string>;
   /** The other drives that hold a whole copy of a model too ("chat:<id>" -> ["E:"]); absent from an older TOMLIN. */
   modelCopyDrives?: Record<string, string[]>;
+  /** Files set aside in its models folder after a send failed its check (<name>.failed); absent from an older TOMLIN. */
+  failed?: import('./failedcopies.ts').FailedFile[];
   /** Its move between its own drives now or last (Model storage shows how far and why a file stayed); absent before 2.2.71. */
   driveMove?: DriveMove | null;
   /** Its drives with a torrents folder, and its models kept for seeding there ("chat:<id>"); absent before 2.2.67. */
@@ -395,12 +413,16 @@ export interface Hello {
   memModels?: { total: number; free: number } | null;
   /** A Bootable USB stick: what it keeps over a power-off, as its start script found it (src/memlog.ts KEPT_AS); absent from an older TOMLIN or another PC. */
   kept?: 'live' | 'file' | 'none';
+  /** A Bootable USB stick's Melody on startup and whether this PC may switch it there (src/melodyswitch.ts); absent from an older TOMLIN, another PC, or to a PC that is not its admin. */
+  melody?: import('./melodyswitch.ts').MelodyHello;
   /** The PC it lends its card or RAM to now (Max mode, a cluster); null: none, or an older TOMLIN. */
   lentTo?: string | null;
   /** A chat model it is loading now, with how long so far and how long expected (src/loadline.ts); null: none, or an older TOMLIN. */
   loading?: import('./loadline.ts').Loading | null;
   /** An app's compute job running there now (src/compute.ts); null: none, or an older TOMLIN. */
   computing?: { job: string; threads: number } | null;
+  /** The threads an app's CPU job may use there, by its owner's "CPU threads apps may use"; null from an older TOMLIN. */
+  computeThreads?: number | null;
   /** Its graphics card as Dawn saw it (src/gpu.ts); absent or null from an older TOMLIN. */
   gpu?: GpuProbe | null;
   gpuComputing?: { job: string } | null;
@@ -453,6 +475,8 @@ export interface Brain {
   drafts?: string[] | null;
   /** How fast the last answer was written and its prompt read (null when the model did not say, or a linked PC is older). */
   last?: { write: number; tokens: number; read?: number; readTokens?: number; /** Every round summed (a node newer than 2.2.40 says; src/speedline.ts). */ rounds?: RoundsSummary; /** What the runner was sent, without the person's messages (src/sentlast.ts). */ sent?: SentRecord } | null;
+  /** What a linked PC's last answer looked like as it reached this PC (src/delivery.ts); not set for a model here. */
+  delivery?: DeliveryRead | null;
   /** The last answer stopped at its length limit, so Continue can carry it on (a linked PC says so from 2.0.43). */
   cut?: boolean;
   /** What the last answer searched for and read on the web there (Web on, a linked PC from 2.0.58); null for none. */
@@ -507,7 +531,7 @@ export function createJobs(deps: JobDeps) {
   startPeerSync();
   startProjectBackups();
   startKeptAsks();
-  return { getRoutes, postRoutes, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, goAway, askHost, pcAsks, applyShare, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, updateWaiting, freeStreamLeft };
+  return { getRoutes, postRoutes, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, computeThreadsHere, computeThreadsView, goAway, askHost, pcAsks, applyShare, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, updateWaiting, freeStreamLeft };
 }
 
 // ---- Routes ----
@@ -526,7 +550,8 @@ const keyAsk = (a: JobAsk) => {
 /** GET routes by path. src/server.ts joins them with every other area's, and a path two areas answer stops the start. */
 const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   // The projects saved on Home and not planned yet come too: a chat can be put in one (Chats, Tools).
-  '/api/jobs': async ({ res }) => void (d.json(res, 200, { jobs: await listJobs(), unplanned: await unplanned() })),
+  // `more`: how many older jobs are not in `jobs` (the newest 30 are), so a list can say so.
+  '/api/jobs': async ({ res }) => { const { jobs, more } = await listJobsAndMore(); d.json(res, 200, { jobs, more, unplanned: await unplanned() }); },
   '/api/jobs/get': async ({ res, url }) => {
     const job = await loadJob(url.searchParams.get('id'));
     return void (job ? d.json(res, 200, { ...(await jobView(job)), waiting: await loadWaiting(job.id) }) : d.json(res, 404, { error: 'There is no such job in this workspace.' }));
@@ -564,7 +589,7 @@ const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
     const facts = await firewall.read(shareState.port, process.execPath);
     return void (d.json(res, 200, facts ? { ...firewall.judge(facts, shareState.port, process.execPath), port: shareState.port } : { unknown: true, port: shareState.port }));
   },
-  '/api/home/pcs': async ({ res, url }) => void (d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...(r.ok && r.loadWord ? { word: r.loadWord } : {}), ...pcComputer(r), ...(r.role === 'guest' ? { guest: true, expires: r.expires ?? null, passEnded: !r.ok && 'passEnd' in r && !!r.passEnd } : {}) })) })),
+  '/api/home/pcs': async ({ res, url }) => void (d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, build: r.build ?? '', mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...(r.ok && r.loadWord ? { word: r.loadWord } : {}), ...pcComputer(r), ...pcTwin(r), ...(r.role === 'guest' ? { guest: true, expires: r.expires ?? null, passEnded: !r.ok && 'passEnd' in r && !!r.passEnd } : {}) })) })),
 };
 
 /** POST routes by path, joined the same way. */
@@ -616,7 +641,11 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/ctx-set': async ({ res, b }) => { reply(res, await ctxSetOn(b)); },
   '/api/network/tune': async ({ res, b }) => { reply(res, await tuneOn(b)); },
   '/api/network/model-remove': async a => { const { res, b } = keyAsk(a); reply(res, await removeModelOn(b)); },
+  // { pc, name, nodePin? }: a <name>.failed file set aside on that PC after a send failed its check (Model storage).
+  '/api/network/failed-remove': async a => { const { res, b } = keyAsk(a); reply(res, await removeFailedOn(b)); },
   '/api/network/power-off': async a => { const { res, b } = keyAsk(a); reply(res, await powerOffOn(b)); },
+  // { pc, on, nodePin? }: a linked Bootable USB stick's Melody on startup, from its next start (src/jobrun/melodyhost.ts).
+  '/api/network/melody-set': async a => { const { res, b } = keyAsk(a); reply(res, await melodySetOn(b)); },
   // { pc }: sets that linked PC's clock to this PC's time (its card's button; src/jobrun/clockhost.ts).
   '/api/network/clock-set': async ({ res, b }) => { reply(res, await clockSetOn(b)); },
   // {pc, action: 'check' | 'install'}: Linux updates for a Bootable USB stick, through this PC (src/linuxupdate.ts).
@@ -629,6 +658,8 @@ const postRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
   '/api/network/gpu-check': async ({ res, b }) => { reply(res, await gpuCheckOn(b)); },
   // { pc, agree: true }: NVIDIA's driver put in on that node by its root helper, after the page's warning (src/jobrun/nvfixhost.ts).
   '/api/network/gpu-fix': async a => { const { res, b } = keyAsk(a); reply(res, await gpuFixOn(b)); },
+  // { pc, action: state | start | stop, gb?, passes? }: a linked Linux node's RAM test and its kernel's memory errors (src/jobrun/ramhost.ts).
+  '/api/network/ram-test': async ({ res, b }) => { reply(res, await ramTestOn(b)); },
   '/api/network/perm-set': async a => { const { res, b } = keyAsk(a); reply(res, await permSetOn(b)); },
   // { action: view | set | check | give | off }: the host PIN, one PIN for the linked PCs (src/jobrun/hostpins.ts).
   '/api/network/host-pin': async a => { const { res, b } = keyAsk(a); reply(res, await hostPinOn(b)); },
@@ -658,6 +689,12 @@ function pcComputer(r: { id: string; ok: boolean; memory?: unknown }): { compute
   const said = (m: unknown) => (m && typeof m === 'object' ? (m as { computer?: unknown }).computer : undefined);
   return { computer: brains.cleanComputer(said(r.ok ? r.memory : null) ?? said(lastHello(r.id)?.memory)) || brains.cleanComputer(d.store.peek()?.remotes.find(x => x.id === r.id)?.computer) };
 }
+
+/**
+ * The linked PC that answers now at this one's address or network card, when this one is the other system of that box
+ * (src/jobrun/links.ts sameBoxOff): the pages fold it into that PC's row (public/lib/pcwords.js foldTwins; UI walk P1-1).
+ */
+export const pcTwin = (r: object): { twinOf?: string } => ('sameBoxId' in r && typeof r.sameBoxId === 'string' && r.sameBoxId ? { twinOf: r.sameBoxId } : {});
 
 /** A linked PC's total RAM and graphics-card memory, as it said in its last answer: null when it is off, VRAM 0 when it has no card of its own. */
 function pcMemory(r: { ok: boolean; memory?: unknown }): { ram: number | null; vram: number | null; ramUsed: number | null } {

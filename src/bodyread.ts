@@ -8,6 +8,14 @@ export class TooLarge extends Error {}
 const DRAIN_MAX = 256 << 20;
 
 export async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  // A length said past what is ever read (the limit and DRAIN_MAX) is refused at once: waiting for the body held a request
+  // saying 1 TB until the slow-body guard ended it (API test c15), and such a body is cut part way anyway. A length over
+  // the limit but within it is read and dropped first, below, as a chunked one is: answered before its body was read,
+  // a client sending 30 MB got a reset instead of the 413 and its words (test/break-server.test.ts).
+  if (Number(req.headers['content-length']) > limit + DRAIN_MAX) {
+    void dropBody(req);
+    throw new TooLarge('too large');
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   let over = false;

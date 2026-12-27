@@ -24,12 +24,18 @@
 
   /** Follows a started move until it ends: calls `done(transfer)` (the transfer as the server last said it). */
   app.followMove = (transfer, done) => {
+    // Failed looks in a row: TOMLIN not answering for a moment is asked again (up to 20 times, a minute); only a list
+    // that answers without the move says it was restarted.
+    let missed = 0;
     const tick = async () => {
       let t = /** @type {any} */ (null);
       try {
         t = (await api('/api/network/transfers')).transfers.find(x => x.id === transfer.id) ?? null;
+        missed = 0;
       } catch {
         // TOMLIN did not answer just now: try again.
+        if (++missed < 20) return void setTimeout(tick, 3000);
+        return done({ ...transfer, state: 'failed', said: 'TOMLIN has not answered for a minute, so how the move went is not known here. Look at Models: if it is on both PCs, delete it here.' });
       }
       if (t && t.state === 'working') return void setTimeout(tick, 3000);
       done(t ?? { ...transfer, state: 'failed', said: 'TOMLIN was restarted while it moved, so nothing was removed from this PC. Look at Models: if it is on both PCs, delete it here.' });

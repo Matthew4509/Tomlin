@@ -129,6 +129,17 @@ export function stickAgainWords(name: string): string {
   return `This is "${name}", started again from its stick with its links gone. Press Add to link it again with this PC's admin key: no setup code, and its staff stay on it.`;
 }
 
+/**
+ * Find PCs on my network, and Add: a stick made with this PC's admin key whose own key is not on this PC's list of sticks
+ * (taken off the list), or is marked lost there. A stick carries nothing signed by the admin key, so it cannot show it
+ * was minted here; no setup code links it either. Minting it again here puts it back on the list, and it links with none.
+ */
+export function stickGoneWords(lost: boolean): string {
+  return lost
+    ? 'This stick was made with this PC\'s admin key, but it is marked lost here (Settings, Bootable USB), so it is not linked. To use it again, plug it into this PC and press Mint (Settings, Bootable USB): it then links with no code.'
+    : 'This stick was made with this PC\'s admin key, but it is no longer on this PC\'s list of sticks (Settings, Bootable USB), so it cannot link itself, and no setup code links it. Plug it into this PC and press Mint (Settings, Bootable USB): it then links with no code.';
+}
+
 /** Find PCs on my network: a TOMLIN too old to make the encrypted link: updating it is the next step. */
 export function olderWords(version: string): string {
   return `Runs an older TOMLIN (${version || 'before 2.0.26'}), which cannot make the encrypted link. Update TOMLIN there (copy the newest zip to that PC and run its Install TOMLIN.cmd), then press Find PCs on my network again.`;

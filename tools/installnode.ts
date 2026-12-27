@@ -31,4 +31,4 @@ if ('error' in got) {
   process.exit(1);
 }
 writeFileSync(to, JSON.stringify(got, null, 2), { mode: 0o600 });
-console.log(`This PC is "${got.name}", vouched for by its install stick. Approve it on "${got.admin}" (Network, Find PCs on my network), then press Add.`);
+console.log(`This PC is "${got.name}", vouched for by its install stick. Approve it on "${got.admin}" (Settings, Add another PC, Find PCs on my network), then press Add.`);

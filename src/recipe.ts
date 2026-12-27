@@ -181,7 +181,8 @@ export function readRecipe(input: string): Read {
     raw.stop = {
       rounds: num(/(\d[\d,]*)\s*rounds?/i.exec(s)?.[0] ?? ''),
       minutes: (() => { const m = /(\d[\d,]*)\s*(minutes?|mins?|hours?|hrs?)\b/i.exec(s); return m ? Number(m[1].replace(/,/g, '')) * (/^h/i.test(m[2]) ? 60 : 1) : null; })(),
-      words: num(/(\d[\d,]*)\s*(?:words?|k words?)/i.exec(s)?.[0] ?? ''),
+      // "40,000 words" or "40k words" (a thousand words to the k).
+      words: (() => { const m = /(\d[\d,]*)\s*(k\s*)?words?/i.exec(s); return m ? Number(m[1].replace(/,/g, '')) * (m[2] ? 1000 : 1) : null; })(),
     };
   }
   if (got.wait) {
@@ -372,6 +373,53 @@ export function approvalLines(r: Recipe): { tools: string[]; never: string[]; pa
     pages: r.pages,
     ...(r.tools.includes('search') ? { leak: `This agent can search the web${files ? ' and read your files' : ''}, and it is sent its memory. A web page could try to make it search for what is in ${files ? 'your files or its memory' : 'its memory'}: TOMLIN holds a search that repeats them, but give it web search only if it needs it.` } : {}),
   };
+}
+
+/** recipeText's lines as fields: a field's own lines (a Task over several lines) kept with it. */
+function textFields(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let key = '';
+  for (const l of text.split('\n')) {
+    const m = /^([A-Z][A-Za-z ]*?):\s/.exec(l);
+    if (m && !l.startsWith(' ')) { key = m[1]; out.set(key, l); } else if (key) out.set(key, `${out.get(key)}\n${l}`);
+  }
+  return out;
+}
+
+/**
+ * The job itself, for the question an app's new or changed job puts on this PC's screen (POST /app/v1/agents/save):
+ * for a change, which fields changed; each tool with what it lets the agent do, and the warnings the Agents page gives;
+ * then the whole recipe as it will run (its Task in full, When, Pages, Reads, Watch for, Stop after, Wait at most,
+ * Memory), its Task apart (`task`), shown in a block of its own so a line inside it never looks like a field. `now` is
+ * the "check" answer of the PC it goes on (an older one may leave parts out); `before` is the job's recipe text as it
+ * is now (a change), or null when that could not be read. null when the recipe itself could not be read: then there is
+ * nothing to show, and nothing may be asked. Pure.
+ */
+export function jobAskLines(now: { text?: unknown; approval?: unknown; warning?: unknown }, before?: string | null): { lines: string[]; task: string } | null {
+  // Never cut: what is approved is shown whole (the recipe sent is capped already, at 20,000 characters).
+  const text = typeof now.text === 'string' ? now.text : '';
+  if (!text.trim()) return null;
+  const ap = (now.approval && typeof now.approval === 'object' ? now.approval : {}) as { tools?: unknown; leak?: unknown };
+  const tools = Array.isArray(ap.tools) ? ap.tools.filter((x): x is string => typeof x === 'string') : [];
+  const out: string[] = [];
+  if (before !== undefined) {
+    if (before === null) out.push('Changed: the job as it is now could not be read, so check every line below.');
+    else {
+      const was = textFields(before);
+      const is = textFields(text);
+      const keys = [...new Set([...is.keys(), ...was.keys()])].filter(k => is.get(k) !== was.get(k));
+      out.push(keys.length ? `Changed: ${keys.join(', ')}.` : 'Changed: nothing in the recipe.');
+    }
+  }
+  // What it may touch and the warnings first, where they are seen without scrolling; then the recipe.
+  if (tools.length) out.push(`It may: ${tools.join('; ')}.`);
+  if (typeof ap.leak === 'string' && ap.leak) out.push(ap.leak);
+  if (typeof now.warning === 'string' && now.warning) out.push(now.warning);
+  const fields = textFields(text);
+  out.push(...[...fields].filter(([k]) => k !== 'Task').map(([, v]) => v));
+  // recipeText writes the Task as "Task:" padded, its further lines indented by two spaces.
+  const task = (fields.get('Task') ?? '').replace(/^Task:\s*/, '').split('\n').map((l, i) => (i && l.startsWith('  ') ? l.slice(2) : l)).join('\n');
+  return { lines: out, task };
 }
 
 /** What a person gives Claude (or another chatbot) so it writes a recipe TOMLIN can read. */

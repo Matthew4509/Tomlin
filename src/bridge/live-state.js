@@ -4,7 +4,6 @@
 // asked one after the other, 10 s apart. The last answer per project is kept in <data>/live.json.
 'use strict';
 const fs = require('fs');
-const path = require('path');
 const cfg = require('./config');
 const { keyOf } = require('./projects');
 const { checkSite, isLocalHost, runByHost } = require('./live');
@@ -15,20 +14,9 @@ const everyMin = () => EVERY_CHOICES.includes(state.settings.liveEveryMin) ? sta
 const live = { state: {}, rev: 0, busy: false };
 try { live.state = JSON.parse(fs.readFileSync(cfg.LIVE_FILE, 'utf8')) || {}; } catch {}
 
-// Demo: the made-up .example addresses are answered by the demo's own little servers on this PC
-// (data-demo/live-sites.json, demo/live-sites.js); plain http:// goes to its "move to https" server; any other address
-// is "refused", so a demo never sends a request off this PC.
-function demoResolve(u) {
-  let c = { sites: [] };
-  try { c = JSON.parse(fs.readFileSync(path.join(cfg.DATA, 'live-sites.json'), 'utf8')); } catch {}
-  const s = c.sites.find(x => x.host === u.hostname.toLowerCase());
-  if (s && u.protocol === 'http:' && c.httpPort) return { host: '127.0.0.1', port: c.httpPort };
-  return { host: '127.0.0.1', port: s ? s.port : 9 };
-}
-// Live requests are paced 5 s apart; only a made-up (demo) or on-this-PC address (tests) is asked faster.
+// Live requests are paced 5 s apart; only an on-this-PC address (tests) is asked faster.
 function liveOpts(url) {
-  const local = cfg.DEMO || isLocalHost(new URL(url).hostname);
-  return cfg.DEMO ? { resolve: demoResolve, gapMs: 300, minGapMs: 0 } : local ? { gapMs: 200, minGapMs: 0 } : {};
+  return isLocalHost(new URL(url).hostname) ? { gapMs: 200, minGapMs: 0 } : {};
 }
 function liveOf(p) {
   const s = p.liveUrl && live.state[keyOf(p.dir)];
@@ -37,7 +25,7 @@ function liveOf(p) {
 function saveLive() { try { fs.writeFileSync(cfg.LIVE_FILE, JSON.stringify(live.state, null, 2)); } catch {} }
 function forget(dir) { delete live.state[keyOf(dir)]; saveLive(); live.rev++; }
 async function checkLive(p) {
-  const r = await checkSite(p.liveUrl, { ...liveOpts(p.liveUrl), retryMs: cfg.DEMO ? 200 : 5000, timeout: cfg.DEMO ? 3000 : 10000 });
+  const r = await checkSite(p.liveUrl, { ...liveOpts(p.liveUrl), retryMs: 5000, timeout: 10000 });
   live.state[keyOf(p.dir)] = r;
   saveLive();
   live.rev++;
@@ -52,7 +40,7 @@ async function checkAllLive() {
     const list = (await refreshProjectsAsync()).filter(p => p.liveUrl);
     // One queue per domain (paced 10 s apart, as before); up to 4 domains are asked at the same time.
     await runByHost(list, p => new URL(p.liveUrl).hostname.replace(/^www\./, ''), checkLive,
-      { gapMs: cfg.DEMO ? 0 : 10000, parallel: 4, onError: (e, p) => console.error('Live check of ' + p.liveUrl + ' failed: ' + ((e && e.message) || e)) });
+      { gapMs: 10000, parallel: 4, onError: (e, p) => console.error('Live check of ' + p.liveUrl + ' failed: ' + ((e && e.message) || e)) });
     // Every site failing before any answer, on two or more domains, points at this PC's connection, not the sites.
     const results = list.map(liveOf).filter(Boolean);
     if (new Set(list.map(p => { try { return new URL(p.liveUrl).hostname; } catch { return ''; } })).size >= 2 && results.length && results.every(r => r.net)) {

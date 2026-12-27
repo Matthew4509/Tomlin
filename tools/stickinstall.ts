@@ -12,7 +12,7 @@
 //    and not started here, then checks what was put there and unmounts all of it.
 // Not yet run on a real stick or a real Debian drive (12 Dec 2026).
 import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statfsSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { afterWords, extraMounts, ext4State, findSpec, flatDevices, judge, LINUX_FS, listLine, MIN_FREE, noneWhy, readRoot, gb, type Dev, type Seen } from '../src/debianscan.ts';
@@ -130,6 +130,20 @@ function secureBoot(): boolean | null {
   }
 }
 
+/** The file in an unpacked Node.js folder naming the tarball it came from (install.sh reads and writes the same). */
+const NODE_MARK = '.tomlin-from';
+
+/** Whether the Node.js in `dir` must be unpacked again: none there, or not from `tarball` (an older one, or cut short). */
+function nodeStale(dir: string, tarball: string | undefined): boolean {
+  if (!existsSync(join(dir, 'bin', 'node'))) return true;
+  if (!tarball) return false;
+  try {
+    return readFileSync(join(dir, NODE_MARK), 'utf8').trim() !== tarball;
+  } catch {
+    return true;
+  }
+}
+
 const isLink = (p: string) => {
   try {
     return lstatSync(p).isSymbolicLink();
@@ -203,15 +217,18 @@ async function install(s: Seen, all: Dev[]): Promise<boolean> {
     run('mount', ['-o', 'remount,bind,ro', join(TARGET, 'mnt', 'tomlin-stick')]);
 
     // Node.js unpacked onto the drive with the stick's own tar and xz first: a small Debian may have no xz, and inside
-    // the chroot there is no network to fetch it (the installer then uses this copy as it is).
+    // the chroot there is no network to fetch it (the installer then uses this copy as it is). Unpacked again when the
+    // one there came from another tarball (an older Node), or was never finished (no mark): a re-run starts over.
     const nodeDir = join(TARGET, 'opt', 'tomlin-medium', 'node');
-    if (!existsSync(join(nodeDir, 'bin', 'node'))) {
-      const tarball = readdirSync(join(STICK, 'tomlin', 'downloads')).find(f => /^node-v.*-linux-x64\.tar\.xz$/.test(f));
+    const tarball = readdirSync(join(STICK, 'tomlin', 'downloads')).find(f => /^node-v.*-linux-x64\.tar\.xz$/.test(f));
+    if (nodeStale(nodeDir, tarball)) {
+      rmSync(nodeDir, { recursive: true, force: true });
       mkdirSync(nodeDir, { recursive: true });
       if (!tarball || !run('tar', ['--strip-components=1', '-xJf', join(STICK, 'tomlin', 'downloads', tarball), '-C', nodeDir]).ok) {
         say('Node.js could not be unpacked from the stick onto the drive. On the admin PC, mint the stick again.');
         return false;
       }
+      writeFileSync(join(nodeDir, NODE_MARK), `${tarball}\n`);
     }
 
     say('');

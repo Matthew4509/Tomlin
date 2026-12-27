@@ -30,6 +30,8 @@ using System.Windows.Forms;
 class Info
 {
     public string Version = "", Installed = "", Root = "", Exe = "", Home = "", Vcrt = "ok", Rule = "no", Autostart = "no", User = "";
+    // Desktop: a TOMLIN shortcut is on the desktop now. Running: the installed TOMLIN runs now (an update closes it).
+    public string Desktop = "", Running = "no";
     // When a copy is installed: where it was found, the words of the first page, the choices (key, label), the one
     // ticked at the start ("" = none) and what Uninstall removes and keeps. All from src/installer.ts windowMenu.
     public string Found = "", Intro = "", Pick = "", Removes = "";
@@ -107,7 +109,7 @@ class Wizard : Form
     TextBox folderBox, log;
     CheckBox cDesktop, cAutostart, cFirewall, cVcrt, cLaunch, cRemoveRule;
     ProgressBar bar;
-    Label finishText, welcomeText, optionsNote;
+    Label finishText, welcomeText, runningNote;
     bool running, failed;
     string lastLines = "";
 
@@ -137,7 +139,10 @@ class Wizard : Form
                 // A test hook: unpack, check, say so by the exit code.
                 try { Unpack(off, len, hash, extractTo, delegate(string s) { }); return 0; } catch (Exception) { return 3; }
             }
-            temp = Path.Combine(Path.GetTempPath(), "TS" + (Process.GetCurrentProcess().Id % 100000));
+            // A random name kept short (long paths inside the release must still fit), emptied first: files a killed
+            // run left in a folder of the same name are never taken in.
+            temp = Path.Combine(Path.GetTempPath(), "TS" + Guid.NewGuid().ToString("N").Substring(0, 6));
+            try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch (Exception) { }
             string error = null, top = null;
             Splash sp = new Splash();
             Thread worker = new Thread(delegate()
@@ -158,13 +163,33 @@ class Wizard : Form
             src = top;
             node = File.Exists(Path.Combine(src, "runtime\\node\\node.exe")) ? Path.Combine(src, "runtime\\node\\node.exe") : "node";
         }
-        if (string.IsNullOrEmpty(node) || string.IsNullOrEmpty(src) || !File.Exists(Path.Combine(src, "tools\\install.ts"))) { RemoveTemp(temp); return 9; }
+        // 9 = "the .cmd then uses the console" (Install TOMLIN.cmd). The one-file exe has no .cmd behind it, so it says why
+        // it stops and the way on, instead of ending without a word.
+        if (string.IsNullOrEmpty(node) || string.IsNullOrEmpty(src) || !File.Exists(Path.Combine(src, "tools\\install.ts"))) { CannotRun(temp, "its install files are not there"); RemoveTemp(temp); return 9; }
         Wizard w;
-        try { w = new Wizard(); } catch (Exception) { RemoveTemp(temp); return 9; }
+        try { w = new Wizard(); } catch (Exception e) { CannotRun(temp, e.Message == "no status" ? "it started, but said nothing back" : e.Message); RemoveTemp(temp); return 9; }
         if (shots != null) { w.Shots(shots); RemoveTemp(temp); return 0; }
         Application.Run(w);
         RemoveTemp(temp);
         return w.failed ? 1 : 0;
+    }
+
+    /**
+     * The one-file setup (temp set) could not run the Node.js it carries from the temp folder: said in a message box, with
+     * the likely causes and the way on. Started by Install TOMLIN.cmd (no temp) it stays quiet: the .cmd then uses the console.
+     */
+    static void CannotRun(string temp, string why)
+    {
+        if (string.IsNullOrEmpty(temp)) return;
+        string zip = (string.IsNullOrEmpty(src) ? "tomlin-<version>" : Path.GetFileName(src.TrimEnd('\\'))) + ".zip";
+        MessageBox.Show(
+            "TOMLIN setup could not run the Node.js it carries (" + why + ").\r\n\r\n" +
+            "Windows or another program stopped a program in the temp folder (" + Path.GetTempPath().TrimEnd('\\') + "). " +
+            "This happens on a company or school PC whose rules block programs there, with a virus scanner that holds a new file, " +
+            "or with Smart App Control.\r\n\r\n" +
+            "Nothing was installed. To install anyway, download " + zip + " from the same place as this setup file, unzip it, " +
+            "and run Install TOMLIN.cmd in that folder.",
+            "TOMLIN setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     static void RemoveTemp(string dir)
@@ -288,6 +313,7 @@ class Wizard : Form
             if (k == "version") r.Version = v; else if (k == "installed") r.Installed = v; else if (k == "root") r.Root = v;
             else if (k == "exe") r.Exe = v; else if (k == "home") r.Home = v; else if (k == "vcrt") r.Vcrt = v;
             else if (k == "rule") r.Rule = v; else if (k == "autostart") r.Autostart = v; else if (k == "user") r.User = v;
+            else if (k == "desktop") r.Desktop = v; else if (k == "running") r.Running = v;
             else if (k == "found") r.Found = v; else if (k == "intro") r.Intro = v.Replace("|", "\r\n"); else if (k == "pick") r.Pick = v; else if (k == "removes") r.Removes = v;
             else if (k == "choice") { int bar = v.IndexOf('|'); if (bar > 0) r.Choices.Add(new string[] { v.Substring(0, bar), v.Substring(bar + 1) }); }
         });
@@ -411,9 +437,10 @@ class Wizard : Form
         if (!installedNow)
         {
             pFolder = new Panel();
-            Text2(pFolder, "TOMLIN will be installed in this folder. To use another, type its path or press Browse.", 26, 22, 548, 40);
-            folderBox = new TextBox(); folderBox.Text = info.Root; folderBox.SetBounds(26, 70, 450, 24); pFolder.Controls.Add(folderBox);
-            Button browse = new Button(); browse.Text = "Browse..."; browse.SetBounds(484, 68, 90, 28); pFolder.Controls.Add(browse);
+            Text2(pFolder, "Choose the location to install Tomlin:", 26, 22, 548, 22);
+            folderBox = new TextBox(); folderBox.Text = info.Root; folderBox.SetBounds(26, 50, 360, 24); pFolder.Controls.Add(folderBox);
+            Button browse = new Button(); browse.Text = "Browse..."; browse.SetBounds(394, 48, 90, 28); pFolder.Controls.Add(browse);
+            Button reset = new Button(); reset.Text = "Default"; reset.SetBounds(492, 48, 82, 28); pFolder.Controls.Add(reset);
             browse.Click += delegate
             {
                 FolderBrowserDialog d = new FolderBrowserDialog();
@@ -421,30 +448,39 @@ class Wizard : Form
                 d.ShowNewFolderButton = true;
                 if (d.ShowDialog(this) == DialogResult.OK) folderBox.Text = d.SelectedPath.TrimEnd('\\').Length <= 3 ? Path.Combine(d.SelectedPath, "TOMLIN") : d.SelectedPath;
             };
-            Text2(pFolder, "The folder must be new or empty. It is made for you if it does not exist. Your chats, staff, pictures and models are not kept here; they stay in " + info.Home + ".", 26, 112, 548, 60);
-            Button reset = new Button(); reset.Text = "Use the standard folder"; reset.SetBounds(26, 182, 170, 28); pFolder.Controls.Add(reset);
+            Text2(pFolder, "Note: The folder must be either new or empty.", 26, 90, 548, 22);
+            Text2(pFolder, "Work done (where relevant) is saved to " + info.Home + ".", 26, 120, 548, 40);
             reset.Click += delegate { folderBox.Text = info.Root; };
             pageOf["folder"] = pFolder;
         }
 
         pOptions = new Panel();
-        Text2(pOptions, "Choose what setup adds. You can change all of these later in TOMLIN.", 26, 18, 548, 24);
-        cDesktop = Check(pOptions, "Put a TOMLIN shortcut on the desktop", 52, true, 24);
-        cAutostart = Check(pOptions, "Start TOMLIN when I sign in to Windows (for a PC that lends its models to others)", 82, info.Autostart == "yes", 24);
-        int oy = 112;
-        if (info.Rule == "no")
-        {
-            cFirewall = Check(pOptions, "This is a worker PC my other PCs will use: add the firewall rule (Windows asks you to allow it; only PCs on your home network get in)", oy, true, 44);
-            oy += 54;
-        }
+        Text2(pOptions, "Additional options:", 26, 14, 548, 22);
+        // Nothing is ticked on a new install; an update keeps a desktop shortcut that is there now (one deleted stays deleted).
+        cDesktop = Check(pOptions, "Install shortcut to desktop", 38, installedNow && info.Desktop != "no", 24);
+        int oy = 66;
         if (info.Vcrt != "ok")
         {
             cVcrt = Check(pOptions, info.Vcrt == "missing"
-                ? "Download the Microsoft Visual C++ Runtime (about 19 MB, from Microsoft). Without it TOMLIN opens but no model loads."
-                : "Update the Microsoft Visual C++ Runtime (about 19 MB, from Microsoft). The one on this PC is older than the model runners need.", oy, true, 44);
-            oy += 54;
+                ? "Download the Microsoft Visual C++ Runtime (about 19 MB, from Microsoft; requires Windows admin user). Without it TOMLIN opens but no model loads."
+                : "Update the Microsoft Visual C++ Runtime (about 19 MB, from Microsoft; requires Windows admin user). The one on this PC is older than the model runners need.", oy, true, 40);
+            oy += 44;
         }
-        optionsNote = Text2(pOptions, "Nothing here needs an administrator account.", 26, oy + 6, 548, 24);
+        Text2(pOptions, "For PCs that are headless, and/or nodes:", 26, oy + 6, 548, 22);
+        oy += 30;
+        cAutostart = Check(pOptions, "Launch Tomlin on startup (recommended for nodes)", oy, info.Autostart == "yes", 24);
+        oy += 28;
+        if (info.Rule == "no")
+        {
+            // Not ticked: a PC used on its own needs no open port, and the tick asks Windows for an administrator. A worker
+            // PC ticks it here, or adds it later with the line the "Can other PCs reach this one?" Check on This PC shows.
+            cFirewall = Check(pOptions, "Add firewall rule to allow PC to PC connection on your network (requires Windows admin user)", oy, false, 40);
+            oy += 44;
+        }
+        Text2(pOptions, "Note: All this can be changed later within Tomlin settings, if unsure, leave it unticked for now.", 26, oy + 6, 548, 36);
+        oy += 40;
+        runningNote = Text2(pOptions, "TOMLIN is running now: setup closes it first. An answer being written, a download or a copy to a drive is cut; close TOMLIN yourself first to let them finish.", 26, oy + 2, 548, 36);
+        runningNote.Visible = false;
         pageOf["options"] = pOptions;
 
         if (installedNow)
@@ -484,12 +520,11 @@ class Wizard : Form
         next.Text = n == beforeRun ? Verb() : n == "finish" ? "Finish" : "Next >";
         if (n == "welcome")
         {
-            string who = info.User.Length > 0 ? "for " + info.User : "for you";
             if (!installedNow)
             {
                 title.Text = "Welcome to TOMLIN setup";
                 subtitle.Text = "Version " + info.Version;
-                welcomeText.Text = "This installs TOMLIN " + info.Version + " " + who + " only, with its own copy of Node.js. It needs no administrator account.\r\n\r\nYour chats, staff, pictures and models are kept in " + info.Home + " and are never touched by setup.\r\n\r\nClick Next to carry on.";
+                welcomeText.Text = "TOMLIN lets you run AI locally on your PC, connect to, or set up as a node, or connect as a guest to an existing network.\r\n\r\nClick Next to continue.";
             }
             else
             {
@@ -499,11 +534,12 @@ class Wizard : Form
                 next.Enabled = mode.Length > 0;
             }
         }
-        else if (n == "folder") { title.Text = "Where to install"; subtitle.Text = "TOMLIN goes in one folder, for you only."; }
+        else if (n == "folder") { title.Text = "Folders"; subtitle.Text = "Where TOMLIN is installed, and where your work is saved."; }
         else if (n == "options")
         {
             title.Text = "Options";
             subtitle.Text = mode == "update" ? Verb() + " TOMLIN " + info.Installed + (info.Installed == info.Version ? "" : " to " + info.Version) + " in the same folder" : "Shortcuts and start-up.";
+            runningNote.Visible = mode == "update" && info.Running == "yes";
         }
         else if (n == "confirm") { title.Text = "Uninstall TOMLIN " + info.Installed + "?"; subtitle.Text = "Your chats, staff, pictures and models are kept."; }
         else if (n == "progress")
@@ -519,7 +555,7 @@ class Wizard : Form
             {
                 title.Text = "Setup did not finish";
                 subtitle.Text = "Nothing is lost: your chats and models were not touched.";
-                finishText.Text = "Setup stopped. The last lines it showed:\r\n\r\n" + lastLines + "\r\n\r\nClose this window, fix the cause, then run Install TOMLIN again. Nothing was started.";
+                finishText.Text = "Setup stopped. The last lines it showed:\r\n\r\n" + lastLines + "\r\n\r\nClose this window, fix the cause, then run TOMLIN setup again. Nothing was started.";
                 cLaunch.Visible = false; next.Text = "Close";
             }
             else if (mode == "uninstall")
@@ -533,7 +569,9 @@ class Wizard : Form
             {
                 title.Text = mode == "repair" ? "TOMLIN is repaired" : "TOMLIN is installed";
                 subtitle.Text = "Version " + (mode == "repair" ? info.Installed : info.Version);
-                finishText.Text = "TOMLIN is in " + info.Root + ".\r\n\r\nStart it from the Start menu (or the desktop shortcut). It runs by the clock: its icon there opens it again or quits it.\r\n\r\nYour chats, staff, pictures and models are in " + info.Home + ".";
+                finishText.Text = mode == "repair"
+                    ? "TOMLIN is in " + info.Root + ".\r\n\r\nStart it from the Start menu (or the desktop shortcut). It runs by the clock: its icon there opens it again or quits it.\r\n\r\nYour chats, staff, pictures and models are in " + info.Home + "."
+                    : "TOMLIN is now installed to: " + info.Root + ".\r\n\r\nStart Tomlin, and use the getting started guide to set up and run your first local model.";
                 cLaunch.Visible = true;
             }
         }

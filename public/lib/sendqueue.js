@@ -5,7 +5,8 @@
 'use strict';
 
 /**
- * @typedef {{ id: number, message: string, from: string, picture: string | null }} QueuedMessage
+ * @typedef {{ id: number, message: string, from: string, picture: string | null, draft?: string }} QueuedMessage
+ * `draft`: the page's words while the message is open in its Edit box (chatview.js); the queue holds at it until Save or Back.
  * @typedef {{ items: QueuedMessage[], paused: boolean, why: string, next: number }} SendQueue
  */
 
@@ -67,4 +68,14 @@ function queueLine(item, max = 80) {
   return line.length > max ? `${line.slice(0, max - 1)}…` : more ? `${line} …` : line;
 }
 
-if (typeof globalThis !== 'undefined') Object.assign(globalThis, { newSendQueue, queueAdd, queueEdit, queueCancel, queueFront, queueTake, queuePause, queueResume, queueLine });
+/**
+ * The messages typed for the queue's Add to the queue box: one message per line, each line its own message with its own
+ * words, in the order typed; empty lines are left out.
+ * @param {string} text
+ * @returns {string[]}
+ */
+function queueLinesOf(text) {
+  return String(text ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+}
+
+if (typeof globalThis !== 'undefined') Object.assign(globalThis, { newSendQueue, queueAdd, queueEdit, queueCancel, queueFront, queueTake, queuePause, queueResume, queueLine, queueLinesOf });

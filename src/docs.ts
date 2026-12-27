@@ -13,6 +13,7 @@ import { extname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { writeAtomic } from './atomic.ts';
 import { fenceData, guardData, stripInvisible } from './promptscan.ts';
+import { notSaved } from './log.ts';
 
 export const MAX_DOC_BYTES = 25 * 1024 * 1024;
 export const MAX_DOCS = 8;
@@ -392,8 +393,17 @@ export async function readDoc(name: string, bytes: Uint8Array, at = new Date().t
     // Each pictures-only page's picture, made into a file as it comes (a picture that cannot be made is left out).
     const made = new Map<number, Awaited<ReturnType<typeof encodePicture>>>();
     const making: Promise<void>[] = [];
+    // At most two pictures are encoded at once; the rest wait their turn (each lane runs its pictures one after another).
+    const lanes: Promise<void>[] = [Promise.resolve(), Promise.resolve()];
+    let turn = 0;
     try {
-      pages = await pdfPages(bytes, false, { pictures: (page, p) => void making.push(encodePicture(p).then(x => void made.set(page, x), () => undefined)) });
+      pages = await pdfPages(bytes, false, {
+        pictures: (page, p) => {
+          const lane = turn++ % lanes.length;
+          lanes[lane] = lanes[lane].then(() => encodePicture(p).then(x => void made.set(page, x), () => undefined));
+          making.push(lanes[lane]);
+        },
+      });
     } catch (e) {
       const why = (e as Error).message;
       throw new Error(/password/i.test(why) ? 'it is locked with a password: open it, save a copy without the password, and drop that' : /^it /.test(why) ? why : `it could not be read as a PDF (${why})`);
@@ -426,13 +436,14 @@ export async function readDoc(name: string, bytes: Uint8Array, at = new Date().t
 /**
  * How a text file's characters are written: UTF-16 when it starts with that mark (Windows PowerShell 5.1's ">" and
  * Notepad's "Unicode" save it so), or when, with no mark, nearly every other byte is a zero (UTF-16 English text);
- * UTF-8 else. Read as UTF-8, UTF-16 is full of zero bytes and was refused as "not plain text".
+ * UTF-8 else, or Windows-1252 when the bytes are not good UTF-8. Read as UTF-8, UTF-16 is full of zero bytes and was
+ * refused as "not plain text".
  */
-export function textCoding(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be' {
+export function textCoding(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be' | 'windows-1252' {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
   const n = Math.min(bytes.length, 4096) & ~1;
-  if (n < 8) return 'utf-8';
+  if (n < 8) return utf8OrAnsi(bytes);
   let evenZero = 0;
   let oddZero = 0;
   for (let i = 0; i < n; i += 2) {
@@ -442,7 +453,20 @@ export function textCoding(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be'
   const half = n / 2;
   if (oddZero > half * 0.6 && evenZero < half * 0.05) return 'utf-16le';
   if (evenZero > half * 0.6 && oddZero < half * 0.05) return 'utf-16be';
-  return 'utf-8';
+  return utf8OrAnsi(bytes);
+}
+
+/**
+ * UTF-8 when the bytes are good UTF-8, else Windows-1252: Excel's "CSV (Comma delimited)" and older Notepad save in
+ * the PC's ANSI page, and read as UTF-8 every pound sign and accented letter in them turned into a replacement mark.
+ */
+function utf8OrAnsi(bytes: Uint8Array): 'utf-8' | 'windows-1252' {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return 'utf-8';
+  } catch {
+    return 'windows-1252';
+  }
 }
 
 /** A read doc's page pictures (file name -> bytes), until Docs.add writes them beside it: never in its .json. */
@@ -519,9 +543,14 @@ export function words(text: string): string[] {
 /** Page numbers a message asks for: "page 31", "p. 31", "pages 4-6", "pp 4 and 5". */
 export function pagesAsked(message: string): number[] {
   const out = new Set<number>();
-  for (const m of message.matchAll(/\b(?:pages?|pp?\.?)\s*(\d{1,4})(?:\s*(?:-|–|to|and|&)\s*(\d{1,4}))?/gi)) {
+  for (const m of message.matchAll(/\b(?:pages?|pp?\.?)\s*(\d{1,4})(?:\s*(-|–|to|and|&)\s*(\d{1,4}))?/gi)) {
     const a = Number(m[1]);
-    const b = m[2] ? Number(m[2]) : a;
+    const b = m[3] ? Number(m[3]) : a;
+    // "pages 3 and 9" (or "3 & 9") is two pages, not 3 to 9.
+    if (m[2] && /^(?:and|&)$/i.test(m[2])) {
+      out.add(a).add(b);
+      continue;
+    }
     for (let p = Math.min(a, b); p <= Math.max(a, b) && p - Math.min(a, b) < 20; p++) out.add(p);
   }
   return [...out];
@@ -917,7 +946,7 @@ export class Docs {
   async copy(fromChat: string, toChat: string): Promise<void> {
     for (const d of await this.all(fromChat)) {
       await mkdir(this.folder(toChat), { recursive: true });
-      for (const p of d.pictures ?? []) if (p.file) await copyFile(join(this.folder(fromChat), p.file), join(this.folder(toChat), p.file)).catch(() => undefined);
+      for (const p of d.pictures ?? []) if (p.file) await copyFile(join(this.folder(fromChat), p.file), join(this.folder(toChat), p.file)).catch(notSaved('docs', p.file, 'ENOENT'));
       await this.add(toChat, d);
     }
   }

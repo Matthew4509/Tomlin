@@ -242,9 +242,11 @@ export function startPeerSync(): void {
 /**
  * A cluster this PC stays out of, run by its loader (src/jobrun/peercluster.ts): the loader is introduced to each other
  * member for the cluster (a pair's other scopes are kept), both are sent their halves now, and the loader is told which
- * members to borrow from. `on` false switches it off on that loader. Returns '' when done, else why not in plain words.
+ * members to borrow from, and whether this PC chose Not encrypted for the cluster (`plain`: that loader then asks its
+ * lenders for unencrypted streams, all or nothing). `on` false switches it off on that loader. Returns '' when done, else
+ * why not in plain words.
  */
-export async function clusterOnLoader(loaderId: string, members: string[], on: boolean): Promise<string> {
+export async function clusterOnLoader(loaderId: string, members: string[], on: boolean, plain = false): Promise<string> {
   const remotes = await admins();
   const loader = remotes.find(r => r.id === loaderId);
   if (!loader) return 'the PC chosen to load the model is no longer linked here.';
@@ -279,7 +281,7 @@ export async function clusterOnLoader(loaderId: string, members: string[], on: b
     await Promise.all([loader, ...others.map(id => remotes.find(r => r.id === id)!)].map(r => sendPeers(r)));
   }
   try {
-    const res = await workerPost(loader, '/worker/cluster-set', { on, members: others }, AbortSignal.timeout(8000));
+    const res = await workerPost(loader, '/worker/cluster-set', { on, members: others, ...(on && plain ? { plain: true } : {}) }, AbortSignal.timeout(8000));
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (res.status === 404) return `"${loader.name}" runs an older TOMLIN that cannot run a cluster for this PC: update it first.`;
     if (!res.ok) return `"${loader.name}" said: ${String(data.error ?? `no (${res.status})`)}`;

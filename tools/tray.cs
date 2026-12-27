@@ -27,6 +27,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -72,7 +73,7 @@ static class TomlinTray
             copyDir = AnyCopy();
             if (copyDir == null)
             {
-                MessageBox.Show("TOMLIN is not installed properly: current.txt in " + installDir + " does not name a copy, and no copy was found beside it. Run \"Install TOMLIN.cmd\" from a TOMLIN zip.", "TOMLIN", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("TOMLIN is not installed properly: current.txt in " + installDir + " does not name a copy, and no copy was found beside it. " + SetupAgain, "TOMLIN", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
             if (MessageBox.Show("TOMLIN is not installed properly: current.txt in " + installDir + " does not name a copy to run.\r\n\r\nRepair the install now? A window shows each step.", "TOMLIN", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) RunRepair();
@@ -117,7 +118,10 @@ static class TomlinTray
         job = MakeJob();
         openOnStart = !quiet;
         // Already running, started another way (Start TOMLIN.cmd in a folder): that one is opened, nothing is started.
-        if (Answers()) AlreadyRunning();
+        // Another program on the port is said, and nothing is opened for it.
+        string holder = Holder();
+        if (holder == "tomlin") AlreadyRunning();
+        else if (holder == "other") PortTaken();
         else Start(!quiet);
         Application.ApplicationExit += delegate { if (child != null) { LogLine("TOMLIN was ended because the TOMLIN program by the clock closed."); PlannedStop("because the TOMLIN program by the clock closed"); } Stop(); icon.Visible = false; };
         // Signing out, a restart or a shutdown ends this program and TOMLIN with it: said first, while there is time.
@@ -188,7 +192,8 @@ static class TomlinTray
         }
         catch (Exception ex)
         {
-            Say("TOMLIN could not start: " + ex.Message + ". Install Node.js 22.18 or newer, or run \"Install TOMLIN.cmd\" again.", true);
+            // An install carries its own Node.js (runtime\node): installing one would not help it.
+            Say("TOMLIN could not start: " + ex.Message + ". " + (File.Exists(Path.Combine(copyDir, "runtime", "node", "node.exe")) ? "" : "Install Node.js 22.18 or newer, or ") + "run TOMLIN setup again.", true);
             return;
         }
         if (job != IntPtr.Zero) AssignProcessToJobObject(job, proc.Handle);
@@ -246,7 +251,7 @@ static class TomlinTray
         if (code != 75 && code != 76 && code != 77 && code != 78) LogLine("TOMLIN (process " + proc.Id + ") ended with code " + code + (code == 1 ? "" : " (" + (uint)code + ")") + "; the program by the clock saw it end. Its last lines are in last-run.txt in " + installDir + ".");
         if (code == 75) { Start(false); return; }
         // 77: another TOMLIN runs for this Windows user (src/server/core.ts): that one is opened.
-        if (code == 77 && Answers()) { AlreadyRunning(); return; }
+        if (code == 77 && Holder() == "tomlin") { AlreadyRunning(); return; }
         if (code == 76)
         {
             string next = null;
@@ -267,7 +272,11 @@ static class TomlinTray
                 Start(false);
                 return;
             }
-            Say("TOMLIN was updated, but the new version's folder was not found. Run \"Install TOMLIN.cmd\" again.", true);
+            // The new copy's folder is gone (a virus scanner can take it): this copy starts again, so TOMLIN is never left
+            // down after an update (stable review U3).
+            LogLine("TOMLIN was updated, but the new version's folder was not found" + (next == null ? "" : " (" + next + ")") + ": this version starts again.");
+            icon.ShowBalloonTip(8000, "TOMLIN", "The new version's folder was not found, so this version is starting again. Update again later.", ToolTipIcon.Warning);
+            Start(false);
             return;
         }
         string tail;
@@ -354,18 +363,46 @@ static class TomlinTray
         t.Start();
     }
 
-    /** True when something answers on TOMLIN's port now (any answer: a locked page says 423). */
-    static bool Answers()
+    /**
+     * Who answers on TOMLIN's port now: "tomlin" (any version: its status names its version and panes, or a locked one
+     * says 423 locked, as src/installer.ts isTomlinStatus reads it), "other" (another program), or "none".
+     */
+    static string Holder()
     {
         try
         {
-            HttpWebRequest r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/");
+            HttpWebRequest r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/status");
             r.Timeout = 1500;
+            r.ReadWriteTimeout = 1500;
             r.Proxy = null;
-            using (r.GetResponse()) return true;
+            using (HttpWebResponse a = (HttpWebResponse)r.GetResponse()) return IsTomlin(a) ? "tomlin" : "other";
         }
-        catch (WebException ex) { return ex.Response != null; }
+        catch (WebException ex)
+        {
+            HttpWebResponse a = ex.Response as HttpWebResponse;
+            if (a == null) return "none";
+            using (a) return IsTomlin(a) ? "tomlin" : "other";
+        }
+        catch { return "none"; }
+    }
+
+    static bool IsTomlin(HttpWebResponse a)
+    {
+        string text;
+        try { using (StreamReader rd = new StreamReader(a.GetResponseStream(), Encoding.UTF8)) text = rd.ReadToEnd(); }
         catch { return false; }
+        int code = (int)a.StatusCode;
+        if (code == 200) return Regex.IsMatch(text, "\"version\"\\s*:\\s*\"") && Regex.IsMatch(text, "\"panes\"\\s*:\\s*\\{");
+        if (code == 423) return Regex.IsMatch(text, "\"locked\"\\s*:\\s*true");
+        // TOMLIN's own holding page (src/waitdoor.ts), while it backs up its data on the first start after an update.
+        return code == 503 && Regex.IsMatch(text, "\"busy\"\\s*:\\s*\"starting\"[\\s\\S]*TOMLIN is getting ready");
+    }
+
+    /** Another program answers on TOMLIN's port: said, and nothing is started or opened. */
+    static void PortTaken()
+    {
+        icon.Text = "TOMLIN: port " + port + " in use";
+        Say("Another program uses port " + port + ", so TOMLIN cannot start. Close that program, then press Start it again in this icon's menu.", false);
     }
 
     /** The newest copy beside this program that can repair the install, or null. */
@@ -394,7 +431,7 @@ static class TomlinTray
         string script = Path.Combine(copyDir, "tools\\install.ts");
         if (!File.Exists(script))
         {
-            MessageBox.Show("This copy of TOMLIN (" + copyDir + ") has no repair tool. Run \"Install TOMLIN.cmd\" from a TOMLIN zip.", "TOMLIN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("This copy of TOMLIN (" + copyDir + ") has no repair tool. " + SetupAgain, "TOMLIN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         ProcessStartInfo si = new ProcessStartInfo("cmd.exe", "/c \"\"" + NodeExe(copyDir) + "\" \"" + script + "\" repair & pause\"");
@@ -579,6 +616,9 @@ static class TomlinTray
         }
         catch { }
     }
+
+    /** The way to put an install right that this program cannot: TOMLIN's setup, as it was handed out. */
+    const string SetupAgain = "Run TOMLIN setup again: the TOMLIN-Setup file, or Install TOMLIN.cmd in an unzipped TOMLIN.";
 
     static void Say(string text, bool problem)
     {

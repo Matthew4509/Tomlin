@@ -8,7 +8,7 @@ import { driveAdvice } from '../driveadvice.ts';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { modelParts, partPaths } from '../carry.ts';
-import { type MoveFile, ModelsHome, SPARE, byDrive, clearMoveLeftovers, driveModelFolders, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, oneOnDisk, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
+import { type MoveFile, ModelsHome, SPARE, byDrive, clearMoveLeftovers, driveModelFolders, driveModelsDir, driveKinds, driveOf, drives, drivesKnown, filesToMove, forgetDrives, freeOn, heldByPart, idleMove, kindsKnown, modelFiles, moveFiles, moveModels, oneOnDisk, otherDriveHint, ssdTarget, wholeDrive, type MoveState } from '../modelhome.ts';
 import { isNetworkPath, NETWORK_WHY, overlaps } from '../workspace.ts';
 import { HOME, ROOT, type Routes, chatModels, json, modelsHome } from './core.ts';
 import { foundFirst } from './disk.ts';
@@ -149,7 +149,7 @@ async function view() {
   const all = await drivesHere();
   const dir = modelsHome.dir();
   const missing = modelsHome.missing();
-  const waiting = filesToMove(modelsHome.movable());
+  const waiting = filesToMove(modelsHome.movable(), undefined, dir);
   const free = missing ? null : await freeOn(dir).then(n => (Number.isFinite(n) ? n : null));
   const drive = driveOf(dir);
   return {
@@ -162,7 +162,7 @@ async function view() {
     // Twice this PC's RAM free on the drive is suggested, less than its RAM warned about (src/driveadvice.ts); nothing is stopped.
     advice: missing ? '' : driveAdvice(totalmem(), free, drive, all.find(x => x.drive.toLowerCase() === drive.toLowerCase())?.total ?? null),
     // The models still in a folder used before, which Move brings into the chosen one.
-    toMove: { files: waiting.length, bytes: waiting.reduce((n, f) => n + f.bytes, 0), from: modelsHome.movable().filter(d => filesToMove([d]).length) },
+    toMove: { files: waiting.length, bytes: waiting.reduce((n, f) => n + f.bytes, 0), from: modelsHome.movable().filter(d => filesToMove([d], undefined, dir).length) },
     byDrive: byDrive(modelsHere(), all),
     drives: all,
     move: move?.state ?? idleMove(),
@@ -193,6 +193,10 @@ export async function chooseModelsHome(want: unknown, ownMove = false): Promise<
   // A backup drive's backups folder (src/backups.ts) is never read as models: a backup is not loaded from.
   if (/[\\/]TOMLIN[\\/]backups(?:[\\/]|$)/i.test(dir) || /[\\/]TOMLIN[\\/]?$/i.test(dir)) return { status: 400, body: { error: `${dir} is (or holds) a backup drive's backups folder. Pick another folder for the models, for example ${driveModelsDir(driveOf(dir))}.` } };
   if (chatModels.namedAll().some(o => resolve(o).toLowerCase() === resolve(dir).toLowerCase())) return { status: 400, body: { error: `${dir} is already connected as another program's models folder (Connect). Pick a folder of TOMLIN's own, for example ${driveModelsDir(driveOf(dir))}.` } };
+  // Inside the chat/ (image/, ...) folder of a models folder read now: a Move from that one would walk into what it
+  // moved and put each model a level deeper at every press (outside audit D02 / FL-04). Beside it or above it is fine.
+  const held = heldByPart(dir, [modelsHome.dir(), ...modelsHome.others()]);
+  if (held) return { status: 400, body: { error: `${dir} is inside the ${held.part} folder of ${held.root}, a models folder TOMLIN reads now, so each Move would put the models a folder deeper. Pick a folder outside it: one beside that models folder, or a folder above it (not the top of a drive), is fine.` } };
   forgetDrives();
   const on = (await drives()).find(d => d.drive === driveOf(dir));
   if (on && /^fat(32|16|12)?$/i.test(on.fs)) return { status: 400, body: { error: `${on.drive} is formatted as ${on.fs}, which cannot hold a file bigger than 4 GB, and most models are bigger. Use a drive formatted as exFAT or NTFS (a USB drive can be formatted again in File Explorer; that erases it).` } };
@@ -260,8 +264,16 @@ export const modelHomePost: Routes = {
         job.state.said = `The move stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}. What was moved so far is in the new folder, and the rest is where it was.`;
       }
       // A folder used before that is empty now is not read again, nor one that is the new folder under another name (a
-      // junction or link: Move leaves its files alone, outside audit M2, 17 Dec 2026).
-      for (const d of from) if (d !== modelsHome.usual && (!filesToMove([d]).length || (await oneOnDisk(d, job.state.to)))) modelsHome.forget(d);
+      // junction or link: Move leaves its files alone, outside audit M2, 17 Dec 2026). One that still holds links (Move
+      // leaves them and what they lead to where they are) is still read, so the models there stay listed, and it is said.
+      const links: string[] = [];
+      for (const d of from) {
+        const left: string[] = [];
+        const files = filesToMove([d], left, job.state.to).length;
+        links.push(...left);
+        if (d !== modelsHome.usual && ((!files && !left.length) || (await oneOnDisk(d, job.state.to)))) modelsHome.forget(d);
+      }
+      if (links.length && job.state.state !== 'failed') job.state.said = `${job.state.said} ${links.length === 1 ? '1 link or junction' : `${links.length} links or junctions`} in the old folder (to another folder) ${links.length === 1 ? 'was' : 'were'} left where ${links.length === 1 ? 'it is' : 'they are'}, with what ${links.length === 1 ? 'it leads' : 'they lead'} to: ${links.slice(0, 3).join(', ')}${links.length > 3 ? '…' : ''}.`.trim();
       forgetDrives();
       chatModels.forget();
       void loadShapes().catch(() => undefined);

@@ -11,14 +11,15 @@ import * as carry from '../carry.ts';
 import { pinWhy } from '../runtimes.ts';
 import { BUILD, GB, HOME, ROOT, SECURITY_HEADERS, restartInto, STARTED_AT, VERSION, body, chatModels, hidden, lastUsed, byModel, byStaff, hardware, rescanHardware, json, ledger, meter, notebooks, notifier, runtimes, sampler, speeds, staff, startupOf, store, uptime, workspaceDir, backupsHome } from './core.ts';
 import { scope } from '../meter.ts';
-import { appLock, appLockOn, appPinCheck, hostPinDoor, hostPinDrop, hostKeyHeld, hostKeyTaken, hostPinHeld, recoveryHashes, sameAsLock, updatePinCheck, whenCodesChange } from './locks.ts';
-import { chat, chatCardBytes, chatList, chatFit, chatPlace, connectChat, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerAsked, runnerFor, runnerOptions, runnerUsed, runners, seesPictures } from './panes.ts';
+import { appLock, appLockOn, appPinCheck, hostPinDoor, hostPinDrop, hostKeyFree, hostKeyHeld, hostKeyTaken, hostPinHeld, recoveryHashes, sameAsLock, updatePinCheck, whenCodesChange } from './locks.ts';
+import { chat, chatCardBytes, chatList, chatFit, chatPlace, connectChat, images, loadShapes, main, pictureMemory, rpcBuilds, rpcProgram, runOf, runOn, runnerAsked, runnerFor, earlyUnasked, earlyLoading, runnerOptions, runnerUsed, runners, seesPictures } from './panes.ts';
 import { visionPathFor } from '../capabilities.ts';
 import { dataUrlOf, noVisionWords } from '../askpics.ts';
 import * as panesSlots from './panes.ts';
 import * as picmemory from '../picmemory.ts';
 import { checkBusy, checkState, checkTesting, checkTuneDoor, unsafeWhy } from './runnercheck.ts';
 import { answeringBusy, answersOn, stepAnswers, stopOn } from './answering.ts';
+import { holdPreload } from '../preload.ts';
 import { drawForPc, loadImage, pictureModels, swapImage } from './pictures.ts';
 import { tellJob } from './notices.ts';
 import { cpuHere, memoryNow } from './thispc.ts';
@@ -57,6 +58,7 @@ export function startJobs(): void {
     chatList,
     connectChat,
     runnerFor,
+    sees: seesPictures,
     runOn,
     place: chatPlace,
     loadedChats: () => runners.filter(p => p.view.state === 'connected' && p.view.model).map(p => p.view.model!),
@@ -150,6 +152,7 @@ export function startJobs(): void {
     hostPinHeld,
     hostKeyHeld,
     hostKeyTaken,
+    hostKeyFree,
     hostPinDrop,
     unloadAll: async (still = () => true) => {
       for (const p of [...runners]) if (still() && (p.view.state === 'connected' || p.view.state === 'loading')) await p.disconnect();
@@ -172,6 +175,8 @@ export function startJobs(): void {
     tune: (action, b, by) => (action.startsWith('runner-test-') ? import('./faults.ts').then(m => m.testTuneDoor(action.slice('runner-test-'.length), b, by)) : action.startsWith('runner-check-') ? checkTuneDoor(action.slice('runner-check-'.length), by) : tuneDoor(action, b, by)),
     tuneBusy: () => finderBusy() || checkBusy() || runnerTesting.busy(),
     finderTesting: () => finderTesting() ?? checkTesting(),
+    earlyUnasked: () => earlyUnasked(),
+    earlyLoading: () => earlyLoading(),
     rpcProgram,
     rpcBuilds,
     carry: {
@@ -306,7 +311,16 @@ function startSpeedTest(): void {
     busy: () => {
       const to = lentTo();
       if (to) return `lending to "${to}" now`;
-      if ([...runners, images.pane].some(p => p.view.state === 'connected' || p.view.state === 'loading')) return 'a model is loaded here';
+      // A model loaded early that nobody has asked since is let go for the test (and Load early holds until the next chat):
+      // with Load early on, a model was always loaded, and the test waited all day (26 Dec 2026, every 30 minutes).
+      const early = earlyUnasked();
+      const loaded = [...runners, images.pane].filter(p => p.view.state === 'connected' || p.view.state === 'loading');
+      if (early && loaded.length === 1 && loaded[0] === runnerFor(early) && !answeringBusy(loaded[0] as Parameters<typeof answeringBusy>[0])) {
+        holdPreload();
+        void loaded[0].disconnect().catch(() => undefined);
+        return 'the model loaded early is being let go first';
+      }
+      if (loaded.length) return 'a model is loaded here';
       if (finderBusy() || checkBusy() || runnerTesting.busy()) return 'a runner test is going';
       return '';
     },

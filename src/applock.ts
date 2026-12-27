@@ -5,6 +5,7 @@
 // a restart of TOMLIN, or a browser closed and opened again, starts locked. A lock, not a safe: the files on
 // disk are not encrypted, and deleting data/app-lock.json while TOMLIN is closed takes the PIN away.
 // Linked PCs talk to the worker door (src/jobrun/node.ts, its own port and tokens), which this lock does not touch.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { LockKind } from './lock.ts';
 
@@ -54,11 +55,35 @@ export function gateOf(path: string): 'open' | 'door' | 'shut' {
   return path === '/' || /^\/(lib\/)?[\w.-]+$/.test(path) ? 'open' : 'shut';
 }
 
+/**
+ * The lock door's actions (src/server/locks.ts appLockAction), in two tables (T10). These answer while TOMLIN is locked
+ * (or for a browser that has not opened it): help for a new password, the first lock, "Send host", unlocking, a
+ * recovery code, and locking. 'set' must answer before any lock exists.
+ */
+export const LOCKED_OK_ACTIONS = ['generate', 'strength', 'set', 'ask', 'unlock', 'recover', 'lock'] as const;
+/** These need the app open in this browser: a locked one is answered 423. */
+export const OPEN_ONLY_ACTIONS = ['touch', 'idle', 'codes-new', 'change', 'off'] as const;
+
+/**
+ * A browser call to the API (/api, /v1, /app, the Bridge's API) sent by another site or another port on this PC (S1): a
+ * browser names who asks in Sec-Fetch-Site, also on a plain GET such as an <img> that sends no Origin. TOMLIN's own
+ * page says same-origin, an address typed or a link from outside a browser says none; a program sends none at all (and
+ * an older browser neither), so those pass as before. The preview's frame (/preview/, no origin of its own) and the
+ * page's files are not API paths: a link from anywhere still opens the app.
+ */
+export function otherSiteAsks(path: string, site: string | string[] | undefined, bridgeApi = '/bridge/api/'): boolean {
+  if (site === undefined) return false;
+  const api = path === '/api' || path.startsWith('/api/') || path === '/v1' || path.startsWith('/v1/') || path === '/app' || path.startsWith('/app/') || path.startsWith(bridgeApi);
+  return api && site !== 'same-origin' && site !== 'none';
+}
+
 export class AppLock {
   private tokens = new Set<string>();
   private lastActive = 0;
   private now: () => number;
   idleMinutes = DEFAULT_APP_IDLE;
+  /** How many times it has locked (Lock now, the idle lock, a new PIN): what was given out behind it is made again (T20). */
+  locks = 0;
 
   // A clock that only goes forward (the time since TOMLIN started), not the PC's clock: a PC clock put back (by hand, or
   // by Windows setting it right) never keeps the app open longer than the idle minutes.
@@ -77,7 +102,7 @@ export class AppLock {
 
   /** Locks every browser when nothing has been done for longer than the setting. */
   private idleCheck(): void {
-    if (this.idleMinutes > 0 && this.tokens.size && this.now() - this.lastActive > this.idleMinutes * 60_000) this.tokens.clear();
+    if (this.idleMinutes > 0 && this.tokens.size && this.now() - this.lastActive > this.idleMinutes * 60_000) this.close();
   }
 
   /** Some browser has it open. */
@@ -102,11 +127,41 @@ export class AppLock {
   /** Locks every browser at once (the padlock, a PIN turned off or changed). */
   close(): void {
     this.tokens.clear();
+    this.locks++;
   }
 
   /** Seconds until it locks by itself (0 when it never does or is locked). */
   secondsLeft(): number {
     if (!this.idleMinutes || !this.isOpen()) return 0;
     return Math.max(0, Math.round((this.lastActive + this.idleMinutes * 60_000 - this.now()) / 1000));
+  }
+}
+
+/**
+ * The browser that is answered now: TOMLIN's own page on this PC, opened with the app lock (its cookie's token). Whoever
+ * opened it is taken as this PC's admin until the app locks again (Lock now, the idle lock, a new PIN, a restart), so a
+ * change made from it that asked the app lock PIN again goes through without it. Only the page's own /api calls take a
+ * seat (src/server.ts): linked PCs, guest passes and the worker door never do, and keep their own PINs and keys.
+ * The token is checked again when it is used, so a page locked since has no seat; and only while its answer is still
+ * being made, so a door started from that answer (a server listening from inside it) never inherits it.
+ */
+export class PageSeat {
+  private seats = new AsyncLocalStorage<{ token: string | null; done: () => boolean }>();
+
+  /** Runs one request's answer with an empty seat. */
+  run<T>(fn: () => T): T {
+    return this.seats.run({ token: null, done: () => true }, fn);
+  }
+
+  /** The request being answered is the page, with this token; `done` says its answer has been sent. */
+  take(token: string | null, done: () => boolean): void {
+    const s = this.seats.getStore();
+    if (s) Object.assign(s, { token, done });
+  }
+
+  /** The page answered now is open in `lock` (not locked since it was opened) and its answer is not sent yet. */
+  open(lock: AppLock): boolean {
+    const s = this.seats.getStore();
+    return !!s?.token && !s.done() && lock.check(s.token);
   }
 }

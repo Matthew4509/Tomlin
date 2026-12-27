@@ -107,6 +107,10 @@ export function parseStroke(raw: string): Stroke | { error: string } {
   }
   if (/^(win|windows|meta|super|cmd|command|lwin|rwin)$/.test(key)) return { error: 'The Windows key is never pressed.' };
   if (s.ctrl && s.alt && /^(del|delete|end)$/.test(key)) return { error: 'Ctrl+Alt+Del (and Ctrl+Alt+End in a remote desktop) is never pressed.' };
+  // Keys that leave the window on the list: Start (Ctrl+Esc, and Task Manager with Shift) and the window switchers
+  // (Alt+Tab, Alt+Esc). The front check stops the keys after them, but not the switch itself (helpers audit H13).
+  if (s.ctrl && /^(esc|escape)$/.test(key)) return { error: 'Ctrl+Escape opens Start (and Ctrl+Shift+Escape Task Manager), so it is never pressed.' };
+  if (s.alt && /^(tab|esc|escape)$/.test(key)) return { error: 'Alt+Tab and Alt+Escape switch to another window, so they are never pressed.' };
   if (/^[a-z]$/.test(key)) [s.vk, s.label] = [key.toUpperCase().charCodeAt(0), key.toUpperCase()];
   else if (/^[0-9]$/.test(key)) [s.vk, s.label] = [key.charCodeAt(0), key];
   else if (/^f([1-9]|1[0-2])$/.test(key)) [s.vk, s.label] = [0x6f + Number(key.slice(1)), key.toUpperCase()];
@@ -135,7 +139,9 @@ export function cleanTyped(raw: unknown): { text: string } | { error: string } {
   if (raw === undefined || raw === null || raw === '') return { text: '' };
   if (typeof raw !== 'string') return { error: 'The text to type must be words.' };
   if (raw.length > KEY_TEXT_MAX) return { error: `Not typed: a text over ${KEY_TEXT_MAX} characters is never typed into a window.` };
-  if (/[\u0000-\u001f\u007f]/.test(raw)) return { error: 'Not typed: the text must be one line of plain letters and signs.' };
+  // Marks that change how text reads but show nothing (zero-width, right-to-left) are refused too, so the card
+  // approved reads as what is typed.
+  if (/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(raw)) return { error: 'Not typed: the text must be one line of plain letters and signs.' };
   return { text: raw };
 }
 

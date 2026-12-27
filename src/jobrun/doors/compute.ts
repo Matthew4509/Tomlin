@@ -6,6 +6,7 @@ import * as carry from '../../carry.ts';
 import { appThreads, cleanJob, cpuComputing, runJob, stopJob } from '../../compute.ts';
 import { stopGpuJob } from '../../gpu.ts';
 import { log } from '../../log.ts';
+import { hostLog } from '../../pclog.ts';
 import { inUse } from '../../pcbusy.ts';
 import { availableParallelism } from 'node:os';
 import { d } from '../shared.ts';
@@ -109,14 +110,15 @@ export const compute: Door = async (c, n) => {
   // "Agents may run while I use this PC" setting (src/pcbusy.ts): on for a node unless its owner turned it off.
   const use = await inUse({ node: true }).catch(() => ({ busy: false, why: '' }));
   if (use.busy) return workerJson(res, 409, { error: `"${name}" is in use: ${use.why}.`, code: 'in_use' });
-  const asked = cleanJob(body, appThreads(availableParallelism()));
+  // At most the threads this PC's owner lets apps use ("CPU threads apps may use": all but one unless changed).
+  const asked = cleanJob(body, appThreads(availableParallelism(), n.shareState.computeThreads));
   if ('error' in asked) return workerJson(res, asked.status, { error: asked.error, code: asked.code });
   // The link closing (the host gave up or was stopped) stops the job here too.
   const stop = new AbortController();
   res.once('close', () => { if (!res.writableEnded) stop.abort(); });
   const a = await runJob(asked.job, stop.signal, `link:${who.hash}`);
   if (!a.ok) {
-    log.info('compute', `for "${who.name}": refused or failed (${a.code}): ${a.error}`);
+    log.info('compute', `for ${hostLog(who)}: refused or failed (${a.code}): ${a.error}`);
     return workerJson(res, a.status, { error: a.error, code: a.code });
   }
   doneTally.add(who.name, `module ${a.module}`, a.ms);
@@ -129,6 +131,6 @@ export const computeStop: Door = async (c, n) => {
   if (guest) return n.workerJson(res, 403, { error: 'A guest link runs no compute.', code: 'guest_link' });
   const id = typeof body.job === 'string' ? body.job : '';
   if (!stopJob(id, `link:${who.hash}`) && !stopGpuJob(id, `link:${who.hash}`)) return n.workerJson(res, 404, { error: `No job "${id.slice(0, 20)}" from this PC is running on "${n.shareState.name}".`, code: 'no_job' });
-  log.info('compute', `stopped for "${who.name}": job ${id}`);
+  log.info('compute', `stopped for ${hostLog(who)}: job ${id}`);
   return n.workerJson(res, 200, { ok: true });
 };

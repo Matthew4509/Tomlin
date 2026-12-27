@@ -2,9 +2,10 @@
 // pages point to, and report what does not answer; plus which of the project's own tests to run. The faults become fix
 // steps for the same model (src/jobrun/actions.ts), so the job repairs its own work. The plain rules are here and tested
 // in test/verify.test.ts; starting the program runs workspace code, so a run only does it when the person asked.
-import { spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { connect } from 'node:net';
 import { testEnv } from './checks.ts';
+import { killTree, spawnTree } from './proc.ts';
 import { MAX_STEP_FILES, testFixStep, VERIFY_ROUNDS, type Job, type Step } from './jobs.ts';
 
 export interface Target { method: 'GET' | 'POST'; path: string }
@@ -168,14 +169,17 @@ export async function startAndProbe(cwd: string, start: Start, targets: Target[]
   const free = ports.find(p => !busy.has(p)) ?? 0;
   let out = '';
   let exited = false;
-  let child: ReturnType<typeof spawn>;
+  let child: ChildProcess;
   try {
     // PORT is offered to programs that read it; one that fixes its own port is found among `ports`.
-    child = spawn(start.exe, start.args, { cwd, shell: start.shell ?? false, windowsHide: true, env: { ...testEnv(process.env), PORT: String(free || 8000), FORCE_COLOR: '0' } });
+    child = spawnTree(start.exe, start.args, { cwd, shell: start.shell ?? false, env: { ...testEnv(process.env), PORT: String(free || 8000), FORCE_COLOR: '0' } });
   } catch (e) {
     return { started: false, port: null, results: [], output: '', error: (e as Error).message };
   }
-  const add = (d: Buffer) => { if (out.length < 3000) out += d.toString('utf8'); };
+  // Decoded per stream, not per chunk: a character split between two chunks comes through whole.
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
+  const add = (d: string) => { if (out.length < 3000) out += d; };
   child.stdout?.on('data', add);
   child.stderr?.on('data', add);
   let spawnError = '';
@@ -185,8 +189,7 @@ export async function startAndProbe(cwd: string, start: Start, targets: Target[]
   const closed = new Promise<void>(resolve => { child.on('close', () => resolve()); child.on('error', () => resolve()); });
   const kill = async () => {
     if (!child.pid || exited) return;
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-    else child.kill('SIGKILL');
+    killTree(child);
     await Promise.race([closed, new Promise(r => setTimeout(r, 4000))]);
     for (let i = 0; i < 20 && free && (await listening(free)); i++) await new Promise(r => setTimeout(r, 150));
   };

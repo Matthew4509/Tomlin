@@ -3,14 +3,16 @@ import { randomUUID } from 'node:crypto';
 import { raiseOn } from '../jobrun/raise.ts';
 import { exists, foundFirst } from './disk.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { TooLarge, dropBody, readBody } from '../bodyread.ts';
 import { log } from '../log.ts';
 import { HalfAnswers } from '../halfanswer.ts';
 import { cleanDocName, Docs, docSection, findParts, MAX_DOC_BYTES, MAX_DOCS, pagesToRead, picturesNote, picturesSaid, readDoc, reviewSection, sourcesLine, wholeSection, wholeText, type SeePage } from '../docs.ts';
 import type { ChatLine } from '../store.ts';
-import { alwaysReasons, ANSWER_CEILING, callingWords, cannotThinkSaid, noAnswerSaid, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop } from '../engine.ts';
+import { alwaysReasons, ANSWER_CEILING, callingWords, cannotThinkSaid, noAnswerSaid, sawReasoning, ContextFull, CONTINUE_ASK, everyFew, NoPrefill, noteTemplate, repeatWatch, streamChat, THINK_SIZES, thinkRoomFit, thinkRoomFor, withContinueAsk, thinksOf, withWorking, type Reading, type ThoughtStop, UNRUN_CALL } from '../engine.ts';
 import * as brains from '../brains.ts';
+import { pcLogId } from '../pclog.ts';
 import { askedPrompt, pictureAsk } from '../chatpic.ts';
 import { isVideographer } from '../clips.ts';
 import { cleanAnswer, roleOf, isPlain, type StaffMember } from '../staff.ts';
@@ -19,32 +21,33 @@ import { excerptOf, guardData, scanText } from '../promptscan.ts';
 import type { ChatInfo } from '../chats.ts';
 import * as nodestaff from '../nodestaff.ts';
 import * as memory from '../memory.ts';
-import { awayFault } from '../farfault.ts';
+import { awayFault, contextFullOf } from '../farfault.ts';
 import { cleanFrom, cleanWritten, markSent, promptFor } from '../sendto.ts';
-import { cleanFoldWait, findInChat, FOLD_WAIT_MAX, isBigRead, leaving, LOG_KINDS, recallLine, sentLines, startIn, SUM_ANSWER_TOKENS, sumAsk, sumInputRoom, type LogKind } from '../layers.ts';
-import { HOME, HOST_OFF, HOST_ON, type Route, type Routes, SECURITY_HEADERS, chatLogs, chatModels, chats, faultWords, json, notebooks, shortName, staff, staffId, store, workspaceDir } from './core.ts';
+import { cleanFoldWait, findInChat, FOLD_WAIT_MAX, isBigRead, leaving, LOG_KINDS, recallLine, sentLines, startIn, SUM_ANSWER_TOKENS, SUM_ASK_AFTER, sumAsk, sumInputRoom, thinSum, type LogKind } from '../layers.ts';
+import { DATA_DIR, HOME, HOST_OFF, HOST_ON, type Route, type Routes, SECURITY_HEADERS, chatLogs, chatModels, chats, faultWords, json, notebooks, shortName, staff, staffId, store, workspaceDir } from './core.ts';
 import { testingWords } from './finder.ts';
-import { chat, chatList, fitsAloneNow, lastUsed, main, maxEngineFor, maxGateNow, maxLoadEta, maxRunOf, maxSpeeds, runOn, runnerAsked, runnerFor, runners, runnerUsed, seesPictures, toolsModels } from './panes.ts';
+import { chat, chatList, fitsAloneNow, lastUsed, main, maxEngineFor, maxGateNow, maxLoadEta, maxRunOf, maxSpeeds, runOn, runnerAsked, runnerFor, runners, runnerUsed, seesPictures, linkedToolGroup, toolsModels } from './panes.ts';
 import { AskPics, dataUrlOf, noVisionWords, PICTURES_HERE_ONLY, PICTURES_SENT, readPicture, type Picture, type PicTurn } from '../askpics.ts';
 import { modelThinkSwitch, visionPathFor } from '../capabilities.ts';
-import { plainModelName } from '../llama.ts';
+import { plainModelName, plainNoToolsWords, startedPlain } from '../llama.ts';
 import { afterAnswer } from '../maxmode.ts';
-import { answeringBusy, askOnce, chatAnswering, chatContext, endAnswer, lastContext, layerAsk, notebooksOf, reserve, setPhase, startAnswer, stopChats, takeChat, takeTurn, workOn } from './answering.ts';
-import { artistPointer, chatPeople, chatPersonHere, chatToSend, openChat, previewsTake, sendTarget, type SendTarget } from './people.ts';
+import { answeringBusy, askOnce, chatAnswering, chatContext, endAnswer, lastContext, layerAsk, notebooksOf, reserve, setPhase, startAnswer, stopChats, stopReason, takeChat, takeTurn, workOn } from './answering.ts';
+import { artistPointer, chatGone, chatPeople, chatPersonHere, chatToSend, openChat, previewsTake, sendTarget, type SendTarget } from './people.ts';
 import { namedChat } from '../chats.ts';
 import { jobRoutes } from './jobs.ts';
-import { newRid, owedLine, type Owed } from '../outbox.ts';
+import { newRid, owedLine, withLiveAnswer, type Owed } from '../outbox.ts';
+import { SaidCache } from '../saidcache.ts';
 import { addOwed, dropOwed, dropOwedFor, notLive, owedList } from './owed.ts';
 import { keepFirstAnswer, saveToOf } from './places.ts';
 import { inScope, staffOfWho } from '../meter.ts';
-import { queueOn } from './queue.ts';
-import { callWords, inCallOrder, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
+import { queueHelper, queueOn } from './queue.ts';
+import { callWords, docSeed, inCallOrder, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
 import * as savePoints from '../savepoints.ts';
 import { ARTIST_LINE, ASK_ARTIST, artistArgs, artistCallWords } from '../artisttool.ts';
-import { FILES_HELD_NOTE, FILE_GROW, FILE_ROUNDS, FILE_TOOLS, FileTurn, NONE_SAVED_NOTE, asksChangeIn, changeClaimed, deniedFor, earlierFilesLine, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { FILES_HELD_NOTE, FILE_GROW, FILE_ROUNDS, FILE_TOOLS, FileTurn, NONE_SAVED_NOTE, NO_BLENDER_NOTE, actionClaimed, asksBlender, noMcpCallNote, NO_SAVE, UNRUN_BLOCK_NOTE, endsInUnrunCall, asksChangeIn, changeClaimed, claimRecheck, owedChange, sameFile, savePath, deniedFor, toolsFor, earlierFilesLine, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, mcpWroteNote, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, tierOf, type Kind, type Permit } from '../permits.ts';
-import { runsOf } from '../helpers.ts';
-import { helperToolFor } from './helpertool.ts';
+import { asksForHelper, checkPicks, claimFollowUps, dismissReplies, dropChatRuns, followUpFor, helperChatLine, helperMarks, HELPER_TOOL, hereNow, isCollected, isFollowUp, lastLeadIndex, markPosted, NO_HELPER_NOTE, runsOf, stopChatRuns, stopRun, type HelperRun, type Picks } from '../helpers.ts';
+import { helperToolFor, recoverLost } from './helpertool.ts';
 import { cardTimer, followUpWords, lateCardWords, latePermits, notYetWords, skippedLine, waitingNote } from '../permitwait.ts';
 import { withLine } from '../screentools.ts';
 import { RESEARCH_BUDGET } from '../notetools.ts';
@@ -52,7 +55,15 @@ import { loadAsk, widenForWeb } from './webctx.ts';
 import { LOOP_WAIT_MS } from '../jobrun/loopask.ts';
 import type { Kit } from '../toolkit.ts';
 import type { RoundsSummary } from '../speedline.ts';
+import { deliveryWords, finished, forLine, type DeliveryRead } from '../delivery.ts';
 import { holdFindings, holdUndo, kitFor } from './tools.ts';
+import { linkedCall, linkedServers, mcpServers } from './mcp.ts';
+import { callHash, MCP_FAR_ROUNDS, MCP_GROW, MCP_ROUNDS, mcpKit, type McpKit } from '../mcp/kit.ts';
+import { RoundRoom, roundRoom } from '../roundroom.ts';
+import { MAX_ROUNDS } from '../jobrun/tooltalk.ts';
+import { claimRecheckMcp } from '../claims.ts';
+import { pageLines, withoutWorkEcho, workCall, workRecord, type WorkCall } from '../lastwork.ts';
+import { PictureShelf, seenNote, type PicsSeen } from '../toolpics.ts';
 import { chatFilesRoot } from './places.ts';
 import * as chatFolders from '../chatfolders.ts';
 import { PICK_CHAT, folderPicker, fromThisPc } from '../folderpick.ts';
@@ -66,6 +77,7 @@ import { PERMIT_DOUBLE_MS, PERMIT_REST_NO, toolsNotice, WEB_OFF_HINT, webOffWord
 import { noticeTitle } from '../faults.ts';
 import * as Q from '../queue.ts';
 import { beatTo } from '../heartbeat.ts';
+import * as sse from '../sse.ts';
 
 /**
  * Why a message was not answered with no model connected: Connect when this PC has a chat model; else where to get
@@ -128,9 +140,31 @@ async function chatInto(to: SendTarget, folder: string): Promise<ChatInfo> {
  * A new message, answered in the chat it names (`to`): never in whichever chat another window opened last. `pic`: a
  * picture sent with it. `folder`: one picked for a new chat before its first message (L14).
  */
-async function chatMessage(res: ServerResponse, message: string, to: SendTarget, from = '', agree = false, think = false, now = false, web = false, scanOk = false, room = 0, max = false, retry = false, pic: Picture | null = null, keeps: MemoryWrites = 'owner', folder = ''): Promise<void> {
+async function chatMessage(res: ServerResponse, ...ask: Parameters<typeof chatMessageBody> extends [unknown, ...infer R] ? R : never): Promise<void> {
+  try {
+    await chatMessageBody(res, ...ask);
+  } catch (e) {
+    // A fault after the stream's head went out and before the answer's own turn began (a chats file held by another
+    // program, the chat list unreadable): the page is told, so its typing bubble goes and its queue stops, never a
+    // stream that just ends with neither an error nor done (stable review S1).
+    log.error('chat', `A chat message failed before its answer began: ${(e as Error).stack ?? e}`);
+    if (res.destroyed || res.writableEnded) return;
+    if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', ...SECURITY_HEADERS });
+    sse.write(res, 'error', { text: chatFaultWords(e) });
+    res.end();
+  }
+}
+
+/** What the page is told when a chat message failed before its answer began (S1). */
+function chatFaultWords(e: unknown): string {
+  const said = faultWords(e);
+  const text = said === (e as Error)?.message ? `Something went wrong here and this message was not answered (${said.replace(/\.$/, '')}).` : `${said} This message was not answered.`;
+  return `${text} Look at the chat after a reload, and send it again if it is not there.`;
+}
+
+async function chatMessageBody(res: ServerResponse, message: string, to: SendTarget, from = '', agree = false, think = false, now = false, web = false, scanOk = false, room = 0, max = false, retry = false, pic: Picture | null = null, keeps: MemoryWrites = 'owner', folder = ''): Promise<void> {
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', ...SECURITY_HEADERS });
-  const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const send = (event: string, data: unknown) => sse.write(res, event, data);
   // A message that looks like a pasted attempt to take a model over (src/promptscan.ts): nothing is saved or sent on until
   // the page has shown it and the owner has ticked that they understand the risks; the page then asks again with scanOk.
   if (!scanOk) {
@@ -145,6 +179,13 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
   // A hire who lived on a linked PC is retired (linked PCs lend only their models): the old chat is kept to read.
   if (nodestaff.parseNodeWho(who)) {
     send('error', { text: nodestaff.RETIRED_NODE_HIRE });
+    return void res.end();
+  }
+  // A chat with someone who has left the team can be read, not carried on: said before the host's own refusal and the
+  // model checks, which would give another reason (the host off, no model loaded) for a hire who is simply gone.
+  const was = to.chat;
+  if (was && !chatPersonHere(was.who)) {
+    send('error', { text: was.who.startsWith('node:') ? nodestaff.RETIRED_NODE_HIRE : was.who === 'manager' ? HOST_OFF : 'The person in this chat is no longer on the team, so it can be read but not carried on. Press "New chat" to talk to someone else.' });
     return void res.end();
   }
   // The host is off for now: someone on the staff answers instead.
@@ -165,8 +206,9 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
   }
   // A picture asked for here is never rewritten by the chat model (its rewrite drifted from what was asked): the app,
   // without a model, queues it for the artist in the person's own words (shown in this chat once drawn, and under Tools,
-  // Pictures), or, for a selfie or when nobody can draw it, says who draws and where.
-  const ask = pictureAsk(message);
+  // Pictures), or, for a selfie or when nobody can draw it, says who draws and where. With a picture sent too ("make one
+  // like this but blue"), it is the chat model's to look at: the artist would get the words without the picture.
+  const ask = pic ? null : pictureAsk(message);
   if (ask) {
     const was0 = to.chat;
     if (was0 && !chatPersonHere(was0.who)) {
@@ -176,9 +218,9 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
     const at = new Date().toISOString();
     const into = await chatInto(to, folder);
     const asked = askedPrompt(message);
-    const queued = asked ? await (await import('./queue.ts')).askArtist({ chat: into.id, prompt: asked, replace: '', forPerson: true }) : '';
+    const queued = asked ? await (await import('./queue.ts')).artistAsked({ chat: into.id, prompt: asked, replace: '', forPerson: true }) : null;
     // No artist, or none with a picture model: who draws and how. Refused by the queue (its words): said as it is.
-    const reply = !queued || /^Not queued:.*Tell the person/.test(queued) ? artistPointer() : queued.replace(/^Not queued: /, 'That picture was not queued: ');
+    const reply = !queued || queued.nobody ? artistPointer() : queued.said.replace(/^Not queued: /, 'That picture was not queued: ');
     send('chat', { chat: into.id });
     const file0 = chats.file(into.id);
     await afterLiveAnswer(into.id, res);
@@ -200,12 +242,6 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
       send('error', { text: why });
       return void res.end();
     }
-  }
-  // A chat with someone who has left the team can be read, not carried on.
-  const was = to.chat;
-  if (was && !chatPersonHere(was.who)) {
-    send('error', { text: was.who.startsWith('node:') ? nodestaff.RETIRED_NODE_HIRE : was.who === 'manager' ? HOST_OFF : 'The person in this chat is no longer on the team, so it can be read but not carried on. Press "New chat" to talk to someone else.' });
-    return void res.end();
   }
   // This PC is a node and a linked PC is using the model this answer would run on (or the one it would push out): asked
   // first, "Using this can impact connected users", and sent only once he ticks I agree. Nothing is saved before that.
@@ -274,7 +310,7 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
     send('done', { text: reply, perSecond: 0, ran: 'written by the app, no model', note: '', saved: !('error' in r) });
     return void res.end();
   }
-  return answerTurn(res, send, { who, member, own, file, openId, mode: 'message', message, from, think, web, room, max, retry, ...(pic ? { picture: pic } : {}), ...(keeps !== 'owner' ? { keeps } : {}) });
+  return answerTurn(res, { who, member, own, file, openId, mode: 'message', message, from, think, web, room, max, retry, ...(pic ? { picture: pic } : {}), ...(keeps !== 'owner' ? { keeps } : {}) });
 }
 
 /**
@@ -284,7 +320,7 @@ async function chatMessage(res: ServerResponse, message: string, to: SendTarget,
 async function afterLiveAnswer(chatId: string, res: ServerResponse): Promise<void> {
   const live = liveAnswers.get(chatId);
   if (!live) return;
-  res.write(`event: status\ndata: ${JSON.stringify({ text: 'An answer is being written in this chat: this goes in under it when it ends.' })}\n\n`);
+  sse.write(res, 'status', { text: 'An answer is being written in this chat: this goes in under it when it ends.' });
   // A line now and then, so the page does not give up while it waits.
   const stop = beatTo(() => [res]);
   try {
@@ -293,6 +329,9 @@ async function afterLiveAnswer(chatId: string, res: ServerResponse): Promise<voi
     stop();
   }
 }
+
+/** A queued message's word when its chat is answering something else (checked before it starts, and again as it starts). */
+export const QUEUE_BUSY = 'That chat is busy answering something else';
 
 /**
  * A message from the queue (src/server/queue.ts), answered with no page open: the same turn as one typed in that chat,
@@ -307,7 +346,7 @@ export async function queuedMessage(chatId: string, message: string, think: bool
   if (!member && !HOST_ON) return { error: HOST_OFF };
   const own = !!member && brains.refsOf(member).length > 0;
   if (!own && (chat.view.state !== 'connected' || !chat.worker.base)) return { error: 'No chat model is loaded for that chat: connect one, then add the message again.' };
-  if (chatAnswering(chatId)) return { error: 'That chat is busy answering something else' };
+  if (chatAnswering(chatId)) return { error: QUEUE_BUSY };
   const verdict = checkMessage(message, { recent: [] });
   if (!verdict.ok) return { error: REFUSAL[verdict.reason] };
   const name = member ? member.name.split(/\s+/)[0] : chatPeople().find(p => p.who === info.who)?.name ?? 'The host';
@@ -320,37 +359,31 @@ export async function queuedMessage(chatId: string, message: string, think: bool
     const drop = Q.runAgain(lines, message, since, qid);
     return drop === 'done' ? lines : lines.filter((_, k) => !drop.includes(k));
   });
-  // The turn writes to a page; here nobody is reading, so what it says is kept to learn how it ended.
-  let buf = '';
+  // The turn's events: here nobody is reading, so what it says is kept to learn how it ended.
   let end: { event: string; data: Record<string, unknown> } | null = null;
-  const sink = {
+  const sink: Follower = {
     destroyed: false,
     writableEnded: false,
     on: () => sink,
-    once: () => sink,
-    writeHead: () => sink,
-    write: (chunk: string) => {
-      buf += chunk;
-      for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
-        const block = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        const ev = /^event: ([\w-]+)/m.exec(block)?.[1] ?? '';
-        const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? '{}') as Record<string, unknown>;
-        if (['done', 'error', 'backup'].includes(ev)) end = { event: ev, data };
-        else onEvent(ev, data);
-      }
-      return true;
-    },
+    // Only the heartbeat writes text to a follower that takes events.
+    write: () => true,
     end: () => {
       sink.writableEnded = true;
       return sink;
+    },
+    event: (ev, said) => {
+      const data = (said ?? {}) as Record<string, unknown>;
+      // The error after a backup card only ends the stream: the card's event says how it ended.
+      if (ev === 'error' && data.backup === true) return;
+      if (['done', 'error', 'backup'].includes(ev)) end = { event: ev, data };
+      else onEvent(ev, data);
     },
   };
   // Cancel or Stop in the queue ends the answer as Stop in the chat does.
   const stop = () => stopChats(a => a.chatId === chatId);
   signal.addEventListener('abort', stop, { once: true });
   try {
-    await answerTurn(sink as unknown as ServerResponse, () => undefined, { who: info.who, member, own, file, openId: chatId, mode: 'message', message, from: 'the queue', ...(qid ? { queued: qid } : {}), ...(on && own ? { on } : {}), think });
+    await answerTurn(sink, { who: info.who, member, own, file, openId: chatId, mode: 'message', message, from: 'the queue', ...(qid ? { queued: qid } : {}), ...(on && own ? { on } : {}), think });
   } finally {
     signal.removeEventListener('abort', stop);
   }
@@ -367,6 +400,16 @@ export async function queuedMessage(chatId: string, message: string, think: bool
  */
 const pickedRoom = (n: unknown): number => THINK_SIZES.find(s => s === n) ?? 0;
 
+/** A tool call's arguments as the model wrote them (JSON), for its card's exact hash; text that is not an object is kept whole. */
+const argsOf = (a: string): Record<string, unknown> => {
+  try {
+    const v: unknown = JSON.parse(a);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : { raw: a };
+  } catch {
+    return { raw: a };
+  }
+};
+
 /** The line shown in a watched chat when its working may be going round in circles (engine.ts AskOpts.loopAsk). */
 export const LOOP_ASK = 'possible loop detected - end now?';
 
@@ -380,7 +423,7 @@ const STOPPED_WORKING: Record<ThoughtStop, string> = {
 const STOPPED_AT_CONTEXT = 'Its working used all the room this chat\'s context leaves for the answer, so it was stopped there and the answer asked for with the working so far. A new chat, or a bigger context in Models, leaves more room.';
 
 /** What the model is asked when a chat has grown large: the handoff that opens the next chat. */
-const HANDOFF_ASK = 'This chat has grown large, so the work carries on in a new chat that will read only what you write now. Write a handoff for it: what we are working on and why; what is decided; what is done (file names, names, numbers, settings); what is still open, and the next step. Short plain sentences and short lists, at most about 400 words. Only facts from this chat: invent nothing, and say plainly when something was left unsure.';
+const HANDOFF_ASK = 'This chat has grown large, so the work carries on in a new chat that will read only what you write now. Write a handoff for it: what we are working on and why; what is decided; what is done (file names, names, numbers, settings); what is still open, and the next step. Copy word for word every name, number and code word the person asked you to keep or remember. Short plain sentences and short lists, at most about 400 words. Only facts from this chat: invent nothing, and say plainly when something was left unsure.';
 
 /**
  * One turn of a chat with the manager or a hire, on this PC or a linked one:
@@ -396,15 +439,15 @@ void halves.recover((chat, change) => store.changeChat(chats.file(chat), change)
   .then(n => { if (n) log.warn('chat', `${n} answer${n === 1 ? '' : 's'} cut off when TOMLIN last closed part way ${n === 1 ? 'was' : 'were'} put in ${n === 1 ? 'its chat' : 'their chats'}, marked as cut off.`); })
   .catch(() => undefined);
 
-async function answerTurn(res: ServerResponse, send: (event: string, data: unknown) => unknown, t: TurnAsk): Promise<void> {
+async function answerTurn(first: Follower, t: TurnAsk): Promise<void> {
   // A closed or reloaded page no longer stops the answer (2.0.31): it carries on and is saved in the chat, and a page
   // that opens this chat follows it from where it is (/api/chat/follow). Stop, emptying or deleting the chat end it.
-  const live = new LiveAnswer(t.openId, res);
+  const live = new LiveAnswer(t.openId, first);
   try {
     // Every model answer under it counts for the chat's project (src/meter.ts), a chat in Default for none, and for the
     // hire it is with.
     const info = await chats.get(t.openId);
-    await inScope({ project: info?.project ?? '', staff: staffOfWho(info?.who), chat: info?.title ?? '' }, () => answerTurnBody(res, live.send, t, live));
+    await inScope({ project: info?.project ?? '', staff: staffOfWho(info?.who), chat: info?.title ?? '' }, () => answerTurnBody(live.send, t, live));
   } catch (e) {
     // A fault outside the answer's own handling (saving the chat, a file held by another program): said, and logged,
     // never a stream that just ends with nothing.
@@ -412,7 +455,10 @@ async function answerTurn(res: ServerResponse, send: (event: string, data: unkno
     // A system fault (a file held, a folder gone) is said in plain words, never with its paths (src/server/core.ts).
     const said = faultWords(e);
     const text = said === (e as Error)?.message ? `Something went wrong here and this turn ended (${said.replace(/\.$/, '')}).` : `${said} This turn ended.`;
-    live.send('error', { text: `${text} Your message is in the chat; send it again if no answer was kept.` });
+    // Said by whether the message went into the chat: a fault before its save (a picture or the chat file that could not
+    // be read or written) never says it is kept when a reload would show it gone (stable review S2).
+    const kept = t.mode !== 'message' || live.saved;
+    live.send('error', { text: `${text} ${kept ? 'Your message is in the chat; send it again if no answer was kept.' : 'Your message was not saved: send it again.'}` });
   } finally {
     // However it ended, the answer as it grew is not needed on disk any more (it is in the chat, or was not kept).
     await halves.end(t.openId);
@@ -430,17 +476,42 @@ type TurnAsk = { who: string; member: StaffMember | undefined; own: boolean; fil
 type MemoryWrites = 'owner' | 'inbox' | 'none';
 
 /**
+ * Who follows a live answer: a page's event stream (a ServerResponse), or the queue, which takes each event as it is
+ * (`event`) and is written only the heartbeat's text.
+ */
+export interface Follower {
+  destroyed: boolean;
+  writableEnded: boolean;
+  write(chunk: string): unknown;
+  end(): unknown;
+  on(event: 'close', fn: () => void): unknown;
+  event?: (event: string, data: unknown) => void;
+}
+/**
  * An answer being written in a chat, kept going for whoever follows it: the page that asked, and a page that opens the
  * chat after a reload. What it has said is kept short (the newest text, status and progress replace the ones before;
  * each holds all of it so far), so a page that comes in late is shown where the answer is now, then follows it.
  */
 export const liveAnswers = new Map<string, LiveAnswer>();
-class LiveAnswer {
+/** How long a turn waits for the answer before it in the same chat to be saved (earlierSaved). */
+export const EARLIER_SAVE_MS = 10_000;
+/** Said when that answer was still not saved: this turn ends rather than write its lines out of order. */
+export const EARLIER_SAVING = 'The answer before this one is still being saved, so this message was not answered (its lines would have landed out of order). Send it again in a moment.';
+export class LiveAnswer {
   private said: { event: string; data: unknown }[] = [];
-  private readonly followers = new Set<ServerResponse>();
+  private readonly followers = new Set<Follower>();
   private readonly ends: (() => void)[] = [];
   /** Finished: a page that comes to follow it now is given what was said, and its stream ends at once. */
   private done = false;
+  /** The answer that was live in this chat when this one began (dropped once it is saved or this one ends). */
+  private before: LiveAnswer | undefined;
+  private closedNow: () => void = () => undefined;
+  /** Resolves when this answer has finished: saved in the chat (or not kept), its followers ended. */
+  readonly closed = new Promise<void>(r => (this.closedNow = r));
+  /** Finished (done, fault, Stop): no card can be put up in it any more (a helper still working alone asks after it). */
+  get finished(): boolean {
+    return this.done;
+  }
   readonly chatId: string;
   /** Answer now (POST /api/chat/answer-now): stops the working and asks for the answer. */
   readonly hurry = new AbortController();
@@ -450,17 +521,25 @@ class LiveAnswer {
   permitId = '';
   /** A new message was sent while the open card waits (B10): the answer carries on without it now, the card stays open. */
   permitSkip: (() => void) | null = null;
+  /**
+   * The open helper card's picks: for its id, the staff ids it offers for each task (the first, then the others), and
+   * where a pick goes. POST /api/chat/permit takes only a pick among them.
+   */
+  permitPicks: { id: string; choices: string[][]; give: (picks: Picks) => void } | null = null;
   answeredAt = 0;
+  /** The new message (or the one asked again) is in the chat file: a fault after this says it is kept (S2). */
+  saved = false;
   /** The open "possible loop detected - end now?" question (true: end now), answered by POST /api/chat/loop. */
   loop: ((end: boolean) => void) | null = null;
   /** Someone has the chat page open on this answer now (the page that asked, or one following it). */
   watched(): boolean {
     return [...this.followers].some(r => !r.destroyed && !r.writableEnded);
   }
-  constructor(chatId: string, first: ServerResponse) {
+  constructor(chatId: string, first: Follower) {
     this.chatId = chatId;
     this.followers.add(first);
     first.on('close', () => this.followers.delete(first));
+    this.before = liveAnswers.get(chatId);
     liveAnswers.set(chatId, this);
     // A line now and then so the client's fetch does not give up ("terminated") while a linked PC loads or reads.
     this.stopBeat = beatTo(() => this.followers);
@@ -471,12 +550,18 @@ class LiveAnswer {
     // The loop question and its end: only the latest is kept, so a page that comes in late shows it only while it is open.
     if (event === 'loopask' || event === 'loopend') this.said = this.said.filter(e => e.event !== 'loopask' && e.event !== 'loopend');
     this.said.push({ event, data });
-    for (const r of this.followers) if (!r.destroyed && !r.writableEnded) r.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    // The event's text is made once, when a page follows (the queue takes the event as it is).
+    let text = '';
+    for (const r of this.followers) {
+      if (r.destroyed || r.writableEnded) continue;
+      if (r.event) r.event(event, data);
+      else r.write((text ||= sse.frame(event, data)));
+    }
   };
   /** A page follows it: what was said so far, then the rest as it comes; its stream ends with the answer. */
   follow(res: ServerResponse) {
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', ...SECURITY_HEADERS });
-    for (const e of this.said) res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`);
+    for (const e of this.said) sse.write(res, e.event, e.data);
     if (this.done) return void res.end();
     this.followers.add(res);
     res.on('close', () => this.followers.delete(res));
@@ -484,16 +569,30 @@ class LiveAnswer {
   once(_event: 'close', fn: () => void) {
     this.ends.push(fn);
   }
+  /**
+   * Waits until the answer that was live in this chat when this one began has finished (saved), at most `ms`. True when
+   * it has (or there was none); false when it is still not saved after that.
+   */
+  async earlierSaved(ms = EARLIER_SAVE_MS): Promise<boolean> {
+    const before = this.before;
+    if (!before || before.done) return (this.before = undefined, true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ok = await Promise.race([before.closed.then(() => true), new Promise<boolean>(r => (timer = setTimeout(() => r(false), ms)))]).finally(() => clearTimeout(timer));
+    this.before = undefined;
+    return ok;
+  }
   finish() {
     this.done = true;
+    this.before = undefined;
     this.stopBeat();
     for (const fn of this.ends.splice(0)) fn();
     for (const r of this.followers) if (!r.writableEnded) r.end();
     if (liveAnswers.get(this.chatId) === this) liveAnswers.delete(this.chatId);
+    this.closedNow();
   }
 }
 
-async function answerTurnBody(res: ServerResponse, send: (event: string, data: unknown) => unknown, t: TurnAsk, live: LiveAnswer): Promise<void> {
+async function answerTurnBody(send: (event: string, data: unknown) => unknown, t: TurnAsk, live: LiveAnswer): Promise<void> {
   const { who, member, own, file, openId, mode, message } = t;
   // The chat this answer is in, said first: a new chat's id is known from here, so Stop reaches it while a model loads.
   send('chat', { chat: openId });
@@ -510,23 +609,47 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const turn = (earlier ?? Promise.resolve()).then(() => ours);
   starting.set(openId, turn);
   await earlier;
+  // A queued message checked the chat was free before it read the chat; a turn of the person's own that began in that
+  // gap is theirs, so the queued one gives way (the queue's line says so) instead of stopping it as a next message would.
+  if (t.from === 'the queue' && (earlier || chatAnswering(openId))) {
+    started();
+    if (starting.get(openId) === turn) starting.delete(openId);
+    send('error', { text: QUEUE_BUSY });
+    return;
+  }
+  const ac = new AbortController();
   const history = await (async () => {
     try {
-      stopChats(a => a.chatId === openId);
-      // The answer stopped here saves what it had written first (up to 10 s), so lines never land out of order, and this
-      // turn reads the chat as it is after it.
-      for (let i = 0; i < 100 && chatAnswering(openId); i++) await new Promise(r => setTimeout(r, 100));
-      return await store.chat(file);
+      // Said so when it stopped that answer before it began: "Stopped by your next message", not a bare "Stopped".
+      stopChats(a => a.chatId === openId, 'next-message');
+      // Listed from here (S1-04), so a Stop pressed while the answer before it saves is not lost: this turn ends too.
+      startAnswer(ac, openId, who);
+      // The answer stopped here saves what it had written first, so lines never land out of order, and this turn reads
+      // the chat as it is after it. Still not saved after EARLIER_SAVE_MS: this turn ends instead (said, and logged).
+      if (!(await live.earlierSaved())) {
+        log.warn('chat', `A message was not answered: the answer before it in that chat was still being saved after ${EARLIER_SAVE_MS / 1000} s.`);
+        return null;
+      }
+      const lines = await store.chat(file);
+      // Continue: helper lines that came in after the cut answer are left out of this turn, so the cut answer is the last
+      // turn and the model goes on from inside it (they are read again from the next message on).
+      return mode === 'continue' ? lines.slice(0, lastLeadIndex(lines) + 1) : lines;
     } catch (error) {
+      endAnswer(ac);
       started();
       if (starting.get(openId) === turn) starting.delete(openId);
       throw error;
     }
   })();
+  if (!history) {
+    endAnswer(ac);
+    started();
+    if (starting.get(openId) === turn) starting.delete(openId);
+    send('error', { text: EARLIER_SAVING });
+    return;
+  }
   // Emptied or deleted while this answer is written (Clear, Delete): nothing of it is saved into the chat after that.
   const mark = store.chatMark(file);
-  const ac = new AbortController();
-  startAnswer(ac, openId, who);
   started();
   if (starting.get(openId) === turn) starting.delete(openId);
   // However it ends (done, fault, Stop), the answer leaves the list when it ends; a closed or reloaded page does not end it.
@@ -545,7 +668,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     return t.retry && last?.role === 'assistant' && last.failed && lines.at(-2)?.role === 'user' && lines.at(-2)?.content === message ? [...lines.slice(0, -2), { ...lines.at(-2)!, at: now, refused: undefined }] : [...lines, mine];
   };
   if (mode === 'message') {
+    if (t.retry) live.saved = true;
     const withMine = await store.changeChat(file, lines => again(lines), mark);
+    if (withMine) live.saved = true;
     // The answer is kept on disk as it grows, so a TOMLIN killed part way finds it at its next start (CHAT-S18).
     if (withMine) halves.begin(openId, withMine.length);
   }
@@ -563,7 +688,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const underTest = testingWords(own ? member?.model : main().view.model);
   if (underTest) {
     await fault(underTest);
-    return void res.end();
+    return;
   }
   // Finding the hire's brain may load their model here (Stop still works while it loads).
   let target: Awaited<ReturnType<typeof jobRoutes.hireBrain>> | null = null;
@@ -578,11 +703,15 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         await store.changeChat(file, lines => lines.filter(l => l !== mine && !(l.role === 'user' && l.at === now && l.content === message)), mark);
         const reasons = (error as { reasons?: string[] }).reasons ?? [];
         send('backup', { hire, name: member!.name, why: reasons.join('; '), off: reasons.some(r => /is off|not answering|log off|using it/.test(r)), ...((error as { gone?: boolean }).gone ? { gone: true, suggest: (error as { suggest?: string[] }).suggest ?? [], why: (error as { goneWhy?: string }).goneWhy ?? '', reload: (error as { reload?: unknown }).reload ?? null } : {}), ...(await jobRoutes.backupChoices(member!)) });
-        return void res.end();
+        // The stream still ends on an error, as every answer that did not come does: a script that reads to done or error
+        // saw only the card's event and never an end. `backup` marks it, so the page (which shows the card) and the queue
+        // (which reads the card's event) pass over it.
+        send('error', { text: (error as Error).message, backup: true });
+        return;
       }
       if (ac.signal.aborted) send('error', { text: 'Stopped.' });
       else await fault(faultWords(error));
-      return void res.end();
+      return;
     } finally {
       if (ac.signal.aborted) endAnswer(ac);
     }
@@ -593,7 +722,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // answer (src/webctx.ts); what was changed, or why not, is told in the answer's note.
   const webOn = mode === 'message' && (t.web ?? (await chats.get(openId))?.web ?? false);
   const ctxNotes: string[] = [];
-  if (webOn && (!target || target.here) && !(await toolsWhy(runner))) {
+  if (webOn && (!target || target.here) && !(await toolsWhy(runner, ac.signal))) {
     try {
       const wide = await widenForWeb(runner, text => {
         send('status', { text });
@@ -609,7 +738,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     } catch (error) {
       if (ac.signal.aborted) endAnswer(ac);
       await fault(faultWords(error));
-      return void res.end();
+      return;
     }
   }
   if (!target || target.here) reserve(ac, runner);
@@ -618,7 +747,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     const why = target && !target.here ? PICTURES_HERE_ONLY : seesPictures(runner) ? '' : noVisionWords(runner.view.modelName ?? '', hasVision(runner.view.model));
     if (why) {
       await fault(why);
-      return void res.end();
+      return;
     }
   }
   // The chat's newest pictures go with this turn, each on its own message, when the model here can look at them.
@@ -627,6 +756,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const farRef = target && !target.here ? brains.parseRef(target.ref) : null;
   if (target && farRef?.kind === 'remote') target.pc = brains.pcLabels((await store.settings()).remotes)[farRef.pc] ?? target.pc;
   const ran = target ? `${brains.ranOn(target.pc, target.model)}${target.intern ? ' · intern' : ''}` : brains.ranOn('this PC', runner.view.modelName ?? '');
+  // In the log: the linked PC as its card names it, with its mode (src/pclog.ts); the chat head keeps `ran`.
+  const farLog = target && farRef?.kind === 'remote' ? pcLogId(farRef.pc, target.pc) : '';
+  const ranLog = target && farLog ? `${brains.ranOn(farLog, target.model)}${target.intern ? ' · intern' : ''}` : ran;
   const info = await chats.get(openId);
   // Web on, the model on a linked PC: that PC is asked to run it with a larger context (its owner's run-settings tick).
   if (webOn && target && !target.here) {
@@ -659,14 +791,17 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const docsRoom = memory.docRoom(memory.chatRoom(ctx, ANSWER_CEILING)) - 600;
   // "Review this PDF": the whole document in order, a section at a time when it does not fit (the answer before names
   // the section it reviewed, so "next section" goes on from it).
-  const review = docs.length ? reviewSection(docs, message, docsRoom, [...history].reverse().find(l => l.role === 'assistant')?.sources) : null;
+  const review = docs.length ? reviewSection(docs, message, docsRoom, [...history].reverse().find(l => l.role === 'assistant' && !l.helper)?.sources) : null;
   if (review) send('status', { text: review.note });
   const found = docs.length && !review ? findParts(docs, pagesAskedFirst(message, asked), docsRoom) : [];
   // The context is rebuilt for this turn, sized to the model that answers (src/memory.ts), and thrown away after. A
   // chat of 16K or more is built in layers (src/layers.ts) from the read speed of the model that answers and its fold wait.
   const away = !!target && !target.here;
   const layers = await layerAsk(info, away ? target!.ref : runner.view.model ?? '', away);
-  const build = (squeeze?: number) => chatContext(who, member, history, mode === 'message' ? message : mode === 'handoff' ? HANDOFF_ASK : '', ctx, info?.opening, review ? review.text : found.length ? docSection(found, picturesNote(docs)) : undefined, review ? undefined : wholeSection(docs, docsRoom) ?? undefined, squeeze, layers);
+  // How far a chat refused as too long was built smaller (the refusal's own count against the guess): kept for every
+  // build after it in this turn, the one with a fold's summary on top among them.
+  let squeezed: number | undefined;
+  const build = (squeeze = squeezed) => chatContext(who, member, history, mode === 'message' ? message : mode === 'handoff' ? HANDOFF_ASK : '', ctx, info?.opening, review ? review.text : found.length ? docSection(found, picturesNote(docs)) : undefined, review ? undefined : wholeSection(docs, docsRoom) ?? undefined, squeeze, layers);
   /** A fold (or the first layered turn) changed what sits above the latest messages: kept for the turns after it. */
   const keepSent = async () => {
     if ('layered' in built && built.folded) await chatLogs.setSent(openId, built.sent);
@@ -677,7 +812,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const logBefore = sumsOn ? await chatLogs.read(openId) : null;
   const sentBefore = logBefore?.sent ?? null;
   // Where the newest summary ends: nothing up to there is summed up again.
-  const summedTo = logBefore?.sums.reduce<string | undefined>((m, s) => (!m || s.to > m ? s.to : m), undefined);
+  let summedTo = logBefore?.sums.reduce<string | undefined>((m, s) => (!m || s.to > m ? s.to : m), undefined);
   /** Stop before the answer started, after a fold was kept: what was sent before goes back, so the next turn's fold sums those messages up. */
   const putBackSent = async () => {
     if (sumsOn && 'layered' in built && built.folded) await chatLogs.setSent(openId, sentBefore).catch(() => undefined);
@@ -691,10 +826,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     const savedCtx = (!target || target.here) && runner.view.model ? (await store.settings()).run?.[runner.view.model]?.ctx ?? 0 : 0;
     const next = savedCtx > ctx ? ` A context of ${savedCtx.toLocaleString('en-GB')} is saved for it in Models, used from its next load: press Reconnect (Models), then send this again.` : ' Choose a bigger context for it in Models, or add the text as a document (it is then read whole when it fits, or the parts that match).';
     await fault(`This message is about ${tokens(memory.pieceChars(message))} word-pieces; at the context it runs with here (${ctx.toLocaleString('en-GB')}), ${target?.model || runner.view.modelName || 'this model'} reads about ${tokens(Math.floor(built.room * 0.9))} in one message.${next}`);
-    return void res.end();
+    return;
   }
   lastContext.set(openId, { ctx: built.ctx, at: Date.now(), model: ran });
-  await keepSent();
   // The chat's project's own rules (jobs/<id>/rules.md), on top of the standing rules; left out when they read as an
   // attempt to take a model over (the Project rules card says so).
   const projectRules = (await projectRulesForModel(await workspaceDir(), info?.project).catch(() => null))?.text ?? '';
@@ -707,8 +841,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const before = mode === 'continue' ? history.at(-1)?.content ?? '' : '';
   if (mode === 'continue' && (turns.at(-1)?.role !== 'assistant' || turns.at(-1)?.content !== before)) {
     send('error', { text: 'This answer is too long to carry on with this model\'s context. Ask for the rest in a new message (for example "write the rest, from the last line you wrote").' });
-    return void res.end();
+    return;
   }
+  // Kept only once the ask goes on: a refused Continue leaves the sent point as it was.
+  await keepSent();
   // Think (only for a new message): the model works it out first, when it can; that working counts against the same
   // limit as the answer, so it is given more room. A model that always thinks gets the room whatever was chosen.
   const answering = target ? `${target.model} ${target.ref}` : runner.view.model ?? '';
@@ -723,15 +859,26 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // says neither, which reads as allowed). That PC takes out of a guest's request what it does not allow.
   const guestCaps = linkRef?.kind === 'remote' ? jobRoutes.lastHello(linkRef.pc)?.guest?.caps : undefined;
   // A linked PC that can call this PC's tools (2.0.82 on) gets them all, the web among them, run here: it does not search itself.
-  const farTools = !!target && !target.here && mode === 'message' && jobRoutes.canTools(target.ref) && filesFor(target.model ?? '', member) && guestCaps?.tools !== false;
+  const farTools = !!target && !target.here && mode === 'message' && jobRoutes.canTools(target.ref) && toolsFor(target.model ?? '', member) && guestCaps?.tools !== false;
   const webWhy = !webAsked ? '' : webAway
     ? farTools ? ''
       : guestCaps?.web === false ? `Web is on, but "${target!.pc}" does not let guests use the web, so it answered from what it knows.`
       : jobRoutes.canWeb(target!.ref) || jobRoutes.canTools(target!.ref) ? '' : `Web is on, but "${target!.pc}" runs an older TOMLIN without the web tools, so it answered from what it knows. Update it there (Network, Update).`
-    : await toolsWhy(runner);
+    : await toolsWhy(runner, ac.signal);
+  // A model on a linked PC whose chat format has no place for tools, as this PC knows it (its own copy of the file,
+  // or a test of it run here; src/server/panes.ts linkedToolGroup): told so plainly, as a model of this PC is, and the
+  // web is not sent to it for nothing. A linked PC's hello says nothing of tools per model; one unknown here goes on.
+  const farNoTools = webAway && !farTools && !webWhy && (() => {
+    const at = brains.parseRef(target!.ref);
+    if (at.kind !== 'remote') return false;
+    const h = jobRoutes.lastHello(at.pc);
+    const m = h?.models?.find(x => x.kind !== 'image' && (at.model ? x.id === at.model : x.loaded));
+    return !!m && linkedToolGroup(m.id, m.bytes)?.group === 'none';
+  })();
   const typed = [message, ...history.filter(l => l.role === 'user').map(l => l.content)];
-  // Sites the person named without https:// count as given (src/webtools.ts sitesNamed); a document's do not.
-  const webSeed = [...typed, ...found.map(f => f.part.text), ...typed.flatMap(t => sitesNamed(typeof t === 'string' ? t : ''))];
+  // Sites the person named without https:// count as given (src/webtools.ts sitesNamed); a document's do not, and a
+  // document's full addresses are allowed exactly, never the rest of their site (docSeed, S7-02).
+  const webSeed = [...typed, ...found.map(f => docSeed(f.part.text)), ...typed.flatMap(t => sitesNamed(typeof t === 'string' ? t : ''))];
   const thinkNote = t.think && mode === 'message' && !thinkNow
     ? olderPc ? `"${target!.pc}" runs an older TOMLIN that cannot think first, so this was answered straight away.` : cannotThinkSaid(answering, target?.model || runner.view.modelName || '')
     : '';
@@ -748,9 +895,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const working = { text: '', seconds: 0 };
   const sendThought = everyFew(1000, (text: string, seconds: number) => send('thinking', { text, seconds }));
   // Someone watching this chat (2 Dec 2026): a suspected loop in the working is put to them on a line with two buttons, and
-  // the model keeps working while they decide. The queue has nobody to ask, and with no page open on the answer when the
+  // the model keeps working while they decide. The queue and an app (the app API) have nobody to ask, and with no page open on the answer when the
   // check fires, or no answer in LOOP_WAIT_MS, it is stopped as before (end now). Stop ends it at once, as ever.
-  const attended = !t.queued && t.from !== 'the queue';
+  const attended = !t.queued && t.from !== 'the queue' && !/^the app /.test(t.from ?? '');
   const loopAsk = (seconds: number, over: AbortSignal) => new Promise<boolean>(resolve => {
     if (!live.watched() || over.aborted || ac.signal.aborted) return resolve(true);
     let open = true;
@@ -794,28 +941,42 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     endAnswer(ac);
     if (mode === 'message' || mode === 'continue') send('error', { text: 'Stopped before it started: nothing was written.' });
     else send('error', { text: 'Stopped: the chat is as it was.' });
-    return void res.end();
+    return;
   }
   // A fold with "Sum up what a fold lets go" on: before the oldest messages leave, the same model (here or on the linked
   // PC) is asked once to sum them up; the summary goes above the latest messages from this turn on. It reads only the
   // leaving messages, so a fold takes a little longer (that read and about 300 word-pieces written). Any fault, or no
   // summary: the fold goes on without one and the note under the answer says so. Stop ends the turn as before it started.
   let sumNote = '';
-  if (sumsOn && 'layered' in built && built.folded) {
-    const asked = sumAsk(leaving(history, sentBefore, built.older, summedTo), books.name, sumInputRoom(built.room));
+  const addSumNote = (text: string) => void (text && (sumNote = sumNote ? `${sumNote} ${text}` : text));
+  /** The fold's summary, when this build folded with sums on; true when Stop was pressed while it was written. */
+  const foldSum = async (): Promise<boolean> => {
+    if (!(sumsOn && 'layered' in built && built.folded)) return false;
+    // A model that always thinks first spends its working from the same limit: it is given the working's room too.
+    const sumTokens = SUM_ANSWER_TOKENS + (always ? thinkRoom : 0);
+    // What the summary reads, and what it may write, inside the context (with a margin for the template).
+    const asked = sumAsk(leaving(history, sentBefore, built.older, summedTo), books.name, Math.min(sumInputRoom(built.room), Math.max(3000, (built.ctx - sumTokens - 1024) * memory.CHARS_PER_TOKEN)));
     const here = !target || target.here;
     if (asked && here && !(runner.view.state === 'connected' && runner.worker.base)) {
-      sumNote = 'This answer started a fold, but no model was loaded here to sum up the older messages, so they left without a summary.';
+      addSumNote('This answer started a fold, but no model was loaded here to sum up the older messages, so they left without a summary.');
     } else if (asked) {
       send('status', { text: `Summing up the ${asked.n} older message${asked.n === 1 ? '' : 's'} this fold lets go…` });
-      // A model that always thinks first spends its working from the same limit: it is given the working's room too.
-      const sumTokens = SUM_ANSWER_TOKENS + (always ? thinkRoom : 0);
+      const sumOnce = async (t: typeof asked.turns) => !here
+        ? await target!.brain.chat(t, sumTokens, () => undefined, ac.signal, { plain, noRules: true })
+        : (await streamChat(runner.worker.base!, runner.view.model ?? '', t, () => undefined, ac.signal, sumTokens, { plain, think: false, noRules: true })).text;
       try {
-        const text = !here
-          ? await target!.brain.chat(asked.turns, sumTokens, () => undefined, ac.signal, { plain })
-          : (await streamChat(runner.worker.base!, runner.view.model ?? '', asked.turns, () => undefined, ac.signal, sumTokens, { plain, think: false })).text;
+        let text = await sumOnce(asked.turns);
+        // Too short for what it sums up (a small model that kept to a "reply in one line" in the chat): asked once more.
+        if (text && !ac.signal.aborted && thinSum(text, asked.n)) {
+          send('status', { text: 'The summary came out too short: asking for it once more…' });
+          // A fault on the second try keeps the first summary (it is logged, not said: the fold goes on with it).
+          const again = await sumOnce([...asked.turns, { role: 'assistant', content: text }, { role: 'user', content: `That is too short for ${asked.n} messages. ${SUM_ASK_AFTER}` }]).catch(e => { if (!ac.signal.aborted) log.info('chat', `fold summary asked again: ${faultWords(e)}`); return ''; });
+          if (again && !thinSum(again, asked.n)) text = again;
+        }
         const kept = text && !ac.signal.aborted ? await chatLogs.addSum(openId, { from: asked.from, to: asked.to, n: asked.n, text, by: ran }) : null;
         if (kept) {
+          // Nothing up to here is summed up again in this turn (a chat refused as too long folds once more).
+          summedTo = asked.to;
           // Built again with the summary on top, keeping the same start (as "Send them now" does).
           const foldedTo = built.older;
           await chatLogs.stale(openId);
@@ -826,18 +987,39 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           answerTokens = answerFor();
           // The summary takes room at the top: when the window is small, a few more messages may leave with it.
           const more = 'layered' in built ? built.older - foldedTo : 0;
-          sumNote = `This answer started a fold: ${asked.n} older message${asked.n === 1 ? ' was' : 's were'} summed up by the model (Memory shows the summary)${asked.skipped ? `; ${asked.skipped} older one${asked.skipped === 1 ? '' : 's'} were too many to read with them` : ''}${more > 0 ? `; the summary took room, so ${more} more message${more === 1 ? '' : 's'} left without one (the chat log and Find in this chat still have them)` : ''}.`;
-        } else if (!ac.signal.aborted) sumNote = 'This answer started a fold, but the model wrote no summary for it, so those messages left without one.';
+          addSumNote(`This answer started a fold: ${asked.n} older message${asked.n === 1 ? ' was' : 's were'} summed up by the model (Memory shows the summary)${asked.skipped ? `; ${asked.skipped} older one${asked.skipped === 1 ? '' : 's'} were too many to read with them` : ''}${more > 0 ? `; the summary took room, so ${more} more message${more === 1 ? '' : 's'} left without one (the chat log and Find in this chat still have them)` : ''}.`);
+        } else if (!ac.signal.aborted) addSumNote('This answer started a fold, but the model wrote no summary for it, so those messages left without one.');
       } catch (error) {
-        if (!ac.signal.aborted) sumNote = `This answer started a fold, but its summary could not be written (${faultWords(error).replace(/\.$/, '')}), so those messages left without one.`;
+        if (!ac.signal.aborted) addSumNote(`This answer started a fold, but its summary could not be written (${faultWords(error).replace(/\.$/, '')}), so those messages left without one.`);
       }
-      if (ac.signal.aborted) {
-        await putBackSent();
-        endAnswer(ac);
-        send('error', { text: 'Stopped before it started: nothing was written.' });
-        return void res.end();
-      }
+      if (ac.signal.aborted) return true;
     }
+    return false;
+  };
+  /**
+   * A chat refused as too long (the model counted more word-pieces than the guess) is built again smaller, by that count,
+   * and asked again: the messages that leave with it are summed up as at any fold when sums are on, and said under the
+   * answer when they are not, never cut silently (P1-2, 24 Dec 2026: a Chinese chat at 16K lost its code word so).
+   */
+  const buildSmaller = async (counted: number): Promise<void> => {
+    const olderWas = 'layered' in built ? built.older : 0;
+    squeezed = (0.95 * (built.used / memory.CHARS_PER_TOKEN)) / counted;
+    built = await build();
+    await keepSent();
+    // Stop pressed while it summed: the next ask sees it and ends the turn as a stop does.
+    await foldSum();
+    turns = forModel(built.turns);
+    if (sumsOn && 'layered' in built) return;
+    const left = 'layered' in built ? built.older - olderWas : 0;
+    addSumNote(!('layered' in built)
+      ? 'The chat came to more word-pieces than counted, so its older part was cut down to fit this answer.'
+      : left > 0 ? `The chat came to more word-pieces than counted, so it folded at once: ${left} more older message${left === 1 ? ' is' : 's are'} no longer sent word for word (the chat log and Find in this chat still have them).` : '');
+  };
+  if (await foldSum()) {
+    await putBackSent();
+    endAnswer(ac);
+    send('error', { text: 'Stopped before it started: nothing was written.' });
+    return;
   }
   let shown = '';
   let looped = false;
@@ -846,12 +1028,15 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   /** The chat was emptied or deleted while this was written: nothing is saved, and the page is told why. */
   const gone = () => {
     send('error', { text: 'This chat was emptied (or deleted) while the answer was being written, so the answer was not kept.' });
-    return void res.end();
   };
   let perSecond = 0;
   // This answer's runner timings (every round summed), the seconds to its first word and to the whole answer: kept with the line.
   let roundsSaid: RoundsSummary | null = null;
   let firstWordSaid = 0;
+  /** How a linked PC's answer, or a Max answer's word-pieces, reached this PC (src/delivery.ts); null for any other. */
+  let deliveryRead: DeliveryRead | null = null;
+  /** Whose words those were, for the log line: a linked PC's model, or a Max answer's model here. */
+  let deliveryBy = '';
   const askedAt = Date.now();
   /** The word-pieces this answer wrote (a model here), for the speeds Max mode decides by. */
   let tokens = 0;
@@ -899,6 +1084,31 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const threadOk: Partial<Record<Kind, boolean>> = { files: info?.files === true, web: info?.webOk === true };
   // The newer tools of this answer (src/toolkit.ts): the screen, the laptop helper, git and notes.
   let kit: Kit | null = null;
+  // MCP tools (src/mcp/kit.ts): the servers this answer started are stopped when it ends.
+  let mcp: McpKit | null = null;
+  // Every MCP call of this answer (each round's kit, kept as it is closed), for the tool line under it.
+  const mcpUses: ToolUse[] = [];
+  /** The MCP servers this answer was offered (their names), for the note when it claims work and called none. */
+  const mcpOffered = new Set<string>();
+  // The files and folders this answer's MCP calls named, where they may have written (L4: the note under the answer).
+  const mcpWrote: string[] = [];
+  // Every helper call of this answer (ask_helper, check_helpers, wait_for_helpers), for the tool line under it.
+  const helperUses: ToolUse[] = [];
+  const keepMcpUses = (k: McpKit | null) => { if (k) { mcpUses.push(...k.uses); for (const p of k.wrote) if (!mcpWrote.includes(p)) mcpWrote.push(p); } };
+  // The MCP calls of this answer with the start of what came back, kept on its line for the next message (src/lastwork.ts).
+  const mcpWork: WorkCall[] = [];
+  // A picture an MCP tool sent was kept in TOMLIN's own folder for this chat: said under the answer, with where to find it.
+  let mcpPicturesNote = '';
+  // The pictures MCP tools sent in this answer, and how many the model was shown: said under the answer (L3).
+  const mcpSeen: PicsSeen = { came: 0, shown: 0, far: 0 };
+  // MCP tools the cap left out (src/mcp/kit.ts MAX_MCP_TOOLS): said under the answer, not to the model only.
+  let mcpLeftNote = '';
+  // An answer that used MCP tools and ran out of rounds: the limit it reached (0: it did not), for Carry on under it (Q5).
+  let outOfRounds = 0;
+  // Every call this answer's tools ran (any kind), for the ask-again on a program change claimed with no call.
+  let callsMade = 0;
+  // The last round a tool of this PC ran in (0 the first; -1 none): how a linked PC's model running out is seen here.
+  let lastRound = -1;
   let filesFolder = '';
   // T4: the files this chat's earlier answers saved or changed, said to the model with the file tools so it keeps track.
   const earlierFiles = earlierFilesLine(history);
@@ -910,7 +1120,19 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   let webRefused = false;
   // Web is off and the model called a web tool anyway (it was not offered): said under the answer (B10).
   let webTried = false;
+  // A save in this answer told no on its card (saveNo), its card ran out (saveLate), or it ran and saved nothing
+  // (saveFailed); a helper, MCP, kit or artist call made (otherRan: it may have saved for it); the message asked only to
+  // read (readOnlyTurn). For the claim recheck and owesSave (src/filetools.ts claimRecheck, owedChange).
+  let saveNo = false;
+  let saveLate = false;
+  let saveFailed = false;
+  let otherRan = false;
+  let readOnlyTurn = false;
+  // A file's words were read in this answer (read_file; a listing of names is not): they can hold orders (A5).
+  let fileRead = false;
   const permitLate: string[] = [];
+  // ask_helper calls made in this answer: none, for a message that asked for a helper, is said under the answer.
+  let helperCalls = 0;
   // Kinds whose card ran out (or came after one that did) in this answer, and the last such step (B10): a call refused
   // for them is told "not allowed yet: no answer", not "the person did not allow it".
   const unanswered = new Set<Kind>();
@@ -943,8 +1165,26 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     ask: (kind, what, each, extra) => new Promise<Permit>(resolve => {
       // Allow pressed on a card that ran out in an earlier answer in this chat (B10): this exact step goes ahead once,
       // with no card. Not in an answer that read text that looked like orders for an AI: that is asked afresh.
-      const lateYes = extra?.held ? null : latePermits.use(openId, kind, what);
-      if (lateYes) return resolve(lateYes);
+      // The exact step: for a card that shows its arguments (an MCP call), their hash too, so a late Allow for one script
+      // never lets another one through with the same words.
+      const lateKey = extra?.exact ? `${what}#${extra.exact}` : what;
+      // Not after text that looked like orders for an AI (asked afresh), read as the card comes up (gate.held, not what
+      // the card was asked with: text read while it waited its turn counts too); a card held only for outside text keeps
+      // its late Allow when it is for the exact call it showed.
+      // A held save (S1-01 gave saves an exact hash too) is asked afresh as before: its card may not have shown the words saved.
+      const lateYes = gate.held || (extra?.held && (!extra.exact || kind === 'files')) ? null : latePermits.useWith(openId, kind, lateKey);
+      if (lateYes) {
+        // Helpers picked on the late card go with its yes; one this card no longer offers is left out (the first offer works).
+        if (lateYes.picks && extra?.pick && extra.helper) {
+          const got = checkPicks(lateYes.picks, [extra.helper, ...extra.helper.others].map(x => x.choices.map(c => c.staff.id)));
+          if (!('error' in got) && Object.keys(got.picks).length) extra.pick(got.picks);
+        }
+        return resolve(lateYes.permit);
+      }
+      // The answer has ended (a helper still working alone asked after it): a card now would open on a stream nobody
+      // reads, and taking the model again would leave this chat marked as answering with nothing to end it. A no at once;
+      // the helper is told no page could be asked (src/server/helpertool.ts).
+      if (live.finished || ac.signal.aborted) return resolve('no');
       // A card in this answer already ran out with nobody there: the rest are a no at once, said under the answer, not
       // another wait each (stress test FILES-S30, 5 Dec 2026). The model is told "not allowed yet" for them too.
       if (permitLate.length) {
@@ -970,6 +1210,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         stopTimer();
         if (live.permit === done) live.permit = null;
         if (live.permitId === id) live.permitSkip = null;
+        if (live.permitPicks?.id === id) live.permitPicks = null;
         if (!mine || ac.signal.aborted) return resolve(p);
         void takeTurn(ac, runner, openId, who, send).then(() => resolve(p), () => resolve(p));
       };
@@ -980,7 +1221,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         unanswered.add(kind);
         skippedWhat = what;
         permitLate.push(skippedLine(what));
-        latePermits.add(openId, { id, kind, what });
+        // A helper card's offers go with it, so a pick made on it late is checked and kept (POST /api/chat/permit).
+        const offers = live.permitPicks?.id === id ? live.permitPicks.choices : null;
+        latePermits.add(openId, { id, kind, what, ...(lateKey !== what ? { key: lateKey } : {}), ...(offers ? { choices: offers } : {}) });
         send('permit-end', { id, kind, late: true, text: lateCardWords(wait, moved) });
         done('no');
       };
@@ -990,25 +1233,31 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       live.permitSkip = () => ranOut(true);
       live.permitId = id;
       holdNoMore();
-      send('permit', { id, kind, who: member ? member.name.split(/\s+/)[0] : 'This chat', what, folder: kind === 'files' ? filesFolder : '', perms, thread: threadOk, wait, note: waitingNote(what, wait), ...(each ? { each: true } : {}), ...(extra ?? {}) });
+      const { exact: _exact, pick, ...shown } = extra ?? {};
+      // A helper card: the helpers it offers for each task, kept by card id, so an answer can pick only among them.
+      live.permitPicks = pick && shown.helper ? { id, choices: [shown.helper, ...shown.helper.others].map(x => x.choices.map(c => c.staff.id)), give: pick } : null;
+      send('permit', { id, kind, who: member ? member.name.split(/\s+/)[0] : 'This chat', what, folder: kind === 'files' ? filesFolder : '', perms, thread: threadOk, wait, note: waitingNote(what, wait), ...(each ? { each: true } : {}), ...shown });
     }),
     keep: async (k, p) => {
-      if (isTierKind(k)) {
-        // A newer kind: Allowed in Settings for always; for this chat it lasts this answer (nothing is kept on the chat).
-        threadOk[k] = true;
-        if (p === 'always') {
-          const now = (await store.settings()).permissions;
-          await store.saveSettings({ permissions: cleanPermissions({ tiers: { ...now.tiers, [k]: 'allowed' } }, now) });
-        }
-      } else if (p === 'always') {
-        perms[k] = 'auto';
-        await store.saveSettings({ permissions: { ...(await store.settings()).permissions, [k]: 'auto' } });
-      } else {
-        threadOk[k] = true;
-        await chats.mark(openId, k === 'files' ? { files: true } : { webOk: true });
-      }
+      // A newer kind: for this chat it lasts this answer (nothing is kept on the chat). Saved as a late yes is (S1-08).
+      if (isTierKind(k) || p !== 'always') threadOk[k] = true;
+      else perms[k] = 'auto';
+      await keepAnswer(openId, k, p);
     },
   });
+  // The chat's documents of yours go into this answer's context (docs above): counted as a file read here, so a web
+  // page cannot carry their words away unasked (SEC-01), and a helper's task handed out now has its own card (grantWeb).
+  if (docs.length) gate.readLocal('this chat holds documents of yours, and their words are in this answer');
+  // A helper that worked on alone and answered since the chat's last message (its follow-up, or what he typed after it):
+  // what it read on the web, and orders the scan saw in its answer, guard this answer as they would have guarded the
+  // answer that waited for it (helpers audit H1).
+  const fromHelpers = helperMarks(history);
+  if (fromHelpers.held) {
+    gate.hold(fromHelpers.held);
+    heldNote = 'Text from a helper looked like it held orders for an AI, so it was marked as data and every tool use after it in this answer was asked first.';
+    send('status', { text: heldNote });
+  }
+  if (fromHelpers.outside) gate.outside(fromHelpers.outside);
   // A second model to read a draft against its quotes (check_draft): a hire's model on a linked PC that is loaded
   // there and free now, and is not the model writing this answer (`mine`). None: the draft is checked by the code alone.
   const secondModelFor = (mine: string) => async (system: string, user: string, sig?: AbortSignal): Promise<{ text: string; by: string } | null> => {
@@ -1031,37 +1280,119 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
    * The tools an answer may use, whichever PC the model is on: the web, the chat's folder and the newer tools, all run on
    * this PC. A model on a linked PC calls them over the link (src/jobrun/tooltalk.ts); a model here calls them directly.
    */
-  const assembleTools = async (i: { say: (text: string) => void; filesRoot: string | null; kitOk: boolean; webPerCall: number; webTotal: number; second: (system: string, user: string, sig?: AbortSignal) => Promise<{ text: string; by: string } | null> }) => {
+  const assembleTools = async (i: { say: (text: string) => void; filesRoot: string | null; kitOk: boolean; webPerCall: number; webTotal: number; sees: boolean | 'far'; second: (system: string, user: string, sig?: AbortSignal) => Promise<{ text: string; by: string } | null> }) => {
     const search = (await store.settings()).webSearch ?? { provider: 'duckduckgo' as const };
     const research = perms.research && webAsked && !webWhy;
     const turnWeb = webAsked && !webWhy ? new WebTurn(webSeed, { search, perCall: i.webPerCall, total: i.webTotal, onStatus: i.say, ...(research ? { pagesPerAnswer: RESEARCH_BUDGET.pagesPerAnswer } : {}) }) : null;
     web = turnWeb;
     const files = i.filesRoot ? new FileTurn(i.filesRoot, { perCall: i.webPerCall, allowed: true }) : null;
     fileTurn = files;
-    const turnKit = i.kitOk ? await kitFor({ perms, gate, perCall: i.webPerCall, root: i.filesRoot, web: !!turnWeb, webUses: () => turnWeb?.uses ?? [], page: u => turnWeb?.pageOf(u) ?? null, second: i.second, canQueue: true, saved: () => files?.saved ?? [] }) : null;
+    // S1-10: none for a message an app sent with its key, as with MCP (below): an app is not a person who can answer a
+    // card, and its key's ticks do not reach the owner's screen, coding and research tools.
+    const turnKit = i.kitOk && !/^the app /.test(t.from ?? '') ? await kitFor({ perms, gate, perCall: i.webPerCall, root: i.filesRoot, web: !!turnWeb, webUses: () => turnWeb?.uses ?? [], page: u => turnWeb?.pageOf(u) ?? null, second: i.second, canQueue: true, saved: () => files?.saved ?? [] }) : null;
     kit = turnKit;
     // Helpers (src/helpers.ts): other hires the lead may give a task to, on this PC's other runners or linked PCs.
-    const helpers = i.kitOk ? await helperToolFor({ chat: openId, lead: member?.id ?? '', leadPc: target && !target.here ? ((r: ReturnType<typeof brains.parseRef>) => (r.kind === 'remote' ? r.pc : 'here'))(brains.parseRef(target.ref)) : 'here', leadRunner: target && !target.here ? null : runner, gate, tier: tierOf(perms, 'subagent'), send, signal: ac.signal, web: webAsked && !webWhy ? { search, seed: webSeed } : null, guard, say: i.say }) : null;
-    // A message that asks for no change (only to read, look or summarise): each save is asked on its own card.
-    if (mode === 'message' && !asksChangeIn(message, history.filter(l => l.role === 'user' && !l.refused).map(l => l.content))) gate.readOnly('your message asked to read or look, not to change a file');
+    // A helper's run belongs to the chat and goes on after this answer, its answer coming into the chat as its own line,
+    // except for the queue's (nobody sees a later line there): that answer waits for it as before. An app's message has
+    // none (below).
+    hookChatGone();
+    const alone = attended ? { wait: perms.helperWait ? HELPER_WAIT_MS : 0, file, post: (r: HelperRun) => postHelperLine(openId, file, mark, r) } : null;
+    // None for an app's message either (as the kit and MCP): a helper takes another runner or a linked PC's model and
+    // may read the web, which the key's ticks never gave it.
+    const helpers = i.kitOk && !/^the app /.test(t.from ?? '') ? await helperToolFor({ chat: openId, lead: member?.id ?? '', leadPc: target && !target.here ? ((r: ReturnType<typeof brains.parseRef>) => (r.kind === 'remote' ? r.pc : 'here'))(brains.parseRef(target.ref)) : 'here', leadRunner: target && !target.here ? null : runner, gate, tier: tierOf(perms, 'subagent'), send, signal: ac.signal, web: webAsked && !webWhy ? { search, seed: webSeed } : null, guard, say: i.say, ranOut: what => permitLate.includes(skippedLine(what)), background: alone, uses: helperUses, queue: queueHelper }) : null;
+    // The answer's stream ends: a run going on alone sends nothing more into it (the page reads it from Subagents).
+    if (helpers) live.once('close', () => helpers.detach());
+    // MCP tools (Settings, MCP servers; tier MCP tools): the servers start on the first call, not now.
+    const defName = (d: unknown) => String((d as { function?: { name?: unknown } })?.function?.name ?? '');
+    const taken = [...(turnWeb ? WEB_TOOLS : []), ...(files ? [...FILE_TOOLS, ASK_ARTIST] : []), ...(turnKit?.defs ?? []), ...(helpers?.defs ?? [])].map(defName);
+    // Only the servers ticked for this staff member (Edit staff; none at first), and none for a message an app sent
+    // with its key: an app is never a person who can answer a card, and may not start programs here.
+    const mcpTier = tierOf(perms, 'mcp');
+    const mcpRefs = new Set(member?.mcp ?? []);
+    const mcpOk = i.kitOk && mcpTier !== 'never' && mcpRefs.size > 0 && !/^the app /.test(t.from ?? '');
+    const mcpHere = mcpOk ? (await mcpServers().catch(() => [])).filter(x => mcpRefs.has(x.id)) : [];
+    const mcpFar = mcpOk && [...mcpRefs].some(r => r.includes('/')) ? (await linkedServers().catch(() => ({ servers: [] }))).servers.filter(x => mcpRefs.has(x.ref)) : [];
+    // A message that asks for no change (only to read, look or summarise): each save is asked on its own card (below).
+    // A short follow-up to a save the answer before owed ("where is the file?" after a "Saved x.md" that saved nothing)
+    // asks for that save (owedChange).
+    // Each ask of the answer starts these again (asked again after a full context: its FileTurn is new too).
+    // A no or a card that ran out on the first try is kept: a second try that only claims the save owes nothing.
+    saveFailed = otherRan = fileRead = false;
+    const ownEarlier = history.filter(l => l.role === 'user' && !l.refused).map(l => l.content);
+    const owed = mode === 'message' && !asksChangeIn(message, ownEarlier) ? owedChange(history.filter(l => !l.refused && !l.failed)) : null;
+    const asksNoChange = mode === 'message' && !asksChangeIn(message, ownEarlier, owed);
+    readOnlyTurn = asksNoChange;
+    // Lifted only for the owed save: a save of another file, or any save once a file here was read (its words can hold
+    // orders: A5), is asked on its own card as in a read-only answer.
+    const owedOnly = owed && !asksNoChange ? owed : null;
+    // Pictures go in the chat's folder only when Files is allowed there (Auto, or for this chat) and the message asked
+    // for a change (a save there would be carded otherwise: Gate.readOnly); else in a folder TOMLIN keeps for the chat,
+    // so a server's picture never lands among the person's files unasked.
+    const mcpPictures = { chat: i.filesRoot && !asksNoChange && !owedOnly && (perms.files === 'auto' || threadOk.files === true) ? i.filesRoot : null, own: join(DATA_DIR, 'mcp-pictures', openId) };
+    const mcpTools = mcpOk ? mcpKit({ servers: mcpHere, linked: mcpFar.map(server => ({ server, call: (tool, args, sig, carded) => linkedCall(server, tool, args, sig, carded) })), tier: mcpTier, gate, reserved: taken, pictures: mcpPictures, perCall: i.webPerCall, sees: i.sees }) : null;
+    // The pictures an MCP call sent back for a model that can see them (or for the linked PC's model), by the result they came with.
+    const shelf = new PictureShelf();
+    keepMcpUses(mcp);
+    await mcp?.close().catch(() => undefined);
+    mcp = mcpTools;
+    if (mcpTools) for (const x of [...mcpHere, ...mcpFar]) mcpOffered.add(x.name);
+    mcpLeftNote = mcpTools?.leftOutNote || mcpLeftNote;
+    if (asksNoChange) gate.readOnly('your message asked to read or look, not to change a file');
     // The web and files together: the web's rounds and two more for the saves, or FILE_ROUNDS when that is more. With six
     // file rounds alone, a "look it up, then save a table" answer used all six on the web and never saved (1 Dec, 2.2.18).
     // With files, more rounds are granted while the answer is getting on with them (FILE_GROW, src/rounds.ts); the web
     // alone keeps its own rounds.
     const webRounds = turnWeb ? (research ? RESEARCH_BUDGET.rounds : WEB_ROUNDS) : 0;
     const baseRounds = files && turnWeb ? Math.max(FILE_ROUNDS, webRounds + 2) : files ? FILE_ROUNDS : webRounds;
-    const tools = turnWeb || files || turnKit || helpers ? {
-      defs: [...(turnWeb ? WEB_TOOLS : []), ...(files ? [...FILE_TOOLS, ASK_ARTIST] : []), ...(turnKit?.defs ?? []), ...(helpers?.defs ?? [])],
+    const turnDefs = [...(turnWeb ? WEB_TOOLS : []), ...(files ? [...FILE_TOOLS, ASK_ARTIST] : []), ...(turnKit?.defs ?? []), ...(helpers?.defs ?? []), ...(mcpTools?.defs ?? [])];
+    const turnNames = new Set(turnDefs.map(d => (d as { function?: { name?: unknown } }).function?.name).filter((x): x is string => typeof x === 'string'));
+    // An answer with MCP tools: 24 rounds at least (MCP_ROUNDS), and each round's MCP results share the room the context
+    // has left (src/roundroom.ts: 70% of it, at most 60,000 letters), so a long build is not stopped by a count it does
+    // not need, nor its context filled by one round of big reads (Q5). A file read is not cut by it: the file tools know
+    // which parts the model has read (a save after a cut read would lose what it did not see), and read in parts already.
+    const turnRounds = Math.max(baseRounds, turnKit?.rounds ?? 0, mcpTools ? MCP_ROUNDS : 0);
+    const room = mcpTools ? new RoundRoom(roundRoom(built.room - built.used)) : null;
+    const tools = turnWeb || files || turnKit || helpers || mcpTools ? {
+      defs: turnDefs,
       run: async (n: string, a: string, sig: AbortSignal, round: number) => {
+        lastRound = Math.max(lastRound, round);
+        callsMade++;
         // A helper's answer is read as any tool's is: it may hold what a page it read said.
-        if (helpers?.has(n)) return guard('a helper', await helpers.run(n, a, sig));
+        if (helpers?.has(n)) {
+          if (n === HELPER_TOOL) helperCalls++;
+          return guard('a helper', await helpers.run(n, a, sig));
+        }
         // A picture from the artist through the queue: asked like a save, since it can write over a picture of the project.
         if (n === 'ask_artist' && files) {
           const got = artistArgs(a);
           if ('error' in got) return got.error;
+          // A turn lifted for an owed save lifts it for that file only: a picture is asked on its card.
+          if (owedOnly) gate.readOnly('your message asked about the file the last answer said it saved, not for a picture');
           if (!(await gate.save(artistCallWords(a).replace(/…$/, '')))) return 'The person did not allow asking the artist for this answer, so nothing was queued. Say what picture you would ask for, and that they can allow it next time.';
           const { askArtist } = await import('./queue.ts');
           return guardWords('ask_artist', await askArtist({ chat: openId, ...got }));
+        }
+        if (mcpTools?.has(n)) {
+          const was = permitLate.length;
+          const got = await mcpTools.run(n, a, sig);
+          // A failed call says why on the page while the answer works, not only under it (L2).
+          if (got.fault) i.say(got.fault);
+          // The model's copy fits this round's room for results (Q5); the kept work and the shelf's key are from it.
+          const fitted = room ? room.fit(round, got.text) : got.text;
+          // Done or not as the tool line says (MCP calls run one at a time, so the last use is this call's).
+          mcpWork.push(workCall(n, a, got.text, mcpTools.uses.at(-1)?.ok === true));
+          // Not run because its card ran out (B10): "not allowed yet". A call that did run keeps its result, even when
+          // another card ran out meanwhile.
+          if (got.refused && permitLate.length > was) return notYetWords(skippedWhat);
+          if (!got.read && !got.outside) return fitted;
+          if (got.seen) { mcpSeen.came += got.seen.came; mcpSeen.shown += got.seen.shown; mcpSeen.far += got.seen.far; }
+          if (got.pictures === 'own') mcpPicturesNote = `A picture an MCP tool sent was kept by TOMLIN, not in your folder: Settings, MCP servers, Open pictures folder (this chat's are in the folder ${openId}).`;
+          // What a program sends back can hold orders for an AI, as a page can: marked as data, and from here on a save
+          // and every kind that acts is asked on its own card (Gate.outside).
+          const marked = guard(`the MCP tool ${n}`, fitted);
+          gate.outside('this answer read what an MCP server sent back, which can hold orders for an AI that TOMLIN does not catch');
+          if (got.shown?.length) shelf.put(marked, got.shown);
+          return marked;
         }
         if (turnKit?.has(n)) {
           const was = permitLate.length;
@@ -1075,6 +1406,9 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           return `There is no tool called "${n}".`;
         }
         if (!files && !turnWeb) return `There is no tool called "${n}".`;
+        // A name this answer does not offer never reaches a card: the person is not asked to allow a tool that does not
+        // exist (tool audit T2; the engine answers it first, this holds for any other caller).
+        if (!turnNames.has(n)) return `There is no tool called "${n}".`;
         const toFiles = !!files && (isFileTool(n) || !turnWeb);
         const kind: Kind = toFiles ? 'files' : 'web';
         const late = permitLate.length;
@@ -1083,7 +1417,12 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         // A change by edit_file shows its lines on the card (taken out, put in).
         const detail = toFiles && n === 'edit_file' ? editDetail(a) : null;
         // A web call after the answer read a file and web text has its own card when it reaches out anew (SEC-01).
-        if (!(await (toFiles && isSaveTool(n) ? gate.save(words, detail ? { detail } : undefined) : toFiles ? gate.permitted(kind, words) : gate.web(words, turnWeb!.fresh(n, a))))) {
+        if (owedOnly && toFiles && isSaveTool(n) && (fileRead || (otherRan && gate.readHere) || !owedOnly.some(o => sameFile(savePath(a), o)))) gate.readOnly('your message asked about the file the last answer said it saved, not to change another');
+        // S1-01: a save's card is for this exact call (a hash of its arguments, as an MCP call's is): a late Allow then
+        // covers the same save again, never another save or edit of that file with the same card words.
+        const exact = toFiles && isSaveTool(n) ? callHash('files', null, n, argsOf(a)) : '';
+        if (!(await (toFiles && isSaveTool(n) ? gate.save(words, { ...(detail ? { detail } : {}), exact }) : toFiles ? gate.permitted(kind, words) : gate.web(words, turnWeb!.fresh(n, a))))) {
+          if (toFiles && isSaveTool(n)) unanswered.has(kind) ? (saveLate = true) : (saveNo = true);
           // The model did ask for the web and was told no (on the card, or the card ran out of time, which is said
           // already): the note under the answer says that, and does not say the model made no use of it.
           if (!toFiles) {
@@ -1101,8 +1440,11 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         // Only what was read from the drive is marked as a file's text. The tool's own words ("Saved notes.md", "There
         // is no such file.") go back bare: marked as a file, small models took them for the file's first line.
         if (toFiles) {
+          const was = files!.saved.length;
           const said = await files!.run(n, a);
+          if (isSaveTool(n) && files!.saved.length === was) saveFailed = true;
           if (files!.gaveData) gate.readLocal('this answer read a file on this PC');
+          if (files!.gaveData && n !== 'list_files') fileRead = true;
           return files!.gaveData ? guard('a file', said) : guardWords('a file tool', said);
         }
         const got = guard('a web page', await turnWeb!.run(n, a, sig, round), true);
@@ -1112,19 +1454,53 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       },
       // Web calls in one go run side by side: each site keeps its own pace, so pages on two sites take turns.
       // Helpers too: each works on its own PC (src/helpers.ts keeps one a PC and three a chat).
-      parallel: (n: string) => !!helpers?.has(n) || (!isFileTool(n) && n !== 'ask_artist' && !turnKit?.has(n)),
-      rounds: Math.max(baseRounds, turnKit?.rounds ?? 0),
-      ...(files ? { grow: { ...FILE_GROW } } : {}),
+      parallel: (n: string) => !!helpers?.has(n) || (!isFileTool(n) && n !== 'ask_artist' && !turnKit?.has(n) && !mcpTools?.has(n)),
+      // A model on a linked PC with MCP tools keeps to the rounds given, not grown there, so this PC knows when it ran
+      // out (each call says its round); a model here says so itself (onOutOfRounds). It is given MCP_FAR_ROUNDS at once.
+      rounds: mcpTools && i.sees === 'far' ? Math.max(turnRounds, MCP_FAR_ROUNDS) : turnRounds,
+      // Here, an MCP answer grows while its calls work and are new (MCP_GROW), a file answer while it reads and saves
+      // files it had not (FILE_GROW); with both, the larger of the two and either kind of progress counts.
+      ...((files || mcpTools) && !(mcpTools && i.sees === 'far') ? { grow: files && mcpTools ? { step: Math.max(FILE_GROW.step, MCP_GROW.step), most: Math.max(FILE_GROW.most, MCP_GROW.most), mcp: true } : files ? { ...FILE_GROW } : { ...MCP_GROW } } : {}),
+      // Set below for an answer offered MCP tools (claimRecheckMcp).
+      claimCheck: false,
+      ...(mcpTools ? { onOutOfRounds: (n: number) => { if (mcpWork.length) outOfRounds = n; } } : {}),
       // A long research answer: older results are cut down and the working notes handed back (src/researchtools.ts).
       ...(turnKit?.fold ? { fold: turnKit.fold } : {}),
-      onCall: (n: string, a: string) => i.say(helpers?.has(n) ? helpers.words(a) : turnKit?.has(n) ? turnKit.words(n, a) : n === 'ask_artist' ? artistCallWords(a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a)),
+      // A claimed save with none made is asked about once more (claimRecheck): only for a message that asked for a change,
+      // with no card held back and no helper, MCP, kit or artist call that may have saved for it.
+      // Not after a file here was read (a planted "Saved x" must not become an order to write it), nor when the message
+      // said not to save; a file already in the folder is not named (claimRecheck).
+      ...(files && mode === 'message' && !asksNoChange && !NO_SAVE.test(message) ? { recheck: (text: string) => (gate.held || fileRead || otherRan ? '' : claimRecheck(text, files.saved, saveNo || saveLate || saveFailed, name => { try { return !!i.filesRoot && existsSync(join(i.filesRoot, ...name.split(/[\\/]/))); } catch { return true; } })) } : {}),
+      onCall: (n: string, a: string) => {
+        if (n === 'ask_artist' || helpers?.has(n) || mcpTools?.has(n) || turnKit?.has(n)) otherRan = true;
+        i.say(helpers?.has(n) ? helpers.words(n, a) : mcpTools?.has(n) ? mcpTools.words(n, a) : turnKit?.has(n) ? turnKit.words(n, a) : n === 'ask_artist' ? artistCallWords(a) : isFileTool(n) ? fileCallWords(n, a) : callWords(n, a));
+      },
       // A call that could not be read (broken JSON, a required argument missing): said, so the page shows the call was
       // tried; the engine answers it with why and asks for it again once.
-      onBroken: (n: string) => i.say(`The ${helpers?.has(n) ? 'helper' : n.replace(/_/g, ' ')} call could not be read, so it is asked for again`),
+      // A call cut by the length limit says so (src/engine.ts): the person is told the answer was too long, not only that it was unread.
+      onBroken: (n: string, why: string) => i.say(`The ${helpers?.has(n) ? 'helper' : n.replace(/_/g, ' ')} call could not be read${/length limit/.test(why) ? `: ${why}` : ''}, so it is asked for again`),
+      // The same call made in each of the rounds before (src/engine.ts REPEATED_CALL): not run again, and said.
+      onRepeat: (n: string) => i.say(`The ${helpers?.has(n) ? 'helper' : n.replace(/_/g, ' ')} call was the same as in the rounds before, so it was not run again`),
       // A call written to a tool that was not offered (src/engine.ts): a web one, with Web off, is said under the answer.
       onMissing: (n: string) => { if (!turnWeb && webToolName(n)) webTried = true; },
+      // A picture an MCP call sent back goes with its result to a model that can see it (src/toolpics.ts).
+      picturesOf: (text: string) => shelf.take(text),
     } : undefined;
-    return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(files ? [ARTIST_LINE] : []), ...(turnKit?.lines ?? []), ...(helpers?.lines ?? [])], withFiles: !!i.filesRoot };
+    // The answer ends while a helper it asked still works and it never called check_helpers or wait_for_helpers: it is
+    // asked once more, with one short nudge to wait for it (src/helpers.ts nudge), after any save recheck of its own.
+    if (tools && helpers) {
+      const own = tools.recheck;
+      tools.recheck = (text: string) => [own?.(text) ?? '', helpers.nudge()].filter(Boolean).join('\n\n');
+    }
+    // Offered a program's tools (Blender) and its answer says it did something there with no call at all: asked once
+    // more, its tools still on (src/claims.ts claimRecheckMcp; 27 Dec 2026, "The three objects are added" and an empty
+    // scene). `claimCheck` goes over the link, so a model on a linked PC is asked again there (tooltalk nodeBox).
+    if (tools && mcpTools && mode === 'message') {
+      const own = tools.recheck;
+      tools.claimCheck = true;
+      tools.recheck = (text: string) => [own?.(text) ?? '', claimRecheckMcp(text, callsMade)].filter(Boolean).join('\n\n');
+    }
+    return { tools, lines: [...(turnWeb ? [WEB_LINE] : []), ...(files ? [ARTIST_LINE] : []), ...(turnKit?.lines ?? []), ...(helpers?.lines ?? []), ...(mcpTools?.lines ?? [])], withFiles: !!i.filesRoot };
   };
   try {
     if (target && !target.here) {
@@ -1143,20 +1519,24 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       }
       // Web on: that PC runs the web tools itself, with the addresses given here and the room in the context.
       // With this PC's tools (farTools, above) the web is among them and runs here.
-      const webAllowed = !farTools && webAway && !webWhy && (await gate.permitted('web', `search the web and read pages, on ${target.pc}`));
+      const webAllowed = !farTools && webAway && !webWhy && !farNoTools && (await gate.permitted('web', `search the web and read pages, on ${target.pc}`));
       if (!farTools && webAway && !webWhy && !webAllowed) webNo = WEB_NOT_ALLOWED;
       const webThere = webAllowed ? { seed: webSeed, perCall: Math.max(1500, Math.min(12_000, Math.floor(Math.max(2000, (built.room - built.used) * 0.7) / 3))), total: Math.max(2000, Math.min(60_000, Math.floor((built.room - built.used) * 0.7))) } : undefined;
+      // A tool of this PC's called by the model there in this answer (a save, a helper): then a refusal for size is not
+      // asked again from the start, which would run that call a second time.
+      let farCalled = false;
       // The chat's folder and the newer tools: made here, called by the model there.
       const farBox = farTools ? await (async () => {
         const left = Math.max(0, built.room - built.used);
         const webTotal = Math.max(2000, Math.min(60_000, Math.floor(left * 0.7)));
         const filesRoot = filesOffered ? await chatFilesRoot(info?.project, openId) : null;
         if (filesRoot) filesFolder = filesRoot;
-        return assembleTools({ say: text => send('status', { text }), filesRoot, kitOk: true, webPerCall: Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3))), webTotal, second: secondModelFor(shortName(target.model ?? '').toLowerCase()) });
+        return assembleTools({ say: text => { farCalled = true; send('status', { text }); }, filesRoot, kitOk: true, webPerCall: Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3))), webTotal, sees: 'far', second: secondModelFor(shortName(target.model ?? '').toLowerCase()) });
       })() : null;
       const farBase = farBox ? farBox.lines.reduce((all, line) => withLine(all, line), farBox.withFiles ? withFilesLine(turns, filesFolder, !info?.project, earlierFiles) : turns) : turns;
       // Continue: a linked PC takes only a conversation that ends with the person's message, so it is asked to carry on.
       const farTurns = mode === 'continue' ? withContinueAsk(farBase) : farBase;
+      let farFullTried = false;
       try {
         shown = fresh(await target.brain.chat(webThere ? withLine(farTurns, WEB_LINE) : farTurns, answerTokens, text => show((shown = fresh(text))), inner.signal, { ...askOpts, ...(owe ? { rid: owe.rid } : {}), ...(webThere ? { web: webThere } : {}), ...(farBox?.tools ? { tools: farBox.tools } : {}) }));
         if (target.brain.tools?.length) awayTools = target.brain.tools;
@@ -1165,25 +1545,64 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         // Stopped at its length limit (a linked PC says so from 2.0.43): Continue is offered, as for a model here.
         cut = target.brain.cut === true;
       } catch (error) {
-        if (ac.signal.aborted || !live.hurry.signal.aborted || shown.trim()) throw error;
-        const so = { ...working };
-        send('status', { text: 'Asking for the answer now, with the working so far…' });
-        if (owe) {
-          await dropOwed(owe.rid);
-          owe = { ...owe, rid: newRid() };
-          await addOwed(owe);
+        // The chat came to more word-pieces than that PC's context (the guess of its size was low): built again once,
+        // smaller by what that PC counted, and asked again, as for a model here (below). Without it the chat stayed
+        // too long and every message after was refused (22 Dec 2026).
+        /** Answer now, pressed while it worked: asked again without thinking, with the working so far. */
+        const answerNow = async () => {
+          const so = { ...working };
+          send('status', { text: 'Asking for the answer now, with the working so far…' });
+          if (owe) {
+            await dropOwed(owe.rid);
+            owe = { ...owe, rid: newRid() };
+            await addOwed(owe);
+          }
+          shown = fresh(await target.brain.chat(withWorking(turns, so.text), Math.max(512, answerTokens - thinkRoom), text => show((shown = fresh(text))), ac.signal, { plain, ...(owe ? { rid: owe.rid } : {}) }));
+          cut = target.brain.cut === true;
+          thought = so.text ? { text: so.text, seconds: so.seconds, stopped: 'hurry' } : null;
+        };
+        const full = !ac.signal.aborted && !shown.trim() && !working.text && !farCalled && mode !== 'continue' && !farFullTried && !live.hurry.signal.aborted ? contextFullOf(error) : null;
+        if (full) {
+          farFullTried = true;
+          await buildSmaller(full.tokens);
+          send('status', { text: `The chat came to more than "${target.pc}" holds: the older part is cut down and it is asked again.` });
+          if (owe) {
+            await dropOwed(owe.rid);
+            owe = { ...owe, rid: newRid() };
+            await addOwed(owe);
+          }
+          const again = farBox ? farBox.lines.reduce((all, line) => withLine(all, line), farBox.withFiles ? withFilesLine(turns, filesFolder, !info?.project, earlierFiles) : turns) : turns;
+          try {
+            shown = fresh(await target.brain.chat(webThere ? withLine(again, WEB_LINE) : again, answerTokens, text => show((shown = fresh(text))), inner.signal, { ...askOpts, ...(owe ? { rid: owe.rid } : {}), ...(webThere ? { web: webThere } : {}), ...(farBox?.tools ? { tools: farBox.tools } : {}) }));
+            if (target.brain.tools?.length) awayTools = target.brain.tools;
+            thought = target.brain.thought ?? null;
+            drafts = target.brain.drafts ?? [];
+            cut = target.brain.cut === true;
+          } catch (again) {
+            // Answer now pressed while it read the shorter chat: the answer now, as below.
+            if (ac.signal.aborted || !live.hurry.signal.aborted || shown.trim()) throw again;
+            await answerNow();
+          }
+        } else {
+          if (ac.signal.aborted || !live.hurry.signal.aborted || shown.trim()) throw error;
+          await answerNow();
         }
-        shown = fresh(await target.brain.chat(withWorking(turns, so.text), Math.max(512, answerTokens - thinkRoom), text => show((shown = fresh(text))), ac.signal, { plain, ...(owe ? { rid: owe.rid } : {}) }));
-        cut = target.brain.cut === true;
-        thought = so.text ? { text: so.text, seconds: so.seconds, stopped: 'hurry' } : null;
       } finally {
         ac.signal.removeEventListener('abort', drop);
       }
       perSecond = target.brain.last?.write ?? 0;
       roundsSaid = target.brain.last?.rounds ?? null;
+      // A model on a linked PC with this PC's MCP tools keeps to the rounds given (not grown there; every PC takes 24): a
+      // call of this PC's run in the last of them means it ran out (Q5), as onOutOfRounds says for a model here.
+      if (farBox?.tools && mcpWork.length && !farBox.tools.grow && !ac.signal.aborted && lastRound + 1 >= Math.min(farBox.tools.rounds, MAX_ROUNDS)) outOfRounds = Math.min(farBox.tools.rounds, MAX_ROUNDS);
       // The word-pieces that PC wrote (it sends them with its speed): the done event said none for every linked PC's
       // answer, so a program reading it could not tell a stall from a long answer (overnight test, 21 Dec 2026).
       tokens = target.brain.last?.tokens ?? 0;
+      // What reached this PC beside what that PC wrote (review C4): a slow runner shows as low tok/s, slow delivery as
+      // fine tok/s with long gaps. Logged for every linked answer, kept on the line, and sent on the done event.
+      deliveryRead = target.brain.delivery ?? null;
+      deliveryBy = farLog ? `${target.model} on ${farLog}` : target.brain.label;
+      if (deliveryRead) firstWordSaid ||= deliveryRead.firstWord;
     } else {
       if (runner.view.state !== 'connected' || !runner.worker.base) throw new Error('the chat model was disconnected');
       // The web's room: what the context has left after the chat, shared by this answer's results.
@@ -1192,10 +1611,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       const webPerCall = Math.max(1500, Math.min(12_000, Math.floor(webTotal / 3)));
       // The model may also list, read and save files in the chat's folder when it can call tools, once the person allows
       // it (src/filetools.ts): asked in the chat the first time, up to 10 minutes; Stop is a no.
-      const filesRoot = mode === 'message' && filesOffered && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner)) ? await chatFilesRoot(info?.project, openId) : null;
+      const filesRoot = mode === 'message' && filesOffered && toolsFor(runner.view.model ?? '', member) && !(await toolsWhy(runner, ac.signal)) ? await chatFilesRoot(info?.project, openId) : null;
       if (filesRoot) filesFolder = filesRoot;
       // The newer tools need a model that can call tools and is big enough for them, as the file tools do.
-      const kitOk = mode === 'message' && filesFor(runner.view.model ?? '', member) && !(await toolsWhy(runner));
+      const kitOk = mode === 'message' && toolsFor(runner.view.model ?? '', member) && !(await toolsWhy(runner, ac.signal));
       const secondModel = secondModelFor(shortName(runner.view.modelName ?? runner.view.model ?? '').toLowerCase());
       // Whether its chat template takes enable_thinking (from the model file's header): the answer asked for after its
       // working is stopped is then told not to reason (engine.ts finalStyle, 2 Dec 2026).
@@ -1209,7 +1628,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           latest = before;
           send('status', { text });
         };
-        const { tools, lines, withFiles } = await assembleTools({ say, filesRoot, kitOk, webPerCall, webTotal, second: secondModel });
+        const { tools, lines, withFiles } = await assembleTools({ say, filesRoot, kitOk, webPerCall, webTotal, sees: seesPictures(runner), second: secondModel });
         const repeats = repeatWatch();
         // A tool answer whose context still fills after compacting: the model here started again larger (src/jobrun/raise.ts).
         const raise = tools ? raiseOn(runner, { pc: 'this PC', why: () => '', say }, p => {
@@ -1237,15 +1656,13 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
         if (error instanceof ContextFull && mode !== 'continue') {
           // The chat's words came to more word-pieces than the guess of 3 characters each (JSON, lock files, another
           // alphabet): built again once, smaller by what llama.cpp counted, and asked again.
-          built = await build((0.95 * (built.used / memory.CHARS_PER_TOKEN)) / error.tokens);
-          await keepSent();
-          turns = forModel(built.turns);
+          await buildSmaller(error.tokens);
           try {
             r = await ask();
           } catch (again) {
             if (!(again instanceof ContextFull)) throw again;
             await fault(`This chat came to ${again.tokens.toLocaleString('en-GB')} word-pieces, more than ${runner.view.modelName || 'this model'}'s context here holds (${again.ctx.toLocaleString('en-GB')}), even with the older part cut down. Choose a bigger context for it in Models, take a document out of this chat, or start a new chat.`);
-            return void res.end();
+            return;
           }
         } else {
           if (!(error instanceof NoPrefill)) throw error;
@@ -1256,6 +1673,13 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       perSecond = r.perSecond;
       roundsSaid = r.rounds ?? null;
       firstWordSaid = r.firstWord ?? 0;
+      // A Max answer (this PC's runner with layers or experts on linked PCs, or Max asked and loaded here alone): how
+      // its word-pieces came from the runner, as for a linked PC's answer (review C4). Only worked out for one.
+      const maxRun = maxRunOf(runner);
+      if (maxRun && (maxRun.asked || maxRun.engine)) {
+        deliveryRead = r.delivery?.() ?? null;
+        deliveryBy = `${runner.view.modelName ?? runner.view.model ?? 'the model'} (Max${maxRun.lent.length ? `, with ${maxRun.lent.join(', ')}` : ', this PC alone'})`;
+      }
       tokens = r.tokens ?? 0;
       cut = r.cut && !looped;
       // A wait of a minute or more before the first word, or between two words, is logged with the model (F3, F10); a model
@@ -1277,23 +1701,23 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
       stillOwed = !!(await store.changeChat(file, lines => [...lines, line], mark));
       if (!stillOwed) return gone();
       notLive(owe.rid);
-      log.error('chat', `message ${ran}: lost the connection part-way; the answer is owed (${owe.rid}).`);
+      log.error('chat', `message ${ranLog}: lost the connection part-way; the answer is owed (${owe.rid}).`);
       send('done', { text: shown, perSecond: 0, ran, waiting: line.waiting, saved: true, note: '' });
-      return void res.end();
+      return;
     }
     if (!ac.signal.aborted) {
       // The runner crashed (here, or on the linked PC that answered): said in plain words, with the crash notice below.
       const crash = target && !target.here ? await faultFrom((error as { fault?: unknown }).fault, target.pc) : await faultFor(runner.view.model, Date.parse(now));
       const why = crash ? `${noticeTitle(crash)}: ${crash.fault}` : target && !target.here ? awayFault(target.pc, error) : `The model stopped part-way: ${faultWords(error).replace(/\.$/, '')}. Try again; if it keeps happening, disconnect and connect again.`;
-      log.error('chat', `${mode} ${ran}: ${why}`);
+      log.error('chat', `${mode} ${ranLog}: ${why}`);
       endAnswer(ac);
       // What was already written stays in the chat, with the fault under it (a handoff is not kept: the chat is unchanged).
-      if (shown.trim() && mode === 'message') await keepCutAnswer(file, shown, ran, send, why, mark);
-      else if (shown.trim() && mode === 'continue') await keepContinued(file, before, shown, ran, send, why, false, 0, null, mark);
+      if (shown.trim() && mode === 'message') await keepCutAnswer(file, shown, ran, send, why, mark, owe?.rid);
+      else if (shown.trim() && mode === 'continue') await keepContinued(file, before, shown, ran, send, why, false, 0, null, mark, '', true);
       else await fault(why);
       // What to try, the record and the log: the notice offers, and changes nothing on its own.
       if (crash) send('fault', { ...crash, here: !(target && !target.here), ...(target && !target.here ? { pcId: ((r: ReturnType<typeof brains.parseRef>) => (r.kind === 'remote' ? r.pc : ''))(brains.parseRef(target.ref)) } : {}) });
-      return void res.end();
+      return;
     }
   } finally {
     // The answer stays listed until the turn ends (live 'close'), not here: until it is saved, the next message in this
@@ -1301,8 +1725,13 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     runnerUsed.set(runner, Date.now());
     runnerAsked.add(runner);
     holdNoMore();
-    // Came in whole, stopped, or failed there: nothing is owed any more.
-    if (owe && !stillOwed) await dropOwed(owe.rid);
+    // The MCP servers this answer started (src/mcp/kit.ts).
+    keepMcpUses(mcp as McpKit | null);
+    await (mcp as McpKit | null)?.close().catch(() => undefined);
+    mcp = null;
+    // Came in whole, stopped, or failed there: nothing is owed any more. owed.json that cannot be written now does not
+    // lose the answer: it still goes in, marked, and a collection round that finds it there only clears it (CR01).
+    if (owe && !stillOwed) await dropOwed(owe.rid).catch(e => log.warn('chat', `An owed answer (${owe!.rid}) could not be cleared from owed.json: ${faultWords(e)}`));
   }
   const used = kit as Kit | null;
   // Asked about files, on a model under 4B: it is never given them (src/filetools.ts FILES_MIN_B), so it is said why,
@@ -1311,37 +1740,59 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const filesSmall = mode === 'message' && !filesFor(filesModel, member) && wantsFilesFor(message, history, !!info?.project) ? filesTooSmallWords(filesModel) : '';
   // Allowed files (its size, or Allow files on the hire) on a model whose chat format has no tools: it was given none,
   // and that is said, not left to the model (gemma-2-2b with Allow files on answered with a file name it made up).
-  const filesNoTools = mode === 'message' && !filesSmall && (!target || target.here) && filesFor(filesModel, member) && wantsFilesFor(message, history, !!info?.project) && (await toolsWhy(runner))
-    ? `${runner.view.modelName || 'This model'} cannot call tools (its chat format has none), so it was not given files and answered from what it knows.` : '';
+  const filesNoTools = mode === 'message' && !filesSmall && (!target || target.here) && filesFor(filesModel, member) && wantsFilesFor(message, history, !!info?.project) && (await toolsWhy(runner, ac.signal))
+    ? startedPlain(runner) ? `${plainNoToolsWords(runner.view.modelName || 'This model')} It was not given files.` : `${runner.view.modelName || 'This model'} cannot call tools (its chat format has none), so it was not given files and answered from what it knows.` : '';
   // What this answer could and could not use (files, the web, its context there): folded under "See notes on model
   // permissions" below the answer, apart from what happened to the answer itself.
   const permNotes = [filesSmall, filesNoTools, ctxNotes.filter(n => !/^Web is on: starting /.test(n)).join(' '), webWhy, webNo, target?.brain.toolsOff ? `${target.brain.toolsOff}, so it answered from what it knows.` : ''].filter(Boolean);
+  // A copy of TOMLIN's record of the last answer's tool calls, written as part of this answer, is taken out: it is
+  // TOMLIN's note, not work done (src/lastwork.ts withoutWorkEcho; 27 Dec 2026, an invented Blender call in it).
+  shown = withoutWorkEcho(shown);
   // The answer says it saved a file that no save_file call saved (and the chat's folder does not have): said under it.
   const turnFiles = fileTurn as FileTurn | null;
-  const notSaved = mode === 'message' && shown.trim() ? await foundFirst(there => unsavedNote(shown, turnFiles?.saved ?? [], name => !!filesFolder && there(join(filesFolder, ...name.split(/[\\/]/)))), exists, false) : '';
+  const notSaved = mode === 'message' && shown.trim() ? await foundFirst(there => unsavedNote(shown, turnFiles?.saved ?? [], name => !!filesFolder && there(join(filesFolder, ...name.split(/[\\/]/))), mcpWrote), exists, false) : '';
   // The file tools were on (a folder given, or files allowed) and the answer says it changed files, yet it saved none:
   // said under it, as the person would otherwise take the claim for a change (an "I added a sidebar to all five pages"
   // came with no tool call at all). Not when the note above already names the files.
-  const noneSaved = mode === 'message' && !!turnFiles && !turnFiles.saved.length && !notSaved && shown.trim() && changeClaimed(shown) ? NONE_SAVED_NOTE : '';
+  // An MCP call that ran may have written files of its own (a Blender render to "//"): then "nothing on disk changed" is
+  // not said, and where it named is (L4).
+  const mcpRan = mcpUses.some(u => u.ok);
+  // Offered a program's tools (Blender), said it did something there, and called none: said under it, as the person
+  // would otherwise take it for done (27 Dec 2026: "The three objects are added" with no call, and an empty scene).
+  // The message names Blender and no Blender server was offered this answer: said, as the model cannot reach it.
+  const noBlender = mode === 'message' && asksBlender(message) && ![...mcpOffered].some(n => /blender/i.test(n)) && !ac.signal.aborted ? NO_BLENDER_NOTE : '';
+  const noMcpCall = mode === 'message' && mcpOffered.size > 0 && !mcpUses.length && !ac.signal.aborted && !!shown.trim() && actionClaimed(shown) ? noMcpCallNote([...mcpOffered]) : '';
+  const noneSaved = mode === 'message' && !!turnFiles && !turnFiles.saved.length && !notSaved && shown.trim() && changeClaimed(shown) ? (mcpRan ? mcpWroteNote(mcpWrote) : NONE_SAVED_NOTE) : '';
+  // The answer ends in a tool call written as a code block that nothing ran (Gemma 3's ```tool_code, E3): said under
+  // it, once. Not when the engine's own line for an unrun call (UNRUN_CALL, C6) is already in the answer.
+  const unrunBlock = mode !== 'handoff' && !ac.signal.aborted && !shown.includes(UNRUN_CALL) && endsInUnrunCall(shown) ? UNRUN_BLOCK_NOTE : '';
+  // Asked for a change, saved nothing, and said it had or its card ran out (not a no, not stopped): the next short
+  // follow-up asks for that save (owedChange).
+  const owesSave = mode === 'message' && !readOnlyTurn && !!turnFiles && !turnFiles.saved.length && !saveNo && !otherRan && !ac.signal.aborted && !gate.held && !gate.fromOutside && !fileRead && (!!notSaved || !!noneSaved || saveLate);
   // Its working ran to the end of what this chat's context leaves (the room was cut to it): said in those words, as the
   // context is the one limit nothing can lift (2 Dec 2026).
   const stoppedSaid = !thought?.stopped || !shown.trim() ? '' : thought.stopped === 'long' && thinkRoom < thinkAsked ? STOPPED_AT_CONTEXT : STOPPED_WORKING[thought.stopped];
   // Its message mentioned files but was about text pasted into it, so no file tools (src/filetools.ts filesAsk): what
   // to type to have them, shown with the answer rather than folded away.
   const filesHeld = mode === 'message' && !filesOffered && filesAskFor(message, history, !!info?.project).held ? FILES_HELD_NOTE : '';
-  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, stoppedSaid, used?.note() ?? '', notSaved, noneSaved, sumNote, filesHeld].filter(Boolean).join(' ');
+  // The message asked for a helper and none was asked: said by TOMLIN, as a model can say it tried when it did not.
+  // Never under TOMLIN's own follow-up after a helper answered (its words name the helpers, and it asks for none).
+  const noHelper = mode === 'message' && !helperCalls && !ac.signal.aborted && !isFollowUp(message) && asksForHelper(message) ? NO_HELPER_NOTE : '';
+  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, noHelper, stoppedSaid, used?.note() ?? '', notSaved, noneSaved, noMcpCall, noBlender, sumNote, unrunBlock, filesHeld, mcpPicturesNote, seenNote(mcpSeen), mcpLeftNote].filter(Boolean).join(' ');
   // A save point of the project folder after an answer that saved files in it (src/savepoints.ts): what it changed can
   // be seen (What changed under the answer, by its id) and put back. Said under the answer only the first time, or when
   // something was left out or went wrong. Not for a project kept at the top of the workspace: that history would hold
   // every other project too. A Continue or a handoff that saved files gets its own, named so: its files are not left
   // for the next answer's save point.
-  const point = info?.project && filesFolder && turnFiles?.saved.length && resolve(filesFolder).toLowerCase() !== resolve(await workspaceDir()).toLowerCase() ? await savePoints.afterAnswer(filesFolder, member?.name ?? (who === 'manager' ? 'Manager' : 'TOMLIN'), info.title, [...new Set(turnFiles.saved)], mode === 'continue' ? 'Continue' : mode === 'handoff' ? 'handoff' : '') : null;
+  const point = info?.project && filesFolder && turnFiles?.saved.length && !(await savePoints.sameFolder(filesFolder, await workspaceDir())) ? await savePoints.afterAnswer(filesFolder, member?.name ?? (who === 'manager' ? 'Manager' : 'TOMLIN'), info.title, [...new Set(turnFiles.saved)], mode === 'continue' ? 'Continue' : mode === 'handoff' ? 'handoff' : '') : null;
   // No save point (off, or the folder has its own git): why there is no What changed, once in a chat.
   const pointSaid = point ? point.said || (point.none ? savePoints.noPointSaid(openId, point.none) : '') : '';
   // A continued or handed-on answer has one line only: everything goes on it, as before.
   const note = [answerNote, ...permNotes, pointSaid].filter(Boolean).join(' ');
   // The file tools' calls are listed with the rest (found 1 Dec 2026: a save_file was missing from `tools`).
-  const tools: ToolUse[] = inCallOrder([...((web as WebTurn | null)?.uses ?? awayTools), ...((used?.uses() ?? []) as ToolUse[]), ...(turnFiles?.uses ?? [])]);
+  const tools: ToolUse[] = inCallOrder([...((web as WebTurn | null)?.uses ?? awayTools), ...((used?.uses() ?? []) as ToolUse[]), ...helperUses, ...(turnFiles?.uses ?? []), ...mcpUses]);
+  // Only what came back is left out when this answer read text that looked like orders for an AI (its calls are kept).
+  const work = workRecord(mcpWork, !!gate.held);
   // What was read for this answer: the documents' parts, then each web page opened (found 1 Dec 2026: `sources` was
   // empty after pages were read, here and on a linked PC alike, as it held the documents only).
   const shownSources = sourcesWithPages(sources, tools);
@@ -1352,8 +1803,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const findings = used?.findings() ?? [];
   if (mode === 'message') holdFindings(openId, findings);
   // The files this answer changed (not made new): Undo under the answer puts each back as it was.
-  const undo = [...new Set(turnFiles?.changed ?? [])];
-  if (mode === 'message') holdUndo(openId, undo);
+  // Each with its bytes' hashes before and after this answer, so Undo puts back only this answer's change (files audit F3).
+  const undoFiles = turnFiles?.undoList() ?? [];
+  const undo = undoFiles.map(u => u.path);
+  if (mode === 'message') holdUndo(openId, undoFiles);
   // How full, whether it was layered (no "getting large" bar then), and a linked PC's read speed for the next turn
   // (from a big read only: a small one carries start-up time, src/layers.ts BIG_READ_TOKENS).
   const last = away ? target!.brain.last : null;
@@ -1361,14 +1814,14 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   if (mode === 'continue') {
     if (mark !== store.chatMark(file)) return gone();
     const marked = await chats.mark(openId, facts());
-    await keepContinued(file, before, shown, ran, send, note, cut, perSecond, largeOf(marked), mark, point?.id);
-    return void res.end();
+    await keepContinued(file, before, shown, ran, send, note, cut, perSecond, largeOf(marked), mark, point?.id, ac.signal.aborted && !looped);
+    return;
   }
   if (mode === 'handoff') {
     const text = tidy(shown).trim();
     if (!text || ac.signal.aborted) {
       send('error', { text: ac.signal.aborted ? 'Stopped: the chat is as it was.' : 'No handoff came back. Try again, or press Ignore and carry on here.' });
-      return void res.end();
+      return;
     }
     const next = await chats.carryOn(info!, text);
     await docStore.copy(openId, next.id);
@@ -1376,9 +1829,10 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
     await chats.mark(openId, { askedLarge: 100 });
     await store.saveSettings({ chatId: next.id });
     send('done', { text, perSecond, ran, handoff: next.id, note });
-    return void res.end();
+    return;
   }
-  shown = tidy(shown);
+  // A "[Done in this answer: …]" line the model wrote itself is shown as its own words, never as TOMLIN's record (soak P1-4).
+  shown = memory.markModelTraces(tidy(shown));
   // All of the allowance went on working it out, or the working went round in circles (a model that always thinks):
   // nothing to keep but the message, and a way out. Stopped before the answer began: said so, nothing kept.
   if (!shown.trim() && thought && !ac.signal.aborted) {
@@ -1395,18 +1849,20 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
           ? `Answer now was pressed after ${thought.seconds} s of working, but the model kept working instead of writing the answer, so no answer was written. A model that always works first cannot be told to stop. Send it again, or ask for one part at a time.`
           : noAnswerSaid({ full, ctxBound, moreRoom: bigger.length > 0, room: thinkRoom, seconds: thought.seconds }),
       full && thought.stopped !== 'loop' && thought.stopped !== 'hurry' && bigger.length && !away ? { room: { now: thinkRoom, sizes: bigger } } : {});
-    return void res.end();
+    return;
   }
   if (!shown.trim() && ac.signal.aborted && !looped) {
     // Deleted (or emptied) before the first word: the message is not kept either, so that is said instead.
     if (mark !== store.chatMark(file)) return gone();
-    send('error', { text: 'Stopped before the answer began: your message is kept, no answer was written.' });
-    return void res.end();
+    send('error', { text: stopReason(ac.signal) === 'next-message' ? 'Stopped by your next message before the answer began: your message is kept, no answer was written.' : 'Stopped before the answer began: your message is kept, no answer was written.' });
+    return;
   }
   // Nothing written, nothing stopped: said, and the message marked, so the next turn never sends two messages in a row.
   if (!shown.trim() && mode === 'message') return fault('The model wrote no answer. Send it again, or try another model.');
   // A "REMEMBER: ..." line is only a suggestion: it comes off the answer and he decides (Keep / Drop, in the Inbox).
-  const sug = memory.takeSuggestion(shown);
+  // Only for a hire that was sent the rule (a Default hire never is), and only when the line can be offered (an app key
+  // that keeps nothing gets the answer whole).
+  const sug = plain || t.keeps === 'none' ? { answer: shown, suggest: null } : memory.takeSuggestion(shown);
   shown = sug.answer;
   // A subagent's check that was queued (it was allowed, and no node was free): now the answer is written, this PC's
   // model reads it against the kept quotes, and what it finds is kept under the answer.
@@ -1426,11 +1882,15 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   // What is said under the answer is kept with it, so a reopened chat still says it ("… but no such file was saved":
   // found in the tool sweep of 5 Dec 2026, where the note was gone after a reload).
   const lineNote = [answerNote, subNote, pointSaid].filter(Boolean).join(' ');
+  // An MCP answer that ran out of rounds (not one stopped): Carry on under it, which sends a short message that picks up
+  // from the calls it made (src/lastwork.ts carries them), so nobody has to type it (Q5).
+  const roundsOut = outOfRounds && mode === 'message' && !ac.signal.aborted ? outOfRounds : 0;
   const wholeSeconds = Math.round((Date.now() - askedAt) / 100) / 10;
-  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(firstWordSaid ? { firstWord: firstWordSaid } : {}), ...(wholeSeconds > 0 ? { seconds: wholeSeconds } : {}), ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
+  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(firstWordSaid ? { firstWord: firstWordSaid } : {}), ...(wholeSeconds > 0 ? { seconds: wholeSeconds } : {}), ...(deliveryRead ? { delivery: forLine(deliveryRead) } : {}), ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(roundsOut ? { outOfRounds: roundsOut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(work ? { work } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(owesSave ? { owesSave: true as const } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
   // A stand-in for this answer (owed, src/server/owed.ts) never stays beside the answer itself.
+  // Marked with its request id, so a collection round (owed.json could not be cleared) puts in no second copy (CR01).
   const rid = owe?.rid;
-  if (shown.trim() && !(await store.changeChat(file, lines => [...lines.filter(l => !rid || l.waiting?.rid !== rid), line], mark))) return gone();
+  if (shown.trim() && !(await store.changeChat(file, lines => withLiveAnswer(lines, line, rid), mark))) return gone();
   // How full the chat is now (with this answer): the page offers a handoff from 75% (not in a layered chat).
   const marked = await chats.mark(openId, facts());
   // Lets go! on Home: the first answer is also kept as a file in the project (a stopped one is not).
@@ -1450,7 +1910,7 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const maxEngine = maxOn && modelId && !lenders.why ? maxEngineFor(modelId, lenders) : null;
   const maxSaid = afterAnswer({ on: maxOn, away: here ? '' : target!.pc, fitsAlone: modelId ? fitsAloneNow(modelId) : null, loaded: loadedAs, gate: lenders, engine: maxEngine, perSecond, measured: modelId ? maxSpeeds.get(modelId, loadedAs?.engine === 'experts' ? loadedAs.ids : lenders.ids, speedAt) : {}, model: runner.view.modelName || modelId, seconds: maxEngine?.use === 'experts' ? maxLoadEta(modelId, lenders.names) : null });
   // Web was on and the message asked for it, yet the model called no web tool: said, so a made-up answer is not taken for a lookup.
-  const webIdle = webAsked && !webWhy && !webNo && !webRefused && !target?.brain.toolsOff && !ac.signal.aborted && !((web as WebTurn | null)?.uses ?? awayTools).length ? webUnusedWords(message) : '';
+  const webIdle = webAsked && !webWhy && !farNoTools && !webNo && !webRefused && !target?.brain.toolsOff && !ac.signal.aborted && !((web as WebTurn | null)?.uses ?? awayTools).length ? webUnusedWords(message) : '';
   const said = [answerNote, subNote, keptSaid, pointSaid].filter(Boolean).join(' ');
   const perm = [...permNotes, webIdle, maxSaid.note].filter(Boolean);
   // A model's suggested line waits in the notebook's Inbox (never sent to a model) until he keeps or drops it there or
@@ -1460,47 +1920,121 @@ async function answerTurnBody(res: ServerResponse, send: (event: string, data: u
   const inbox = waiting && !('error' in waiting) ? (waiting.group === memory.INBOX_GROUP ? { suggestId: waiting.id } : { suggestKept: true }) : {};
   // Only its working came back after it filled its room: the bigger sizes are offered under it, as when nothing came.
   const roomUp = fromWorking && thought?.stopped === 'long' && !away ? THINK_SIZES.filter(s => s > thinkAsked && s <= ctxFree) : [];
-  send('done', { text: shown, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
+  // The time from that PC's done (or the runner's end) to this done, on this PC's clock alone: the work done here after
+  // the words (saving, a queued check, the memory's suggestion) shows apart from the delivery.
+  const deliverySaid = deliveryRead ? finished(deliveryRead) : null;
+  if (deliverySaid) log.info('chat', deliveryWords(deliveryBy, perSecond, deliverySaid, !target || target.here));
+  send('done', { text: shown, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(roundsOut ? { outOfRounds: roundsOut } : {}), ...(deliverySaid ? { delivery: deliverySaid } : {}), ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
   // The model called a web tool it was not given comes first; with neither, a quiet line (the page shows it once a chat)
   // when Web could be used here: no "turn Web on" for a model without the Tools mark or a PC that gives no web.
   if (!webAsked && mode === 'message' && webTried) send('weboff', { text: webTriedWords() });
   else if (!webAsked && mode === 'message' && webOffWords(message)) send('weboff', { text: webOffWords(message) });
-  else if (!webAsked && mode === 'message' && !ac.signal.aborted && !target?.brain.toolsOff && (here ? !(await toolsWhy(runner)) : guestCaps?.web !== false && (jobRoutes.canWeb(target!.ref) || jobRoutes.canTools(target!.ref)))) send('weboff', { text: WEB_OFF_HINT, quiet: true });
+  // Not under an answer that got what it says from a tool (an MCP server's scene, a file): "from the model's own
+  // knowledge" would be untrue there (seen 23 Dec 2026 under Blender answers).
+  else if (!webAsked && mode === 'message' && !ac.signal.aborted && !target?.brain.toolsOff && !tools.some(u => u.ok) && (here ? !(await toolsWhy(runner, ac.signal)) : guestCaps?.web !== false && (jobRoutes.canWeb(target!.ref) || jobRoutes.canTools(target!.ref)))) send('weboff', { text: WEB_OFF_HINT, quiet: true });
   // Max is on and the model is loaded here alone: a card offers a Max load (Reload with linked PCs / Not now). Nothing loads by itself.
   if (maxSaid.card && !ac.signal.aborted) send('maxload', { text: maxSaid.card, model: modelId });
   // Asked to use tools on a model without the Tools mark: the notice names the PC and the model and offers models that
   // have it. It only offers: the chat keeps its model until the person picks another.
   // The chat's folder offered (a project, files allowed, or files used before) counts as tools on, as Web on does (B10).
-  const filesNoPlace = mode === 'message' && !filesSmall && (!target || target.here) && filesOffered && filesFor(filesModel, member) && !!(await toolsWhy(runner));
-  const noTools = (webAsked && !webAway && !!webWhy) || filesNoPlace || !!target?.brain.toolsOff;
+  const filesNoPlace = mode === 'message' && !filesSmall && (!target || target.here) && filesOffered && filesFor(filesModel, member) && !!(await toolsWhy(runner, ac.signal));
+  const noTools = (webAsked && !webAway && !!webWhy) || farNoTools || filesNoPlace || !!target?.brain.toolsOff;
   if (noTools && !ac.signal.aborted) send('tools', toolsNotice({ pc: target && !target.here ? target.pc : thisPc(), model: (target && !target.here ? target.model : runner.view.modelName) || 'This model', offers: toolsModels(), away: !!target && !target.here }));
-  res.end();
 }
 
-/** Whether a model here can call tools: its chat format says so (llama-server /props), asked once per runner start. */
-const toolsSaid = new Map<string, boolean>();
+/**
+ * Whether a model here can call tools: its chat format says so (llama-server /props), asked once per runner start. A
+ * runner that did not answer in time is not asked again for a minute (src/saidcache.ts), so the next calls of a turn
+ * do not each wait on it, and one busy for a moment is asked again soon (S3, round 2 F5).
+ */
+const toolsSaid = new SaidCache();
+/** How long /props may take: a wedged runner never holds a turn here for long, and Stop ends the wait at once (S3). */
+export const PROPS_WAIT_MS = 2000;
 
 /** Each chat's turn that is starting (answerTurnBody): the next turn in that chat waits for it to start. */
 const starting = new Map<string, Promise<void>>();
-async function toolsWhy(runner: Pane): Promise<string> {
+
+/** How long an answer may wait for a helper on a loaded model and a free PC (Settings, Chat permissions; off by default). */
+const HELPER_WAIT_MS = 60_000;
+/** How long a helper's line waits for the answer being written in its chat to end before it is given up (ms). */
+const HELPER_LINE_WAIT_MS = 2 * 60 * 60_000;
+
+/**
+ * A helper that worked on alone has ended: its line goes into its chat (src/helpers.ts helperChatLine) once no answer
+ * is being written there, since an answer's lines are kept by their place as it grows, then the run is marked posted
+ * (the page shows the line and asks the lead to answer again with it). Nothing is put in a chat cleared or deleted since
+ * the answer that started it (`mark`).
+ */
+async function postHelperLine(chat: string, file: string, mark: number, r: HelperRun): Promise<void> {
+  const busy = () => liveAnswers.has(chat) || chatAnswering(chat) || starting.has(chat);
+  // The scan goes on the line too (helper.held), and the run's web (helper.outside): the follow-up answer is held by them.
+  const line = helperChatLine(r, text => guardData('a helper', text));
+  const until = Date.now() + HELPER_LINE_WAIT_MS;
+  let inChat = false;
+  try {
+    while (Date.now() < until) {
+      if (mark !== store.chatMark(file)) break;
+      // The lead read its answer already, in the answer that asked it (wait_for_helpers, check_helpers): no line.
+      if (isCollected(chat, r.id)) break;
+      if (!busy()) {
+        // Looked at again under the chat's lock: an answer that starts meanwhile adds its message after this line.
+        let there = false;
+        const saved = await store.changeChat(file, lines => {
+          there = lines.some(l => l.helper?.run === r.id);
+          return busy() || there ? undefined : [...lines, { ...line, at: new Date().toISOString() }];
+        }, mark);
+        inChat = !!saved || there;
+        if (inChat || mark !== store.chatMark(file)) break;
+        if (!busy()) break;
+      }
+      await new Promise(res => setTimeout(res, 500));
+    }
+  } finally {
+    // Marked posted only when the line is in the chat; otherwise (the chat emptied, the wait given up, or the chat could
+    // not be written) followed, so nothing more comes for it and no follow-up is asked for a line that is not there.
+    markPosted(chat, r.id, inChat);
+  }
+}
+
+/**
+ * A deleted chat's helpers stop with it (src/server/people.ts dropChat). Hooked at the first answer that offers helpers,
+ * not when this file loads: people.ts and this file import each other, so its list may not be made yet then.
+ */
+let goneHooked = false;
+function hookChatGone(): void {
+  if (goneHooked) return;
+  goneHooked = true;
+  // Its runs stop, and they and their texts are let go at once (they were listed in memory until 50 newer ones came).
+  chatGone.push(chat => void dropChatRuns(chat));
+}
+async function toolsWhy(runner: Pane, signal?: AbortSignal): Promise<string> {
   const base = runner.worker.base;
   const name = runner.view.modelName || 'This model';
   if (!base) return '';
+  // Started with --no-jinja (its template could not be read): llama-server refuses tools then, whatever /props says (T8).
+  if (startedPlain(runner)) return `Web is on, but ${plainNoToolsWords(name)}`;
   const key = `${base}|${runner.view.pid ?? ''}`;
-  if (!toolsSaid.has(key)) {
+  if (toolsSaid.get(key) === undefined) {
     try {
-      const r = await fetch(`${base}/props`, { headers: runnerHeaders(base) });
-      const p = r.ok ? ((await r.json()) as { chat_template?: unknown; chat_template_caps?: { supports_tools?: boolean } }) : null;
+      const wait = AbortSignal.timeout(PROPS_WAIT_MS);
+      const r = await fetch(`${base}/props`, { headers: runnerHeaders(base), signal: signal ? AbortSignal.any([signal, wait]) : wait });
+      // An error answer (busy, loading: 503) says nothing of its tools: not known, asked again as a timeout is, never
+      // kept as "no tools" until the runner starts again (Codex audit 27 Dec 2026, finding 9).
+      if (!r.ok) throw new Error(`/props answered ${r.status}`);
+      const p = (await r.json()) as { chat_template?: unknown; chat_template_caps?: { supports_tools?: boolean } };
       toolsSaid.set(key, p?.chat_template_caps?.supports_tools === true);
       // Whether its template takes enable_thinking, for the answer asked for after its working is stopped (2 Dec 2026).
       if (p) noteTemplate(base, p.chat_template);
     } catch {
+      // Not answered in time (or not at all): kept as not known for this runner start, so up to six calls a turn do not
+      // each wait on it. Stop is not the runner's fault, so it is not kept.
+      if (!signal?.aborted) toolsSaid.fail(key);
       return '';
     }
   }
-  return toolsSaid.get(key) ? '' : `Web is on, but ${name} cannot call tools (its chat format has none), so it answered from what it knows. Models such as Qwen 3 and 3.5 can.`;
+  return toolsSaid.get(key) !== false ? '' : `Web is on, but ${name} cannot call tools (its chat format has none), so it answered from what it knows. Models such as Qwen 3 and 3.5 can.`;
 }
 
 /** A page named in this message counts; one named only in the message before does not pull that page in again. */
@@ -1639,25 +2173,35 @@ function largeOf(c: ChatInfo | null): { fill: number } | null {
 }
 
 /** The end of a continued answer joined onto the line it carries on, with Continue offered again if it was cut again. */
-async function keepContinued(file: string, before: string, more: string, ran: string, send: (event: string, data: unknown) => unknown, note: string, cut: boolean, perSecond = 0, large: { fill: number } | null = null, mark?: number, point = ''): Promise<void> {
-  const text = before + more;
-  await store.changeChat(file, lines => {
-    const last = lines.at(-1);
+/**
+ * `keepCut`: it was stopped or failed part-way, so the answer is still unfinished and keeps the cut mark it had (Continue
+ * stays offered); one that ended by itself takes `cut` as it ended (chat core C6).
+ */
+async function keepContinued(file: string, before: string, more: string, ran: string, send: (event: string, data: unknown) => unknown, note: string, cut: boolean, perSecond = 0, large: { fill: number } | null = null, mark?: number, point = '', keepCut = false): Promise<void> {
+  const text = memory.markModelTraces(before + more);
+  let stillCut = cut;
+  const kept = await store.changeChat(file, lines => {
+    // The cut answer is the last line that is not a helper's: a helper's line that came in after it stays after it.
+    const i = lastLeadIndex(lines);
+    const last = lines[i];
     if (!(last?.role === 'assistant' && last.content === before)) return undefined;
     const line: ChatLine = { ...last, content: text, at: new Date().toISOString(), ran, ...(perSecond ? { perSecond } : {}) };
-    if (cut) line.cut = true;
+    stillCut = cut || (keepCut && last.cut === true);
+    if (stillCut) line.cut = true;
     else delete line.cut;
     // The files this Continue saved have a save point of their own: What changed under the answer is that one.
     if (point) line.savePoint = point;
-    return [...lines.slice(0, -1), line];
+    return [...lines.slice(0, i), line, ...lines.slice(i + 1)];
   }, mark);
-  send('done', { text, perSecond, ran, cut, continued: true, large, note, ...(point ? { savePoint: point } : {}) });
+  // Not kept (the chat was emptied, or the cut answer changed meanwhile): said, never "done" with words a reload loses (chat core C7).
+  if (!kept) return void send('error', { text: 'This chat changed while the answer was being continued (emptied, deleted or its last answer changed), so the rest was not kept.' });
+  send('done', { text, perSecond, ran, cut: stillCut, continued: true, large, note, ...(point ? { savePoint: point } : {}) });
 }
 
 /** Continue a cut answer, or write the handoff when a chat grew large (a chat with the manager or a hire only). */
 async function chatMore(res: ServerResponse, mode: 'continue' | 'handoff', at: SendTarget): Promise<void> {
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', ...SECURITY_HEADERS });
-  const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const send = (event: string, data: unknown) => sse.write(res, event, data);
   const { who, chat: open } = at;
   const member = staffId(who) ? staff.get(who.slice(6)) : undefined;
   const fault = (text: string) => {
@@ -1666,12 +2210,16 @@ async function chatMore(res: ServerResponse, mode: 'continue' | 'handoff', at: S
   };
   if (!open || nodestaff.parseNodeWho(who)) return fault('This chat cannot do that: open a chat with TOMLIN or a hire.');
   if (!chatPersonHere(open.who)) return fault('The person in this chat is no longer on the team, so it can be read but not carried on.');
-  const own = !!member && brains.refsOf(member).length > 0;
-  if (!own && (chat.view.state !== 'connected' || !chat.worker.base)) return fault(noModelWords());
   const file = chats.file(open.id);
   const history = await store.chat(file);
-  if (mode === 'continue' && !(history.at(-1)?.role === 'assistant' && history.at(-1)?.cut)) return fault('There is nothing to continue: the last answer was finished. Type a message instead.');
-  return answerTurn(res, send, { who, member, own, file, openId: open.id, mode, message: '' });
+  // A handoff of a chat with nothing said in it would be written from nothing, and a new chat opened to carry it on.
+  if (mode === 'handoff' && !sentLines(history).length) return fault('There is nothing to hand off yet: this chat has no messages. Type a message instead.');
+  const own = !!member && brains.refsOf(member).length > 0;
+  if (!own && (chat.view.state !== 'connected' || !chat.worker.base)) return fault(noModelWords());
+  // The last answer is the last line that is not a helper's (a helper's line is not the lead's to carry on).
+  const lead = history[lastLeadIndex(history)];
+  if (mode === 'continue' && !(lead?.role === 'assistant' && lead.cut)) return fault('There is nothing to continue: the last answer was finished. Type a message instead.');
+  return answerTurn(res, { who, member, own, file, openId: open.id, mode, message: '' });
 }
 
 /**
@@ -1679,10 +2227,11 @@ async function chatMore(res: ServerResponse, mode: 'continue' | 'handoff', at: S
  * PC adds who the hire is and answers on the hire's model. With a picture hire every message is a picture to draw there.
  */
 /** An answer cut off part-way: the words written so far are saved and shown, with why it stopped under them. */
-async function keepCutAnswer(file: string, text: string, ran: unknown, send: (event: string, data: unknown) => unknown, note: string, mark?: number): Promise<void> {
-  const content = `${text.trimEnd()} …`;
+async function keepCutAnswer(file: string, text: string, ran: unknown, send: (event: string, data: unknown) => unknown, note: string, mark?: number, rid?: string): Promise<void> {
+  const content = `${memory.markModelTraces(text).trimEnd()} …`;
   // Why it stopped is kept with it, so a reopened chat still says it (it was sent to the page once only: CHAT-S7c).
-  const kept = await store.changeChat(file, lines => [...lines, { role: 'assistant', content, at: new Date().toISOString(), ...(ran ? { ran } : {}), ...(note ? { note } : {}) } as ChatLine], mark);
+  // An answer a linked PC owed is marked with its request id: a collection round puts in no second copy (CR01).
+  const kept = await store.changeChat(file, lines => withLiveAnswer(lines, { role: 'assistant', content, at: new Date().toISOString(), ...(ran ? { ran } : {}), ...(note ? { note } : {}) } as ChatLine, rid), mark);
   if (!kept) return void send('error', { text: 'This chat was emptied (or deleted) while the answer was being written, so the answer was not kept.' });
   send('done', { text: content, perSecond: 0, ...(ran ? { ran } : {}), note });
 }
@@ -1698,12 +2247,20 @@ export const chatGet: Routes = {
   '/api/chat': async ({ res, url }) => {
     // ?id=<chat>: that chat as it is now (a window reading back the chat it sent to); none: the chat open now.
     const id = url.searchParams.get('id');
+    // Helpers that were working alone when TOMLIN last stopped: their lines say so, before the chat is read.
+    await recoverLost((chat, file, r) => postHelperLine(chat, file, store.chatMark(file), r));
     const open = id === null ? await openChat() : await chats.get(id);
-    return json(res, 200, { lines: open ? await chats.lines(open.id) : [], chat: open ? { ...open, here: chatPersonHere(open.who), large: largeOf(open), docs: await docStore.list(open.id), live: liveAnswers.has(open.id), saveTo: await saveToOf(open) } : null });
+    // An answer's kept tool work (src/lastwork.ts) is for the model's next message, not the page.
+    return json(res, 200, { lines: open ? pageLines(await chats.lines(open.id)) : [], chat: open ? { ...open, here: chatPersonHere(open.who), large: largeOf(open), docs: await docStore.list(open.id), live: liveAnswers.has(open.id), saveTo: await saveToOf(open) } : null });
   },
   '/api/chat/helpers': async ({ res, url }) => {
     // ?chat=<id>: that chat's helper runs (src/helpers.ts), with their whole text; kept in memory, the last 50.
-    return json(res, 200, { runs: runsOf(String(url.searchParams.get('chat') ?? '')) });
+    await recoverLost((chat, file, r) => postHelperLine(chat, file, store.chatMark(file), r));
+    const chat = String(url.searchParams.get('chat') ?? '');
+    // &here=1: the page shows this chat in front now (it reads every 2 s while a helper works), so a helper's answer
+    // that comes in now is answered again by itself; otherwise it waits in Urgent for Reply and answer.
+    if (url.searchParams.get('here') === '1') hereNow(chat);
+    return json(res, 200, { runs: runsOf(chat) });
   },
   '/api/chat/pic': async ({ res, url }) => {
     // ?chat=<id>&file=<name>: a picture sent in that chat, shown in his message.
@@ -1752,10 +2309,11 @@ const moreOrHandoff: Route = async ({ res, p, b }) => {
 };
 
 /**
- * A yes on a card that ran out (B10), kept as the same answer on an open card is (the Gate's keep in answerTurn): Auto
- * for this chat is marked on it, Auto always (Allowed for a newer kind) is saved in Settings, and once is only the step.
+ * A yes kept, on an open card (the Gate's keep in answerTurn) or on one that ran out (B10): Auto for this chat
+ * is marked on it (a newer kind: only for the live answer, so nothing), Auto always (Allowed for a newer kind) is saved
+ * in Settings, and once is only the step.
  */
-async function keepLate(chatId: string, k: Kind, p: Permit): Promise<void> {
+async function keepAnswer(chatId: string, k: Kind, p: Permit): Promise<void> {
   if (p === 'once') return;
   const now = (await store.settings()).permissions;
   if (isTierKind(k)) {
@@ -1923,8 +2481,19 @@ export const chatPost: Routes = {
     const late = id && !(live?.permit && id === live.permitId) ? latePermits.take(chatId, id) : null;
     if (late) {
       if (answer === 'no') return json(res, 200, { ok: true });
-      await keepLate(chatId, late.kind, answer);
-      latePermits.allow(chatId, late.kind, late.what);
+      // Helpers picked on the late card: checked against what it offered, and kept with the yes for the follow-up.
+      let latePicks: Picks | undefined;
+      if (b.picks !== undefined && b.picks !== null) {
+        const got = checkPicks(b.picks, late.choices ?? []);
+        if ('error' in got) {
+          // The card is put back, so the person can answer it again with a pick it offers (or none).
+          latePermits.add(chatId, { id: late.id, kind: late.kind, what: late.what, ...(late.key ? { key: late.key } : {}), ...(late.choices ? { choices: late.choices } : {}) });
+          return json(res, 409, { error: late.choices ? got.error : 'This card has no helpers to pick from: answer it without a pick.' });
+        }
+        if (Object.keys(got.picks).length) latePicks = got.picks;
+      }
+      await keepAnswer(chatId, late.kind, answer);
+      latePermits.allow(chatId, late.kind, late.key ?? late.what, latePicks);
       return json(res, 200, { ok: true, followUp: followUpWords(late.what) });
     }
     if (!live?.permit) return json(res, 404, { error: 'That question has been answered or has ended. A card left open for an hour, or from before TOMLIN restarted, cannot be answered: send your message again.' });
@@ -1932,6 +2501,14 @@ export const chatPost: Routes = {
     // card's id; an answer for another card is refused, and one with no id that comes within a second of the last
     // answer is taken as that same click again.
     if (id ? id !== live.permitId : Date.now() - live.answeredAt < PERMIT_DOUBLE_MS) return json(res, 409, { error: 'That answer was for a card that has gone: read the card showing now and answer it.' });
+    // picks {"0": staffId, ...}: another helper picked on a helper card for a task (0 the first, then the others in
+    // order). Only a helper the card offered for that task is taken; with Don't allow they are ignored.
+    if (answer !== 'no' && b.picks !== undefined && b.picks !== null) {
+      const card = live.permitPicks && live.permitPicks.id === live.permitId ? live.permitPicks : null;
+      const got = checkPicks(b.picks, card?.choices ?? []);
+      if ('error' in got) return json(res, 409, { error: card ? got.error : 'This card has no helpers to pick from: answer it without a pick.' });
+      if (card && Object.keys(got.picks).length) card.give(got.picks);
+    }
     live.answeredAt = Date.now();
     live.permit(answer);
     return json(res, 200, { ok: true });
@@ -1982,14 +2559,15 @@ export const chatPost: Routes = {
     }
     const c = await chats.get(b.chatId);
     if (!c) return json(res, 404, { error: 'That chat is not there any more (it may have been deleted in another window). Nothing was changed.' });
+    // Auto is taken back first: a folder change whose save then fails never leaves Auto on for the folder (W-F05).
     if (!e) {
-      await chatFolders.set(c.id, '');
       if (c.files) await chats.mark(c.id, { files: false });
+      await chatFolders.set(c.id, '');
       return json(res, 200, { folder: '', drive: false });
     }
     if ('error' in e) return json(res, 400, { error: e.error });
-    await chatFolders.set(c.id, e.folder);
     if (c.files) await chats.mark(c.id, { files: false });
+    await chatFolders.set(c.id, e.folder);
     return json(res, 200, { folder: e.folder, drive: chatFolders.isDriveRoot(e.folder) });
   },
   '/api/chat/folder/pick': async ({ req, res }) => {
@@ -2003,10 +2581,16 @@ export const chatPost: Routes = {
     }
   },
   '/api/chat/max': async ({ res, b }) => {
-    // {chatId, on}: Max switched on or off in a chat's box, kept on that chat (a chat not made yet keeps it at its first
-    // message). Nothing loads here: a Max load is asked on the card under an answer (src/maxmode.ts).
+    // {chatId, on, plain}: Max switched on or off in a chat's box, kept on that chat (a chat not made yet keeps it at its
+    // first message). Nothing loads here: a Max load is asked on the card under an answer (src/maxmode.ts). `plain`, with
+    // on: the card's choice, "Start Max mode not encrypted" (true) or "encrypted" (false), kept for every chat and offered
+    // first next time; it applies to every lending PC of a load, all or nothing (src/jobrun/maxhost.ts plainWanted).
     const c = await chats.get(b.chatId);
     if (c) await chats.mark(c.id, { max: b.on === true });
+    if (b.on === true && typeof b.plain === 'boolean' && (await store.settings()).maxPlain !== b.plain) {
+      await store.saveSettings({ maxPlain: b.plain });
+      log.info('max', b.plain ? 'Max mode starts NOT encrypted from the next load: faster on your own network, readable by anything on it.' : 'Max mode starts encrypted from the next load.');
+    }
     // Max switched on again: a model held after its expert-parallel runner stopped may try it again.
     if (b.on === true) {
       const freed = maxSpeeds.epForgive();
@@ -2020,6 +2604,27 @@ export const chatPost: Routes = {
     if (!live) return json(res, 404, { error: 'That answer has finished: it is in the chat now.' });
     live.follow(res);
     return;
+  },
+  '/api/chat/helpers/stop': async ({ res, b }) => {
+    // {chatId, id}: Stop on a helper's Subagents row. A run belongs to its chat, so only this (or Delete, Clear) stops it.
+    if (typeof b.chatId !== 'string' || typeof b.id !== 'string') return json(res, 400, { error: 'Stop names no helper run: reload the page and press Stop on its row again.' });
+    const got = stopRun(b.chatId, b.id);
+    if (got === 'none') return json(res, 404, { error: 'That helper run is not here any more (TOMLIN may have restarted).' });
+    return json(res, 200, { ok: true, stopped: got === 'stopped' });
+  },
+  '/api/chat/helpers/follow': async ({ res, b }) => {
+    // {chatId, asked?}: the helpers of this chat that answered alone and whose line is in the chat: the words of the
+    // follow-up message the page sends (or queues behind the answer being written), so the lead answers again with them.
+    // Asked by the page itself: only those that came while the person was in the chat, a moment ago; asked: true (Reply
+    // and answer on Urgent): every one still waiting. Given once: a second page asking gets none.
+    if (typeof b.chatId !== 'string' || !b.chatId) return json(res, 400, { error: 'No chat was named.' });
+    const got = claimFollowUps(b.chatId, { asked: b.asked === true });
+    return json(res, 200, { followUp: got.length ? followUpFor(got) : null, runs: got.map(r => r.id) });
+  },
+  '/api/chat/helpers/seen': async ({ res, b }) => {
+    // {chatId}: Seen on Urgent's Reply and answer: its helpers' answers stay in the chat, with no answer to them.
+    if (typeof b.chatId !== 'string' || !b.chatId) return json(res, 400, { error: 'No chat was named.' });
+    return json(res, 200, { ok: true, seen: dismissReplies(b.chatId) });
   },
   '/api/chat/stop': async ({ res, b }) => {
     // {chatId}: that chat's answer only ('' = the blog writer and other work that is not a chat). One that names nothing
@@ -2035,6 +2640,8 @@ export const chatPost: Routes = {
     if ('error' in at) return json(res, at.status, { error: at.error });
     const open = at.chat;
     if (open) stopChats(a => a.chatId === open.id);
+    // Its helpers stop too: their answers would land in a chat emptied of what they were for.
+    if (open) stopChatRuns(open.id);
     if (open) {
       // An answer still running here saves nothing after this (its turn checks the mark).
       store.chatEmptied(chats.file(open.id));
@@ -2046,8 +2653,8 @@ export const chatPost: Routes = {
       await askPics.drop(open.id).catch(e => console.warn(`The pictures sent in a cleared chat could not all be deleted: ${(e as Error).message}`));
       await chats.mark(open.id, { fill: 0, askedLarge: 0 });
       // The chat log stays, as its documents do (he empties messages, not what was decided); the next turn starts a
-      // fresh record of what is sent.
-      await chatLogs.setSent(open.id, null);
+      // fresh record of what is sent, and the fold summaries of the messages emptied go with them (chat core C10).
+      await chatLogs.cleared(open.id);
     }
     return json(res, 200, { ok: true });
   },

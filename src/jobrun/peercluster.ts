@@ -16,6 +16,8 @@ export interface NodeCluster {
   members: string[];
   by: string;
   at: string;
+  /** The admin chose Not encrypted for its cluster: this node asks the lenders for unencrypted streams (all or nothing). */
+  plain?: true;
 }
 
 /** Members a node cluster holds at most. */
@@ -28,7 +30,7 @@ export function cleanNodeCluster(raw: unknown): NodeCluster | undefined {
   const x = raw as Record<string, unknown>;
   if (typeof x.by !== 'string' || !x.by) return undefined;
   const members = [...new Set((Array.isArray(x.members) ? x.members : []).filter((m): m is string => typeof m === 'string' && PC_ID.test(m)))].slice(0, MAX_MEMBERS);
-  return { on: x.on === true && members.length > 0, members, by: x.by.slice(0, 128), at: typeof x.at === 'string' ? x.at.slice(0, 40) : '' };
+  return { on: x.on === true && members.length > 0, members, by: x.by.slice(0, 128), at: typeof x.at === 'string' ? x.at.slice(0, 40) : '', ...(x.plain === true ? { plain: true as const } : {}) };
 }
 
 /**
@@ -47,7 +49,7 @@ export function nodeClusterFrom(body: unknown, peers: PeerTable, by: string, sel
     if (!p) return { error: `this PC has no direct link to "${m}" for a cluster (the PC it works for introduces them first).` };
     if (!members.includes(m)) members.push(m);
   }
-  return { on: b.on === true && members.length > 0, members, by, at: now.toISOString() };
+  return { on: b.on === true && members.length > 0, members, by, at: now.toISOString(), ...(b.plain === true ? { plain: true as const } : {}) };
 }
 
 /** The live peer this PC may call for a cluster: the entry `by` gave, with the cluster scope, not ended. */

@@ -3,13 +3,12 @@ import { callWords, WEB_ROUNDS, WEB_TOOLS, WebTurn, webWords, type ToolUse } fro
 import { webGuard } from '../promptscan.ts';
 import { createHash } from 'node:crypto';
 import { rm, stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import * as jobs from '../jobs.ts';
 import type { Job } from '../jobs.ts';
 import * as ws from '../workspace.ts';
 import { ownedByTomlin } from '../folders.ts';
 import { withheldWhy } from '../filetools.ts';
-import { afterStep } from '../savepoints.ts';
+import { afterStep, sameFolder } from '../savepoints.ts';
 import { syntaxCheck, type CheckResult } from '../checks.ts';
 import { checkMessage, REFUSAL } from '../filter.ts';
 import { roleOf, levelOfHire, stepRoleText, type StaffMember } from '../staff.ts';
@@ -136,7 +135,9 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
     if (ctx) {
       send('stage', { text: `${brain.label} has a ${now.ctx.toLocaleString()}-token context and this step's biggest file is ${biggest.toLocaleString()} characters: long edits get cut off at that size. Reloading it with ${ctx.toLocaleString()} (saved in its run options; there is memory for it)…` });
       const s = await d.store.settings();
-      await d.store.saveSettings({ run: { [localId]: { ...(s.run[localId] ?? now), ctx } } });
+      // Only the context over what was saved (J2-23): with nothing saved, the settings worked out for this load (its
+      // place, cache and the rest) stay automatic, not fixed as chosen ones.
+      await d.store.saveSettings({ run: { [localId]: { ...(s.run[localId] ?? {}), ctx } as typeof now } });
       await pane.disconnect();
       const again = await pick();
       if (again) return { error: again };
@@ -200,8 +201,11 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
     tries = attempt + 1;
     if (attempt) send('stage', { text: `Check failed: ${problems[0]} Asking the ${role} to fix it (try ${attempt + 1} of ${jobs.STEP_TRIES}).` });
     try {
+      const turnsBefore = webTurns.length;
       raw = await brain.ask(system, user, b.answer, text => send('text', { text }), signal, await webAsk());
-      web.push(...(webTurns.at(-1)?.uses.length ? webTurns.at(-1)!.uses : brain.tools ?? []));
+      // Only a turn this try made (J2-24): with no web this try (webAsk gave none), the last turn is an earlier try's.
+      const turn = webTurns.length > turnsBefore ? webTurns.at(-1) : undefined;
+      web.push(...(turn?.uses.length ? turn.uses : brain.tools ?? []));
     } catch (e) {
       // The linked PC carries on and keeps the result: running the step again collects it instead of doing it again.
       if (lostOf(e)) return { error: `${(e as Error).message} Press Run step ${i + 1} again once that PC is back: its finished work is collected, not done again.` };
@@ -222,6 +226,8 @@ async function runStep(job: Job, i: number, send: Send, signal: AbortSignal, own
     }
     // Files kept from the try before, which only left out new files: this try was asked for just those.
     for (const f of carry) if (!parsed.files.some(x => x.path === f.path)) parsed.files.push(f);
+    // A file with Windows line ends keeps them when it comes back whole (edit blocks keep them in applyEdits).
+    for (const f of parsed.files) f.text = jobs.sameLineEnds(texts[f.path], f.text);
     checks = await syntaxCheck(parsed.files);
     problems = [...editProblems, ...checks.filter(c => !c.ok).map(c => `${c.path} (${c.tool}): ${c.message.split('\n').slice(0, 3).join(' ')}`)];
     // A long file sent back as a fragment would lose the rest if saved.
@@ -274,7 +280,7 @@ export const textHash = (text: string | null): string => (text == null ? 'none' 
  */
 export async function stepPoint(job: Job, i: number, root: string, wrote: string[]): Promise<string> {
   try {
-    if (!wrote.length || resolve(root).toLowerCase() === resolve(await d.workspaceDir()).toLowerCase()) return '';
+    if (!wrote.length || (await sameFolder(root, await d.workspaceDir()))) return '';
     const p = await afterStep(root, job.name || job.goal, i + 1, [...new Set(wrote)]);
     if (/^No save point was kept/.test(p.said)) console.error(`Job ${job.id}, step ${i + 1}: ${p.said}`);
     return p.id;
@@ -282,6 +288,31 @@ export async function stepPoint(job: Job, i: number, root: string, wrote: string
     console.error(`Job ${job.id}, step ${i + 1}: no save point (${(e as Error).message || String(e)})`);
     return '';
   }
+}
+
+const firstLine = (e: unknown) => ((e as Error)?.message || String(e)).split('\n')[0].slice(0, 160);
+
+/**
+ * Puts a step's files back as they were before it saved them (a new one is removed), and says what was put back and what
+ * could not be: words to add to the reason the save stopped.
+ */
+async function putBack(root: string, before: { path: string; text: string | null }[], wrote: string[]): Promise<string> {
+  const stuck: string[] = [];
+  for (const b of before.filter(x => wrote.includes(x.path))) {
+    try {
+      if (b.text != null) {
+        const back = await ws.save(root, b.path, b.text);
+        if ('error' in back) stuck.push(b.path);
+      } else {
+        const full = await ws.inside(root, b.path);
+        if (full) await rm(full, { force: true });
+      }
+    } catch {
+      stuck.push(b.path);
+    }
+  }
+  const back = wrote.filter(p => !stuck.includes(p));
+  return `${back.length ? ` Nothing was kept: ${back.join(', ')} ${back.length > 1 ? 'were' : 'was'} put back as before.` : ''}${stuck.map(p => (before.find(b => b.path === p)?.text != null ? ` ${p} could not be put back: its text from before the step is in ${p}.bak.` : ` ${p} is new from this step and could not be removed.`)).join('')}`;
 }
 
 /** Saves a step's files (only the step's own) and marks it done; the names in the files go into the notes. */
@@ -315,27 +346,13 @@ export async function acceptStep(job: Job, i: number, files: { path?: unknown; t
   for (const f of files) {
     // A save that throws (a read-only file, one held by another program, a full disk) is put back like one that says
     // why: the earlier files of the step were left changed and the step To do (outside audit M5, 17 Dec 2026).
-    const r = await ws.save(root, f.path, f.text).catch((e: unknown) => ({ error: `it could not be saved (${((e as Error).message || String(e)).split('\n')[0].slice(0, 160)}).` }));
-    if ('error' in r) {
-      const stuck: string[] = [];
-      for (const b of before.filter(x => wrote.includes(x.path))) {
-        try {
-          if (b.text != null) {
-            const back = await ws.save(root, b.path, b.text);
-            if ('error' in back) stuck.push(b.path);
-          } else {
-            const full = await ws.inside(root, b.path);
-            if (full) await rm(full, { force: true });
-          }
-        } catch {
-          stuck.push(b.path);
-        }
-      }
-      const back = wrote.filter(p => !stuck.includes(p));
-      return { status: 400, error: `${String(f.path)}: ${r.error}${back.length ? ` Nothing was kept: ${back.join(', ')} ${back.length > 1 ? 'were' : 'was'} put back as before.` : ''}${stuck.map(p => (before.find(b => b.path === p)?.text != null ? ` ${p} could not be put back: its text from before the step is in ${p}.bak.` : ` ${p} is new from this step and could not be removed.`)).join('')}` };
-    }
+    const r = await ws.save(root, f.path, f.text).catch((e: unknown) => ({ error: `it could not be saved (${firstLine(e)}).` }));
+    if ('error' in r) return { status: 400, error: `${String(f.path)}: ${r.error}${await putBack(root, before, wrote)}` };
     wrote.push(r.path);
   }
+  // The plan is saved last: when that save fails, the files go back as they were, so the step stays To do with nothing
+  // changed and Save works again (before, the files kept the new text and the next Save met its own change: third audit CR13).
+  const was = JSON.stringify({ step, notes: job.notes, judged: job.judged });
   step.status = 'done';
   step.summary = String(summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
   step.wrote = wrote;
@@ -345,7 +362,17 @@ export async function acceptStep(job: Job, i: number, files: { path?: unknown; t
   delete step.minor;
   delete step.checked;
   job.notes = jobs.addNote(job.notes, i + 1, step.title, step.summary, files.map(f => jobs.factsOf(ws.cleanPath(f.path)!, String(f.text))));
-  await saveJob(job);
+  try {
+    await saveJob(job);
+  } catch (e) {
+    const old = JSON.parse(was) as { step: Job['steps'][number]; notes: string; judged?: Job['judged'] };
+    for (const k of Object.keys(step) as (keyof typeof step)[]) delete step[k];
+    Object.assign(step, old.step);
+    job.notes = old.notes;
+    if (old.judged === undefined) delete job.judged;
+    else job.judged = old.judged;
+    return { status: 500, error: `The plan could not be saved (${firstLine(e)}), so the step is still To do.${await putBack(root, before, wrote)} Press Save again.` };
+  }
   await addEvent(job.id, { type: 'saved', n: i, files: wrote, auto, left: left(job) });
   await stepPoint(job, i, root, wrote);
   return { job };

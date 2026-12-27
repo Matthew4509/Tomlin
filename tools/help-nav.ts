@@ -2,7 +2,8 @@
 // into the page so they read with nothing else loaded. This puts them right from public/help/topics.js, the one list of
 // groups and topics: change the list, run `node tools/help-nav.ts`, and every page is rewritten between its markers.
 // It never touches a page's text. A topic in the list with no page is named (make the page, with the two marker pairs;
-// `node tools/help-nav.ts --new <id>` writes an empty one). test/help.test.ts fails when a page is out of step.
+// `node tools/help-nav.ts --new <id>` writes an empty one, never over a page already there unless --force). test/help.test.ts fails when a page is out of step.
+import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -114,6 +115,8 @@ async function main(): Promise<void> {
   if (newId) {
     const t = map.topics.find(x => x.id === newId);
     if (!t) throw new Error(`${newId} is not in public/help/topics.js`);
+    // A page already written is never replaced by an empty one, unless --force says so.
+    if (existsSync(join(DIR, `${t.id}.html`)) && !process.argv.includes('--force')) throw new Error(`${t.id}.html is there already: add --force to write an empty one over it`);
     await writeFile(join(DIR, `${t.id}.html`), pageHtml(map, t, `<h1>${esc(t.title)}</h1>\n<p class="lead">${esc(t.blurb)}</p>`));
     console.log(`wrote ${t.id}.html`);
   }

@@ -7,62 +7,89 @@
 'use strict';
 
 {
-  /** @typedef {{ pc: string; status: string; kind?: string; id?: string; state?: 'here' | 'on' | 'off'; seenAt?: string | null; oldCards?: { id: string; name: string; url: string }[] }} ResultRow */
+  /** @typedef {{ pc: string; status: string; kind?: string; id?: string; state?: 'here' | 'on' | 'off'; seenAt?: string | null; oldCards?: { id: string; name: string; url: string }[]; moved?: string }} ResultRow */
   /**
    * A PC the hardware scan found on the network that is not linked here (addsticks.js newOnNetwork): how it is added, and
    * what became of it once Add now or Add all was pressed.
    * @typedef {{ f: any; way: 'stick' | 'install' | 'code'; result?: ResultRow; busy?: boolean }} FreshRow
    */
-  /** @type {{ pcs: any[]; read: boolean; offSaid: string; linuxSaid: string; linuxWait: any[]; results: { title: string; at: number; said?: string; rows: ResultRow[]; fresh?: FreshRow[] | null; freshSaid?: string; adding?: boolean } | null }} */
-  const mg = { pcs: [], read: false, offSaid: '', linuxSaid: '', linuxWait: [], results: null };
+  // `failed`: why the linked PCs could not be read the last time ('' when they were): never taken as "none linked".
+  /** @type {{ pcs: any[]; read: boolean; failed: string; offSaid: string; linuxSaid: string; linuxWait: any[]; results: { title: string; at: number; said?: string; rows: ResultRow[]; fresh?: FreshRow[] | null; freshSaid?: string; adding?: boolean } | null }} */
+  const mg = { pcs: [], read: false, failed: '', offSaid: '', linuxSaid: '', linuxWait: [], results: null };
 
   /**
-   * Asked in `box` before Add all: the words, every PC it will add (one line each), and the one button that adds them.
-   * @param {HTMLElement} box
+   * Asked before Add all, in a floating window over the page (so the focus is on it): what was found, one line a PC, the
+   * one Add that adds them all (it has the focus), and Cancel. Cancel, Esc or closing it adds nothing; the focus goes back
+   * where it was.
    * @param {{ text: string; items: string[]; yes: string; no: string }} a
    * @returns {Promise<boolean>}
    */
-  const askList = (box, a) => new Promise(done => {
+  const askList = a => new Promise(done => {
+    const back = /** @type {HTMLElement | null} */ (document.activeElement);
+    let answered = false;
     const end = ok => {
-      box.replaceChildren();
-      box.hidden = true;
+      if (answered) return;
+      answered = true;
+      if (dlg.open) dlg.close();
+      dlg.remove();
+      back?.focus?.();
       done(ok);
     };
     const go = el('button', { class: 'btn primary', type: 'button', text: a.yes, 'data-key': 'manage-add-these', onclick: () => end(true) });
-    app.askFor?.(box, () => end(false));
-    box.classList.add('page-ask');
-    box.setAttribute('role', 'alert');
-    box.replaceChildren(el('p', { text: a.text }), el('ul', { class: 'manage-add-list' }, ...a.items.map(t => el('li', { text: t }))), el('div', { class: 'team-actions' }, go, el('button', { class: 'btn quiet', type: 'button', text: a.no, onclick: () => end(false) })));
-    box.hidden = false;
+    const dlg = el('dialog', { class: 'small-dlg ask-pop add-ask', 'aria-labelledby': 'add-ask-title' },
+      el('div', { class: 'help-body' },
+        // The X at the top right (lib/closex.js): the same as the no button.
+        el('div', { class: 'dlg-top' }, el('h2', { id: 'add-ask-title', text: a.text }), closeX(() => end(false))),
+        el('div', { class: 'add-ask-row' }, el('ul', { class: 'add-ask-list' }, ...a.items.map(t => el('li', { text: t }))), go),
+        el('div', { class: 'team-actions' }, el('button', { class: 'btn', type: 'button', text: a.no, 'data-key': 'manage-add-cancel', onclick: () => end(false) }))));
+    dlg.addEventListener('cancel', () => end(false));
+    dlg.addEventListener('close', () => end(false));
+    document.body.append(dlg);
+    dlg.showModal();
     go.focus();
   });
 
-  /** The page's names for addsticks.js, with the confirm asked in `box`. */
-  const pageFor = box => ({ api, $, app, refreshPcs, refreshOthers, ask: a => askList(box, a) });
+  /** The page's names for addsticks.js, with its confirm (the floating window). */
+  const pageFor = () => ({ api, $, app, refreshPcs, refreshOthers, ask: askList });
 
   /**
-   * "Remove old Windows card" for each card of the other kind on the box of a PC just added (kept until the owner says):
-   * asked first, then removed as Remove does (a card with staff on it asks what becomes of them).
+   * Under a PC just added: for each card of the other kind on the same box (kept until the owner says), that it looks like
+   * the same PC, with Remove (asked first, then removed as Remove does: a card with staff on it asks what becomes of them)
+   * and Keep both; then, folded under Details, what came over from a card it took over.
    * @param {ResultRow} x
    * @param {HTMLElement} box
    */
-  const oldCardButtons = (x, box) => (x.oldCards ?? []).map(c => el('button', { class: 'btn', type: 'button', 'data-key': `manage-remove-old:${c.id}`, text: 'Remove old Windows card',
+  const addedMore = (x, box) => [
+    ...(x.oldCards ?? []).flatMap(c => [
+      el('p', { class: 'manage-same', text: `It looks like the same PC as "${c.name}". If "${c.name}" no longer runs on this PC, remove it so the PC isn't listed twice in the left panel.` }),
+      el('div', { class: 'team-actions' }, removeOld(x, c, box),
+        el('button', { class: 'btn', type: 'button', 'data-key': `manage-keep-old:${c.id}`, text: 'Keep both', onclick: () => { x.oldCards = (x.oldCards ?? []).filter(y => y !== c); void load(); } }))]),
+    x.moved ? el('details', { class: 'manage-more' }, el('summary', { text: 'Details' }), el('p', { class: 'hint', text: x.moved })) : null,
+  ];
+  const removeOld = (x, c, box) => el('button', { class: 'btn', type: 'button', 'data-key': `manage-remove-old:${c.id}`, text: `Remove "${c.name}"`,
     title: `Takes the old card "${c.name}" off this PC's list of linked PCs (asked first).`,
     onclick: async () => {
       if (!(await askHere(box, `Remove the old Windows card "${c.name}" (${String(c.url).replace(/^https?:\/\//, '')})? Do this only when Windows no longer runs on that PC: to link its Windows again you would need its setup code.`, 'Remove old Windows card', 'Keep it'))) return;
+      let noted = '';
       try {
         const { hires } = await api('/api/remotes', { action: 'on-it', id: c.id });
         if (hires.length) {
           if (!(await app.removePc({ id: c.id, name: c.name, ok: false }, box))) return;
-        } else await api('/api/remotes', { action: 'remove', id: c.id, forGood: true });
+        } else {
+          const said = await api('/api/remotes', { action: 'remove', id: c.id, forGood: true });
+          // What became of its standing jobs there, said with the rest.
+          noted = said?.note ? ` ${said.note}` : '';
+          // Also under the top bar: the page is drawn again just after.
+          if (said?.note) sayHere(barBox(), said.note);
+        }
         x.oldCards = (x.oldCards ?? []).filter(y => y !== c);
-        x.status = `${x.status.replace(/ The old Windows cards? .* kept: remove (it|them) if Windows no longer runs on that PC\.$/, '')} Removed the old Windows card "${c.name}".`;
+        x.status = `${x.status} Removed "${c.name}".${noted}`;
       } catch (e) {
         sayHere(box, e.message);
         return;
       }
       await load();
-    } }));
+    } });
 
   /** A linked PC not heard from for this long is listed under "Not seen for a week or more", with Disconnect. */
   const WEEK_MS = 7 * 24 * 60 * 60_000;
@@ -120,11 +147,12 @@
       const on = r.rows.filter(x => groupOf(x, now) === 'on');
       const off = r.rows.filter(x => groupOf(x, now) === 'off');
       const gone = r.rows.filter(x => groupOf(x, now) === 'gone');
+      // New PCs first: they are what the person can act on now; the linked PCs follow.
       return part(
+        freshPart(r),
         table('on', 'Connected', on, x => x.status),
         table('off', 'Not connected', off, x => `${x.status}. ${seenWords(x.seenAt)}.`),
-        table('gone', 'Not seen for a week or more', gone, x => `${seenWords(x.seenAt)}.`, true),
-        freshPart(r));
+        table('gone', 'Not seen for a week or more', gone, x => `${seenWords(x.seenAt)}.`, true));
     }
     const ask = el('div', { hidden: true });
     return part(
@@ -132,7 +160,7 @@
       r.rows.length
         ? el('table', { class: 'set-table manage-results' },
           el('thead', {}, el('tr', {}, el('th', { text: 'PC' }), el('th', { text: 'Status' }))),
-          el('tbody', {}, ...r.rows.map(x => el('tr', { 'data-kind': x.kind ?? '' }, el('td', {}, el('strong', { text: x.pc })), el('td', {}, x.status, ...oldCardButtons(x, ask).flatMap(b => [' ', b]))))))
+          el('tbody', {}, ...r.rows.map(x => el('tr', { 'data-kind': x.kind ?? '' }, el('td', {}, el('strong', { text: x.pc })), el('td', {}, x.status, ...addedMore(x, ask))))))
         : r.said ? null : el('p', { class: 'hint', text: 'Nothing to list.' }),
       ask);
   }
@@ -140,7 +168,8 @@
   /**
    * The scan's "New PCs on the network": every PC the network scan found that is not linked here (or refuses its link,
    * or waits for approval), with Add now (a stick minted here, or an installed PC: approved and added in one press), or,
-   * for any other node (Windows always), "Needs its setup code" and a button that opens Find PCs for it. Add all (N)
+   * for any other node (Windows always), "Needs its setup code" and a button that opens Find PCs for it (Add now on a
+   * USB stick of another admin's: it still needs its code, typed there). Add all (N)
    * takes the sticks and installed PCs only, after a confirm that lists them.
    */
   function freshPart(r) {
@@ -148,7 +177,7 @@
     if (r.fresh === null) return el('div', { class: 'manage-group', 'data-group': 'new' }, el('h4', { text: 'New PCs on the network' }), el('p', { class: 'hint', text: r.freshSaid || 'The home network could not be scanned just now.' }));
     const fresh = r.fresh;
     const ask = el('div', { hidden: true });
-    const page = pageFor(ask);
+    const page = pageFor();
     const one = async x => {
       x.busy = true;
       draw();
@@ -166,7 +195,7 @@
     const left = addAllOf(fresh.filter(x => !x.result || x.result.kind === 'failed'));
     const all = left.length > 1 ? el('button', { class: 'btn primary', type: 'button', 'data-key': 'manage-add-all', disabled: !!r.adding || fresh.some(x => x.busy), text: `Add all (${left.length})`,
       onclick: async () => {
-        if (!(await askList(ask, addAllAsk(left)))) return;
+        if (!(await askList(addAllAsk(left)))) return;
         r.adding = true;
         draw();
         await addAllFound(page, left, line => { r.freshSaid = line; draw(); }, (x, row) => { /** @type {FreshRow} */ (x).result = row; draw(); });
@@ -178,15 +207,16 @@
       } }) : null;
     const words = x => x.result ? x.result.status
       : x.busy ? 'Adding…'
+      : x.way === 'code' && x.f.gone ? x.f.fix
       : x.way === 'code' ? `Needs its setup code (shown on that PC, on This PC).${x.f.install?.why ? ` Installed with an install stick, but not listed: ${x.f.install.why}.` : ''}`
       : x.way === 'install' ? `Installed from your stick "${x.f.install.stick || 'Install stick'}": press Add now to approve and add it.`
       : `${(x.f.from || 'Made with your admin key').replace(/^./, c => c.toUpperCase())}: press Add now${x.f.heals ? ` (${x.f.heals.text.replace(/: press Add .*$/, '')})` : ''}.`;
-    const act = x => x.result && x.result.kind !== 'failed' ? oldCardButtons(x.result, ask)
-      : x.way === 'code' ? [el('button', { class: 'btn', type: 'button', 'data-key': `manage-fresh-find:${x.f.url}`, text: 'Open Find PCs', onclick: () => open(x) })]
+    const act = x => x.result && x.result.kind !== 'failed' ? []
+      : x.way === 'code' ? [el('button', { class: 'btn', type: 'button', 'data-key': `manage-fresh-find:${x.f.url}`, text: x.f.usb && !x.f.gone ? 'Add now' : 'Open Find PCs', onclick: () => open(x) })]
       : [el('button', { class: 'btn primary', type: 'button', 'data-key': `manage-fresh-add:${x.f.url}`, text: 'Add now', disabled: !!r.adding || !!x.busy, onclick: () => void one(x) })];
     return el('div', { class: 'manage-group', 'data-group': 'new' },
       el('h4', { text: `New PCs on the network (${fresh.length})` }),
-      fresh.length ? null : el('p', { class: 'hint', text: 'None: every PC with "Use this PC as a node" on that answered is linked here already.' }),
+      fresh.length ? null : el('p', { class: 'hint', text: 'None: every node that answered is linked here already.' }),
       all,
       r.freshSaid ? el('p', { class: 'hint', role: 'status' }, el('span', { class: 'net-spin', 'aria-hidden': 'true' }), r.freshSaid) : null,
       ask,
@@ -194,7 +224,7 @@
         el('thead', {}, el('tr', {}, el('th', { text: 'PC' }), el('th', { text: 'Status' }), el('th', {}, el('span', { class: 'sr-only', text: 'Add' })))),
         el('tbody', {}, ...fresh.map(x => el('tr', { 'data-kind': x.result?.kind ?? x.way, 'data-way': x.way },
           el('td', {}, el('strong', { text: x.result?.pc ?? x.f.name }), ' ', el('span', { class: 'hint', text: x.f.url.replace('http://', '') })),
-          el('td', { text: words(x) }),
+          el('td', {}, words(x), ...(x.result && x.result.kind !== 'failed' ? addedMore(x.result, ask) : [])),
           el('td', {}, ...act(x)))))) : null);
   }
 
@@ -233,9 +263,11 @@
   const ICON_OFF = 'M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0';
   // A USB stick: its body, its plug and the two holes in the plug.
   const ICON_STICK = ['M8 9h8v12H8z', 'M10 3h4v6h-4z', 'M11 5.5h.01M13 5.5h.01'];
+  // A drive: its case, the slant of its top and its light.
+  const ICON_DRIVE = ['M3 13h18v6H3z', 'M3 13l3-8h12l3 8', 'M17 16h.01'];
   // The same three marks, smaller, on a linked PC's own window (pcs.js), in the same order: Update, Scan, Shut down.
   app.manageIcon = (which, size = 16) => {
-    const svg = mark({ update: ICON_UPDATE, scan: ICON_SCAN, off: ICON_OFF }[which]);
+    const svg = mark({ update: ICON_UPDATE, scan: ICON_SCAN, off: ICON_OFF, drive: ICON_DRIVE }[which]);
     svg.setAttribute('width', String(size));
     svg.setAttribute('height', String(size));
     svg.setAttribute('aria-hidden', 'true');
@@ -245,8 +277,10 @@
   async function load() {
     try {
       mg.pcs = (await api('/api/nodes/others')).pcs ?? [];
-    } catch {
+      mg.failed = '';
+    } catch (e) {
       mg.pcs = [];
+      mg.failed = e.message;
     }
     mg.read = true;
     draw();
@@ -257,8 +291,10 @@
     if (!box) return;
     const pcs = mg.pcs;
     const canUpdate = pcs.filter(p => p.ok && p.update && !p.update.why && !p.updating);
+    // Off now, so not checked (one box once: the off system of a box whose other system answers is that PC; UI walk P2-8).
+    const offNow = foldTwins(pcs).filter(p => !p.ok && p.role !== 'guest').length;
     const canOff = pcs.filter(p => typeof canTurnOff === 'function' && canTurnOff(p));
-    const none = mg.read && !pcs.length;
+    const none = mg.read && !pcs.length && !mg.failed;
 
     // Until the linked PCs have answered (a few seconds): a turning ring and "Checking…" on the button and in the
     // line above it, so a greyed button is never left unexplained.
@@ -352,7 +388,7 @@
       const step = t => sticksSaid.replaceChildren(el('span', { class: 'net-spin', 'aria-hidden': 'true' }), t);
       try {
         const rows = [];
-        const said = await addMySticks(step, pageFor(ask), rows);
+        const said = await addMySticks(step, pageFor(), rows);
         sticksSaid.textContent = said;
         mg.results = { title: 'Add my new sticks', at: Date.now(), rows, said };
       } catch (e) {
@@ -394,9 +430,10 @@
     // Only what is there: a missing part left in would be written out as the word "null".
     box.replaceChildren(...[
       none ? el('p', { class: 'hint manage-none', text: 'No PC is linked to this one yet. Link one under Network, then its tools are here.' }) : null,
+      mg.read && mg.failed ? el('p', { class: 'fault-line', role: 'alert', text: `The linked PCs could not be read just now (${mg.failed}), so what they need is not known. Open Manage again in a moment.` }) : null,
       el('div', { class: 'manage-tiles' },
         row('update', mark(ICON_UPDATE), 'Update all',
-          checking ? checkingLine('Checking which linked PCs are behind this one…') : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one.` : 'All up to date.',
+          checking ? checkingLine('Checking which linked PCs are behind this one…') : canUpdate.length ? `${canUpdate.length} linked PC${canUpdate.length === 1 ? ' is' : 's are'} behind this one.` : offNow ? `All that are on are up to date; ${offNow} ${offNow === 1 ? 'is' : 'are'} off, not checked.` : 'All up to date.',
           'Updates every linked PC that runs an older TOMLIN than this one, one after the other. One that does not hold this PC\'s admin key asks for its own PIN once.',
           up, upSaid),
         ...(stickPcs.length ? [row('linux', mark(ICON_UPDATE), 'Linux updates',

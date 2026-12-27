@@ -76,6 +76,7 @@ export function Pin({ client, note, onOpen, onOtherPc }: {
           TOMLIN, then Settings, Allow remote connections, and set one.
         </Text>
         <Button label="Try again" onPress={() => void ask()} busy={busy} />
+        <Fault text={fault} />
       </View>
     );
   } else if (hello.guard === 'password') {

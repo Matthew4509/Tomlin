@@ -64,9 +64,10 @@ const seatOfRole = role => (role === 'writer' ? 'writer' : role === 'artist' || 
  * The hire who does a seat, as the server picks (src/jobrun/sizing.ts whoDoes, src/picturestep.ts stepArtist): the one
  * picked; on Default the first hire in that role, else the project manager (coder, writer) or the first who draws
  * (artist); 'none' means the project manager. `staff`: [{id, name, role, draws}]. Null: nobody (or the strongest worker,
- * which is picked when it runs).
+ * which is picked when it runs). `role`: a picture step's own role (a designer draws an icon or logo when there is one,
+ * as the server picks: planner audit PQ7).
  */
-function doerOf(team, seat, staff) {
+function doerOf(team, seat, staff, role = '') {
   const byId = id => staff.find(m => m.id === id) ?? null;
   // The project manager on Default: a hire in the Project manager role, else the strongest worker (null here).
   const pm = team?.pm ? byId(team.pm) : staff.find(m => !m.draws && m.role === 'pm') ?? null;
@@ -74,12 +75,29 @@ function doerOf(team, seat, staff) {
   if (seat === 'pm') return pm;
   if (seat === 'artist') {
     const drawers = staff.filter(m => m.draws);
-    return drawers.find(m => m.id === v) ?? drawers.find(m => m.role === 'artist') ?? drawers[0] ?? null;
+    return drawers.find(m => m.id === v) ?? (role ? drawers.find(m => m.role === role) : undefined) ?? drawers.find(m => m.role === 'artist') ?? drawers[0] ?? null;
   }
   if (seat === 'audit') return v === 'none' ? null : v === 'default' ? pm : byId(v) ?? pm;
   if (v === 'none') return pm;
   if (v !== 'default') return byId(v) ?? pm;
   return staff.find(m => !m.draws && m.role === seat) ?? pm;
+}
+
+/**
+ * After an edit was refused because the plan changed since the page read it (planner audit PQ1): what to say, and what to
+ * open again with what he typed. `before`: the steps the page had; `now`: as read again; `again`: {title, item} for an
+ * item being edited, {stage, item} for one being added, null for a Remove. The edited item is found again by its title
+ * among the steps still to do; one that finished (or went) meanwhile is not reopened, and its typed title is said.
+ */
+function staleReopen(before, now, again) {
+  const done = before.flatMap((b, n) => (b.status === 'todo' && now[n] && now[n].status !== 'todo' ? [n + 1] : []));
+  const what = done.length ? `Item${done.length > 1 ? 's' : ''} ${done.join(', ')} finished meanwhile, so nothing was saved.` : 'The plan was changed in another window, so nothing was saved.';
+  const none = { editing: -1, adding: 0, draft: null };
+  if (!again?.item) return { ...none, words: `${what} The plan is shown as it is now: press Remove again if that item is still to go.` };
+  if (again.stage) return { ...none, adding: again.stage, draft: again.item, words: `${what} Your new item is open again on the plan as it is now: press Add item.` };
+  const at = now.findIndex(x => x.status === 'todo' && x.title === again.title);
+  if (at < 0) return { ...none, words: `${what} "${again.title}" is no longer to do, so your change to it ("${again.item.title}") was not kept.` };
+  return { ...none, editing: at, draft: again.item, words: `${what} Your change to item ${at + 1} is open again on the plan as it is now: press Save item.` };
 }
 
 /** The PC a model ref is on: 'here' for this PC, a linked PC's id, or '' when the hire has no model. */
@@ -98,7 +116,7 @@ function lanesOf(steps, team, staff, live = {}) {
   /** @type {Map<string, { pc: string, blocks: any[] }>} */
   const lanes = new Map();
   steps.forEach((s, i) => {
-    const who = doerOf(team, seatOfRole(s.role), staff);
+    const who = doerOf(team, seatOfRole(s.role), staff, s.role);
     const pc = who ? pcOfRef(who.model) : '';
     const state = s.status !== 'todo' ? s.status : live.running === i ? 'running' : live.waiting === i ? 'waiting' : 'todo';
     if (!lanes.has(pc)) lanes.set(pc, { pc, blocks: [] });

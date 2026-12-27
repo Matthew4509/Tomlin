@@ -8,6 +8,12 @@ import { cardRoomFor, namesOf, type Place, type RunnerLook } from './runners.ts'
 
 /** Nothing has happened for this long (no answer, no load) before a model is loaded early. */
 export const PRELOAD_IDLE_MS = 60_000;
+/**
+ * On a node, nothing is loaded early until no linked PC has asked it for work (a chat, a load, a picture, a Stop) for
+ * this long: a linked PC in the middle of a session is not idle (P1-1, 24 Dec 2026: the Z820 began a 96 GB early load
+ * 55 s after a Stop, and the next two linked chats took 497 s and 321 s beside it).
+ */
+export const PRELOAD_LINKED_QUIET_MS = 10 * 60_000;
 /** RAM left over after the whole file is in, so loading early never pushes anything out. */
 export const PRELOAD_SPARE = 2 * 2 ** 30;
 /** The warm-up: a short ask, a few words back. */
@@ -38,6 +44,12 @@ export interface PreloadFacts {
   place: string;
   /** Its last load failed for a reason a load again would not mend, and nothing has changed since (the reason; '' or unset when not). */
   lasting?: string;
+  /** Since a linked PC last asked this PC for work (unset: never, or this PC is not a node). */
+  linkedAgoMs?: number;
+  /** Who this PC lends its card memory to for Max mode now ('' or unset: nobody). */
+  lentTo?: string;
+  /** A clip is being made on this PC's graphics card now (src/video.ts videoBusy). */
+  clip?: boolean;
 }
 
 /** Why the model is not loaded early now; '' when it is to be loaded. */
@@ -49,11 +61,36 @@ export function preloadWhy(f: PreloadFacts): string {
   if (f.held) return 'it was unloaded, and nobody has chatted since';
   if (f.triedUnused) return 'it was loaded early once, and nobody has chatted since';
   if (f.anyLoading) return 'another model is loading';
+  if (f.lentTo) return `this PC lends its card memory to "${f.lentTo}" now (Max mode)`;
+  if (f.clip) return 'a clip is being made on this PC\'s graphics card';
   if (f.busy) return f.busy;
   if (f.idleMs < PRELOAD_IDLE_MS) return 'TOMLIN has not been idle for a minute yet';
+  if (f.linkedAgoMs !== undefined && f.linkedAgoMs < PRELOAD_LINKED_QUIET_MS) return `a linked PC asked this PC for work ${Math.max(1, Math.round(f.linkedAgoMs / 60_000))} min ago; it loads early only after ${PRELOAD_LINKED_QUIET_MS / 60_000} minutes with none`;
   if (!(f.bytes > 0) || f.bytes + PRELOAD_SPARE > f.ramFree) return 'the whole file does not fit in the free RAM';
   if (f.place) return f.place;
   return '';
+}
+
+/**
+ * Whether Load early is on: the chat gear's tick when it was ever set, else by the PC. A PC started from a stick or one
+ * with TOMLIN installed on its Debian is there to work for the network: on. A Windows PC (the admin PC, or a Windows node)
+ * is often used for other things or shared with people, and its model may be wanted once a month: loading early would
+ * hold its memory and slow Windows, so off, and its model loads when it is asked for.
+ */
+export const preloadOn = (tick: boolean | undefined, platform: string = process.platform): boolean => tick ?? platform !== 'win32';
+
+/** The worker doors that are a linked PC's work here (not its hellos and meters): each one starts the quiet time again. */
+export const LINKED_WORK_DOORS: ReadonlySet<string> = new Set(['/worker/run', '/worker/draw', '/worker/load', '/worker/stop', '/worker/tool-result', '/worker/free', '/worker/let-go', '/worker/video-make', '/worker/video-stop']);
+
+/**
+ * Whether an early load still loading gives way to a load asked now (P1-1): any load of another model, asked by someone
+ * here, a step or a linked PC, stops it first, so the two never load side by side from one drive onto one card. A load
+ * of the same model joins it instead (it is then no longer early), and another early load never stops one.
+ * `early`: the early load as it stands (null: none); `state`/`model`: what its runner is doing now.
+ */
+export function earlyGivesWay(early: { model: string; state: string; loading: string | null } | null, wanted: string, alsoEarly: boolean): boolean {
+  if (!early || alsoEarly || !early.model) return false;
+  return early.state === 'loading' && early.loading === early.model && wanted !== early.model;
 }
 
 // Held after an unload: set by the Unload button and the idle unload, cleared by the next chat on any runner.

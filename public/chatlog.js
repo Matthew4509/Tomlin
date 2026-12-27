@@ -220,6 +220,8 @@
     sumTick.checked = !!l.sums;
     const sumAbout = el('p', { class: 'hint', text: 'At each fold the model reads the messages that leave and sums them up in a few lines, sent above the latest messages from then on. A fold then takes a little longer (that read and about 300 words written). Off: they leave with only this log to keep what matters.' });
     const sumList = el('ul', { class: 'nb-lines' });
+    // A summary has no Undo (the server cannot put one back), so Delete asks first, naming the summary.
+    const sumAsk = el('div', { hidden: true });
     const sumBox = el('div', { class: 'chat-sums', hidden: !l.on });
     sumTick.addEventListener('change', async () => {
       say(null);
@@ -255,7 +257,7 @@
       }
       for (const s of sums) {
         const text = el('span', { class: 'nb-text sum-text', text: s.text });
-        const from = el('span', { class: 'nb-from', text: `Summed up by ${s.by || 'the model'} · ${num(s.n)} message${s.n === 1 ? '' : 's'} · ${when(s.at)}` });
+        const from = el('span', { class: 'nb-from', text: `Summed up by ${s.by || 'the model'}${s.carried ? ' in the chat before this one' : ''} · ${num(s.n)} message${s.n === 1 ? '' : 's'} · ${when(s.at)}` });
         const edit = el('button', { class: 'link', type: 'button', text: 'Edit' });
         const del = el('button', { class: 'link', type: 'button', text: 'Delete' });
         const row = el('li', { class: 'nb-line' }, el('span', { class: 'nb-body' }, text, from), el('span', { class: 'nb-acts' }, edit, del));
@@ -269,11 +271,15 @@
           row.replaceChildren(el('span', { class: 'nb-edit sum-edit' }, box, save, cancel));
           box.focus();
         });
-        del.addEventListener('click', () => sumAct({ action: 'delete', id: s.id }));
+        del.addEventListener('click', async () => {
+          const what = s.text.length > 60 ? `${s.text.slice(0, 60)}…` : s.text;
+          if (!(await askHere(sumAsk, `Delete the summary "${what}"? It cannot be put back, and the model no longer reads it.`, 'Delete it', 'Keep it'))) return;
+          sumAct({ action: 'delete', id: s.id });
+        });
         sumList.append(row);
       }
     }
-    sumBox.append(el('label', { class: 'check' }, sumTick, ' Sum up what a fold lets go'), sumAbout, sumList);
+    sumBox.append(el('label', { class: 'check' }, sumTick, ' Sum up what a fold lets go'), sumAbout, sumList, sumAsk);
     const fresh = el('button', { class: 'btn quiet', type: 'button', text: 'Start a fresh chat from this' });
     fresh.addEventListener('click', () => {
       $('#notebook').close();

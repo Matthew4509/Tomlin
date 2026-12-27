@@ -75,7 +75,10 @@ const asksFrom = new Map<string, NonNullable<Hello['passAsks']>>();
 
 /** The requests waiting for this PC's answer, for its Network page. */
 export function passAsks() {
-  const remotes = d.store.peek()?.remotes ?? [];
+  const s = d.store.peek();
+  const remotes = s?.remotes ?? [];
+  // A link removed since its hello: its requests go with it (J2-32), not listed until TOMLIN starts again.
+  if (s) for (const pc of [...asksFrom.keys()]) if (!remotes.some(r => r.id === pc)) asksFrom.delete(pc);
   return [...asksFrom].flatMap(([pc, list]) => list.map(a => ({ pc, pcName: remotes.find(r => r.id === pc)?.name ?? 'a PC no longer linked', ...a, defaultLength: shareState.passLastLength ?? 'week' })));
 }
 

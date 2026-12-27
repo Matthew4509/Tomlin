@@ -13,14 +13,20 @@ import { cleanSums, destFor, sumsRisk } from './copies.ts';
 import { peerWire } from './peerwire.ts';
 import { shareState } from './node.ts';
 import { d } from './shared.ts';
+import { cleanName } from '../share.ts';
 
 const transfers = new carry.Transfers();
 const GBs = (n: number) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 2 ** 20))} MB`);
 
 type Done = { status: number; body: Record<string, unknown> };
 
-/** The copy asked for this peer, running or the last: for the host's page. */
-const latest = (pc: string) => transfers.view().find(t => t.pc === pc) ?? null;
+/** Which host (its keep, as the door names it) started each transfer (this run's id). */
+const hostOf = new Map<string, string>();
+/**
+ * The copy asked for this peer, running or the last, by the host asking (J2-29): one host never reads or stops a copy
+ * another host started from the same peer.
+ */
+const latest = (pc: string, by = '') => transfers.view().find(t => t.pc === pc && (hostOf.get(t.id) ?? '') === by) ?? null;
 
 /**
  * A copy that came in whole and was checked against the source's file, kept on disk: a host moving a model between two
@@ -76,10 +82,10 @@ export async function peerCopy(b: Record<string, unknown>, away: boolean, by?: s
   const out = peerlink.outFor(shareState.peers ?? peerlink.NO_PEERS, pc, by);
   if (b.action === 'state') {
     if (typeof b.copy === 'string' && b.copy) return stateOf(b.copy.slice(0, 40));
-    return { status: 200, body: { transfer: latest(pc) } };
+    return { status: 200, body: { transfer: latest(pc, by) } };
   }
   if (b.action === 'stop') {
-    const t = latest(pc);
+    const t = latest(pc, by);
     return { status: 200, body: { stopped: !!t && t.state === 'working' && transfers.stop(t.id) } };
   }
   if (b.action !== undefined && b.action !== 'start') return { status: 400, body: { error: 'that order is not one this PC knows.' } };
@@ -90,7 +96,7 @@ export async function peerCopy(b: Record<string, unknown>, away: boolean, by?: s
   const kind = b.kind === 'image' ? 'image' : 'chat';
   const model = typeof b.model === 'string' ? b.model.slice(0, 300) : '';
   if (!model) return { status: 400, body: { error: 'no model was named.' } };
-  const what = String(b.name ?? model).replace(/[^\w .()'-]/g, '').trim().slice(0, 120) || 'a model';
+  const what = cleanName(b.name ?? model, 120, true) || 'a model';
   const w = peerWire(out);
   const copy = randomBytes(8).toString('hex');
   const t = transfers.start({ kind: 'copy', what, pc: out.pc, pcName: out.name }, async (progress, signal) => {
@@ -99,8 +105,9 @@ export async function peerCopy(b: Record<string, unknown>, away: boolean, by?: s
     // as read here comes with the check (no second read).
     const sums: { name: string; bytes: number; sha256: string }[] = [];
     const onWhole = (k: number, name: string, sha256: string) => void sums.push({ name: basename(got.files[k] ?? name), bytes: 0, sha256 });
-    const why = await carry.verifyPulled(w, { kind, model, paths: got.files, wrote: got.wrote, progress, signal, onWhole });
-    if (why) throw new Error(`the copy from "${out.name}" did not check out (${why}). ${(await carry.dropPulled(got)) ? 'It was deleted here: copy it again.' : 'Delete it here and copy it again.'}`);
+    let diff: carry.RangeDiff | null = null;
+    const why = await carry.verifyPulled(w, { kind, model, paths: got.files, wrote: got.wrote, progress, signal, onWhole, onDiff: x => void (diff = x) });
+    if (why) throw Object.assign(new Error(carry.withDiff(`the copy from "${out.name}" did not check out (${why}). ${(await carry.dropPulled(got)) ? 'It was deleted here: copy it again.' : 'Delete it here and copy it again.'}`, diff, out.name)), { diff });
     const sizes = await Promise.all(got.files.map(f => carry.sizeOf(f)));
     for (const [k, s] of sums.entries()) s.bytes = sizes[got.files.findIndex(f => basename(f) === s.name)] ?? sizes[k] ?? 0;
     // L6: the ranges matched, but both reads on the source may have come from the same memory there, so a slip there
@@ -117,5 +124,6 @@ export async function peerCopy(b: Record<string, unknown>, away: boolean, by?: s
   });
   if ('error' in t) return { status: 409, body: t };
   copyOf.set(t.id, copy);
+  hostOf.set(t.id, by ?? '');
   return { status: 200, body: { transfer: { ...t, copy } } };
 }

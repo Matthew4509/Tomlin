@@ -274,15 +274,31 @@ export function dueNow(triggers: Trigger[], next: (number | null)[], now: number
 }
 
 /**
+ * The most files a file trigger keeps track of in its folder. Every name is kept: a list cut to fewer than the folder
+ * holds always had a file "not seen", so a folder of more started a run for an old file at every look (outside audit
+ * Q02 / A29-04). A folder holding more than this starts nothing, and the job says so.
+ */
+export const FILES_SEEN_MOST = 10_000;
+/** The most a list kept by an older TOMLIN holds (it kept 2,000 names at most). */
+export const OLD_SEEN_MOST = 2000;
+
+/**
  * A file trigger's look at its folder: the files new since the last look, at most `most` (the rest wait for the next
  * look). `seen` unset: the first look, which only notes what is there (files already in the folder when the job was
- * made do not each start a run). Returns the files to run for and the list to keep.
+ * made do not each start a run). `kept`: the list was written by this TOMLIN, which keeps every name (the job's
+ * seenKept mark); false for one an older TOMLIN wrote. Returns the files to run for and the list to keep. `over`: the
+ * folder holds more than FILES_SEEN_MOST files, so nothing is run for and the list is kept as it was.
  */
-export function filesDue(seen: string[] | undefined, there: string[], most = 5): { run: string[]; seen: string[] } {
-  if (!seen) return { run: [], seen: [...there].sort().slice(0, 2000) };
+export function filesDue(seen: string[] | undefined, there: string[], most = 5, kept = true): { run: string[]; seen: string[]; over: boolean } {
+  if (there.length > FILES_SEEN_MOST) return { run: [], seen: seen ?? [], over: true };
+  // A list an older TOMLIN cut at 2,000 names, in a folder of more: noted again whole, once, as at a first look, so the
+  // files it left out (there all along) do not each start a run now. A file that landed in that one minute is noted
+  // too. A list this TOMLIN wrote is never cut, so one of 2,000 names is taken as it is (a file landing then runs).
+  if (!seen || (!kept && seen.length >= OLD_SEEN_MOST && there.length > OLD_SEEN_MOST)) return { run: [], seen: [...there].sort(), over: false };
   const had = new Set(seen);
   const fresh = there.filter(f => !had.has(f)).sort().slice(0, most);
   // Files taken out of the folder are forgotten, so the same name put back later is new again.
-  const still = seen.filter(f => there.includes(f));
-  return { run: fresh, seen: [...still, ...fresh].slice(-2000) };
+  const here = new Set(there);
+  const still = seen.filter(f => here.has(f));
+  return { run: fresh, seen: [...still, ...fresh], over: false };
 }

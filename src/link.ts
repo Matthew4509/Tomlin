@@ -305,6 +305,8 @@ export class Seen {
   private file: string | null = null;
   private fd: number | null = null;
   private lines = 0;
+  /** Told when the file could not be written again (the server logs it; this file loads no log, as the laptop helper has only link.ts, share.ts and adminkey.ts). */
+  onSaveFault: (file: string, e: unknown) => void = () => undefined;
 
   /** Keeps the ids in `file` from now on, and takes back the ones kept there that are still young enough to matter. */
   keepIn(file: string, now = Date.now()): void {
@@ -360,8 +362,9 @@ export class Seen {
       writeFileSync(tmp, [...this.ids].map(([k, t]) => `${k} ${t}\n`).join(''));
       renameSync(tmp, this.file);
       this.lines = this.ids.size;
-    } catch {
+    } catch (e) {
       // Left as it was: it is written whole again when it next grows.
+      this.onSaveFault(this.file, e);
     }
   }
 }
@@ -449,17 +452,25 @@ export async function readCappedBytes(res: Response, most = LINK_BLOCK_MOST, qui
 /** One sealed event of a stream, as written on the wire: its name and data are inside the box. */
 export const sealedEvent = (keys: Buffer, id: string, n: number, event: string, data: unknown) => `event: e\ndata: ${JSON.stringify({ box: sealAnswer(keys, id, n, { event, data }) })}\n\n`;
 
+/** A stream's bytes as they came on the link (sealed) and once opened (src/delivery.ts). */
+export interface StreamBytes {
+  wire: number;
+  opened: number;
+}
+
 /**
  * The host's side of a stream: the sealed events are opened in order and passed on as plain ones, so the readers
  * (share.readStream, the picture reader) stay as they are. Anything that does not open ends the stream with an error.
+ * `count`, when given, adds up the bytes as they came and as they were passed on.
  */
-export function openStream(keys: Buffer, id: string, body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+export function openStream(keys: Buffer, id: string, body: ReadableStream<Uint8Array>, count?: StreamBytes): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   let buf = '';
   let n = 0;
   return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, out) {
+      if (count) count.wire += chunk.byteLength;
       buf += dec.decode(chunk, { stream: true });
       let i;
       while ((i = buf.indexOf('\n\n')) >= 0) {
@@ -478,7 +489,9 @@ export function openStream(keys: Buffer, id: string, body: ReadableStream<Uint8A
           out.enqueue(enc.encode(`event: error\ndata: ${JSON.stringify({ text: (e as Error).message })}\n\n`));
           return out.terminate();
         }
-        out.enqueue(enc.encode(`event: ${String(ev.event).replace(/\W/g, '')}\ndata: ${JSON.stringify(ev.data ?? {})}\n\n`));
+        const plain = enc.encode(`event: ${String(ev.event).replace(/\W/g, '')}\ndata: ${JSON.stringify(ev.data ?? {})}\n\n`);
+        if (count) count.opened += plain.byteLength;
+        out.enqueue(plain);
       }
       // One block is at most a sealed picture: what runs on past that without ending a block is refused before it is held (L-01).
       if (buf.length > LINK_BLOCK_MOST) {

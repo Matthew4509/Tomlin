@@ -9,8 +9,8 @@ import { freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { quantFamily, tensorParts } from '../gguf.ts';
 import { findServer, type ChatRun } from '../llama.ts';
-import { listWith, parseListed, rpcBuffer, type Listed } from '../maxplace.ts';
-import { planEp, type EpLayout, type EpLender } from '../cluster/eplayout.ts';
+import { listWith, liveFree, parseListed, rpcBuffer, type Lender, type Listed } from '../maxplace.ts';
+import { fasterElsewhere, planEp, slowerThanAlone, type EpLayout, type EpLender } from '../cluster/eplayout.ts';
 import { forHello, speedFor, speedNow } from '../speedtest.ts';
 import { lendCaps } from './lendcaps.ts';
 import { lendersOf } from './maxplaced.ts';
@@ -62,6 +62,27 @@ export function lenderRam(listed: Listed[], endpoint: string, hasCard: boolean |
   return null;
 }
 
+/**
+ * The lenders as planEp takes them, from the runner's device list and what maxLoad gave (same order as `plain`, which
+ * says whose stream is unencrypted for this load); why not when a lender's RAM is not in the list.
+ */
+export function epLenders(listed: Listed[], given: Lender[], plain?: boolean[]): EpLender[] | { why: string } {
+  const lenders: EpLender[] = [];
+  for (const [i, l] of given.entries()) {
+    const listedRam = lenderRam(listed, l.endpoint, l.hasCard);
+    if (!listedRam) return { why: `"${l.name}"'s RAM is not in the runner's device list` };
+    // What its hello says is free now, when less (MAX-P1-2): its RPC server read its free memory once, as it started, so
+    // a model it loaded since was not counted, and its RAM was given experts it no longer had room for (as src/layersplit.ts).
+    const ram = { ...listedRam, free: liveFree(listedRam.free, l.freeNow?.ram) };
+    // Its own card (listed before its RAM), for the estimate of that PC alone only: it is never used in the split. The
+    // hello's one card figure only for a lender with one card.
+    const own = listed.filter(x => /^RPC\d+$/.test(x.name) && x.what === l.endpoint);
+    const card = own.length >= 2 ? { ...own[0], free: own.length === 2 ? liveFree(own[0].free, l.freeNow?.card) : own[0].free } : null;
+    lenders.push({ name: l.name, endpoint: l.endpoint, ram, buffer: rpcBuffer(listed, ram), ramFree: ram.free, ramTotal: ram.total, ramSpeed: l.speed?.ram ?? 0, ...(l.capRam ? { capRam: l.capRam } : {}), ...(plain?.[i] === true ? { plain: true } : {}), ...(card ? { card, cardSpeed: l.speed?.card ?? 0 } : {}) });
+  }
+  return lenders;
+}
+
 export interface EpLoad {
   exe: string;
   /** The run fields this load sets: the lenders, the devices and layers, the batch, and the runner's environment. */
@@ -72,9 +93,12 @@ export interface EpLoad {
 
 /**
  * `runtimeDir`: TOMLIN's runtime folder or folders (the home's, then the app's); `max`: what maxLoad said (the lenders' --rpc addresses and names, and the build
- * they all run); `cards`: this PC's cards it is set to use. Only for the CUDA runner.
+ * they all run); `cards`: this PC's cards it is set to use; `fitsAlone`: whether the model fits this PC by itself. Only
+ * for the CUDA runner. `{ alone }`: the split would be slower than this PC alone by the speed tests, so it is not loaded
+ * (review C3); the words say why, and `elsewhere` when a lender alone would be faster still (said only).
+ * `max.plain`: which lenders' streams are unencrypted for this load (same order), for the honest figure.
  */
-export async function maxExperts(o: { runtimeDir: string | string[]; path: string; name: string; experts: number; used: number; cache: number; cards?: string[]; max: { endpoints: string[]; lent: string[]; ids?: string[]; build?: string } | null }): Promise<EpLoad | null> {
+export async function maxExperts(o: { runtimeDir: string | string[]; path: string; name: string; experts: number; used: number; cache: number; cards?: string[]; fitsAlone?: boolean | null; max: { endpoints: string[]; lent: string[]; ids?: string[]; build?: string; plain?: boolean[] } | null }): Promise<EpLoad | { alone: string; elsewhere?: string } | null> {
   const skip = (why: string) => {
     log.info('max', `${o.name}: expert parallel not used: ${why}.`);
     return null;
@@ -92,25 +116,31 @@ export async function maxExperts(o: { runtimeDir: string | string[]; path: strin
   const kind = await quantFamily(o.path);
   const here = speedFor(forHello(speedNow()), kind);
   const caps = await lendCaps().catch(() => ({}));
-  const lenders: EpLender[] = [];
-  const given = lendersOf(o.max, caps, kind);
-  for (const l of given) {
-    const ram = lenderRam(listed, l.endpoint, l.hasCard);
-    if (!ram) return skip(`"${l.name}"'s RAM is not in the runner's device list`);
-    lenders.push({ name: l.name, endpoint: l.endpoint, ram, buffer: rpcBuffer(listed, ram), ramFree: ram.free, ramTotal: ram.total, ramSpeed: l.speed?.ram ?? 0, ...(l.capRam ? { capRam: l.capRam } : {}) });
-  }
+  const lenders = epLenders(listed, lendersOf(o.max, caps, kind), o.max.plain);
+  if (!Array.isArray(lenders)) return skip(lenders.why);
   const layout = planEp(
     { name: o.name, parts, experts: o.experts, used: o.used, hidden: HIDDEN, kv: o.cache },
     { name: 'this PC', ramFree: freemem(), ramTotal: totalmem(), ramSpeed: here?.ram ?? 0, card, cardSpeed: here?.card ?? 0 },
     lenders,
   );
   if ('why' in layout) return skip(layout.why);
-  const est = layout.msPerWord ? ` About ${(1000 / layout.msPerWord).toFixed(1)} tok/s by the speed tests (an estimate).` : '';
+  // A lender alone faster still: said, never acted on (the load stays on this PC either way).
+  const elsewhere = fasterElsewhere(layout, o.fitsAlone);
+  if (elsewhere) log.info('max', `${o.name}: ${elsewhere}.`);
+  const slower = slowerThanAlone(layout, o.fitsAlone);
+  if (slower) {
+    skip(`${slower}, so it runs on this PC alone`);
+    return { alone: slower, ...(elsewhere ? { elsewhere } : {}) };
+  }
+  const plainNote = layout.msCharged && lenders.some(l => l.plain) ? ' (unencrypted links charged as such)' : '';
+  const charged = layout.msCharged ? `, ${(1000 / layout.msCharged).toFixed(1)} with a round trip to every lender in every layer${plainNote}` : '';
+  const alone = layout.msAlone ? `; this PC alone about ${(1000 / layout.msAlone).toFixed(1)}` : '';
+  const est = layout.msPerWord ? ` About ${(1000 / layout.msPerWord).toFixed(1)} tok/s by the speed tests${charged}${alone} (estimates).` : '';
   log.info('max', `${o.name}: ${layout.words}; LLAMA_EXPERT_SPLIT=${layout.env.LLAMA_EXPERT_SPLIT} -dev ${layout.dev.join(',')} -ts ${layout.split.join(',')} -ngl ${layout.ngl} -b ${layout.batch} -ub ${layout.batch}${layout.override.length ? ` -ot ${layout.override.join(',')}` : ''}.${est}`);
   return {
     exe,
     run: { rpc: o.max.endpoints, maxPlace: { device: 'cuda', dev: layout.dev, split: layout.split, override: layout.override, ngl: layout.ngl }, env: layout.env, batch: layout.batch },
-    note: `Max mode, ${layout.words} (the PCs work on every layer at the same time).${layout.notes.length ? ` ${layout.notes.join(' ')}` : ''}`,
+    note: `Max mode, ${layout.words} (the PCs work on every layer at the same time).${layout.notes.length ? ` ${layout.notes.join(' ')}` : ''}${elsewhere ? ` Note: ${elsewhere}.` : ''}`,
     layout,
   };
 }

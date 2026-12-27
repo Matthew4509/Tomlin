@@ -306,3 +306,14 @@ export function bigContextNote(o: { ctx: number; place: string; kvRam?: boolean;
   const n = (v: number) => v.toLocaleString('en-GB');
   return `At ${n(o.ctx)} the context takes ${gb(now)} of the card's ${gb(o.cardBytes)} (${gb(roomy)} at ${n(ROOMY_MAX)}), so that much more of the model runs from RAM: it writes slower however full the chat is (4 to 5 times slower at 262,144 than at 32,768 on a 12 GB card). Keep ${n(ROOMY_MAX)} unless you need more.`;
 }
+
+/**
+ * `run` (runOf with one setting changed) as it is saved for `id`: when no context was ever chosen for the model (`saved`,
+ * the settings' run list, has none for it), the one runOf filled in (the roomy size picked from the memory free now) is
+ * left out, so the context stays automatic and a change of another setting does not fix it as a chosen one (J2-06).
+ */
+export function asSaved(s: { run: Record<string, unknown> }, id: string, run: RunOptions): RunOptions {
+  if ((s.run[id] as { ctx?: unknown } | undefined)?.ctx !== undefined) return run;
+  const { ctx: _auto, ...rest } = run;
+  return rest as RunOptions;
+}

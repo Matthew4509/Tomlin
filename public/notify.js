@@ -14,7 +14,8 @@ app.inFront = () => document.visibilityState === 'visible' && document.hasFocus(
 const TUNES = {
   finished: [[660, 0, 0.12], [880, 0.13, 0.18]],
   question: [[740, 0, 0.1], [740, 0.18, 0.1]],
-  stuck: [[523, 0, 0.16], [392, 0.18, 0.26]],
+  // Higher than it was (523 then 392 Hz): small PC speakers hardly play below about 450 Hz, so it was not heard.
+  stuck: [[784, 0, 0.16], [587, 0.18, 0.26]],
 };
 function play(event, volume) {
   const tune = TUNES[event];
@@ -84,20 +85,22 @@ app.afterHome = () => {
 app.notifyBox = () => {
   const s = { ...(homeUi.data?.notify?.settings ?? { windows: true, sound: true, volume: 60 }) };
   const note = app.setSaid();
-  const save = async change => {
+  /** `box`: the switch pressed, set back to the saved value when the save fails. */
+  const save = async (change, /** @type {HTMLInputElement | null} */ box = null) => {
     try {
       const r = await api('/api/notify', change);
       if (homeUi.data?.notify) homeUi.data.notify.settings = r;
       Object.assign(s, r);
       note.textContent = 'Saved.';
     } catch (err) {
+      if (box) box.checked = !!s[Object.keys(change)[0]];
       note.textContent = err.message;
     }
   };
   const vol = el('input', { type: 'range', min: '0', max: '100', step: '5', value: String(s.volume), 'aria-label': 'Sound volume', class: 'set-vol' });
   vol.addEventListener('change', () => save({ volume: Number(vol.value) }));
   const tryIt = (kind, text) => app.setButton(text, () => play(kind, Number(vol.value)));
-  const test = app.setButton('Send a test', async () => {
+  const test = app.setButton('Preview', async () => {
     try {
       await api('/api/notify/test', {});
       note.textContent = 'Sent: it shows in the corner of the screen (Windows may hide it while Focus assist is on).';
@@ -105,10 +108,12 @@ app.notifyBox = () => {
       note.textContent = err.message;
     }
   });
-  // Each its own row with a switch: on Data and lock, under Notifications. Never shows what was written.
+  // Each its own row with a switch: on Data and lock, under Notifications. Preview sends a test Windows notification;
+  // the three sounds play under the Sound row's words.
+  const sound = app.setRow({ icon: 'sound', name: 'Sound', about: 'A short sound in this page', side: [vol, app.setSwitch(!!s.sound, 'Sound', (on, box) => save({ sound: on }, box))] });
+  sound.querySelector('.set-txt')?.append(el('span', { class: 'set-tries' }, tryIt('finished', '▶ Finished'), tryIt('question', '▶ Needs you'), tryIt('stuck', '▶ Stuck')));
   return app.setPart('Notifications', app.setCard(
-    app.setRow({ icon: 'bell', name: 'Windows notification', about: 'When a step finishes, needs you or is stuck, and this page is not in front. Silent; a click opens it here.', side: app.setSwitch(!!s.windows, 'Windows notification', on => save({ windows: on })) }),
-    app.setRow({ icon: 'sound', name: 'Sound', about: 'A short sound in this page', side: [vol, app.setSwitch(!!s.sound, 'Sound', on => save({ sound: on }))] }),
-    app.setRow({ name: 'Try them', about: 'Never shows what was written', side: [tryIt('finished', '▶ Finished'), tryIt('question', '▶ Needs you'), tryIt('stuck', '▶ Stuck'), test] })),
+    app.setRow({ icon: 'bell', name: 'Windows notification', about: 'When a step finishes, needs you or is stuck, and this page is not in front. Silent; a click opens it here. It never shows what was written.', side: [test, app.setSwitch(!!s.windows, 'Windows notification', (on, box) => save({ windows: on }, box))] }),
+    sound),
     note);
 };

@@ -16,7 +16,11 @@
   const NOBODY = 'Nobody is hired yet: the team notebook is read by everyone you hire.';
   const NOBODY_READS = 'Nobody on the team reads memory yet (the Default role reads none): the team notebook is read by everyone else you hire.';
   const num = x => Number(x).toLocaleString('en-GB');
-  const mp = { scope: 'team', who: 'manager', view: 'list', books: /** @type {any[]} */ ([]), book: /** @type {any} */ (null), back: 'chat', opened: new Set(), undo: /** @type {any} */ (null), q: '', found: /** @type {any[] | null} */ (null), folder: '', mark: '', text: /** @type {any} */ (null), picked: new Set(), choosing: true, models: /** @type {Record<string, string>} */ ({}) };
+  const mp = { scope: 'team', who: 'manager', view: 'list', books: /** @type {any[]} */ ([]), book: /** @type {any} */ (null), back: 'chat', opened: new Set(), undo: /** @type {any} */ (null), q: '', found: /** @type {any[] | null} */ (null), folder: '', mark: '', text: /** @type {any} */ (null), picked: new Set(), choosing: true, models: /** @type {Record<string, string>} */ ({}),
+    /** Entries open for editing, by notebook and line id: the words typed, the text it had, and where Keep puts it. Drawn again open after any draw. */
+    editing: /** @type {Map<string, { text: string, was: string, keepTo?: string }>} */ (new Map()),
+    /** The Add entry box's words, for the notebook they were typed in. */
+    addText: { scope: '', text: '' } };
   // The rows of tiles: which roles go in which. Pictures and video are made from the words typed (src/server/chat.ts
   // sends neither kind a chat), so their notebooks are kept but not sent to a model.
   const PICTURE_ROLES = ['artist', 'designer'];
@@ -91,6 +95,7 @@
     say('');
     setView('memory');
     page.scrollTop = 0;
+    if (!mp.books.length) $('#memory-main').replaceChildren(el('p', { class: 'hint', role: 'status', text: 'Reading the notebooks…' }));
     await loadBooks();
     if (o.choose) return choose();
     await pick(mp.books.some(b => b.scope === scope) ? scope : 'team');
@@ -99,7 +104,9 @@
 
   async function loadBooks() {
     try {
-      const [r, s] = await Promise.all([api('/api/memory/books'), api('/api/staff').catch(() => null)]);
+      // W7: the staff as last known (?known=1): only each hire's model is wanted here, and the full read waits on every
+      // linked PC's hello (about 4 s with PCs off), with the page empty meanwhile.
+      const [r, s] = await Promise.all([api('/api/memory/books'), api('/api/staff?known=1').catch(() => null)]);
       mp.books = r.books;
       mp.folder = r.folder;
       // Each hire's model, for the PC their tile names.
@@ -129,9 +136,15 @@
   }
 
   async function loadBook() {
+    // The notebook asked for: another one picked before this answer came, and this answer is dropped (it would show
+    // one person's notes under another's name).
+    const scope = mp.scope;
     try {
-      mp.book = await api(`/api/memory?scope=${encodeURIComponent(mp.scope)}`);
+      const book = await api(`/api/memory?scope=${encodeURIComponent(scope)}`);
+      if (mp.scope !== scope) return;
+      mp.book = book;
     } catch (e) {
+      if (mp.scope !== scope) return;
       mp.book = null;
       say(e.message, true);
     }
@@ -335,6 +348,9 @@
       mp.dragging = '';
       row.classList.remove('mem-dragging');
     });
+    // Open for editing before this draw: open again, with what was typed.
+    const editing = mp.editing.get(`${mp.scope}|${l.id}`);
+    if (editing) editLine(row, l, editing.keepTo, true);
     return row;
   }
 
@@ -352,15 +368,29 @@
     await change({ action: 'order', ids });
   }
 
-  function editLine(row, l, keepTo) {
-    const box = el('textarea', { class: 'mem-edit-box', rows: String(Math.min(14, Math.max(3, l.text.split('\n').length + 1))), maxlength: String(ENTRY_MAX), 'aria-label': 'Change this entry' });
-    box.value = l.text;
+  /** `again`: drawn again open after a draw of the page, with what was typed (the cursor is not moved there). */
+  function editLine(row, l, keepTo, again = false) {
+    const key = `${mp.scope}|${l.id}`;
+    if (!again) mp.editing.set(key, { text: l.text, was: l.text, keepTo });
+    const held = /** @type {{ text: string, was: string, keepTo?: string }} */ (mp.editing.get(key));
+    const box = el('textarea', { class: 'mem-edit-box', rows: String(Math.min(14, Math.max(3, held.text.split('\n').length + 1))), maxlength: String(ENTRY_MAX), 'aria-label': 'Change this entry' });
+    box.value = held.text;
     const count = el('span', { class: 'hint mem-count' });
     const tally = () => (count.textContent = `${num(box.value.length)} of ${num(ENTRY_MAX)}`);
-    box.addEventListener('input', tally);
+    box.addEventListener('input', () => {
+      held.text = box.value;
+      tally();
+    });
     tally();
-    const save = el('button', { class: 'btn primary', type: 'button', text: keepTo ? 'Keep' : 'Save', onclick: () => change({ action: 'edit', id: l.id, text: box.value, was: l.text, ...(keepTo ? { group: keepTo } : {}) }) });
-    const cancel = el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: drawMain });
+    const save = el('button', { class: 'btn primary', type: 'button', text: keepTo ? 'Keep' : 'Save', onclick: async () => {
+      // Closed first: the draw after the change shows the entry as saved. Refused, it stays open as it is.
+      mp.editing.delete(key);
+      if (!(await change({ action: 'edit', id: l.id, text: box.value, was: held.was, ...(keepTo ? { group: keepTo } : {}) }))) mp.editing.set(key, held);
+    } });
+    const cancel = el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: () => {
+      mp.editing.delete(key);
+      drawMain();
+    } });
     box.addEventListener('keydown', e => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -372,7 +402,7 @@
       }
     });
     row.replaceChildren(el('div', { class: 'nb-edit mem-edit' }, box, el('div', { class: 'mem-edit-acts' }, save, cancel, count)));
-    box.focus();
+    if (!again) box.focus();
   }
 
   async function deleteLine(l) {
@@ -393,17 +423,25 @@
     if (to && to !== g) await change({ action: 'group', do: 'rename', name: g, to });
   }
 
-  /** The Inbox's ticked lines (all of them when none is ticked), kept into Notes or dropped, at once. */
+  /**
+   * The Inbox's ticked lines, kept into Notes or dropped, at once. Nothing ticked does nothing and says why: it never
+   * acts on the whole Inbox (outside audit W-M01). A save that fails stops it: how many went, that the rest are still in
+   * the Inbox, and why (W-M02).
+   */
   async function inboxAll(how) {
-    const all = mp.book.lines.filter(l => l.group === INBOX);
-    const these = mp.picked.size ? all.filter(l => mp.picked.has(l.id)) : all;
-    if (!these.length) return;
+    const these = mp.book.lines.filter(l => l.group === INBOX && mp.picked.has(l.id));
+    if (!these.length) return say('Nothing is ticked yet: tick the suggestions to keep or drop first.');
+    let done = 0;
     for (const l of these) {
       const ok = await change(how === 'keep' ? { action: 'edit', id: l.id, group: 'Notes' } : { action: 'delete', id: l.id });
       if (!ok) break;
       mp.picked.delete(l.id);
+      done++;
     }
-    say(`${these.length} ${how === 'keep' ? 'kept in Notes' : 'dropped'}.`);
+    const did = how === 'keep' ? 'kept in Notes' : 'dropped';
+    if (done === these.length) return say(`${done} ${did}.`);
+    // The failed save has said why: kept, after how far it got.
+    if (done) say(`${done} of ${these.length} ${did}; the rest are still in the Inbox. ${$('#memory-said').textContent}`.trim(), true);
   }
 
   // ---- Add entry (with a paste of several lines: one entry, or one per line) ----
@@ -414,7 +452,14 @@
     const groups = [...new Set(['Notes', ...(mp.book?.groups ?? []).filter(g => g !== INBOX), ALWAYS])];
     const group = el('select', { 'aria-label': 'Group' }, ...groups.map(g => el('option', { value: g, text: g })));
     const count = el('span', { class: 'hint mem-count', text: `0 of ${num(ENTRY_MAX)}` });
-    add.addEventListener('input', () => (count.textContent = `${num(add.value.length)} of ${num(ENTRY_MAX)}`));
+    // Words typed and not added yet stay over a draw of the page (a change, an unfold), in their own notebook.
+    if (mp.addText.scope === mp.scope) add.value = mp.addText.text;
+    const tally = () => {
+      mp.addText = { scope: mp.scope, text: add.value };
+      count.textContent = `${num(add.value.length)} of ${num(ENTRY_MAX)}`;
+    };
+    if (add.value) count.textContent = `${num(add.value.length)} of ${num(ENTRY_MAX)}`;
+    add.addEventListener('input', tally);
     add.addEventListener('keydown', e => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -441,13 +486,16 @@
       if (!add.value.trim()) return add.focus();
       // Closed first: the redraw after the change draws the page without it.
       mp.adding = false;
+      const typed = mp.addText;
+      mp.addText = { scope: '', text: '' };
       if (await change({ action: 'add', text: add.value, group: group.value })) say('Kept.');
       else {
         mp.adding = true;
+        mp.addText = typed;
         form.hidden = false;
       }
     });
-    form.append(add, el('div', { class: 'mem-edit-acts' }, group, el('button', { class: 'btn primary', type: 'submit', text: 'Add' }), el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: () => ((mp.adding = false), drawMain()) }), count));
+    form.append(add, el('div', { class: 'mem-edit-acts' }, group, el('button', { class: 'btn primary', type: 'submit', text: 'Add' }), el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: () => ((mp.adding = false), (mp.addText = { scope: '', text: '' }), drawMain()) }), count));
     return form;
   }
 
@@ -464,6 +512,9 @@
     }
     const box = el('textarea', { class: 'mem-text-box', spellcheck: 'true', 'aria-label': 'The whole memory file' });
     box.value = mp.text.text;
+    // What is typed is kept in mp.text as it is typed: a draw of the page (any change, the left side) puts it back.
+    const held = mp.text;
+    box.addEventListener('input', () => { held.text = box.value; });
     const save = el('button', { class: 'btn primary', type: 'button', text: 'Save' });
     const cancel = el('button', { class: 'btn quiet', type: 'button', text: 'Cancel' });
     cancel.addEventListener('click', () => {

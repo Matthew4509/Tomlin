@@ -21,8 +21,8 @@ export function fileTime(path: string | undefined): number | null {
   }
 }
 
-const RUNNER_WORDS: Record<string, string> = { cuda: 'CUDA 12', cuda13: 'CUDA 13', vulkan: 'Vulkan' };
-const DEVICE_WORDS: Record<string, string> = { cpu: 'CPU', vulkan: 'Vulkan', cuda: 'CUDA' };
+const RUNNER_WORDS: Record<string, string> = { cuda: 'CUDA 12', cuda13: 'CUDA 13', vulkan: 'Vulkan', rocm: 'ROCm' };
+const DEVICE_WORDS: Record<string, string> = { cpu: 'CPU', vulkan: 'Vulkan', cuda: 'CUDA', rocm: 'ROCm' };
 
 const wordsOf = (runner: string | undefined, device: string) => RUNNER_WORDS[runner ?? ''] ?? DEVICE_WORDS[device] ?? device;
 const samePath = (a: string, b: string) => a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();

@@ -23,6 +23,16 @@ let shotTimer = 0;
 /** Cards being edited (their forms stay while the list is drawn again). */
 const shotEditing = new Set();
 let shotStopAsk = false;
+/** Delete asks here, above the cards (a card is drawn again by the poll, so a question in it would go). */
+const shotDelAsk = /** @type {HTMLDivElement & { askOpen?: (() => void) | null }} */ (el('div', { class: 'shot-del-ask', hidden: true }));
+shotCards.before(shotDelAsk);
+/** The question is put away unanswered (the chat changed). */
+const shotDelAskClose = () => {
+  shotDelAsk.askOpen?.();
+  shotDelAsk.askOpen = null;
+  shotDelAsk.replaceChildren();
+  shotDelAsk.hidden = true;
+};
 
 const shotOn = () => !!app.isClipChat?.();
 /** The open Videographer chat's shot list as last read ({ chat, list }), for the Project tab's state words. */
@@ -44,9 +54,11 @@ app.clipsFollow = () => {
   if (chat === shotChat && (on || !shotList)) return;
   shotChat = chat;
   shotList = null;
+  shotBarSig = '';
   shotTakesSeen = -1;
   shotEditing.clear();
   shotStopAsk = false;
+  shotDelAskClose();
   shotCards.replaceChildren();
   clearTimeout(shotTimer);
   if (on) void shotLoad();
@@ -95,8 +107,12 @@ async function shotStartOf(pick, name = '') {
   return { kind: 'picture', from: pick.from, name: words, src: pick.src };
 }
 
+/** The camera moves as the Camera choice beside Length lists them: [id, label] (read from the server with the clip options). */
+const shotCameras = () => [...(/** @type {HTMLSelectElement | null} */ ($('#clip-camera'))?.options ?? [])].map(o => [o.value, o.text]);
+
 const shotChoices = () => ({
   seconds: Number($('#clip-seconds').value) || 3,
+  camera: /** @type {HTMLSelectElement | null} */ ($('#clip-camera'))?.value || 'none',
   size: $('#clip-size').value || 'wide',
   quality: /** @type {HTMLInputElement | null} */ ($('#clip-quality').querySelector('input:checked'))?.value ?? 'normal',
 });
@@ -111,8 +127,11 @@ shotAddBtn.addEventListener('click', async () => {
   try {
     const start = await shotStartOf(app.clipStartPick?.() ?? null);
     const r = await api('/api/shots/add', { chatId: from, who, prompt, ...shotChoices(), start });
-    input.value = '';
-    if (start.kind === 'picture') app.setClipStart?.(null);
+    // Another chat may be open by now: its typed words and start picture are its own, so they stay.
+    if ((app.chatId ?? '') === from) {
+      input.value = '';
+      if (start.kind === 'picture') app.setClipStart?.(null);
+    }
     if (r.chat !== from) {
       // The first shot of a new chat: the chat is made and opened.
       await app.afterSend?.(r.chat, from, who);
@@ -154,17 +173,28 @@ const shotRunWords = {
   idle: '', running: 'Making the shots.', pausing: 'Pausing: the shot being made finishes first.', paused: 'Paused.', held: '', scheduled: '',
 };
 
+/** What the bar was last drawn from (shotRunBar): asked every 5 s (1 s while busy), it is built again only when it changes. */
+let shotBarSig = '';
+/** The Start at time box, made once: a time half typed, and the keyboard in it, stay over a redraw of the bar. */
+let shotAtBox = /** @type {HTMLInputElement | null} */ (null);
+
 function shotRunBar(l) {
   const run = l?.run ?? 'idle';
   const has = !!l?.shots.some(s => s.state === 'waiting' || s.state === 'making');
   const going = ['running', 'pausing', 'held'].includes(run);
-  const b = (text, title, onclick, o = {}) => el('button', { class: `btn ${o.primary ? 'primary' : 'quiet'} shot-btn`, type: 'button', text, title, onclick, disabled: o.off ? true : false });
+  const made = l ? l.shots.filter(s => s.state === 'done').length : 0;
+  const open = l ? l.shots.filter(s => s.state !== 'done' && s.state !== 'skipped').length : 0;
+  const sig = JSON.stringify([!!l, run, has, made, open, l ? l.colour !== false : true, !!l?.upgradable, !!l?.shots.some(s => s.state === 'making'), shotStopAsk]);
+  if (sig === shotBarSig && $('#shot-run').childElementCount) return;
+  shotBarSig = sig;
+  const b = (text, title, onclick, o = {}) => el('button', { class: `btn ${o.primary ? 'primary' : 'quiet'} shot-btn`, type: 'button', 'data-key': `shot-run:${text}`, text, title, onclick, disabled: o.off ? true : false });
   const kids = [];
   if (shotStopAsk) {
     kids.push(el('span', { class: 'shot-ask', text: 'Stop the shot being made? Nothing of it is kept.' }),
       b('Stop', 'Stops the shot being made; it waits again', async () => { shotStopAsk = false; await shotDo('/api/shots/run', { do: 'stop' }); }, { primary: true }),
       b('Keep going', '', () => { shotStopAsk = false; shotDraw(shotList); }));
-    return $('#shot-run').replaceChildren(...kids);
+    const bar = $('#shot-run');
+    return keepPlace(bar, () => bar.replaceChildren(...kids));
   }
   kids.push(
     b(run === 'paused' || run === 'pausing' ? 'Carry on' : 'Start', 'Makes the shots in order on the hire\'s PC, one at a time', () => shotDo('/api/shots/run', { do: 'start' }), { primary: true, off: !has || run === 'running' || run === 'held' }),
@@ -174,8 +204,12 @@ function shotRunBar(l) {
       shotStopAsk = true;
       shotDraw(shotList);
     }, { off: !(going || run === 'scheduled' || run === 'paused') }));
-  const at = el('input', { type: 'time', id: 'shot-at', 'aria-label': 'Start at (time)', title: 'The time to start: today, or tomorrow when it has passed', value: store('app-shot-at') ?? '23:00' });
-  at.addEventListener('change', () => store('app-shot-at', at.value));
+  if (!shotAtBox) {
+    const box = el('input', { type: 'time', id: 'shot-at', 'aria-label': 'Start at (time)', title: 'The time to start: today, or tomorrow when it has passed', value: store('app-shot-at') ?? '23:00' });
+    box.addEventListener('change', () => store('app-shot-at', box.value));
+    shotAtBox = box;
+  }
+  const at = shotAtBox;
   kids.push(el('span', { class: 'shot-at' },
     b('Start at', 'Starts the list at this time (for overnight)', () => {
       const when = shotNextAt(at.value);
@@ -190,8 +224,6 @@ function shotRunBar(l) {
   more.push(el('label', { class: 'shot-colour', title: 'A shot that carries on from the shot before starts from its last frame with the colours of the first shot, so they do not drift along the list' }, colour, el('span', { text: 'Keep the colours of the first shot' })));
   // The kept take of every shot made so far, in order, as one video on the Videos shelf, to watch it whole (also while
   // the rest are still being made: those are left out and named). Skipped shots are left out.
-  const made = l ? l.shots.filter(s => s.state === 'done').length : 0;
-  const open = l ? l.shots.filter(s => s.state !== 'done' && s.state !== 'skipped').length : 0;
   more.push(b('Join the shots into one video', open ? `Joins the ${made} shots made so far, to watch them whole; the ${open} not made yet are left out` : 'Puts the kept take of every shot, in order, into one video on the Videos shelf', async () => {
     app.chatNote(`Joining ${made} shots…`);
     const r = await shotDo('/api/shots/join', {});
@@ -201,7 +233,9 @@ function shotRunBar(l) {
   }, { off: made < 2 }));
   if (l?.upgradable) more.push(b('Make the kept ones at Normal', 'Each shot made at Draft is made again at Normal (or the quality it asked) from the same seed, so it looks the same, better', () => shotDo('/api/shots/run', { do: 'upgrade' }), { off: going }));
   kids.push(el('span', { class: 'shot-draft' }, ...more));
-  $('#shot-run').replaceChildren(...kids);
+  // Built again (its state changed): the keyboard stays on the same button.
+  const bar = $('#shot-run');
+  keepPlace(bar, () => bar.replaceChildren(...kids));
 }
 
 function shotTopLine(l) {
@@ -242,6 +276,12 @@ function shotDraw(l) {
   const want = shots.map(s => {
     const sig = JSON.stringify([s, shots.length, shotEditing.has(s.id)]);
     let card = have.get(s.id);
+    // A card whose edit form is open is left as it is, only its number kept right: the poll every 5 s drew it again
+    // when the shot or the list changed, and what was typed in the form was lost (L8).
+    if (card && shotEditing.has(s.id) && card.querySelector('form.shot-edit')) {
+      $('.shot-n', card).textContent = String(s.n);
+      return card;
+    }
     if (card && card.dataset.sig === sig) return card;
     if (card && s.state === 'making' && card.dataset.state === 'making' && !shotEditing.has(s.id)) {
       // Only the progress moved.
@@ -270,10 +310,29 @@ function shotPlayer(t) {
   return v;
 }
 
+/** The chat's project's characters and locations with pictures (read again at most every 30 s), for a shot's one-press start. */
+const shotCast = { chat: '', at: 0, cards: /** @type {{ kind: string, name: string, pictures: string[] }[]} */ ([]), asking: false };
+function shotCastNow() {
+  if ((shotCast.chat !== shotChat || Date.now() - shotCast.at > 30_000) && !shotCast.asking && shotChat) {
+    shotCast.asking = true;
+    const chat = shotChat;
+    void api(`/api/clips/project-pictures?chat=${encodeURIComponent(chat)}`).then(r => {
+      const had = JSON.stringify(shotCast.cards);
+      Object.assign(shotCast, { chat, at: Date.now(), cards: (r.cards ?? []).filter(k => k.pictures?.length) });
+      if (chat === shotChat && JSON.stringify(shotCast.cards) !== had && shotList) shotDraw(shotList);
+    }, () => Object.assign(shotCast, { chat, at: Date.now(), cards: [] })).finally(() => { shotCast.asking = false; });
+  }
+  return shotCast.chat === shotChat ? shotCast.cards : [];
+}
+const shotEscape = (/** @type {string} */ t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A card the shot's words name (@Ember) that has pictures, for "Start from Ember's picture" (its newest picture). */
+const shotNamedCard = (/** @type {any} */ s) => shotCastNow().find(k => new RegExp(`@${shotEscape(k.name)}(?![\\p{L}\\p{N}])`, 'iu').test(s.prompt)) ?? null;
+
 function shotCard(s, count) {
   const busy = s.state === 'making';
   const li = el('li', { class: `shot-card shot-${s.state}`, 'data-shot': s.id, 'data-state': s.state, draggable: shotEditing.has(s.id) ? 'false' : 'true', 'aria-label': `Shot ${s.n}: ${shotStates[s.state]}` });
-  const meta = `${s.seconds} s · ${shotSizes[s.size] ?? s.size} · ${shotQualities[s.quality] ?? s.quality}`;
+  const move = s.camera && s.camera !== 'none' ? shotCameras().find(([v]) => v === s.camera)?.[1] ?? '' : '';
+  const meta = `${s.seconds} s${move ? ` · ${move}` : ''} · ${shotSizes[s.size] ?? s.size} · ${shotQualities[s.quality] ?? s.quality}`;
   li.append(el('div', { class: 'shot-card-head' },
     el('span', { class: 'shot-n', text: String(s.n), title: 'Drag the card to move it' }),
     el('span', { class: `shot-state shot-state-${s.state}`, text: shotStates[s.state] + (s.state === 'waiting' && s.want > 1 ? ` · ${s.want} takes` : '') }),
@@ -312,11 +371,30 @@ function shotCard(s, count) {
     b('Move up', 'up', 'Moves this shot one place earlier', () => shotDo('/api/shots/move', { id: s.id, to: s.n - 2 }), s.n === 1),
     b('Move down', 'down', 'Moves this shot one place later', () => shotDo('/api/shots/move', { id: s.id, to: s.n }), s.n === count),
     b('Edit', 'edit', 'Change the words, length, size, quality or start', () => { shotEditing.add(s.id); shotDraw(shotList); $(`[data-shot="${s.id}"] textarea`, shotCards)?.focus(); }, !canEdit),
+    ...(canEdit && s.start.kind === 'none' && shotNamedCard(s) ? [(() => {
+      const k = /** @type {{ name: string, pictures: string[] }} */ (shotNamedCard(s));
+      const pic = k.pictures[0];
+      const start = { kind: 'picture', from: { project: pic }, name: k.name, src: `/api/files/picture?path=${encodeURIComponent(pic)}` };
+      return b(`Start from ${k.name}'s picture`, 'card-start', `The shot starts from ${k.name}'s newest picture in this project, so the clip keeps that look`,
+        () => shotDo('/api/shots/edit', { id: s.id, was: s.edits ?? 0, prompt: s.prompt, camera: s.camera ?? 'none', seconds: s.seconds, size: s.size, quality: s.quality, start }));
+    })()] : []),
     b('Make 3', 'three', 'Makes three takes with new seeds: then press "Keep this one" on the best', () => shotDo('/api/shots/redo', { id: s.id, takes: 3 }), busy),
     b(s.state === 'skipped' ? 'Put back' : 'Skip', 'skip', s.state === 'skipped' ? 'Puts this shot back in the list' : 'Leaves this shot out when the list is made', () => shotDo('/api/shots/skip', { id: s.id }), busy),
     b('Redo', 'redo', 'Makes this shot again with a new seed (its clips stay on the Videos shelf)', () => shotDo('/api/shots/redo', { id: s.id }), busy || s.state === 'waiting'),
-    b('Delete', 'delete', busy ? 'Stops this shot and takes it off the list (its clips stay on the Videos shelf)' : 'Takes this shot off the list (its clips stay on the Videos shelf)', () => shotDo('/api/shots/delete', { id: s.id }))));
+    b('Delete', 'delete', busy ? 'Stops this shot and takes it off the list (its clips stay on the Videos shelf), asked first' : 'Takes this shot off the list (its clips stay on the Videos shelf), asked first', () => shotDelete(s))));
   return li;
+}
+
+/** Delete asks first, naming the shot; one being made is stopped too, and nothing of it is kept. */
+async function shotDelete(s) {
+  const chat = shotChat;
+  const what = s.prompt.length > 60 ? `${s.prompt.slice(0, 60)}…` : s.prompt;
+  const text = s.state === 'making'
+    ? `Stop shot ${s.n} ("${what}") being made and take it off the list? Nothing of it is kept; its other clips stay on the Videos shelf.`
+    : `Take shot ${s.n} ("${what}") off the list? Its clips stay on the Videos shelf.`;
+  if (!(await askHere(shotDelAsk, text, s.state === 'making' ? 'Stop and delete it' : 'Delete it', 'Keep it'))) return;
+  if (chat !== shotChat) return;
+  await shotDo('/api/shots/delete', { id: s.id });
 }
 
 function shotEditForm(s) {
@@ -328,6 +406,10 @@ function shotEditForm(s) {
     return sel;
   };
   const seconds = opt(el('select', { 'aria-label': 'Length' }), [1, 2, 3, 4, 5].map(n => [String(n), `${n} s`]), s.seconds);
+  // The same moves as the Camera choice beside Length (its options, read from the server once).
+  const moves = shotCameras();
+  // The list not read yet: the shot's own move is kept as it is, never saved as As written by mistake.
+  const camera = opt(el('select', { 'aria-label': 'Camera' }), moves.length ? moves : [[s.camera ?? 'none', s.camera && s.camera !== 'none' ? s.camera : 'As written']], s.camera ?? 'none');
   const size = opt(el('select', { 'aria-label': 'Size' }), shotSizesHere(s.size), s.size);
   const quality = opt(el('select', { 'aria-label': 'Quality' }), Object.entries(shotQualities), s.quality);
   const start = opt(el('select', { 'aria-label': 'Start' }), [['none', 'Nothing'], ['last', 'The last frame of the shot before'], ['picture', 'A picture']], s.start.kind);
@@ -349,7 +431,7 @@ function shotEditForm(s) {
   const field = (label, ctl) => el('label', { class: 'field' }, el('span', { text: label }), ctl);
   const done = () => { shotEditing.delete(s.id); shotDraw(shotList); };
   const form = el('form', { class: 'shot-edit' }, prompt,
-    el('div', { class: 'shot-edit-row' }, field('Length', seconds), field('Size', size), field('Quality', quality)),
+    el('div', { class: 'shot-edit-row' }, field('Length', seconds), field('Camera', camera), field('Size', size), field('Quality', quality)),
     field('Starts from', start), picRow,
     el('div', { class: 'shot-btns' },
       el('button', { class: 'btn primary shot-btn', type: 'submit', text: 'Save' }),
@@ -357,8 +439,19 @@ function shotEditForm(s) {
   form.addEventListener('submit', async e => {
     e.preventDefault();
     if (start.value === 'picture' && !picture) return app.chatNote('Pick the picture this shot starts from first.');
-    const r = await shotDo('/api/shots/edit', { id: s.id, prompt: prompt.value, seconds: Number(seconds.value), size: size.value, quality: quality.value, start: start.value === 'picture' ? picture : { kind: start.value } });
-    if (r) done();
+    // `was`: the edit count this form was drawn with: one changed in another window since is refused, not undone.
+    const words = prompt.value;
+    const r = await shotDo('/api/shots/edit', { id: s.id, was: s.edits ?? 0, prompt: words, camera: camera.value || 'none', seconds: Number(seconds.value), size: size.value, quality: quality.value, start: start.value === 'picture' ? picture : { kind: start.value } });
+    if (r) return done();
+    // Refused as changed in another window (its edit count moved on): the form closes on the new words, as the refusal
+    // says (outside audit D09). On any refusal the words typed here are said when the form they were in was drawn again
+    // from the server's words (the list started making the shot meanwhile, say) or they are not the shot's words now,
+    // so they are never lost unseen; with the words not changed, nothing is said.
+    const now = shotList?.shots?.find(x => x.id === s.id);
+    const typed = !!words.trim() && words.trim() !== s.prompt.trim();
+    const stale = !!now && (now.edits ?? 0) !== (s.edits ?? 0);
+    if (stale) done();
+    if (typed && (stale || !form.isConnected || words.trim() !== (now?.prompt ?? '').trim())) app.chatNote(`Your words for ${now ? `shot ${now.n}` : 'that shot'}, not saved: "${words}"`);
   });
   form.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); done(); } });
   return form;

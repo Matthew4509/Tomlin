@@ -8,8 +8,20 @@
 'use strict';
 
 const backupDlg = $('#backup-dlg');
+/** Each opening of the window counts one: a pick answered after its window closed, or opened again, sends nothing. */
+let backupTurn = 0;
 
-app.openBackup = (data, message) => {
+/**
+ * `typedKey`: the chat the message was typed in (chatview.js chatKey; its box holds the message now), and `picture` the
+ * picture that went with it. The message is sent again only while this opening of the window is still open and that
+ * chat is still the one on screen; else the backup is kept and it says the message waits in its box (third audit UI08).
+ * @param {any} data
+ * @param {string} message
+ * @param {string} [typedKey]
+ * @param {string | null} [picture]
+ */
+app.openBackup = (data, message, typedKey = app.chatKey?.() ?? '', picture = null) => {
+  const turn = ++backupTurn;
   const first = data.name.split(/\s+/)[0];
   const fault = el('div', { class: 'fault', role: 'alert', hidden: true });
   let pick = data.choices[0]?.ref ?? '';
@@ -32,9 +44,11 @@ app.openBackup = (data, message) => {
   const sendTo = el('div', { class: 'backup-send' },
     el('h3', { text: 'Send your last message to' }),
     others.length
-      ? el('div', { class: 'team-actions' }, ...others.map(s => el('button', { class: 'btn', type: 'button', text: s.name, title: `Opens Send to with your message and ${s.name} picked: read it, then send`, onclick: () => {
+      ? el('div', { class: 'team-actions' }, ...others.map(s => el('button', { class: 'btn', type: 'button', text: s.name, title: `Opens Send to with your message and ${s.name} picked: read it, then send`, 'data-backup-choice': '', onclick: () => {
+        if (busy) return;
         backupDlg.close();
-        app.openSend({ text: message, who: `staff:${s.id}` });
+        // Once Send to has sent it, it comes out of the box of the chat it was typed in, so it is not sent twice from there.
+        app.openSend({ text: message, who: `staff:${s.id}`, fromBox: { key: typedKey, message } });
       } })))
       : el('p', { class: 'hint', text: 'Nobody else on the team is online now.' }));
 
@@ -74,7 +88,8 @@ app.openBackup = (data, message) => {
   const loadNote = el('p', { class: 'hint', role: 'status', hidden: true });
   const loadBtn = r ? el('button', { class: 'btn primary', type: 'button', text: 'Yes, and return to chat', 'data-key': 'backup-reload', title: `Sends ${r.name} from this PC to "${r.pcName}", then sends your message again` }) : null;
   loadBtn?.addEventListener('click', async () => {
-    loadBtn.disabled = true;
+    if (busy) return;
+    lock(true);
     fault.hidden = true;
     const say = t => { loadNote.textContent = t; loadNote.hidden = false; };
     const doing = r.where === 'memory' ? `Streaming ${r.name} into the memory of "${r.pcName}"` : `Copying ${r.name} to "${r.pcName}"`;
@@ -84,7 +99,7 @@ app.openBackup = (data, message) => {
       let t = started;
       while (t.state === 'working') {
         await new Promise(res => setTimeout(res, 2000));
-        if (!backupDlg.open) return;
+        if (!backupDlg.open || turn !== backupTurn) return void lock(false);
         try {
           t = (await api('/api/network/transfers')).transfers.find(x => x.id === started.id) ?? { ...started, state: 'failed', said: 'TOMLIN was restarted while it worked.' };
         } catch {
@@ -93,11 +108,10 @@ app.openBackup = (data, message) => {
         if (t.state === 'working') say(t.queued ? `${r.name}: waiting for its turn…` : `${doing}: ${t.bytes ? Math.min(99, Math.floor((t.done / t.bytes) * 100)) : 0}%…`);
       }
       if (t.state !== 'done') throw new Error(t.said || `${r.name} did not reach "${r.pcName}".`);
-      backupDlg.close();
-      input.value = message;
-      $('#chat-form').requestSubmit();
+      // Sent again as it was: words typed after it in the box since stay there (outside audit C01).
+      again(`${r.name} is on "${r.pcName}" now`);
     } catch (err) {
-      loadBtn.disabled = false;
+      lock(false);
       loadNote.hidden = true;
       fault.textContent = err.message;
       fault.hidden = false;
@@ -108,23 +122,43 @@ app.openBackup = (data, message) => {
     el('p', { class: 'hint', text: `${r.name}, ${gbs(r.bytes)}: ${r.where === 'memory' ? `streamed into its memory (gone again when "${r.pcName}" is turned off)` : 'copied to its drive'}.` }),
     el('div', { class: 'team-actions' }, loadBtn), loadNote) : null;
 
-  const go = how => el('button', { class: `btn${how === (data.gone ? 'always' : 'back') && !r ? ' primary' : ''}`, type: 'button', 'data-go': how, text: how === 'back' ? `Until ${first}'s PC is back` : `Use this for ${first} from now on`, onclick: async e => {
-    e.target.disabled = true;
+  const go = how => el('button', { class: `btn${how === (data.gone ? 'always' : 'back') && !r ? ' primary' : ''}`, type: 'button', 'data-go': how, text: how === 'back' ? `Until ${first}'s PC is back` : `Use this for ${first} from now on`, onclick: async () => {
+    // One pick at a time: both choices (and the others in the window) wait while one is on its way, so one setting is
+    // saved and the message is sent again once (third audit UI09). Asking a linked PC that is off takes up to 3 s.
+    if (busy) return;
+    lock(true);
     try {
       await api('/api/staff/backup', { id: data.hire, ref: pick, for: how });
-      backupDlg.close();
-      input.value = message;
-      $('#chat-form').requestSubmit();
+      // Sent again as it was: words typed after it in the box since stay there (outside audit C01).
+      again(`The backup for ${first} is set`);
     } catch (err) {
-      e.target.disabled = false;
+      lock(false);
       fault.textContent = err.message;
       fault.hidden = false;
     }
   } });
   // The model itself is gone: waiting for "their PC to be back" brings nothing back, so that one is not offered.
   const buttons = data.choices.length ? (data.gone ? [go('always')] : [go('back'), go('always')]) : [];
-  // Nothing picked (a filter shows none): the buttons wait.
-  const goBtns = () => { for (const b of buttons) b.disabled = !pick; };
+  // Nothing picked (a filter shows none): the buttons wait. While a pick is on its way, every choice waits.
+  let busy = false;
+  const goBtns = () => { for (const b of buttons) b.disabled = busy || !pick; };
+  const lock = on => {
+    busy = on;
+    goBtns();
+    if (loadBtn) loadBtn.disabled = on;
+    for (const b of /** @type {HTMLButtonElement[]} */ ([...sendTo.querySelectorAll('[data-backup-choice]')])) b.disabled = on;
+  };
+  /**
+   * The pick is in: the message is sent again, once, into the chat it was typed in, only while this opening of the
+   * window is still open and that chat is on screen. Otherwise nothing is sent or put in any box: the message waits in
+   * the box of the chat it was typed in, and that is said (third audit UI08).
+   */
+  const again = done => {
+    const open = turn === backupTurn && backupDlg.open;
+    if (open) backupDlg.close();
+    if (open && app.sendAgain(message, typedKey, picture) !== false) return;
+    app.chatNote(`${done}, but ${open ? 'another chat was opened meanwhile' : 'the window was closed before it was'}, so your message was not sent again. It waits in the box of the chat it was typed in: press Send there.`);
+  };
 
   backupDlg.replaceChildren(el('div', { class: 'help-body' },
     el('h2', { id: 'backup-title', text: data.gone ? `${first}'s model is gone.` : data.off ? `${first}'s PC is offline.` : `${first}'s own model cannot answer now.` }),

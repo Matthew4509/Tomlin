@@ -7,7 +7,7 @@ import { CODES_FILE, CODE_COUNT, RecoveryCodes, cleanCodesFile, hashCodes, makeC
 import { PinGuard } from '../share.ts';
 import * as hostpin from '../hostpin.ts';
 import { HostPins, TryGuard } from '../hostpin.ts';
-import { AppLock, APP_COOKIE, APP_IDLE_CHOICES, APP_LOCK_FILE, DEFAULT_APP_IDLE, cleanAppIdle, cookieValue, type AppLockFile } from '../applock.ts';
+import { AppLock, PageSeat, APP_COOKIE, APP_IDLE_CHOICES, APP_LOCK_FILE, DEFAULT_APP_IDLE, cleanAppIdle, cookieValue, type AppLockFile } from '../applock.ts';
 import { DamagedFile } from '../atomic.ts';
 import { json, store } from './core.ts';
 import { jobRoutes } from './jobs.ts';
@@ -127,14 +127,25 @@ async function upgrade(secret: string): Promise<void> {
   }
 }
 
+/** The page request answered now, if it is this PC's own page opened with the app lock (src/applock.ts PageSeat). */
+const pageSeat = new PageSeat();
+/** Runs one request's answer (src/server.ts), its seat empty until `takeSeat` fills it. */
+export const withSeat = <T>(fn: () => T): T => pageSeat.run(fn);
+/** The request answered now is one of the page's own /api calls: its browser, when open, is this PC's admin. */
+export function takeSeat(req: IncomingMessage, res: ServerResponse): void {
+  if (appOk(req)) pageSeat.take(cookieValue(req.headers.cookie, APP_COOKIE), () => res.writableEnded);
+}
+
 /**
- * The app lock PIN or password typed again for a change to this node (F7 E3: while it is a node, every change needs
- * it), and for making, changing or removing an app key (`forWhat` says which, in the words asked). Wrong tries count
- * with the lock screen's. An empty answer only asks for it.
+ * The app lock PIN or password for a change to this node, for making, changing or removing an app key, for an MCP
+ * server and the like (`forWhat` says which, in the words asked). Asked of nobody at this PC's own page while it is
+ * unlocked: whoever opened it is the admin, until it locks again. Anything else (no open page answered now) types it.
+ * Wrong tries count with the lock screen's. An empty answer only asks for it.
  */
 export async function appPinCheck(v: unknown, forWhat = 'to change this node'): Promise<{ ok: true } | { status: number; error: string }> {
   if (appDamaged) return { status: 409, error: damagedLock(APP_LOCK_FILE) };
   if (!appFile) return { status: 409, error: 'There is no app lock. Set one with the padlock (top right) first.' };
+  if (pageSeat.open(appLock)) return { ok: true };
   const w0 = word();
   const wait = appGuard.lockedFor('local');
   if (wait) return { status: 429, error: `Too many wrong tries. Wait ${wait} minute${wait > 1 ? 's' : ''}, then try again.` };
@@ -168,7 +179,7 @@ export function updatePinCheck(v: unknown, who: string, forDelete: hostpin.Doing
 }
 
 /** The two host-only doors for a host PIN (src/hostpin.ts), for a link that is not a guest's. */
-export function hostPinDoor(p: string, b: Record<string, unknown>, who: { key: string; link: string; name: string; guest: boolean }, pcName: () => string) {
+export function hostPinDoor(p: string, b: Record<string, unknown>, who: { key: string; link: string; name: string; guest: boolean; at?: string; byKey?: boolean }, pcName: () => string) {
   return hostpin.hostPinDoor(p, b, who, { pcName, check: updatePinCheck, pins: hostPins });
 }
 
@@ -178,6 +189,8 @@ export const hostPinHeld = (link: string | undefined) => !!hostPins.get(link);
 export const hostKeyHeld = (link: string | undefined) => hostPins.keyIdOf(link);
 /** This PC's owner took that link's key away: it is asked this PC's own PIN again before it holds one. */
 export const hostKeyTaken = (link: string | undefined) => hostPins.wasTaken(link);
+/** That link may take a host key now with nothing typed (src/hostpin.ts freeKeyNow: just linked, or holds one already). */
+export const hostKeyFree = (who: { hash?: string; at?: string; byKey?: boolean }) => !!who.hash && hostpin.freeKeyNow({ link: who.hash, at: who.at, byKey: who.byKey }, hostPins);
 
 /**
  * The linked hosts that gave this PC a host PIN, for its Network page (`alive`: the ids of the links there are now; one
@@ -237,7 +250,7 @@ export async function appLockAction(req: IncomingMessage, res: ServerResponse, b
     return json(res, 200, { ...appLockView(req, false), ...(recoveryCodes ? { recoveryCodes } : {}) });
   }
   if (b.action === 'ask') {
-    // "Send host" on a node's lock screen, PIN or not: "I need to use the pc, please log out for N hours" goes to the
+    // "Send host" on a node's lock screen, PIN or not: "I need to use this PC, halt all use for N hours" goes to the
     // main PC, which decides (Home, Waiting for you). Nothing on a node logs it out at once with no say from the main PC.
     const r = await jobRoutes.askHost(b.hours);
     if ('error' in r) return json(res, 409, r);
@@ -288,7 +301,8 @@ export async function appLockAction(req: IncomingMessage, res: ServerResponse, b
     appCookie(res, null);
     return json(res, 200, appLockView(req, false));
   }
-  // Everything below needs the app open in this browser.
+  // Everything above answers while locked (LOCKED_OK_ACTIONS); everything below needs the app open in this browser
+  // (OPEN_ONLY_ACTIONS, src/applock.ts). test/applock.test.ts holds the two tables to this order.
   if (!appOk(req)) return json(res, 423, { error: 'TOMLIN is locked. Type the PIN to open it.', locked: true });
   if (b.action === 'touch') {
     appOk(req, true);

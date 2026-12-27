@@ -14,9 +14,10 @@ import { buildReport, issueLink, scrub } from '../report.ts';
 import { repoOf } from '../release.ts';
 import { toneOf } from '../persona.ts';
 import { cleanBackupMinutes } from '../store.ts';
+import { answerBackupAsk } from '../backupask.ts';
 import { drawsPictures } from '../staff.ts';
 import * as claude from '../claude.ts';
-import { DEFAULT_RULES, PROJECT_RULES_MAX, RULES_MAX, getRules, readProjectRules, saveProjectRules, rulesBlock, resetRules, saveRules, projectRulesForModel } from '../rules.ts';
+import { DEFAULT_RULES, PROJECT_RULES_MAX, RULES_MAX, getRules, readProjectRules, saveProjectRules, rulesBlock, resetRules, rulesTooLong, saveRules, projectRulesForModel } from '../rules.ts';
 import * as keep from '../keep.ts';
 import { clearDamaged, damaged } from '../atomic.ts';
 import { BUILD, HOME, PORT, ROOT, type Routes, VERSION, chatModels, hardware, json, publicSettings, ready, runtimes, staff, store, workspaceDir } from './core.ts';
@@ -106,7 +107,12 @@ async function keepView() {
     note: [hurt, v?.note ?? ''].filter(Boolean).join('\n\n'),
     noteTitle: hurt ? 'Some data could not be read' : v?.noteTitle ?? '',
     offer: offerLater ? null : offer?.map(s => ({ dir: s.dir, version: s.version, at: s.at, chats: s.chats, modelBytes: s.modelBytes, here: resolve(s.dir).toLowerCase() === ROOT.toLowerCase() })) ?? null,
-    backups: await keep.listBackups(HOME),
+    // A restore point that came back from another PC unchecked is marked: Put back asks first (deep audit SEC-04).
+    backups: await keep.listBackups(HOME).then(async list => {
+      const unchecked = await keep.uncheckedBrought(HOME.backups);
+      return list.map(x => (unchecked.has(x.name) ? { ...x, unchecked: true } : x));
+    }),
+    uncheckedAsk: keep.UNCHECKED_ASK,
     dataBytes: keep.folderBytes(HOME.data),
   };
 }
@@ -160,6 +166,8 @@ async function keepAction(res: ServerResponse, b: Record<string, unknown>) {
       const name = (await keep.listBackups(HOME)).find(x => x.name === b.name)?.name;
       if (!name) return json(res, 400, { error: 'That backup is no longer in the backups folder. Close this window and open it again.' });
       if (backupRunning()) return json(res, 409, { error: backupRunning() });
+      // One that came back from another PC unchecked is put back only once the page has asked (and said what stays).
+      if (b.unchecked !== true && (await keep.uncheckedBrought(HOME.backups)).has(name)) return json(res, 409, { error: keep.UNCHECKED_ASK, unchecked: true });
       await keep.planNext(HOME, { do: 'restore', name });
       restartSoon();
       return json(res, 200, { restarting: canRestart, said: restartWords });
@@ -207,6 +215,8 @@ export const settingsGet: Routes = {
 
 /** POST requests answered here, by path (the body is read already). */
 export const settingsPost: Routes = {
+  // Home's question after the update that made project backups start off: turn them back on, or keep them off.
+  '/api/backup-ask': async ({ res, b }) => json(res, 200, await answerBackupAsk(store, b.on === true)),
   // Generate key (Connect Claude): an app key named "Claude" with a project manager's ticks, for this PC and the PCs
   // linked as its own (never a guest link). This PC's app lock PIN is needed, as for any app key. One made before is
   // removed in the same step. The answer is the prompt with the key in it, this once: TOMLIN keeps only its hash.
@@ -264,6 +274,8 @@ export const settingsPost: Routes = {
   // {text?, on?} saves the person's rules; {reset: true} puts the 12 defaults back (src/rules.ts).
   '/api/rules': async ({ res, b }) => {
     if (b.reset !== true && 'text' in b && typeof b.text !== 'string') return json(res, 400, { error: 'The standing rules were not saved: they must be text. Reload the page, then try again.' });
+    const long = b.reset !== true && 'text' in b ? rulesTooLong(b.text) : '';
+    if (long) return json(res, 400, { error: long });
     const r = b.reset === true ? await resetRules(HOME.data) : await saveRules(HOME.data, { ...('text' in b ? { text: b.text } : {}), ...('on' in b ? { on: b.on } : {}) });
     return json(res, 200, { ...r, defaults: DEFAULT_RULES, max: RULES_MAX });
   },

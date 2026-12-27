@@ -3,9 +3,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import * as share from '../../share.ts';
+import { int } from '../../bodyfields.ts';
 import * as link from '../../link.ts';
 import * as guestpass from '../../guestpass.ts';
 import { log } from '../../log.ts';
+import { hostLog } from '../../pclog.ts';
 import { d } from '../shared.ts';
 import type { NodeSide } from '../node.ts';
 
@@ -22,7 +24,7 @@ export async function pair(req: IncomingMessage, res: ServerResponse, ip: string
   if (tooMany()) return;
   const b = await d.body(req, 4096);
   // F7 E1: only the encrypted link. A main PC from before it is told to update.
-  if (Number(b.v) !== link.LINK_VERSION || typeof b.pub !== 'string') return workerJson(res, 426, { error: 'this PC now uses an encrypted link. Update TOMLIN on this main PC, then link again.' });
+  if (int(b.v) !== link.LINK_VERSION || typeof b.pub !== 'string') return workerJson(res, 426, { error: 'this PC now uses an encrypted link. Update TOMLIN on this main PC, then link again.' });
   // A guest pass (src/guestpass.ts) needs no PIN: while a live pass is here, a PC that typed none may be a guest, so
   // its code is tried (and a wrong one counted) before it is told about the PIN. With no pass here, as before.
   const passHere = () => (n.shareState.passes ?? []).filter(x => guestpass.passUsable(n.shareState, x));
@@ -82,7 +84,7 @@ export async function pair(req: IncomingMessage, res: ServerResponse, ip: string
   const proven = !!old;
   const kept = proven ? n.shareState.paired.filter(x => x !== old) : n.shareState.paired;
   const keep = proven ? keepOf(old!) : randomBytes(8).toString('hex');
-  const name = String(b.name ?? '').replace(/[^\w .'-]/g, '').trim().slice(0, 40) || 'A manager PC';
+  const name = share.cleanName(b.name) || 'A manager PC';
   // Ten links at most: the oldest goes, and the owner is told which. A guest's link never pushes one out (three per
   // pass at most, its own oldest goes: src/guestpass.ts addLink).
   const added = guestpass.addLink(kept, { ...(from ? { from } : {}), keep, name, hash: share.hashToken(token), key: link.keysText(got.keys), at: new Date().toISOString(), ...(pass ? { role: 'guest' as const, passId: pass.id, expires: pass.expires } : {}), ...(byAdminKey ? { byKey: true } : {}) });
@@ -104,7 +106,7 @@ export async function pair(req: IncomingMessage, res: ServerResponse, ip: string
   // The same PC linked again (it proved the old keys): the answers kept for it move to the new keys, so it still collects them.
   const oldKeys = proven ? link.keysOf(old!.key) : null;
   if (oldKeys && n.box) await n.box.reseal(keep, lockOf(oldKeys), lockOf(got.keys)).catch(() => 0);
-  log.info('link', `"${name}" linked to this PC${pass ? ` with the guest pass "${pass.label}"` : byAdminKey ? ' with its admin key' : ''}.${dropped ? ` The oldest link, "${dropped}", was removed.` : ''}`);
+  log.info('link', `${hostLog({ hash: share.hashToken(token), name })} linked to this PC${pass ? ` with the guest pass "${pass.label}"` : byAdminKey ? ' with its admin key' : ''}.${dropped ? ` The oldest link, "${dropped}", was removed.` : ''}`);
   d.onLinked?.(name, dropped, pass?.label);
   // The host keeps its card for this PC (its staff, its jobs) only when this PC proves it held that link.
   const took = oldKeys ? { took: link.tookOverProof(oldKeys, String((got.answer as { pub?: unknown }).pub ?? '')) } : {};

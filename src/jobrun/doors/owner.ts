@@ -4,7 +4,7 @@ import { askAnswered, comeBack } from '../giveway.ts';
 import { d } from '../shared.ts';
 import type { Door } from './door.ts';
 
-// The main PC's answer to "I need to use the pc, please log out for N hours": yes logs out here for those hours.
+// The main PC's answer to "I need to use this PC, halt all use for N hours": yes logs out here for those hours.
 export const askAnswer: Door = async (c, n) => {
   const { res, body, who } = c;
   const { workerJson } = n;
@@ -63,6 +63,7 @@ export const permSet: Door = async (c, n) => {
 export const hostPin: Door = async (c, n) => {
   const { res, p, body, who } = c;
   const { workerJson, keepOf } = n;
-  const a = await d.hostPinDoor(p, body, { key: keepOf(who), link: who.hash, name: who.name, guest: who.role !== undefined }, () => n.shareState.name);
+  // When the link was made (and whether with the minted admin key): the key is free only just after (security audit L-1).
+  const a = await d.hostPinDoor(p, body, { key: keepOf(who), link: who.hash, name: who.name, guest: who.role !== undefined, at: who.at, ...(who.byKey ? { byKey: true } : {}) }, () => n.shareState.name);
   return workerJson(res, a.status, a.json);
 };

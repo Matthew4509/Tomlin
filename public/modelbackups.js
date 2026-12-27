@@ -269,7 +269,14 @@
   const waitingOn = (x, m) => st.data.copy.queue.some(q => q.drive === x.id && q.name === m.name) || (x.copy?.waiting ?? []).includes(m.name);
   const onDrive = (x, m) => x.list.some(e => e.kind === m.kind && onceKey(e) === onceKey(m)) && !x.missing.some(v => v.name === m.name);
   /** Can be ticked for this drive: not on it whole, and not waiting for it already. */
-  const canTick = (x, m) => !onDrive(x, m) && !waitingOn(x, m);
+  /**
+   * A backup of this model on the drive with a file missing or at another size there: backing it up again never fills it
+   * in or writes over it (on this PC's drives and a linked PC's alike), so it is not offered; the page says why and to
+   * delete that backup first.
+   */
+  const brokenOn = (x, m) => x.missing.find(v => v.name === m.name) ?? null;
+  const brokenWords = gone => `A file in that backup ${gone.differ?.length ? 'differs' : 'is missing'}: delete that backup first to back it up again`;
+  const canTick = (x, m) => !onDrive(x, m) && !waitingOn(x, m) && !brokenOn(x, m);
   const ticked = x => st.data.models.filter(m => st.ticks.has(idOf(m)) && canTick(x, m));
 
   /** This PC's models under the model each is a quant of. */
@@ -320,7 +327,9 @@
     const on = x.pc ? ` on ${pcShown({ id: x.pc, name: x.pcName })}` : '';
     /** @type {HTMLElement} */ (box.querySelector('h2')).textContent = x.plugged ? `${x.name} (${x.letter}${on})` : `${x.name} (not plugged in${on})`;
     const body = /** @type {HTMLElement} */ (box.querySelector('.bk-body'));
-    const sig = JSON.stringify([x, st.data.models, st.data.groups, st.data.copy.queue, st.data.copy.state, !!st.map, st.mapAt]);
+    // A linked PC's copy moving on (x.copy.got) is left out: its line is drawn by drawFit below, the rest stays put.
+    const still = x.copy ? { ...x, copy: { ...x.copy, got: 0 } } : x;
+    const sig = JSON.stringify([still, st.data.models, st.data.groups, st.data.copy.queue, st.data.copy.state, !!st.map, st.mapAt]);
     // Drawn again only when something changed, and not under a number being typed.
     if (sig !== st.boxDrawn && !(document.activeElement instanceof HTMLInputElement && document.activeElement.type === 'number')) {
       st.boxDrawn = sig;
@@ -391,7 +400,7 @@
       el('td', { class: 'bk-num', text: size(m.bytes) }),
       el('td', { text: onWords(m) }),
       el('td', { class: again === 'nowhere' ? 'bk-nowhere' : '', text: again }),
-      el('td', {}, here ? el('span', { class: 'bk-done', text: 'on this drive' }) : waiting ? el('span', { text: 'waiting' }) : el('label', { class: 'bk-tick' }, tick, others.length ? `also on ${others.join(', ')}` : '')));
+      el('td', {}, here ? el('span', { class: 'bk-done', text: 'on this drive' }) : waiting ? el('span', { text: 'waiting' }) : brokenOn(x, m) ? el('span', { class: 'bk-nowhere', text: brokenWords(brokenOn(x, m)) }) : el('label', { class: 'bk-tick' }, tick, others.length ? `also on ${others.join(', ')}` : '')));
   }
 
   /** The fit bar and Back up selected, redrawn on every tick. */
@@ -429,6 +438,13 @@
     if (focused) /** @type {HTMLElement | null} */ (box.querySelector('button:not(:disabled)'))?.focus();
   }
 
+  /** A backup's files not there whole: the missing ones, then any there at another size, and what to do. */
+  function goneWords(gone) {
+    const differ = Array.isArray(gone.differ) ? gone.differ : [];
+    const missing = gone.files.filter(f => !differ.includes(f));
+    return `${[missing.length ? `files missing: ${missing.join(', ')}` : '', differ.length ? `not the size written down: ${differ.join(', ')}` : ''].filter(Boolean).join('; ')}. Delete that backup first to back it up again`;
+  }
+
   /** What the drive holds already. */
   function heldPart(x) {
     const list = [...x.list].sort((a, b) => a.name.localeCompare(b.name));
@@ -437,14 +453,56 @@
       list.length ? el('ul', { class: 'bk-held' }, ...list.map(e => {
         const gone = x.missing.find(v => v.name === e.name);
         return el('li', {}, el('span', { text: e.name }), el('span', { class: 'bk-num', text: size(e.bytes) }),
-          el('span', { class: gone ? 'bk-nowhere' : 'set-about', text: gone ? `files missing: ${gone.files.join(', ')}` : `from ${e.from || 'a PC'}, ${String(e.at ?? '').slice(0, 10)}` }));
-      })) : el('p', { class: 'set-about', text: 'Nothing yet.' }));
+          el('span', { class: gone ? 'bk-nowhere' : 'set-about', text: gone ? goneWords(gone) : `from ${e.from || 'a PC'}, ${String(e.at ?? '').slice(0, 10)}` }));
+      })) : x.damaged && (!x.pc || x.mend === true) ? mendPart(x) : el('p', { class: 'set-about', text: 'Nothing yet.' }),
+      foundPart(x));
+  }
+
+  /** Files on the drive that no backup's line names (found when its list was mended): seen, and deleted only when asked. */
+  function foundPart(x) {
+    const found = Array.isArray(x.found) ? x.found : [];
+    if (!found.length) return null;
+    return el('div', {},
+      el('h3', { class: 'storage-h', text: `Found on this drive (${found.length}, ${size(found.reduce((n, f) => n + f.bytes, 0))})` }),
+      el('p', { class: 'set-about', text: 'Files no backup on this drive lists, found when its list was mended. One may be another PC\'s only backup. No backup writes over them; the same model backed up here takes its own file back.' }),
+      el('ul', { class: 'bk-held' }, ...found.map(f => el('li', {}, el('span', { text: f.rel }), el('span', { class: 'bk-num', text: size(f.bytes) }),
+        el('button', {
+          class: 'btn quiet', type: 'button',
+          onclick: async () => {
+            if (!(await askPopup('Delete this file', `Delete ${f.rel} from ${x.name}? No backup on the drive lists it, so it may be another PC's only backup. It cannot be got back.`, 'Delete it', 'Keep it'))) return;
+            await change('/api/backups/drive', { do: 'forget-found', id: x.id, rel: f.rel, ...(x.pc ? { pc: x.pc } : {}) }, boxSay);
+            st.boxDrawn = '';
+            drawBox();
+          },
+        }, 'Delete')))));
+  }
+
+  /** The drive's list is there but cannot be read: "Mend the list" puts back this PC's last copy of it. */
+  function mendPart(x) {
+    return el('div', {},
+      el('p', { class: 'bk-nowhere', text: 'The list of backups on this drive cannot be read (it may be damaged). The backups on it are still there. Mend the list keeps the damaged file beside it and puts back the copy of the list this PC kept when it last read it.' }),
+      mendButton(x, 'btn'));
+  }
+
+  /** Mend the list: a damaged list put back; on one that reads, files no line names are listed as found. */
+  function mendButton(x, cls) {
+    return el('button', {
+      class: cls, type: 'button', title: 'Lists any file on the drive that no backup names under Found on this drive (and puts back a damaged list)',
+      onclick: async e => {
+        e.target.disabled = true;
+        await change('/api/backups/drive', { do: 'mend', id: x.id, ...(x.pc ? { pc: x.pc } : {}) }, boxSay);
+        st.boxDrawn = '';
+        drawBox();
+      },
+    }, 'Mend the list');
   }
 
   function endPart(x) {
     return el('div', { class: 'bk-end' },
       el('button', { class: 'btn', type: 'button', onclick: () => textFile(x.id, boxSay, pcOf(x)) }, 'Generate text file (this drive)'),
       el('button', { class: 'btn quiet', type: 'button', onclick: () => textFile('all', boxSay) }, 'Generate text file (all backup drives)'),
+      // A linked PC's drive only when its TOMLIN mends lists (an older one refuses it).
+      x.plugged && !x.damaged && (!x.pc || x.mend === true) ? mendButton(x, 'btn quiet') : null,
       el('button', {
         class: 'btn quiet', type: 'button',
         onclick: async () => {

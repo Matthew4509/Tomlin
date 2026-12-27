@@ -275,8 +275,11 @@ export const torrentsPost: Routes = {
       if (!e) return json(res, 404, { error: 'Pirate Face has no torrent for that model.' });
       const m = T.pfModels(e.files).find(x => x.name === name);
       if (!m) return json(res, 404, { error: `Pirate Face's torrent has no ${name}.` });
-      if (s.list.some(x => x.hash === e.hash && x.state !== 'failed' && x.state !== 'done')) return json(res, 409, { error: 'That torrent is being fetched already. One size at a time: wait for it to finish.' });
-      if (await T.qbIdOf(e.hash).catch(() => null)) return json(res, 409, { error: 'That torrent is in qBittorrent already. Choose its files there, or remove it there and try again.' });
+      // A torrent here is kept by qBittorrent's own id (S1-43: a hybrid torrent's is not Pirate Face's hash), so it is
+      // looked for by that id too.
+      const inQb = await T.qbIdOf(e.hash).catch(() => null);
+      if (s.list.some(x => (x.hash === e.hash || (!!inQb && x.hash === inQb)) && x.state !== 'failed' && x.state !== 'done')) return json(res, 409, { error: 'That torrent is being fetched already. One size at a time: wait for it to finish.' });
+      if (inQb) return json(res, 409, { error: 'That torrent is in qBittorrent already. Choose its files there, or remove it there and try again.' });
       // Recommended setting, turned on by TOMLIN: unfinished files end in .!qB.
       await T.qbRecommend().catch(() => undefined);
       const dir = join(chatModels.own, repo.split('/')[1].replace(/-GGUF$/i, ''));

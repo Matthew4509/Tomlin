@@ -10,7 +10,7 @@ Place: Settings > Data and lock > App lock
 2. Under App lock, press Set a PIN… and type it twice (Generate makes one).
 3. Lock by itself locks the app after 5, 10, 15, 30 or 60 minutes with nothing done, or never.
 4. The padlock in the top bar locks the app at once.
-5. Turn the app lock off removes it.
+5. Disable PIN lock… removes it.
 
 ## It keeps asking for the PIN
 - Lock by itself locks the app after 5, 10, 15, 30 or 60 minutes with nothing done. Pick a longer time, or Never (only the padlock).

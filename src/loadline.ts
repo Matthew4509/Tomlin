@@ -91,10 +91,16 @@ const speedWords = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB/s` : `
 /** "about 42 min", "about 40 s", "about 1 h 5 min". */
 const leftWords = (s: number) => (s < 60 ? `about ${Math.max(1, Math.round(s))} s` : s < 3600 ? `about ${Math.round(s / 60)} min` : `about ${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`);
 
+/** A load read this far that is still going is past its drive: what is left is setting it up (liveTail). */
+export const SET_UP_SHARE = 0.95;
+
 /** What a live estimate says after the model's name (on either PC): the time left and the speed, or that it is working it out. */
 function liveTail(l: LiveLoad): string {
   const pct = Math.round(l.done * 100);
   if (l.calculating) return `working out how long: about a minute${pct > 0 ? ` (${pct}% read)` : ''}`;
+  // The file is (nearly) all read but it is not ready: llama.cpp is setting it out in memory and on the graphics card,
+  // which takes minutes for a big model. Not the drive (seen 23 Dec 2026: "97% read; a busy or slow drive" for 2.5 min).
+  if (l.left === null && l.done >= SET_UP_SHARE) return `${leftWords(l.spent).replace(/^about /, '')} so far: the file is read (${pct}%), and the model is being set up in memory and on the graphics card, which can take a few minutes for a big one`;
   if (l.left === null) return `${leftWords(l.spent).replace(/^about /, '')} so far${pct > 0 ? `, ${pct}% read` : ''}; a busy or slow drive takes longer`;
   return `${leftWords(l.left)} left${l.rate ? `, reading at ${speedWords(l.rate)}` : ''}`;
 }

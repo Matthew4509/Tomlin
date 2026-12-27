@@ -1,10 +1,11 @@
 // Test its tools (Models page): the tool test (src/tooltest.ts) run on one chat model file on this PC. The model is
-// loaded if it is not (one model at a time, as the runner test does), each of the nine parts is asked through the same
+// loaded if it is not (one model at a time, as the runner test does), each of the nine parts (and the MCP part, src/mcp/tooltestpart.ts) is asked through the same
 // tool loop a chat uses, and the group it earns is kept for that file (data/tool-groups.json, src/toolgroups.ts) with the
 // helper part and the tool calls counted over the test (its broken-call rate), then
 // the PC is put back as it was. Each part's answer counts as work on that runner, so nothing is swapped out under it.
 import { streamChat } from '../engine.ts';
-import { PART_NAME, recordOf, runToolTest, TASKS, type Part, type PartResult } from '../tooltest.ts';
+import { PART_NAME, partsOf, recordOf, runToolTest, type Part, type PartResult } from '../tooltest.ts';
+import { MCP_TASK, mcpWorld } from '../mcp/tooltestpart.ts';
 import { brokenWords, GROUP_NAME, type CallCounts } from '../toolgroups.ts';
 import { startSeconds } from '../loadlimit.ts';
 import { chatModels, json, store, toolGroups, type Routes } from './core.ts';
@@ -17,11 +18,13 @@ const nameOf = (file: string) => file.split('/').pop()!.replace(/\.gguf$/i, '');
 
 let job: { model: string; name: string; state: 'running' | 'done' | 'stopped'; now: string; results: (PartResult & { name: string })[]; said: string; stop: boolean } | null = null;
 let answer: AbortController | null = null;
+/** The running test's own stop: Stop ends any part, the MCP part's server start too, not only an answer. */
+let testStop: AbortController | null = null;
 
 /** What runs now, for the other tests and for unloading: a tool test of a model, or ''. */
 export const toolTestBusy = (): string => (job?.state === 'running' ? `a tool test of ${job.name} is running here` : '');
 
-const view = () => ({ job: job ? { model: job.model, name: job.name, state: job.state, now: job.now, results: job.results, said: job.said, parts: TASKS.length } : null });
+const view = () => ({ job: job ? { model: job.model, name: job.name, state: job.state, now: job.now, results: job.results, said: job.said, parts: partsOf(true) } : null });
 
 export async function start(id: string): Promise<{ status: number; body: Record<string, unknown> }> {
   if (job?.state === 'running') return { status: 409, body: { error: `${toolTestBusy()}. Wait for it, or stop it.` } };
@@ -31,6 +34,8 @@ export async function start(id: string): Promise<{ status: number; body: Record<
   const entry = chatModels.list().find(m => m.id === id);
   if (!entry) return { status: 404, body: { error: 'That chat model is not on this PC.' } };
   const s = await store.settings();
+  // Asked again after the wait: a second Start pressed meanwhile found no test running either (CHAT-P2-5).
+  if (toolTestBusy()) return { status: 409, body: { error: `${toolTestBusy()}. Wait for it, or stop it.` } };
   const me = { model: id, name: nameOf(entry.file), state: 'running' as 'running' | 'done' | 'stopped', now: 'Starting…', results: [] as (PartResult & { name: string })[], said: '', stop: false };
   job = me;
   // What is loaded now: put back afterwards (loading this one may swap another out to make room).
@@ -51,6 +56,8 @@ export async function start(id: string): Promise<{ status: number; body: Record<
       if (pane.view.state !== 'connected' || !pane.worker.base) throw new Error(pane.view.error || 'the model did not load');
       const base = pane.worker.base;
       const ac = new AbortController();
+      testStop = ac;
+      if (me.stop) ac.abort();
       // The calls of every part, counted by the chat's tool loop.
       const stats: CallCounts = { calls: 0, retried: 0, failed: 0 };
       const results = await runToolTest(async (turns, box, signal) => {
@@ -68,15 +75,15 @@ export async function start(id: string): Promise<{ status: number; body: Record<
         }
       }, ac.signal, (p: Part, k: number) => {
         if (me.stop) ac.abort();
-        me.now = `Part ${k + 1} of ${TASKS.length}: ${PART_NAME[p]}…`;
+        me.now = `Part ${k + 1} of ${partsOf(true)}: ${PART_NAME[p]}…`;
         // The parts done so far, as they come.
         me.results = me.results.slice(0, k);
-      }, stats).then(r => r.map(x => ({ ...x, name: PART_NAME[x.part] })));
+      }, stats, { task: MCP_TASK, world: (signal) => mcpWorld(undefined, signal) }).then(r => r.map(x => ({ ...x, name: PART_NAME[x.part] })));
       me.results = results;
       const rec = me.stop ? null : recordOf(results, entry.bytes, new Date(), stats);
       if (rec) {
         await toolGroups.set(entry.file, rec);
-        me.said = `${me.name}: ${GROUP_NAME[rec.group]} (tested here), ${rec.note}. ${rec.helper ? (rec.helper.passed ? 'A good helper' : `Not a helper: ${rec.helper.note}`) : 'Helper part not run'}. ${brokenWords(rec.calls).label}.`;
+        me.said = `${me.name}: ${GROUP_NAME[rec.group]} (tested here), ${rec.note}. ${rec.helper ? (rec.helper.passed ? 'A good helper' : `Not a helper: ${rec.helper.note}`) : 'Helper part not run'}. ${rec.mcp ? (rec.mcp.passed ? 'Uses MCP tools' : `MCP part: ${rec.mcp.note}`) : 'MCP part not run'}. ${brokenWords(rec.calls).label}.`;
         me.state = 'done';
       } else {
         me.state = 'stopped';
@@ -86,6 +93,7 @@ export async function start(id: string): Promise<{ status: number; body: Record<
       me.state = 'stopped';
       me.said = me.stop ? 'Stopped. Nothing was kept.' : `The test stopped: ${(e as Error).message}. Nothing was kept.`;
     }
+    if (testStop && job === me) testStop = null;
     me.now = 'Putting the PC back as it was…';
     try {
       if (!wasLoaded) for (const p of runners.filter(r => r.view.model === me.model)) await p.disconnect();
@@ -106,6 +114,7 @@ export async function start(id: string): Promise<{ status: number; body: Record<
 export function stop() {
   if (job) job.stop = true;
   answer?.abort();
+  testStop?.abort();
   return view();
 }
 

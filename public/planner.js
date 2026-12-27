@@ -8,7 +8,7 @@
 //      brief, with Edit, Remove and Add an item while it has not run.
 //   4. Lanes: one row per PC with a hire in this plan, the steps in run order, each block's state.
 //   5. Queue it at the foot (the queue plans a project with no plan, then runs the steps); while it runs, the same page
-//      shows each step's state. A step that came back for him (Review each step) waits here with Save and Throw away.
+//      shows each step's state. A step that came back for the person (Review each step) waits here with Save and Throw away.
 // Uses app.js's helpers ($, el, api, app, askHere) and lib/plannerstages.js.
 // Everything here sits in one block: page scripts share one global scope, so no name of this file can clash.
 'use strict';
@@ -36,7 +36,9 @@
   const pl = {
     list: /** @type {any[]} */ ([]), unplanned: /** @type {any[]} */ ([]), staff: /** @type {any[]} */ ([]), setup: /** @type {any} */ (null),
     id: '', view: /** @type {any} */ (null), project: /** @type {any} */ (null), queue: /** @type {any[]} */ ([]),
-    run: /** @type {AbortController | null} */ (null), files: /** @type {any} */ (null), editing: -1, adding: 0, timer: 0, showHidden: false, fit: /** @type {any} */ (null),
+    run: /** @type {AbortController | null} */ (null), files: /** @type {any} */ (null), editing: -1, adding: 0, draft: /** @type {any} */ (null), timer: 0, showHidden: false, fit: /** @type {any} */ (null),
+    /** What the boxes on the page held when it was last drawn (boxesNow): the 4 s look redraws only while they still do. */
+    drawn: '',
   };
 
   function say(text, bad = false) {
@@ -78,16 +80,29 @@
     pl.queue = q?.items ?? [];
   }
 
+  /**
+   * The picked project read. An answer for a project no longer picked (another was picked while it came) is dropped,
+   * so one project's plan is never shown, or saved, under another's name (planner audit PQ8).
+   */
   async function loadOne() {
-    pl.view = null;
-    pl.project = null;
-    if (!pl.id) return;
-    if (pl.list.some(j => j.id === pl.id)) pl.view = await api(`/api/jobs/get?id=${encodeURIComponent(pl.id)}`);
-    else {
-      pl.project = pl.unplanned.find(p => p.id === pl.id) ?? null;
-      if (pl.project) {
-        const got = await api(`/api/projects/get?id=${encodeURIComponent(pl.id)}`).catch(() => null);
-        pl.project = { ...pl.project, team: got?.team ?? null };
+    const id = pl.id;
+    // Another project's view goes at once; this project's stays until the new one is read (a failed read keeps it, and
+    // the page is not drawn empty in between).
+    if (pl.view?.job?.id !== id) pl.view = null;
+    if (pl.project?.id !== id) pl.project = null;
+    if (!id) return;
+    if (pl.list.some(j => j.id === id)) {
+      const view = await api(`/api/jobs/get?id=${encodeURIComponent(id)}`);
+      if (pl.id === id && view?.job?.id === id) {
+        pl.view = view;
+        pl.project = null;
+      }
+    } else {
+      const project = pl.unplanned.find(p => p.id === id) ?? null;
+      const got = project ? await api(`/api/projects/get?id=${encodeURIComponent(id)}`).catch(() => null) : null;
+      if (pl.id === id) {
+        pl.project = project ? { ...project, team: got?.team ?? null } : null;
+        pl.view = null;
       }
     }
   }
@@ -129,8 +144,10 @@
       if (was || queued().length) {
         // Running: the plan's step states move on; read it again. An item being edited, or a box or picker in use on
         // the page (the final review's words, a seat), is left alone: a redraw would throw away what is being typed.
+        // A box changed and left (focus moved on to a fold's summary or a button) is held too: what it holds now is
+        // compared with what the last draw put there.
         const busy = document.activeElement?.closest('#planner-main') && document.activeElement.matches('input, textarea, select');
-        if (pl.editing < 0 && !pl.adding && !busy) {
+        if (pl.editing < 0 && !pl.adding && !busy && boxesNow() === pl.drawn) {
           await loadAll().catch(() => undefined);
           await loadOne().catch(() => undefined);
           draw();
@@ -140,14 +157,34 @@
     }, 4000);
   }
 
+  // The page shown again (the left menu, Back): the queue's states are followed again. The loop ends while the page is
+  // away, and only Open planner started it before.
+  {
+    const viewBefore = app.onView;
+    app.onView = view => {
+      try {
+        viewBefore?.(view);
+      } finally {
+        if (view === 'planner') tick();
+      }
+    };
+  }
+
   // ---- Drawing ----
+
+  /** What every box, tick and picker on the page holds now, as one string (compared with pl.drawn before a redraw). */
+  function boxesNow() {
+    const boxes = /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#planner-main input, #planner-main textarea, #planner-main select'));
+    return [...boxes].map(b => (b.type === 'checkbox' || b.type === 'radio' ? String(b.checked) : b.value)).join('\u0000');
+  }
 
   function draw() {
     drawList();
     const main = $('#planner-main');
-    if (!pl.id) return main.replaceChildren(...newForm());
-    if (!pl.view && !pl.project) return main.replaceChildren(el('p', { class: 'hint', text: 'Pick a project on the left, or start a new one.' }));
-    main.replaceChildren(head(), recentBlock(), staffBlock(), ...(pl.view ? [stagesBlock(), lanesBlock(), waitingBlock(), moreBlock()] : [unplannedBlock(), lanesBlock()]), foot());
+    if (!pl.id) main.replaceChildren(...newForm());
+    else if (!pl.view && !pl.project) main.replaceChildren(el('p', { class: 'hint', text: 'Pick a project on the left, or start a new one.' }));
+    else main.replaceChildren(head(), recentBlock(), staffBlock(), ...(pl.view ? [stagesBlock(), lanesBlock(), waitingBlock(), moreBlock()] : [unplannedBlock(), lanesBlock()]), foot());
+    pl.drawn = boxesNow();
   }
 
   /** The projects on the left, newest first: planned ones with how far they are, then the ones with no plan yet. */
@@ -170,10 +207,26 @@
       hiddenCount ? el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: pl.showHidden, onchange: e => { pl.showHidden = e.target.checked; drawList(); } }), ` Show hidden (${hiddenCount})`) : '');
   }
 
+  /** Calls off a question still up in #planner-ask (answered no, the box shut). */
+  function askOff() {
+    const box = /** @type {HTMLElement & { cancelAsk?: (() => void) | null, askOpen?: (() => void) | null } | null} */ ($('#planner-ask'));
+    if (!box || box.hidden) return;
+    const cancel = box.cancelAsk;
+    box.cancelAsk = null;
+    if (cancel) return cancel();
+    const open = box.askOpen;
+    box.askOpen = null;
+    box.replaceChildren();
+    box.hidden = true;
+    open?.();
+  }
+
   async function pick(id) {
     if (pl.editing >= 0 || pl.adding) {
       if (!(await askHere($('#planner-ask'), 'An item is open for editing and not saved. Leave it?', 'Leave it', 'Stay'))) return;
     }
+    // A question still up was about the project shown until now: its Yes must never act on the one picked.
+    askOff();
     pl.id = id;
     pl.editing = -1;
     pl.adding = 0;
@@ -239,7 +292,7 @@
     const pc = pcOfRef(who?.model);
     const card = pc === 'here' ? pl.fit?.here?.vram : (pl.fit?.pcs ?? []).find(x => x.id === pc)?.vram;
     if (!c?.need || !card || c.need <= card) return '';
-    const gb = n => `${Math.round(n / 2 ** 30)} GB`;
+    const gb = n => gbShort(n);
     return `${modelWords(who.model)} needs about ${gb(c.need)}, more than the ${gb(card)} graphics card on ${pcWords(who.model)}: it may draw partly or wholly on the processor, much slower (on this run: 4 to 5 minutes a picture on a 5 GB card, about 35 on a 4 GB one). Look for a smaller picture model there (Staff, Change model), or an artist on a PC with a bigger card.`;
   }
 
@@ -298,7 +351,7 @@
       ...stageOrder(st).map(stage => stage.n === 5 ? siteCheckCard(stage) : stageCard(stage, steps, st, live)));
   }
 
-  /** The step running now and the step waiting for him, as the queue and the plan say. */
+  /** The step running now and the step waiting for the person, as the queue and the plan say. */
   function liveSteps() {
     // The project's line says "Step 3: …" while a step runs, and "Waiting for step 4's picture" while its picture is drawn.
     const q = queued();
@@ -349,7 +402,7 @@
   /**
    * What the final check (Check and redo) said about an item: each time it was sent back, with why and the reject
    * folder its work was set aside in (Open the reject folder), what is wrong now, a small fault it only noted, and an
-   * item still at fault after its redos, which waits for him: Keep it as it is, or Redo.
+   * item still at fault after its redos, which waits for the person: Keep it as it is, or Redo.
    */
   function rejectLines(s, i) {
     const out = [];
@@ -379,10 +432,10 @@
   function redoBlock(s, i) {
     const picture = !s.files.length && (s.role === 'artist' || s.role === 'designer');
     const said = el('p', { class: 'hint', role: 'status' });
-    const send = async (body, btn) => {
+    const send = async (body, btn, project = pl.id) => {
       btn.disabled = true;
       try {
-        const r = await api('/api/queue/redo', { project: pl.id, n: i, ...body });
+        const r = await api('/api/queue/redo', { project, n: i, ...body });
         say(r.said ?? 'In the queue.');
         await loadAll();
         await loadOne();
@@ -395,8 +448,10 @@
     if (!picture) {
       const go = el('button', { class: 'btn', type: 'button', text: 'Redo', title: 'Set this item back to To do and queue the project to run it again. Its files are written again.' });
       go.addEventListener('click', async () => {
+        const project = pl.id;
         if (!(await askHere($('#planner-ask'), `Do item ${i + 1} again? Its files are written again when it runs: "${s.title}"`, 'Redo it', 'Keep it'))) return;
-        await send({}, go);
+        if (pl.id !== project) return;
+        await send({}, go, project);
       });
       return el('div', { class: 'team-actions' }, go, said);
     }
@@ -421,19 +476,30 @@
     const brief = el('textarea', { rows: '4', maxlength: '4000', 'aria-label': 'Brief', placeholder: 'What the worker must do, with every detail it needs: it sees only this and its files.' });
     brief.value = s?.brief ?? '';
     const check = el('input', { type: 'text', maxlength: '200', value: s?.check ?? '', 'aria-label': 'Check', placeholder: 'What to look at to know it worked' });
+    // Reopened after a refused save (the plan changed meanwhile): what the person typed, not the saved item (planner audit PQ1).
+    const typed = pl.draft;
+    pl.draft = null;
+    if (typed) {
+      title.value = typed.title;
+      who.value = typed.role;
+      files.value = typed.files;
+      brief.value = typed.brief;
+      check.value = typed.check;
+    }
     const cancel = () => { pl.editing = -1; pl.adding = 0; draw(); };
     const save = async () => {
       if (!title.value.trim()) return title.focus();
       const item = { title: title.value, role: who.value, files: files.value, brief: brief.value, check: check.value };
       const todo = pl.view.job.steps.map((x, n) => ({ x, n })).filter(o => o.x.status === 'todo');
-      let list = todo.map(o => (o.n === i ? item : o.x));
+      // Each step names its number, so one not changed keeps what the final check said of it (planner audit PQ1).
+      let list = todo.map(o => ({ ...(o.n === i ? item : o.x), n: o.n }));
       if (!s) {
         // Placed where its stage runs (lib/plannerstages.js insertAt), counted among the steps still to do.
         const at = insertAt(pl.view.job.steps, stage);
         const before = pl.view.job.steps.slice(0, at).filter(x => x.status === 'todo').length;
         list = [...list.slice(0, before), item, ...list.slice(before)];
       }
-      await saveSteps(list, s ? `Item ${i + 1} saved.` : 'Item added.');
+      await saveSteps(list, s ? `Item ${i + 1} saved.` : 'Item added.', s ? { title: s.title, item } : { stage, item });
     };
     return el('div', { class: 'planner-form' },
       el('label', { class: 'field' }, el('span', { text: 'Title' }), title),
@@ -446,24 +512,43 @@
         el('button', { class: 'btn quiet', type: 'button', text: 'Cancel', onclick: cancel })));
   }
 
-  async function saveSteps(list, said) {
+  /**
+   * The plan's steps to do saved as `list`. The steps to do this page read go with it (`seen`): a step that finished
+   * since is never put back to do, the edit is refused and the plan read again (planner audit PQ1). Refused, the plan
+   * as it is now is shown, what changed is said, and the item the person was editing or adding (`again`: its old title, or its
+   * stage, and what the person typed) is open again with those words in it, to save on the plan as it is now.
+   */
+  async function saveSteps(list, said, again = /** @type {any} */ (null)) {
     say('');
+    const seen = pl.view.job.steps.flatMap((x, n) => (x.status === 'todo' ? [n] : []));
     try {
-      pl.view = { ...pl.view, ...(await api('/api/jobs/change', { id: pl.id, action: 'edit', steps: list })) };
+      pl.view = { ...pl.view, ...(await api('/api/jobs/change', { id: pl.id, action: 'edit', steps: list, seen })) };
       pl.editing = -1;
       pl.adding = 0;
       await loadAll();
       draw();
       say(said);
     } catch (e) {
-      say(e.message, true);
+      if (!e.data?.stale) return say(e.message, true);
+      const before = pl.view.job.steps;
+      await loadAll().catch(() => undefined);
+      await loadOne().catch(() => undefined);
+      const open = staleReopen(before, pl.view?.job?.steps ?? [], again);
+      pl.editing = open.editing;
+      pl.adding = open.adding;
+      pl.draft = open.draft;
+      draw();
+      say(open.words, true);
     }
   }
 
   async function removeItem(i) {
+    const project = pl.id;
     const s = pl.view.job.steps[i];
     if (!(await askHere($('#planner-ask'), `Remove item ${i + 1}, "${s.title}", from the plan?`, 'Remove it', 'Keep it'))) return;
-    const list = pl.view.job.steps.map((x, n) => ({ x, n })).filter(o => o.x.status === 'todo' && o.n !== i).map(o => o.x);
+    // Asked about this project's item i: another project picked meanwhile is never edited.
+    if (pl.id !== project) return;
+    const list = pl.view.job.steps.map((x, n) => ({ x, n })).filter(o => o.x.status === 'todo' && o.n !== i).map(o => ({ ...o.x, n: o.n }));
     await saveSteps(list, `Item ${i + 1} removed.`);
   }
 
@@ -593,7 +678,7 @@
           ...l.blocks.map(b => el('li', { class: `planner-block st-${b.state}`, title: `${b.i + 1}. ${steps[b.i].title}\n${b.who || 'Picked when it runs'}: ${STATE_WORDS[b.state]}`, text: String(b.i + 1) })))))));
   }
 
-  // ---- A step that came back for him ----
+  // ---- A step that came back for the person ----
 
   function waitingBlock() {
     const w = pl.view.waiting;
@@ -610,9 +695,10 @@
       el('div', { class: 'team-actions' },
         el('button', { class: 'btn primary', type: 'button', text: 'Save these files and mark it done', onclick: async () => {
           if (problems.length && !(await askHere($('#planner-ask'), `${problems.length} check${problems.length > 1 ? 's' : ''} did not pass (listed above). Save it anyway?`, 'Save it anyway', 'Do not save'))) return;
-          await change({ action: 'accept', n: w.n, files: r.files ?? [], summary: summary.value }, `Item ${w.n + 1} saved.`);
+          // Its item and time name the result shown: one already saved, thrown away or run again elsewhere is refused.
+          await change({ action: 'accept', n: w.n, at: w.at, files: r.files ?? [], summary: summary.value }, `Item ${w.n + 1} saved.`);
         } }),
-        el('button', { class: 'btn', type: 'button', text: 'Throw it away', onclick: () => change({ action: 'discard' }, `Thrown away: queue it again to run item ${w.n + 1} again.`) })));
+        el('button', { class: 'btn', type: 'button', text: 'Throw it away', onclick: () => change({ action: 'discard', n: w.n, at: w.at }, `Thrown away: queue it again to run item ${w.n + 1} again.`) })));
   }
 
   async function change(body, said) {
@@ -640,8 +726,9 @@
         el('button', { class: 'btn quiet danger', type: 'button', text: 'Delete this plan', title: 'Deletes the plan and its notes for good. The files its items wrote stay.', onclick: async () => {
           if (!(await askHere($('#planner-ask'), `Delete the plan of "${job.name || job.goal.slice(0, 60)}" for good? Its plan, handoff cards and report go; the files its items wrote stay in the folder.`, 'Delete the plan', 'Keep it'))) return;
           try {
-            await api('/api/jobs/change', { id: pl.id, action: 'delete' });
-            pl.id = '';
+            // The project the question named, not whichever is picked when Yes is pressed.
+            await api('/api/jobs/change', { id: job.id, action: 'delete' });
+            if (pl.id === job.id) pl.id = '';
             await loadAll();
             await loadOne();
             draw();
@@ -677,12 +764,16 @@
       out.textContent = 'Planning…';
     }
     try {
-      const r = await stream('/api/jobs/plan', { project: id }, { text: d => { if (out) out.textContent = d.text; }, stage: d => say(d.text) });
+      const r = await stream('/api/jobs/plan', { project: id }, { text: d => { if (out) out.textContent = d.text; }, stage: d => { if (pl.id === id) say(d.text); } });
       await loadAll();
-      if (pl.id === id) await loadOne();
+      // Another project (or New project) picked while it planned: only the list on the left is drawn again; the form or
+      // project on screen is left as it is.
+      if (pl.id !== id) return drawList();
+      await loadOne();
       draw();
       say(`The plan from ${r.data?.planner ?? 'the project manager'}: ${r.data?.job?.steps.length ?? 0} items in the stages below. Change them if you like, then Queue it.`);
     } catch (e) {
+      if (pl.id !== id) return drawList();
       draw();
       say(e.message, true);
     }
@@ -736,7 +827,7 @@
     const run = q.find(x => x.state === 'running');
     const job = pl.view?.job;
     const left = job ? job.steps.filter(s => s.status === 'todo').length : null;
-    // The queue's last line for this project, when it stopped for him or did not finish: its reason, in its words.
+    // The queue's last line for this project, when it stopped for the person or did not finish: its reason, in its words.
     const last = pl.queue.filter(x => x.project === pl.id && x.kind === 'project').sort((a, b) => String(a.added).localeCompare(String(b.added))).at(-1);
     const stopped = !q.length && last && (last.state === 'needs' || last.state === 'failed') && last.error ? `Stopped: ${last.error} ` : '';
     const line = run ? `Running now${run.pc ? ` on ${run.pc}` : ''}: ${run.stage ?? run.title}` : q.length ? 'In the queue: it starts when the PCs are free.' : job && !left ? 'Every item is done.' : job ? `${stopped}${left} item${left === 1 ? '' : 's'} to do.` : `${stopped}Queue it: the project manager plans it, then each item goes to its hire.`;
@@ -753,14 +844,18 @@
             say(e.message, true);
           }
         } })
-        : el('button', { class: 'btn primary', type: 'button', text: 'Queue it', disabled: !!pl.run || (job ? !left || pl.editing >= 0 || !!pl.adding : false), onclick: async () => {
+        : el('button', { class: 'btn primary', type: 'button', text: 'Queue it', disabled: !!pl.run || (job ? !left || pl.editing >= 0 || !!pl.adding : false), onclick: async e => {
+          // Pressed once: a second press while it is added would add the project twice (planner audit PQ9).
+          const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
+          btn.disabled = true;
           try {
             await app.addToQueue([{ kind: 'project', project: pl.id }]);
             await loadAll();
             draw();
             say(job ? 'In the queue: each item goes to its hire in turn. Its state shows here as it runs.' : 'In the queue: it is planned first, then each item goes to its hire.');
-          } catch (e) {
-            say(e.message, true);
+          } catch (err) {
+            btn.disabled = false;
+            say(err.message, true);
           }
         } }));
   }

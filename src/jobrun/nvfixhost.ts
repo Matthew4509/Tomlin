@@ -5,6 +5,7 @@
 import { NVFIX_CAN, NVFIX_CHECK_DOOR, NVFIX_START_DOOR } from '../nvfix.ts';
 import type { Hello } from '../jobrun.ts';
 import { log } from '../log.ts';
+import { pcLog } from '../pclog.ts';
 import { hello } from './links.ts';
 import { wireFor } from './copies.ts';
 import { d } from './shared.ts';
@@ -47,7 +48,7 @@ export async function gpuFixOn(b: Record<string, unknown>): Promise<Reply> {
   if (!n.h.can.includes(NVFIX_CAN)) return { status: 409, body: { error: `"${n.r.name}" cannot change its driver from here: it needs Debian installed on its drive and TOMLIN 2.3.28 or later there.` } };
   try {
     const a = await wireFor(n.r).ask(NVFIX_START_DOOR, { agree: true });
-    log.info('network', `"${n.r.name}": NVIDIA driver fix started, asked from this PC.`);
+    log.info('network', `${pcLog(n.r)}: NVIDIA driver fix started, asked from this PC.`);
     return { status: 200, body: { pc: n.r.id, pcName: n.r.name, ...a } };
   } catch (e) {
     return refused(e);

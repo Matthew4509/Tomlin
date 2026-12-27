@@ -31,9 +31,10 @@ function queueColumns(items, jobs, staff, pcs) {
     if (!by.has(pc)) by.set(pc, []);
     by.get(pc)?.push(card);
   };
-  // The steps that have a picture line already: the picture line is the card, not the step.
-  const drawn = new Set(items.filter(x => x.kind === 'picture' && x.project && typeof x.pstep === 'number').map(x => `${x.project}:${x.pstep}`));
   const live = items.filter(x => x.state === 'running' || x.state === 'waiting');
+  // The steps that have a picture line waiting or drawing: that line is the card, not the step. One whose line has
+  // finished (back, failed or cancelled, and not yet marked) is still shown as its step (planner audit PQ11).
+  const drawn = new Set(live.filter(x => x.kind === 'picture' && x.project && typeof x.pstep === 'number').map(x => `${x.project}:${x.pstep}`));
   // A project's pictures with no line yet are added behind the ones in the queue when the project goes on: they go last.
   const later = [];
   for (const it of live) {
@@ -41,7 +42,7 @@ function queueColumns(items, jobs, staff, pcs) {
     if (it.kind !== 'project') {
       const who = it.as ? hire(it.as)?.name ?? '' : '';
       const task = it.kind === 'picture' ? `Picture: ${cut(it.title, 70)}` : it.kind === 'chat' ? `Reply: ${cut(it.title, 70)}` : cut(it.title);
-      put(pcOfLane(it.at?.[0]), { ...base, key: it.id, who: who || (it.kind === 'picture' ? 'The artist' : it.kind === 'chat' ? 'A chat' : 'A hire'), task, state: it.state, note: it.state === 'running' ? it.stage || 'Running now' : '' });
+      put(pcOfLane(it.at?.[0]), { ...base, key: it.id, who: who || (it.kind === 'picture' ? 'The artist' : it.kind === 'chat' ? 'A chat' : it.kind === 'load' ? 'TOMLIN' : 'A hire'), task, state: it.state, note: it.state === 'running' ? it.stage || 'Running now' : '' });
       continue;
     }
     const j = jobs[it.project];
@@ -57,7 +58,7 @@ function queueColumns(items, jobs, staff, pcs) {
     let before = -1;
     steps.forEach((s, n) => {
       if (s.status !== 'todo' || drawn.has(`${it.project}:${n}`)) return;
-      const doer = doerOf(j.team ?? {}, seatOfRole(s.role), staff);
+      const doer = doerOf(j.team ?? {}, seatOfRole(s.role), staff, s.role);
       const state = n === runningStep ? 'running' : 'waiting';
       const isPicture = seatOfRole(s.role) === 'artist';
       const note = state === 'running' ? 'Running now' : isPicture ? 'A picture: drawn while the other items run' : before >= 0 ? `After item ${before + 1}` : 'Next for this project';
