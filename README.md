@@ -14,6 +14,38 @@ home so they work together. Your chats, projects and models stay on your PCs.
 
 <img src="screenshots/home.webp" width="860" alt="TOMLIN's Home: staff on the left, the PCs they work on, and Lets create a project">
 
+## 2.4.x: your other PCs become helpers
+
+<img src="screenshots/edit/helpers-uphill.webp" width="860" alt="A big tired beige PC tower labelled DeepSeek climbs a green hill, carried and pushed by four small cheerful PCs labelled Qwen 4">
+
+In 2.4.x a model on one PC can use your other PCs as helpers (sub agents) to handle tasks for it. The model writing the
+answer hands a task in words to a hire on another PC, that PC's model does it, and only the answer comes back. That
+unused PC in the corner just became useful.
+
+<table>
+<tr><th width="25%">Helper task</th><th width="40%">What happens</th><th width="35%">Example</th></tr>
+<tr><td><b>Take a side task</b></td><td>The lead model hands one task in words to a hire on another PC and gets back only that answer.</td><td>"Summarise these notes" goes to a small model on a spare PC while the big model keeps writing.</td></tr>
+<tr><td><b>Read the web</b></td><td>A helper reads and sums up web pages with the web's read tools, so the pages never fill the lead's context.</td><td>Three pages read on one PC and handed back as one short summary.</td></tr>
+<tr><td><b>Work at the same time</b></td><td>Up to 3 helpers work for one chat at once, one on each PC; the next one for a busy PC waits its turn.</td><td>Two questions answered on two PCs while a third PC loads its model.</td></tr>
+<tr><td><b>Draw a picture</b></td><td>The artist hire draws on the PC its picture model lives on, and the picture comes back to the gallery here.</td><td>The picture above, drawn on a linked HP Z820 with an RTX 3060.</td></tr>
+<tr><td><b>Edit a picture</b></td><td>A model that takes reference pictures changes what you ask and keeps the rest. See <a href="#picture-editing-before-and-after">Picture editing</a>.</td><td>Fixing the misspelt word on the tower in the picture above.</td></tr>
+</table>
+
+## Picture editing: before and after
+
+The first picture spelt the word on the tower "DeepSeck". The picture went onto a character card as its reference
+picture, and Qwen-Image-Edit 2511 was asked to change the words and keep everything else. Both were drawn on a linked HP
+Z820 (RTX 3060, 12 GB) at 1344×768.
+
+<table>
+<tr><th width="50%">Before</th><th width="50%">After</th></tr>
+<tr><td><img src="screenshots/edit/deepseek-before.webp" alt="Before: the beige tower reads DeepSeck, and the small PCs' labels are hard to read"></td><td><img src="screenshots/edit/deepseek-after.webp" alt="After: the front of the tower reads DeepSeek and each small PC reads Qwen 4"></td></tr>
+<tr><td><b>Model:</b> Qwen-Image 2.1 Turbo, 8 steps<br><b>Prompt:</b> A big old beige desktop PC tower with the word "DeepSeek" in large bold letters on its side, running up a steep green hill on little cartoon legs, exhausted and sweating, tongue out, moving very slowly. Behind it, four small cheerful mini PCs, each with "Qwen 4" written on its front, push it up the hill and carry its bags. Bright, friendly cartoon, warm sunset sky, clear lettering, wide scene.</td><td><b>Model:</b> Qwen-Image-Edit 2511, 28 steps, 23 minutes<br><b>Prompt:</b> Edit the picture of @DeepSeek tower: change the word on the side of the big beige PC tower to "DeepSeek", spelled D-e-e-p-S-e-e-k, and change the words on the front of each small PC to "Qwen 4". Keep everything else exactly the same: the hill, the sky, the characters, the colours and the composition.</td></tr>
+</table>
+
+The edit fixed the front of the tower and all four small PCs. It also wrote a second, slightly misspelt "DeepSeek" on
+the tower's side panel: read the words back before you use a picture.
+
 ## What it does
 
 - **Chat models (LLMs).** Search and download any GGUF model (the usual file type for models you run yourself) from
