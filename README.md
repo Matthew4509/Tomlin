@@ -74,7 +74,7 @@ From a fresh install with made-up staff; the pictures are the samples further do
 </tr>
 </table>
 
-## Blender over MCP: a cloud model and local models, side by side
+## Beta: MCP tools connecting to Blender, local vs cloud models side by side
 
 The same two prompts, given to each model with the same Blender MCP server (mcp-for-blender, safe mode on). Each model
 wrote and ran its own Blender Python through the server's tools; nothing was touched up by hand. Claude Sonnet ran in the
@@ -461,7 +461,29 @@ speed test (quick size).
 - **The first word of a new chat takes about 2 minutes** on this PC: the instructions and tool list (about 2,300 tokens)
   are read at 20 to 25 tokens a second first. A real chat with GLM wrote at 4.7 after that.
 
-## What it has built so far (tested 6 November 2026)
+## 1 prompt, 1 shot, into a full app
+
+One brief in the Planner, then left alone: TOMLIN split the work across three PCs and four local models (a planner, a
+writer, an artist and a coder), each on the PC that suited it, and built the whole site. The brief: a GPU blog, a home
+page listing five articles, five articles with three pictures each (a wide header and two smaller ones), one shared
+stylesheet, plain HTML and CSS.
+
+| Job | Model | PC |
+|---|---|---|
+| Plan the project (29 steps) | GLM-5.3-Flash Q3 | HP Z820 (224 GB RAM) |
+| Write the five articles | Qwen4-35B-A3B Q4_K_XL | Z240 (i7-6700K, RTX 3060 12 GB) |
+| Draw the 15 pictures | DreamShaper 8 LCM | HP EliteDesk 800 G1 (Quadro K1200 4 GB) |
+| Design the site, build every page | GLM-5.3-Flash Q3 | HP Z820 |
+
+| Run | Result | Time |
+|---|---|---|
+| GPU blog v4 (16 Dec 2026, 2.3.8) | **Done: 29 of 29 steps right first time**, every page linked, all 15 pictures in place | 5 h 35 min, queue to finish |
+| GPU blog v3 (8 Dec 2026, 2.2.62), Qwen 4 35B-A3B as planner and coder | **Done**: home page and five articles with three pictures each (two steps redone on their own) | about 2 h |
+
+The writing (5 minutes on the 3060) and the pictures (36 minutes on the HP 800) ran at the same time on two PCs, and the
+code waited for both. Nothing was edited by hand, and no cloud model was used.
+
+### Earlier, on 2.0 (tested 6 November 2026)
 
 Each goal was a one-paragraph prompt, left to work. One model (Qwen3.6-35B-A3B Q2, 11.4 GB) did the planning and the
 coding on the Main PC (about 7 to 9 tokens a second). Each result was tried in a real browser.
