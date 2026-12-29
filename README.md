@@ -108,6 +108,18 @@ From a fresh install with made-up staff; the pictures are the samples further do
 
 ## Beta: MCP tools connecting to Blender, local vs cloud models side by side
 
+<img src="screenshots/blender/deepseek-whale-blender.webp" width="860" alt="A cute cartoon blue whale sits at a desk, one fin on the keyboard, smiling at a monitor that shows Blender with a little 3D whale on its grid">
+
+One node can run DeepSeek and power Blender and other apps on your main desktop: the model runs on the linked PC, and
+its MCP tool calls go over the link to the programs on yours. The picture itself was drawn by TOMLIN's own picture tool
+on a PC with an RTX 3060 (12 GB): Qwen-Image 2.1 Turbo, 8 steps, 1344×768, 23 s once the model was loaded. The first try spelt "Blender" right but put it on the wall, so the
+words asked for it inside the screen, and the second try did that; no edit was needed. **Prompt:** "A cute, fun
+cartoon blue whale, the DeepSeek whale, sitting on an office chair at a desk and using a computer, one fin on the mouse,
+smiling happily at the screen. On the computer monitor's screen: the 3D modelling program Blender, with a small 3D
+model on a grid, and across the top of the screen, inside the monitor, the word "Blender" in large clear white letters.
+Nothing written on the wall. Keyboard and a mug on the desk, a cosy room with warm light. Bright, friendly cartoon
+style, clear lettering, wide scene."
+
 The same two prompts, given to each model with the same Blender MCP server (mcp-for-blender, safe mode on). Each model
 wrote and ran its own Blender Python through the server's tools; nothing was touched up by hand. Claude Sonnet ran in the
 cloud, outside TOMLIN, as the yardstick. The local models ran in a TOMLIN chat on a linked PC with an RTX 3060 12 GB, calling
