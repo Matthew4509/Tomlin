@@ -5,7 +5,7 @@ import { cleanUse, type ToolUse } from '../webtools.ts';
 import * as link from '../link.ts';
 import * as guestpass from '../guestpass.ts';
 import { cleanReading, type AskOpts, type ToolBox } from '../engine.ts';
-import { GUEST_SIDE_TOOLS, hostHandler, hostNotes, onlyTools, postTaken, TOOL_NOTE, toWire } from './tooltalk.ts';
+import { boxForPc, GUEST_SIDE_TOOLS, hostHandler, hostNotes, onlyTools, postTaken, ROUNDS_CAN, TOOL_NOTE, toWire } from './tooltalk.ts';
 import { LOOP_DOOR, linkAsks, loopRelay } from './loopask.ts';
 import { givenNames } from '../pcnames.ts';
 import { bootHere, bootOfHello, cardName, cleanBoot, pcLog } from '../pclog.ts';
@@ -213,17 +213,22 @@ const notAnswering = (e: unknown) => /fetch failed|ECONN|ENETUNREACH|EHOSTUNREAC
 /** A link from before the encryption: said as it is, not as "could not be reached". */
 const relink = (e: unknown) => (e as { relink?: boolean }).relink === true;
 
-/** A request from a linked PC's lock screen, as its hello says it (anything else is none). */
-export function askOf(v: unknown): Hello['ask'] {
+/**
+ * A request from a linked PC's lock screen, as its hello says it (anything else is none). One sent longer ago than its
+ * own hours is none: an older node keeps saying a request it never had answered, and the "told" list here is lost at
+ * each start, so it was told again every time this PC started.
+ */
+export function askOf(v: unknown, now = Date.now()): Hello['ask'] {
   if (!v || typeof v !== 'object') return null;
   const x = v as Record<string, unknown>;
   const hours = share.cleanAskHours(x.hours);
-  return hours && typeof x.at === 'string' && !Number.isNaN(Date.parse(x.at)) ? { hours, at: x.at } : null;
+  return hours && typeof x.at === 'string' && !Number.isNaN(Date.parse(x.at)) && !share.askOver({ hours, at: x.at }, now) ? { hours, at: x.at } : null;
 }
 
 /** Every linked PC that asked to be logged out and is waiting for an answer (as it said in its last hello). */
 export function pcAsks(): { pc: string; name: string; hours: number; at: string }[] {
-  return [...seen.entries()].filter(([, h]) => h.ask && !h.away).map(([pc, h]) => ({ pc, name: h.name, hours: h.ask!.hours, at: h.ask!.at }));
+  // One whose hours have passed since its last hello (that PC not heard from since) is not waiting any more.
+  return [...seen.entries()].filter(([, h]) => h.ask && !h.away && !share.askOver(h.ask)).map(([pc, h]) => ({ pc, name: h.name, hours: h.ask!.hours, at: h.ask!.at }));
 }
 
 /**
@@ -305,6 +310,8 @@ export async function hello(r: Remote, ms = 4000, stop?: AbortSignal): Promise<H
     // Its downloaded video models' ids (src/videomodels.ts); absent from a TOMLIN before 2.1.34, which does not say.
     ...(Array.isArray(data.videos) ? { videos: (data.videos as unknown[]).filter((x): x is string => typeof x === 'string' && /^[\w.-]{1,80}$/.test(x)).slice(0, 40) } : {}),
     away: typeof data.away === 'string' && !Number.isNaN(Date.parse(data.away)) ? data.away : null,
+    // When that halt ends by itself (2.4.3 on): the padlock on the server list says it.
+    awayUntil: typeof data.awayUntil === 'string' && !Number.isNaN(Date.parse(data.awayUntil)) ? data.awayUntil : null,
     ask: askOf(data.ask),
     allow: data.allow && typeof data.allow === 'object' ? carry.cleanAllow(data.allow) : null,
     // Whether that PC takes an unencrypted Max mode or Cluster stream when this PC asks: every TOMLIN since 26 Nov 2026
@@ -566,7 +573,8 @@ export function remoteBrain(r: Remote, h: Hello, shared?: nodestaff.SharedModel,
     // This PC is only a guest there: that PC's owner is not this one's, so its model gets none of this PC's file tools.
     // A link kept as a guest stays one, whatever a later hello says (guest audit P0: a node that stopped saying "guest"
     // got this PC's file, screen and command tools).
-    const tools = allTools && (h.guest || r.role === 'guest') ? onlyTools(allTools, GUEST_SIDE_TOOLS) ?? undefined : allTools;
+    // An MCP answer grows there only on a PC that says it can (ROUNDS_CAN); else it keeps to the rounds given (tooltalk boxForPc).
+    const tools = allTools && (h.guest || r.role === 'guest') ? onlyTools(allTools, GUEST_SIDE_TOOLS) ?? undefined : allTools && boxForPc(allTools, h.can);
     // `line`: this PC waits its turn in that node's line on the open answer, told its place (src/nodeline.ts); an older node ignores it.
     const body: Record<string, unknown> = shared ? { ...payload, model: shared.id, line: true } : { ...payload, line: true };
     // This PC's tools for the model there to call (2.0.82 on): the calls come back on the answer and are run here.
@@ -1030,7 +1038,7 @@ export async function remoteStatus(o: { known?: boolean } = {}) {
       const behind = update.updateWhy({ name: r.name, ok: true, version: h.version, build: h.build, away: h.away, can: h.can, restarts: h.restarts, allowUpdate: h.allow?.update === true, usb: h.usb === true }, d.version, d.build());
       // build: the 7 characters shown beside its version ('' from an older TOMLIN); update.other: the same version with
       // different files, and update.build this PC's, for "Runs 2.0.48 but different files from this PC (build x there, y here)".
-      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, melody: h.melody ?? null, can: h.can, image: h.image, away: h.away, models: h.models?.map(m => (m.kind === 'image' ? m : { ...m, write: d.speeds.expect(speedKeys.pcKey(r.id, m.name)) ?? d.speeds.expect(speedKeys.pcKey(r.id, m.id.replace(/\.gguf$/i, ''))) ?? undefined })), allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, modelDrives: h.modelDrives ?? {}, modelsRoom: h.modelsRoom ?? null, cpu: h.cpu ?? null, memModels: h.memModels ?? null, gpu: h.gpu ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading), api: !!h.computing || !!h.gpuComputing, clock: clock.clockCard(r.name, link.clockGapOf(r.url), h.clock ?? null, clock.clockTries.get(r.id)) };
+      return { id: r.id, name: r.name, url: r.url, ok: true, slow, role: r.role, expires: h.guest?.expires ?? r.expires ?? null, caps: h.guest?.caps ?? null, line: h.line ?? null, model: h.model, ctx: h.ctx, version: h.version, build: update.shortBuild(h.build), memory: h.memory, usb: h.usb === true, melody: h.melody ?? null, can: h.can, image: h.image, away: h.away, awayUntil: h.awayUntil ?? null, models: h.models?.map(m => (m.kind === 'image' ? m : { ...m, write: d.speeds.expect(speedKeys.pcKey(r.id, m.name)) ?? d.speeds.expect(speedKeys.pcKey(r.id, m.id.replace(/\.gguf$/i, ''))) ?? undefined })), allow: h.allow, disk: h.disk, drives: h.drives, modelsDrive: h.modelsDrive, modelDrives: h.modelDrives ?? {}, modelsRoom: h.modelsRoom ?? null, cpu: h.cpu ?? null, memModels: h.memModels ?? null, gpu: h.gpu ?? null, runner: h.runner, held: h.held, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, plainOk: h.plainLinks === true, plainNow: plainNow.has(r.id), inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), update: behind === null ? null : { why: behind, mine: d.version, build: update.shortBuild(d.build()), other: update.standing(h, d.version, d.build()) === 'other' }, pull: pullOf(h, r.name), loadWord: loadingWords(h.loading), api: !!h.computing || !!h.gpuComputing, clock: clock.clockCard(r.name, link.clockGapOf(r.url), h.clock ?? null, clock.clockTries.get(r.id)) };
     } catch (e) {
       return { id: r.id, name: r.name, url: r.url, ok: false, role: r.role, expires: r.expires ?? null, passEnd: r.passEnd ?? null, canAsk: r.passEnd?.canAsk === true && !r.askOut, ask: r.askOut ? { state: 'waiting', at: r.askOut.at, reason: '', held: true } : r.passEnd?.ask ?? null, backupsOnly: r.backupsOnly === true, noBorrow: r.noBorrow === true, inCluster: isMember(d.store.peek()?.cluster, r.id), heldByCluster: clusterHeld(r.id), seenAt: seen.get(r.id)?.at ?? null, error: (e as Error).message, relink: relink(e), answered: (e as { answered?: boolean }).answered === true, asking: (e as { asking?: boolean }).asking === true };
     }
@@ -1147,6 +1155,12 @@ export const canWeb = (ref: string) => {
 export const canTools = (ref: string) => {
   const x = brains.parseRef(ref);
   return x.kind === 'remote' && !!seen.get(x.pc)?.can.includes('tooltalk');
+};
+
+/** A hire's linked PC grows an MCP answer's rounds there and says when they ran out (ROUNDS_CAN): it said so in its last hello. */
+export const canGrow = (ref: string) => {
+  const x = brains.parseRef(ref);
+  return x.kind === 'remote' && !!seen.get(x.pc)?.can.includes(ROUNDS_CAN);
 };
 
 /** A hire's linked PC can think first when asked (Think): it said so in its last hello (2.0.31 on). */

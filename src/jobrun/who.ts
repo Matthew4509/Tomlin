@@ -19,6 +19,7 @@ import { expectFor, kindWords, warmNow } from '../loadwarm.ts';
 import { MARGIN } from '../loadeta.ts';
 import { liveLoadOf, liveLoadText, type LiveLoad } from '../loadline.ts';
 import { raiseOn } from './raise.ts';
+import { pcWanted } from '../appuse.ts';
 
 /** What a step says while it waits; a load also gives its live estimate (`load`), sent on to a PC that asked for it. */
 export type Stage = (text: string, load?: LiveLoad) => void;
@@ -351,7 +352,11 @@ export async function hireBrain(m: StaffMember, stage: (text: string) => void, s
   // A backup picked while their PC was off comes after the first choice and before the fallback.
   const refs = only !== undefined ? [only].filter(Boolean) : brains.withCover(own, m.cover);
   const first = m.name.split(/\s+/)[0];
-  if (!refs.length) return { ...(await brainForRef('', first, 'in Team', stage, signal)), ref: '', note: '', intern: false };
+  // An app holding the PC for its own work gives it back first (2.4.2, src/server/apps.ts): it has the lock screen's minute.
+  if (!refs.length) {
+    await pcWanted('here', `${first}'s work`, stage, signal);
+    return { ...(await brainForRef('', first, 'in Team', stage, signal)), ref: '', note: '', intern: false };
+  }
   const cands = await Promise.all(refs.map(r => candidate(r, pc => stage(`"${pc}" is slow to answer (it may be busy): waiting a little longer…`), signal)));
   // Stop pressed while a linked PC was asked: nothing is picked and no backup is offered.
   if (signal.aborted) throw new Error('Stopped.');
@@ -391,6 +396,8 @@ export async function hireBrain(m: StaffMember, stage: (text: string) => void, s
   }
   // None can answer: the chat offers "Pick a backup" (the error carries who it is for).
   if ('error' in pick) throw Object.assign(new Error(`${refs.length > 1 ? `Neither of ${first}'s models can` : `${first}'s model cannot`} answer now: ${pick.error.join('; ')}. Pick a backup for ${first} in their chat, connect it, or switch ${first}'s brain.`), { backup: only === undefined ? m.id : undefined, reasons: pick.error });
+  const on = brains.parseRef(pick.use.ref);
+  await pcWanted(on.kind === 'remote' ? on.pc : 'here', `${first}'s work`, stage, signal);
   const got = await brainForRef(pick.use.ref, first, 'in Team', stage, signal, cands.find(c => c.ref === pick.use.ref)?.said);
   const covered = only === undefined && !!m.cover && pick.use.ref === m.cover.ref && pick.use.ref !== own[0];
   // The first choice answers again: a backup "until it is back" is done. A backup "just this time" is used once.

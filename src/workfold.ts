@@ -1,6 +1,9 @@
 // A long answer that works with tools (files, code), kept inside the model's context: src/engine.ts streamChat.
 // - foldWork: once the tool turns grow large, older results are cut down (src/researchtools.ts foldToolTurns) and the
-//   whole files inside older save_file / edit_file calls become a short stub (the file is on the drive).
+//   whole files inside older save_file / edit_file calls become a short stub (the file is on the drive), and older long
+//   script arguments (MCP code tools) keep only their start. Old working goes at the same moment and in each round after.
+//   Never before the fold: below it the tool turns are sent unchanged each round, so the runner reads only the new
+//   round (its prompt cache); cutting old turns every round would make it read the last rounds again each time.
 // - compactWork: the context filled part-way (llama.cpp refused the ask): only the last round stays whole, and a
 //   handoff made from TOMLIN's own record (the files this answer saved) tells the model to check and carry on.
 // Tested in test/workfold.test.ts.
@@ -85,23 +88,52 @@ export function dropWorking(turns: Turn[], keepRounds: number): Turn[] {
   });
 }
 
-/** The save_file / edit_file calls before the last `keepRounds` rounds, with their file text taken out (still a JSON object). */
+/**
+ * A long text argument of any other call (a Blender script sent to an MCP code tool, 300-1,200 word-pieces each) is cut
+ * to its start once it is older than the last rounds kept whole: SCRIPT_KEEP characters, ended at a line break, then a
+ * line saying the rest was cut. A comment line, so a model that copies it into a new script still sends Python that runs.
+ */
+export const SCRIPT_OVER = 800;
+export const SCRIPT_KEEP = 500;
+export const SCRIPT_MARK = '# [TOMLIN: the rest of this old script';
+
+/** One long argument cut to its start, with the line saying so; a short one, or one cut before, as it is. */
+export function shortScript(v: string): string {
+  if (v.length <= SCRIPT_OVER || v.includes(SCRIPT_MARK)) return v;
+  const head = v.slice(0, SCRIPT_KEEP);
+  const nl = head.lastIndexOf('\n');
+  const kept = (nl >= SCRIPT_KEEP / 2 ? head.slice(0, nl) : head).trimEnd();
+  return `${kept}\n${SCRIPT_MARK} (${(v.length - kept.length).toLocaleString('en-GB')} more characters) was cut here to save room. It was sent whole and ran: its result is below. Do not send it again unless that result says it failed.]`;
+}
+
+/**
+ * The calls before the last `keepRounds` rounds made smaller (still JSON objects): save_file / edit_file lose their file
+ * text (the file is on the drive), and any other call's long text arguments are cut to their start (shortScript).
+ */
 export function stubSaves(turns: Turn[], keepRounds = 2): Turn[] {
   const rounds = turns.map((t, i) => (t.role === 'assistant' ? i : -1)).filter(i => i >= 0);
   const keepFrom = rounds.length > keepRounds ? rounds[rounds.length - keepRounds] : 0;
   return turns.map((t, i) => {
-    if (i >= keepFrom || t.role !== 'assistant' || !callsOf(t).some(c => isSave(c.function?.name))) return t;
+    if (i >= keepFrom || t.role !== 'assistant' || !callsOf(t).length) return t;
+    let changed = false;
     const calls = callsOf(t).map(c => {
-      const a = isSave(c.function?.name) ? argsOf(c) : null;
+      const a = argsOf(c);
       if (!a) return c;
-      const out: Record<string, unknown> = { path: a.path };
-      for (const k of ['text', 'find', 'replace']) {
-        const v = a[k];
-        if (typeof v === 'string') out[k] = v.startsWith(STUB) || v.length <= 200 ? v : `${STUB} (${v.length.toLocaleString('en-GB')} characters).`;
+      let out: Record<string, unknown>;
+      if (isSave(c.function?.name)) {
+        out = { path: a.path };
+        for (const k of ['text', 'find', 'replace']) {
+          const v = a[k];
+          if (typeof v === 'string') out[k] = v.startsWith(STUB) || v.length <= 200 ? v : `${STUB} (${v.length.toLocaleString('en-GB')} characters).`;
+        }
+      } else {
+        if (!Object.values(a).some(v => typeof v === 'string' && shortScript(v) !== v)) return c;
+        out = Object.fromEntries(Object.entries(a).map(([k, v]) => [k, typeof v === 'string' ? shortScript(v) : v]));
       }
+      changed = true;
       return { ...c, function: { ...c.function, arguments: JSON.stringify(out) } };
     });
-    return { ...t, tool_calls: calls };
+    return changed ? { ...t, tool_calls: calls } : t;
   });
 }
 

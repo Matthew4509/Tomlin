@@ -737,7 +737,7 @@ function drawNodeAllow(sh) {
 }
 function saveAllow(changed) {
   const now = Object.fromEntries([.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('#node-allow [data-allow]'))].map(t => [t.dataset.allow, t.checked]));
-  // Backup storage under Where this PC keeps things follows Enable backups (public/pcs.js, a node with it on is a Backup).
+  // Network backups under Where this PC keeps things follows Enable backups (public/pcs.js, a node with it on is a Backup).
   return nodeShare({ allow: { ...now, ...changed } }).then(ok => {
     void app.thisPcRead?.();
     return ok;

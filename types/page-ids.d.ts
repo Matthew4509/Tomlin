@@ -51,6 +51,7 @@ interface PageIds {
   'applock-about': HTMLElementTagNameMap['p'];
   'applock-agree': HTMLElementTagNameMap['input'];
   'applock-agree-text': HTMLElementTagNameMap['span'];
+  'applock-apps': HTMLElementTagNameMap['p'];
   'applock-ask': HTMLElementTagNameMap['button'];
   'applock-ask-row': HTMLElementTagNameMap['div'];
   'applock-btn': HTMLElementTagNameMap['button'];
@@ -58,6 +59,10 @@ interface PageIds {
   'applock-code-a': HTMLElementTagNameMap['input'];
   'applock-code-b': HTMLElementTagNameMap['input'];
   'applock-code-label': HTMLElementTagNameMap['span'];
+  'applock-count': HTMLElementTagNameMap['p'];
+  'applock-extend': HTMLElementTagNameMap['button'];
+  'applock-extend-hours': HTMLElementTagNameMap['select'];
+  'applock-extend-row': HTMLElementTagNameMap['div'];
   'applock-fault': HTMLElementTagNameMap['div'];
   'applock-form': HTMLElementTagNameMap['form'];
   'applock-gen': HTMLElementTagNameMap['button'];
@@ -76,6 +81,7 @@ interface PageIds {
   'applock-new2-label': HTMLElementTagNameMap['span'];
   'applock-node': HTMLElementTagNameMap['div'];
   'applock-node-line': HTMLElementTagNameMap['p'];
+  'applock-off': HTMLElementTagNameMap['span'];
   'applock-off-note': HTMLElementTagNameMap['p'];
   'applock-open': HTMLElementTagNameMap['button'];
   'applock-open-pin': HTMLElementTagNameMap['input'];
@@ -101,6 +107,7 @@ interface PageIds {
   'applock-strength': HTMLElementTagNameMap['p'];
   'applock-title': HTMLElementTagNameMap['h1'];
   'applock-update': HTMLElementTagNameMap['p'];
+  'applock-use': HTMLElementTagNameMap['span'];
   'applock-warn': HTMLElementTagNameMap['p'];
   'apps-advanced': HTMLElementTagNameMap['details'];
   'apps-ask': HTMLElementTagNameMap['div'];
@@ -171,6 +178,7 @@ interface PageIds {
   'bk-again': HTMLElementTagNameMap['button'];
   'bk-copy': HTMLElementTagNameMap['div'];
   'bk-drives': HTMLElementTagNameMap['div'];
+  'bk-history': HTMLElementTagNameMap['div'];
   'bk-said': HTMLElementTagNameMap['p'];
   'bk-to': HTMLElementTagNameMap['div'];
   'blog-ask-box': HTMLElementTagNameMap['div'];
@@ -807,6 +815,12 @@ interface PageIds {
   'loadask-text': HTMLElementTagNameMap['p'];
   'loadask-title': HTMLElementTagNameMap['h2'];
   'loaded': HTMLElementTagNameMap['div'];
+  'lock-chip': HTMLElementTagNameMap['button'];
+  'lock-chip-text': HTMLElementTagNameMap['span'];
+  'lockout-note': HTMLElementTagNameMap['div'];
+  'lockout-note-remove': HTMLElementTagNameMap['button'];
+  'lockout-note-said': HTMLElementTagNameMap['span'];
+  'lockout-note-text': HTMLElementTagNameMap['span'];
   'log-add': HTMLElementTagNameMap['dialog'];
   'log-add-cancel': HTMLElementTagNameMap['button'];
   'log-add-cut': HTMLElementTagNameMap['p'];
@@ -887,9 +901,13 @@ interface PageIds {
   'mp-tile-where': HTMLElementTagNameMap['h4'];
   'mp-title': HTMLElementTagNameMap['h2'];
   'mp-where': HTMLElementTagNameMap['input'];
+  'mp-where-disk': HTMLElementTagNameMap['p'];
   'mp-where-form': HTMLElementTagNameMap['form'];
   'mp-where-line': HTMLElementTagNameMap['p'];
   'mp-where-now': HTMLElementTagNameMap['p'];
+  'mp-where-swap': HTMLElementTagNameMap['div'];
+  'mp-where-swap-line': HTMLElementTagNameMap['span'];
+  'mp-where-swap-ok': HTMLElementTagNameMap['button'];
   'mp-where-usual': HTMLElementTagNameMap['button'];
   'ms-again': HTMLElementTagNameMap['button'];
   'ms-ask': HTMLElementTagNameMap['section'];

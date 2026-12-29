@@ -226,6 +226,8 @@ export interface ChatLine {
   cut?: boolean;
   /** An answer that used MCP tools stopped at this many rounds of tool calls, the limit, before it finished: the page offers Carry on. */
   outOfRounds?: number;
+  /** Why those rounds ended (src/rounds.ts RoundsEnd): no progress, the same calls again, the time or the rounds ceiling. Unset: the rounds given. */
+  outWhy?: 'ceiling' | 'time' | 'stall' | 'loop';
   /** Stop was pressed part way (in the chat, or the queue's Stop): the words so far are kept. A queued message runs again on Resume. */
   stopped?: boolean;
   /** The documents' pages the model was given for this answer ("manual.pdf page 31"), then the web pages it opened, shown under it. */

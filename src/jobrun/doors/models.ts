@@ -39,7 +39,7 @@ export const driveJobs: Door = async (c, n) => {
   const why = jobRefused(jobs.filter(j => !had.includes(j)), carry.cleanAllow(n.shareState.allow), n.shareState.name);
   if (why) return workerJson(res, 403, { error: `${why}.` });
   const all = setJobsHere(drive, jobs);
-  noted(`${hostLog(who)} set the jobs of drive ${drive}: ${jobs.length ? jobs.map(j => (j === 'store' ? 'Main model storage' : 'Backup storage')).join(' and ') : 'none'}.`);
+  noted(`${hostLog(who)} set the jobs of drive ${drive}: ${jobs.length ? jobs.map(j => (j === 'store' ? 'Main model storage' : 'Network backups')).join(' and ') : 'none'}.`);
   return workerJson(res, 200, { drive, jobs: all[drive] ?? [] });
 };
 

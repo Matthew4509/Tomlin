@@ -5,7 +5,7 @@
 // a drop on a drive that is not where that PC keeps new models first makes it so (/api/storage/models-drive here,
 // /api/network/models-where there).
 import { assignedTo } from '../assigned.ts';
-import { type MapBackup, backingUp, hooks as backupHooks, lockWhy } from '../backuphooks.ts';
+import { type MapBackup, type MapLock, backingUp, hooks as backupHooks, lockWhy } from '../backuphooks.ts';
 import { driveHereNow, driveOf, driveSpeed, type DriveKind, type DriveSpeed } from '../modelhome.ts';
 import { heldRefresh, inTorrents, makeTorrentDir, torrentDrives } from '../torrentdirs.ts';
 import { copyFrom, moveTo, removeModelOn, sendTo, transfers, wireFor } from './copies.ts';
@@ -24,7 +24,9 @@ import { pcLogId } from '../pclog.ts';
  * deletes and backs up, which is on drive `of`. Shown so each drive's box says what it holds; a load may use it (the
  * fastest copy is loaded, src/models.ts loadPath), but nothing on the page acts on it.
  */
-export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; bytes: number; guess?: boolean; seeding?: boolean; out?: { move: boolean; to: string; done: number | null; queued?: number }; use?: ModelUse; copy?: true; of?: string; /** A split model with a part missing on that drive: it cannot be loaded, moved or copied (K4). */ incomplete?: true }
+export interface MapModel { kind: 'chat' | 'image'; id: string; name: string; bytes: number; guess?: boolean; seeding?: boolean; out?: { move: boolean; to: string; done: number | null; queued?: number }; use?: ModelUse; copy?: true; of?: string;
+  /** A split model with a part missing on that drive: it cannot be loaded, moved or copied (K4). */ incomplete?: true;
+  /** A backup on that drive (its backup drive's list names it): copied, never deleted or moved off. */ locked?: MapLock }
 /**
  * Who a model is for, for Model storage's dots: `loaded` (in that PC's memory now: its files are in use, red), and the
  * hires it is given to (yellow when not loaded). `id`: one of this PC's hires (their chat can be opened, their model

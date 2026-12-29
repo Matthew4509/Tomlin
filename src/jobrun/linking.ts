@@ -577,6 +577,24 @@ export async function remotes(b: Record<string, unknown>): Promise<{ status: num
     if (!res.ok) return { status: res.status, body: { error: `"${r.name}" said: ${String(data.error ?? `no (${res.status})`)}`, needConfirm: data.needConfirm === true } };
     await hello(r, 4000).catch(() => undefined);
     return { status: 200, body: { text: String(data.text ?? 'Started again.') } };
+  } else if (b.action === 'away-end') {
+    // Change time on the lockout card: a new end for that PC's lockout, never past 12 hours from when it began (that PC
+    // checks it). Through its sealed link, as Start it again (action 'back'), a host's link only.
+    const r = s.remotes.find(x => x.id === String(b.id ?? ''));
+    if (!r) return { status: 404, body: { error: 'That PC is no longer linked.' } };
+    let res: Response;
+    try {
+      res = await workerPost(r, '/worker/away-end', { until: String(b.until ?? '') }, AbortSignal.timeout(15_000));
+    } catch (e) {
+      return { status: 502, body: { error: `"${r.name}" could not be reached (${(e as Error).message}), so its time was not changed.` } };
+    }
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    // A TOMLIN there from before Change time has no such door: Remove lock still works there.
+    if (res.status === 404) return { status: 409, body: { error: `"${r.name}" runs an older TOMLIN that cannot change its lockout time. Update it, or press Remove lock.` } };
+    if (!res.ok) return { status: res.status, body: { error: `"${r.name}" said: ${String(data.error ?? `no (${res.status})`)}` } };
+    await hello(r, 4000).catch(() => undefined);
+    const until = typeof data.until === 'string' ? data.until : String(b.until ?? '');
+    return { status: 200, body: { text: `"${r.name}" is locked out until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, then starts again by itself.`, until } };
   } else if (b.action === 'backups-only') {
     // "Backups only" on or off for one linked PC. On: its hires (and a job worker set to it) stop using it; asked
     // first when there are any, naming them.

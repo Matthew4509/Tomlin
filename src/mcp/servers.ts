@@ -328,6 +328,18 @@ export interface McpTested {
   version?: string;
   protocol?: string;
   seconds?: number;
+  /** The Blender its start said it reached (blenderOf), as "5.3". */
+  blender?: string;
+}
+
+/**
+ * The Blender a server's start said (mcp-for-blender writes "... addon [2, 11], Blender 5.3.1)" to its error output once
+ * it reaches the add-on), as "5.3"; '' when it said none. Kept with its Test, so the model is told which Blender it is
+ * (API names change between versions, and models wrote older ones).
+ */
+export function blenderOf(stderr: string): string {
+  const m = [...String(stderr ?? '').matchAll(/\bBlender (\d{1,2})\.(\d{1,2})(?:\.\d{1,3})?(?=\)|[ \t]*$)/gm)].at(-1);
+  return m ? `${m[1]}.${m[2]}` : '';
 }
 
 export interface McpServerSaved {

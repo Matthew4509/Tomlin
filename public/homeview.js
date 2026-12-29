@@ -334,6 +334,8 @@ async function refreshPcs() {
   try {
     const got = await api('/api/home/pcs');
     homeUi.pcs = got.pcs;
+    // A PC locked out (or no longer): the top bar's "PC locked" chip follows (adminpc.js).
+    app.drawLockChip?.();
     // The names given to PCs here, read again now and then (public/faces.js loadPcProfiles).
     await app.loadPcProfiles?.();
     homeUi.cluster = got.cluster ?? { on: false, members: [] };

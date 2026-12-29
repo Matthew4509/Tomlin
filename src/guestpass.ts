@@ -139,7 +139,7 @@ export const GUEST_DOORS: readonly string[] = ['/worker/hello', '/worker/stats',
  * refusal does not depend on this list (doorRefusal allows GUEST_DOORS only).
  */
 export const HOST_ONLY_DOORS: readonly string[] = [
-  '/worker/ask-answer', '/worker/back', '/worker/owner-set', '/worker/claim', '/worker/claim-state', '/worker/log', '/worker/switch',
+  '/worker/app-use', '/worker/ask-answer', '/worker/back', '/worker/away-end', '/worker/owner-set', '/worker/claim', '/worker/claim-state', '/worker/log', '/worker/switch',
   '/worker/fetch-start', '/worker/fetch-state', '/worker/fetch-stop', '/worker/dl-queue', '/worker/dl-cancel', '/worker/dl-again', '/worker/dl-clear', '/worker/dl-remove',
   '/worker/runner-offer', '/worker/runner-put', '/worker/runner-state', '/worker/runner-drop', '/worker/runner-remove',
   '/worker/run-set', '/worker/model-remove', '/worker/failed-remove', '/worker/ctx-set', '/worker/free', '/worker/let-go', '/worker/load',

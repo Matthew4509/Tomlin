@@ -33,7 +33,7 @@ import type { RunOptions, Settings, Store } from './store.ts';
 import type { RunnerHello } from './runnerpush.ts';
 import type { Device, Runtimes } from './runtimes.ts';
 import { d, useDeps } from './jobrun/shared.ts';
-import { canKeep, canThink, canTools, canWeb, drawOn, hello, lastHello, pcAsks, lastSaid, linkCount, lostOf, syncUsage, nodeStats, nodeLog, owedNow, owedTaken, pictureDrawer, remoteStatus, sharedName, startLinks } from './jobrun/links.ts';
+import { canGrow, canKeep, canThink, canTools, canWeb, drawOn, hello, lastHello, pcAsks, lastSaid, linkCount, lostOf, syncUsage, nodeStats, nodeLog, owedNow, owedTaken, pictureDrawer, remoteStatus, sharedName, startLinks } from './jobrun/links.ts';
 import { backupChoices, brainForRef, hireBrain } from './jobrun/who.ts';
 import { laneOfRef, nextLane, planLane, setup, strongestHire } from './jobrun/sizing.ts';
 import { backupTo, bringBack, claimOn, claimStateOn, copiesOn, copyFrom, loadOn, moveTo, fetchOn, freeOn, keptOn, removeFailedOn, removeModelOn, freeStreamLeft, linuxOn, powerOffOn, permSetOn, widenFar, network, ownerOn, ownerSetOn, resendCodes, projectsBack, projectsOn, projectsTo, runnerOff, runnerTo, runSetOn, farSettings, ctxSetOn, sendTo, tuneOn, startProjectBackups, startKeptAsks, transfers, updatePc, updateLater, updateLaterStop, updateWaiting, updatingTo, pullFrom } from './jobrun/copies.ts';
@@ -51,7 +51,7 @@ import { hostPinOn, notFromPage } from './jobrun/hostpins.ts';
 import { goingAdd, queueAsk, modelMap, modelsDriveHere, moveOnPc, torrentFolderOn } from './jobrun/modelmap.ts';
 import { driveJobsOn, modelsWhereOn, poolModeOn, storageView } from './jobrun/storage.ts';
 import { downloadLineOn, downloadsView, storeGetOn } from './jobrun/downloads.ts';
-import { applyShare, askHost, claimsWaiting, computeThreadsHere, computeThreadsView, impactOf, lanList, linkedUse, nodeView, peerHooks, projectsCopy, serving, setShare, shareListening, shareState, shareView, startNode, startShare } from './jobrun/node.ts';
+import { applyShare, askHost, claimsWaiting, extendAway, computeThreadsHere, computeThreadsView, impactOf, lanList, linkedUse, nodeView, peerHooks, projectsCopy, serving, setShare, shareListening, shareState, shareView, startNode, startShare } from './jobrun/node.ts';
 import { remotes, startStickRelink } from './jobrun/linking.ts';
 import { goAway } from './jobrun/giveway.ts';
 import { clusterGaps, labelOf, membersFacts } from './jobrun/maxhost.ts';
@@ -369,6 +369,8 @@ export interface Hello {
   videos?: string[];
   /** Set while someone at that PC pressed "I need to use the pc": when they pressed it. */
   away: string | null;
+  /** When that halt ends by itself (its hours, extended or not), while it is on; null with no end, or from a TOMLIN before 2.4.3. */
+  awayUntil?: string | null;
   /** "I need to use this PC, halt all use for N hours", sent from that PC's lock screen and not answered yet (2.0.44 on). */
   ask: { hours: number; at: string } | null;
   /** What that PC lets linked PCs do there (copy shared models, keep restore points, send models); null from one before 2.0.32. */
@@ -531,7 +533,7 @@ export function createJobs(deps: JobDeps) {
   startPeerSync();
   startProjectBackups();
   startKeptAsks();
-  return { getRoutes, postRoutes, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, computeThreadsHere, computeThreadsView, goAway, askHost, pcAsks, applyShare, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, updateWaiting, freeStreamLeft };
+  return { getRoutes, postRoutes, startShare, clusterView: clusterNow, loadJob, homeJobs, runQueued, planQueued, listJobs, unplanned, strongestHire, projectInfo: async (id: string) => { const c = await projectCards(id); return 'error' in c ? null : { name: c.name, goal: c.goal, folder: c.folder }; }, changeJob: change, actionBusy, laneOfRef, nextLane: async (id: string, skip = -1) => { const job = await loadJob(id); if (job) return nextLane(job, skip); const c = await projectCards(id); return 'error' in c ? null : planLane(c.team); }, shareView, remoteStatus, linkCount, hireBrain, brainForRef, widenFar, backupChoices, pictureDrawer, drawOn, lastHello, sharedName, nodeStats, nodeLog, hello, linkedUse, impactOf, nodeView, computeThreadsHere, computeThreadsView, goAway, askHost, extendAway, pcAsks, applyShare, canGrow, canKeep, canThink, canTools, canWeb, lostOf, owedNow, owedTaken, syncUsage, lastSaid: (id: string) => lastSaid.get(id) ?? null, servingNow: () => [...serving.values()], shareOn: () => shareState.on, claimsWaiting, resendCodes, updatingTo, updateWaiting, freeStreamLeft };
 }
 
 // ---- Routes ----
@@ -589,7 +591,7 @@ const getRoutes: Record<string, (a: JobAsk) => Promise<unknown>> = {
     const facts = await firewall.read(shareState.port, process.execPath);
     return void (d.json(res, 200, facts ? { ...firewall.judge(facts, shareState.port, process.execPath), port: shareState.port } : { unknown: true, port: shareState.port }));
   },
-  '/api/home/pcs': async ({ res, url }) => void (d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, build: r.build ?? '', mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...(r.ok && r.loadWord ? { word: r.loadWord } : {}), ...pcComputer(r), ...pcTwin(r), ...(r.role === 'guest' ? { guest: true, expires: r.expires ?? null, passEnded: !r.ok && 'passEnd' in r && !!r.passEnd } : {}) })) })),
+  '/api/home/pcs': async ({ res, url }) => void (d.json(res, 200, { cluster: clusterNow(), pcs: (await remoteStatus()).map(r => ({ id: r.id, name: r.name, url: r.url, model: r.ok ? r.model : null, awayUntil: r.ok && r.away ? r.awayUntil ?? null : null, awaySince: r.ok && r.away ? r.away : null, picture: r.ok ? r.image?.name ?? null : null, speed: r.ok && r.model ? d.speeds.get(speedKeys.pcKey(r.id, r.model)) : null, ...pcMemory(r), backupsOnly: r.backupsOnly === true, inCluster: r.inCluster, heldByCluster: r.heldByCluster, disk: r.ok ? r.disk ?? null : null, outdated: r.ok && r.update ? { version: r.version, mine: r.update.mine, other: r.update.other } : null, newer: r.ok && r.pull && !r.pull.why ? { version: r.version, build: r.build ?? '', mine: r.pull.mine, other: r.pull.other } : null, updating: updatingTo(r.id), ...home.pcLook(r), ...(r.ok && r.loadWord ? { word: r.loadWord } : {}), ...pcComputer(r), ...pcTwin(r), ...(r.role === 'guest' ? { guest: true, expires: r.expires ?? null, passEnded: !r.ok && 'passEnd' in r && !!r.passEnd } : {}) })) })),
 };
 
 /** POST routes by path, joined the same way. */

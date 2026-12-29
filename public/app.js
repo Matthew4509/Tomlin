@@ -2765,7 +2765,7 @@ function drawChat(lines, chat) {
   const last = lines[at];
   if (last?.role === 'assistant' && last.cut) log.children[at + (chat?.opening ? 1 : 0)]?.append(continueButton());
   // An MCP answer that ran out of rounds, with no message of his after it: Carry on under it.
-  else if (last?.role === 'assistant' && last.outOfRounds > 0) log.children[at + (chat?.opening ? 1 : 0)]?.append(carryOnButton(last.outOfRounds));
+  else if (last?.role === 'assistant' && last.outOfRounds > 0) log.children[at + (chat?.opening ? 1 : 0)]?.append(carryOnButton(last.outOfRounds, last.outWhy));
   // This chat's answer is still coming (it was opened again from Home, or from the list): it carries on at the end.
   const live = streams.get(streamKey(chat?.id ?? '', chat?.who ?? app.chatWho?.())) ?? (chat?.id ? streamOf(chat.id) : undefined);
   if (live?.out) {
@@ -2934,18 +2934,60 @@ function continueButton() {
 /** What Carry on sends: short, so the last answer's calls (carried with it by the server) say where it got to. */
 const CARRY_ON = 'Carry on from where you stopped.';
 /**
- * Under an answer that used MCP tools and stopped at the limit of `rounds` rounds of tool calls (Q5): says so, and Carry on
- * sends CARRY_ON as a message, as if typed, so the next answer picks up from the calls it made.
+ * Why an answer that used MCP tools stopped before it finished, in plain words, by the server's `outWhy` (src/rounds.ts
+ * RoundsEnd): no progress in its last rounds (stall), the same calls again (loop), its time, or the rounds (ceiling, or
+ * none said: the rounds given).
  * @param {number} rounds
+ * @param {string} [why]
  */
-function carryOnButton(rounds) {
+function stoppedWords(rounds, why = '') {
+  if (why === 'stall') return 'Stopped: no progress in the last rounds of tool calls, before it finished. ';
+  if (why === 'loop') return 'Stopped: it was repeating the same calls, before it finished. ';
+  if (why === 'time') return 'Stopped at the time limit for one answer, before it finished. ';
+  return `Stopped at the limit of ${rounds} rounds of tool calls for one answer, before it finished. `;
+}
+/**
+ * Under an answer that used MCP tools and stopped before it finished (Q5): says why (stoppedWords), and Carry on sends
+ * CARRY_ON as a message, as if typed, so the next answer picks up from the calls it made.
+ * @param {number} rounds
+ * @param {string} [why]
+ */
+function carryOnButton(rounds, why = '') {
   const b = el('button', { class: 'btn quiet continue', type: 'button', text: 'Carry on', title: `Send "${CARRY_ON}": the next answer is given the calls this one made` });
   b.addEventListener('click', () => {
     if (streamingHere()) return;
     b.closest('.cut-line')?.remove();
     app.sendNow?.(CARRY_ON);
   });
-  return el('div', { class: 'cut-line' }, el('span', { class: 'hint', text: `Stopped at the limit of ${rounds} rounds of tool calls for one answer, before it finished. ` }), b);
+  return el('div', { class: 'cut-line' }, el('span', { class: 'hint', text: stoppedWords(rounds, why) }), b);
+}
+
+/**
+ * Under an answer that stopped at its ceiling or time while still getting on (the server's autoCarry, `n` of 2): says
+ * which, and that Carry on goes by itself. carryOnBy then sends it, or puts the button in its place when it cannot go.
+ * @param {number} rounds
+ * @param {number} n
+ * @param {string} [why]
+ */
+function carryOnLine(rounds, n, why = '') {
+  const at = why === 'time' ? 'the time limit' : `${rounds} rounds of tool calls`;
+  return el('div', { class: 'cut-line carry-by' }, el('span', { class: 'hint', text: `Stopped at ${at} while still getting on: carrying on by itself (${n} of 2).` }));
+}
+
+/**
+ * Carry on sent by itself after the answer in `out`, as the button sends it, with its count (`n`) so the server stops
+ * after two for one message of the person's. Only when `go` (this chat on screen, nothing of the person's waiting in its
+ * queue, the answer not failed); else the button, as after any answer that ran out, with why it stopped.
+ * @param {HTMLElement} out
+ * @param {number} rounds
+ * @param {number} n
+ * @param {boolean} go
+ * @param {string} [why]
+ */
+function carryOnBy(out, rounds, n, go, why = '') {
+  if (go && !streamingHere()) return void app.sendNow?.(CARRY_ON, '', n);
+  out.querySelector('.carry-by')?.remove();
+  out.append(carryOnButton(rounds, why));
 }
 
 // ---- Reconnect: a linked PC lost part-way through an answer is still writing it (src/outbox.ts) ----

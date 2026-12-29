@@ -229,7 +229,7 @@ export async function appLockAction(req: IncomingMessage, res: ServerResponse, b
   // in them is secret, so they answer while locked.
   if (b.action === 'generate') return json(res, 200, { words: generateWords(4) });
   if (b.action === 'strength') return json(res, 200, { strength: typeof b.pin === 'string' && b.pin ? strength(b.pin) : null });
-  if (appDamaged && b.action !== 'ask' && b.action !== 'lock') return json(res, 423, { error: damagedLock(APP_LOCK_FILE), locked: true });
+  if (appDamaged && b.action !== 'ask' && b.action !== 'extend' && b.action !== 'lock') return json(res, 423, { error: damagedLock(APP_LOCK_FILE), locked: true });
   if (b.action === 'set') {
     // The first lock: his window (Create a new pin or password, confirm it, the tick), then it locks at once.
     if (appFile) return json(res, 409, { error: `A ${word()} is already set. Change it in Settings (top bar), App lock.` });
@@ -253,6 +253,12 @@ export async function appLockAction(req: IncomingMessage, res: ServerResponse, b
     // "Send host" on a node's lock screen, PIN or not: "I need to use this PC, halt all use for N hours" goes to the
     // main PC, which decides (Home, Waiting for you). Nothing on a node logs it out at once with no say from the main PC.
     const r = await jobRoutes.askHost(b.hours);
+    if ('error' in r) return json(res, 409, r);
+    return json(res, 200, appLockView(req));
+  }
+  if (b.action === 'extend') {
+    // "Extend" on a node's lock screen while TOMLIN is off there: more hours, no PIN (the PC is its owner's for that time).
+    const r = await jobRoutes.extendAway(b.hours);
     if ('error' in r) return json(res, 409, r);
     return json(res, 200, appLockView(req));
   }

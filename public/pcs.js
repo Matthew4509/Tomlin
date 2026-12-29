@@ -619,7 +619,7 @@
   }
 
   app.permsWords = permsWords;
-  // Read again once a role is picked on This PC (nodes.js rolePick), so Backup storage shows or goes with it.
+  // Read again once a role is picked on This PC (nodes.js rolePick), so Network backups shows or goes with it.
   app.thisPcRead = () => (here.el?.isConnected ? readThis() : undefined);
   app.roleWords = roleWords;
 
@@ -670,7 +670,7 @@
     const store = el('div', { class: 'pc-store' },
       el('h4', { class: 'pc-store-head', text: 'Model storage:' }),
       where('models', 'Models are kept in', here.models, false, ''),
-      backup ? el('h4', { class: 'pc-store-head', text: 'Backup storage:' }) : null,
+      backup ? el('h4', { class: 'pc-store-head', text: 'Network backups:' }) : null,
       backup ? where('backups', 'Backups from other PCs are kept in', here.backups, false, '') : null);
     // The keyboard stays in the folder box (its id) with the caret where it was.
     const part = /** @type {HTMLElement} */ (here.el);

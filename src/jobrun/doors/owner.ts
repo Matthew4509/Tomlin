@@ -19,6 +19,14 @@ export const back: Door = async (c, n) => {
   return workerJson(res, r.status, r.body);
 };
 
+// Change time on an admin PC's lockout card: a new end for the lockout here, never past 12 hours from when it began
+// (share.awayEndAsked). A host's door only, as /worker/back is: a guest is refused it (doorRefusal allows GUEST_DOORS only).
+export const awayEnd: Door = async (c, n) => {
+  const { res, body, who } = c;
+  const r = await n.setAwayEnd(body.until, `"${String(who.name).slice(0, 40)}"`);
+  return n.workerJson(res, 'error' in r ? 409 : 200, r);
+};
+
 // A3 + A4: a backup name and PIN kept here; a new PC asking for the backups kept under one.
 export const ownerSetDoor: Door = async (c, n) => {
   const { res, body, who } = c;

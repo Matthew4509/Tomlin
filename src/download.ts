@@ -8,7 +8,7 @@ import { mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { capsFromHf, type Caps } from './capabilities.ts';
+import { capsFromHf, repoDrafterFile, repoNoteFile, repoTemplateFile, repoVisionFile, type Caps } from './capabilities.ts';
 import { RANGE_CONNS, RANGE_MIN, fetchRanges, planGot, rangesOf, readPlan, type RangeTune } from './dlranges.ts';
 import { safeFilePath } from './dlqueue.ts';
 import { log } from './log.ts';
@@ -275,7 +275,28 @@ export interface HfModel {
   /** All its files (more than one when the model comes in parts), in order. */
   files: HfFile[];
   bytes: number;
+  /** Its vision add-on in the repo (an mmproj beside it, src/capabilities.ts repoVisionFile), downloaded with it; not in `bytes`. */
+  vision?: HfFile;
+  /** Its MTP drafter in the repo (src/capabilities.ts repoDrafterFile): a small guesser run beside it for faster answers. Not in `bytes`. */
+  drafter?: HfFile;
+  /**
+   * The repo's chat template for it (a .jinja file, src/capabilities.ts repoTemplateFile), downloaded with it. A small
+   * file Hugging Face keeps in git, not large-file storage: `oid` is git's own hash of it, as Hugging Face lists it.
+   */
+  template?: GitFile;
+  /** The repo's licence and README for it (src/capabilities.ts repoNoteFile), kept beside it: the terms it comes under. */
+  licence?: GitFile;
+  readme?: GitFile;
 }
+
+/** A small file Hugging Face keeps in git, not large-file storage: `oid` is git's own hash of it, as it lists it. */
+export interface GitFile { path: string; bytes: number; oid: string }
+
+/** The most a small file that comes with a model may be: a chat template, a licence or a README (each a few KB to tens of KB). */
+export const TEMPLATE_MOST = 512 * 1024;
+
+/** git's own hash of a file's bytes ("blob <size>\0" then the bytes, SHA-1), as Hugging Face lists a small file's oid. */
+export const gitBlobHash = (b: Buffer): string => createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex');
 
 export interface HfLookup {
   repo: string;
@@ -400,10 +421,29 @@ export async function lookUpHf(link: string): Promise<HfLookup> {
   if (!models.length) throw new Error('No .gguf model files at that link. Chat models here are GGUF files: look for a repo whose name ends in -GGUF.');
   const params = paramsOf(at.repo, Number(meta.gguf?.total) > 0 ? Number(meta.gguf!.total) : null);
   if (!/\.gguf$/i.test(at.path)) models = wholeModels(models, params);
+  // Each model's vision add-on, when the repo has one for it: without it the model cannot look at pictures here.
+  // And its chat template, when the repo keeps one beside it (the maker's fix for the one inside the model file), and
+  // the repo's licence and README: small files kept in git, each listed with git's own hash.
+  const small = entries.filter(e => e.type === 'file' && !e.lfs && safeFilePath(String(e.path ?? '')) && e.size > 0 && e.size <= TEMPLATE_MOST && /^[0-9a-f]{40}$/i.test(String(e.oid ?? '')));
+  const git = (p: string | null): GitFile | undefined => {
+    const e = p ? small.find(x => x.path === p) : undefined;
+    return e ? { path: e.path, bytes: e.size, oid: String(e.oid).toLowerCase() } : undefined;
+  };
+  const smallPaths = small.map(e => e.path);
+  models = models.map(m => {
+    const v = repoVisionFile(m.files[0].path, files.map(f => f.path));
+    const file = v ? files.find(f => f.path === v) : undefined;
+    const template = git(repoTemplateFile(m.files[0].path, smallPaths.filter(p => /\.jinja$/i.test(p))));
+    const licence = git(repoNoteFile(m.files[0].path, smallPaths, 'licence'));
+    const readme = git(repoNoteFile(m.files[0].path, smallPaths, 'readme'));
+    const d = repoDrafterFile(m.files[0].path, files.map(f => f.path));
+    const drafter = d ? files.find(f => f.path === d) : undefined;
+    return { ...m, ...(file ? { vision: file } : {}), ...(drafter ? { drafter } : {}), ...(template ? { template } : {}), ...(licence ? { licence } : {}), ...(readme ? { readme } : {}) };
+  });
   return { repo: at.repo, rev: meta.sha, licence: meta.cardData?.license ?? 'not stated', models, params, chat: chatMeta(meta), caps: capsFromHf({ pipeline_tag: meta.pipeline_tag, files: (meta.siblings ?? []).map(s => String(s?.rfilename ?? '')), chat_template: meta.gguf?.chat_template }) };
 }
 
-type TreeEntry = { type: string; path: string; size: number; lfs?: { oid: string; size: number } };
+type TreeEntry = { type: string; path: string; size: number; oid?: string; lfs?: { oid: string; size: number } };
 /** A repo's files at one revision, every folder down (Hugging Face pages a long list: its Link header names the next page). */
 /** Pages of a repo's file list read at most (Hugging Face gives 1,000 files a page). */
 const TREE_PAGES = 50;

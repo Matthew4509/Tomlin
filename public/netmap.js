@@ -107,7 +107,7 @@ function netStoresFresh() {
   api('/api/network/storage').then(v => { netStores.pools = v.pools ?? []; }, () => undefined)
     .finally(() => { netStores.asking = false; netStores.at = Date.now(); drawNetMap(); });
 }
-/** The map's names for the two storages (the Storage page's Main model storage and Backup storage). */
+/** The map's names for the two storages (the Storage page's Main model storage and Network backups). */
 const NET_STORES = [{ job: 'store', name: 'Model backups' }, { job: 'backups', name: 'Project backups' }];
 const netGb = n => (n >= 2 ** 40 ? `${Math.round((n / 2 ** 40) * 10) / 10} TB` : `${Math.round(n / 2 ** 30)} GB`);
 function netStoreTiles() {

@@ -6,7 +6,7 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { updateData, readData } from '../atomic.ts';
 import { McpClient, McpError, START_TIMEOUT_MS } from '../mcp/client.ts';
-import { MAX_SERVERS, MCP_FILE, cleanFile, cleanServer, emptyFile, offeredServers, publicServer, runsCode, sameTool, seenOf, specOf, type McpFile, type McpServerSaved } from '../mcp/servers.ts';
+import { MAX_SERVERS, MCP_FILE, blenderOf, cleanFile, cleanServer, emptyFile, offeredServers, publicServer, runsCode, sameTool, seenOf, specOf, type McpFile, type McpServerSaved } from '../mcp/servers.ts';
 import { log } from '../log.ts';
 import { HOME, type Routes, json } from './core.ts';
 import { appLockOn, appPinCheck } from './locks.ts';
@@ -131,6 +131,9 @@ export async function testServer(id: string, startTimeoutMs = START_TIMEOUT_MS):
     client = await McpClient.start(specOf(s), { startTimeoutMs });
     tools = seenOf(await client.tools());
     tested = { at: Date.now(), ok: true, server: client.info.name, version: client.info.version, protocol: client.info.protocolVersion, seconds: Math.round((Date.now() - t0) / 100) / 10 };
+    // Which Blender it reached, when it says (mcp-for-blender), for the model's Blender line (src/mcp/kit.ts blenderLine).
+    const blender = blenderOf(client.stderr);
+    if (blender) tested.blender = blender;
     log.info('mcp', `Test of ${s.name}: ${tools.length} tools, MCP ${client.info.protocolVersion}, ${tested.seconds} s`);
   } catch (e) {
     const why = e instanceof McpError ? e.message : `It failed: ${(e as Error).message}`;

@@ -146,8 +146,8 @@
   function chip(p, x, m) {
     const key = keyOf(m);
     // Another copy of the same file on this drive: shown, never dragged (a move or copy acts on the copy on m.of).
-    const b = el('button', { type: 'button', 'data-key': `ms-chip:${p.id}:${x.drive}:${key}`, class: `ms-model${st.sel === key ? ' on' : ''}${m.out?.move ? ' leaving' : ''}`, draggable: p.ok && !m.copy ? 'true' : null, title: `${m.name}, ${size(m.bytes)}${m.guess ? ' (that PC runs an older TOMLIN that does not say which drive: shown on its models drive)' : ''}${m.copy ? `: another copy of the same file. TOMLIN moves, copies and deletes the one on ${m.of}` : ''}${m.incomplete ? ': parts of it are missing, so it cannot be loaded, moved or copied. Find its other parts, or download it again' : ''}` },
-      el('span', { class: 'ms-model-name', text: m.name }), dot(m), m.incomplete ? el('span', { class: 'ms-qty none', text: 'parts missing' }) : null, el('span', { class: 'ms-model-size', text: size(m.bytes) }), outMark(m));
+    const b = el('button', { type: 'button', 'data-key': `ms-chip:${p.id}:${x.drive}:${key}`, class: `ms-model${st.sel === key ? ' on' : ''}${m.out?.move ? ' leaving' : ''}`, draggable: p.ok && !m.copy ? 'true' : null, title: `${m.name}, ${size(m.bytes)}${m.guess ? ' (that PC runs an older TOMLIN that does not say which drive: shown on its models drive)' : ''}${m.copy ? `: another copy of the same file. TOMLIN moves, copies and deletes the one on ${m.of}` : ''}${m.incomplete ? ': parts of it are missing, so it cannot be loaded, moved or copied. Find its other parts, or download it again' : ''}${m.locked ? `: a backup on ${m.locked.driveName}, locked. It can be copied, but not deleted or moved off` : ''}` },
+      el('span', { class: 'ms-model-name', text: m.name }), dot(m), m.incomplete ? el('span', { class: 'ms-qty none', text: 'parts missing' }) : null, m.locked ? el('span', { class: 'ms-qty locked', text: 'backup, locked' }) : null, el('span', { class: 'ms-model-size', text: size(m.bytes) }), outMark(m));
     b.addEventListener('click', e => { if (e.ctrlKey || e.shiftKey || e.metaKey) return pick({ pc: p, drive: x, m }); choose(key); });
     if (isPicked({ pc: p, drive: x, m })) b.classList.add('picked');
     dragFrom(b, () => ({ pc: p, drive: x, m }));
@@ -505,8 +505,11 @@
     else if (st.steps) return drawSteps();
     const card = $('#ms-ask');
     const key = srcs.length > 1 ? '' : srcs.length ? keyOf(srcs[0].m) : st.sel;
-    const all = key ? holders(key) : [];
-    const bks = key ? backupsOf(key) : [];
+    // A copy locked on a backup drive is that model's backup, not an ordinary copy: a Delete of the last ordinary copy
+    // still warns, and says the backup is then the only copy.
+    const lockedAsBackup = h => ({ pc: h.pc, drive: h.drive, m: { ...h.m, driveId: h.m.locked.driveId, driveName: h.m.locked.driveName, delAsk: h.m.locked.delAsk ?? '', onlyCopy: h.m.locked.onlyCopy ?? '' }, backup: true });
+    const all = key ? holders(key).filter(h => !h.m.locked) : [];
+    const bks = key ? [...backupsOf(key), ...holders(key).filter(h => h.m.locked).map(lockedAsBackup)] : [];
     card.hidden = !srcs.length && !all.length && !bks.length;
     if (card.hidden) return card.replaceChildren();
     const m = (srcs[0] ?? all[0] ?? bks[0]).m;
@@ -535,11 +538,12 @@
         const given = ok.filter(x => !x.m.use?.loaded && x.m.use?.hires?.length);
         const takenFrom = given.filter(x => x.pc.id !== dst.pc.id);
         // A model in use now, or kept for seeding, is copied but never moved.
-        const canMove = ok.every(x => !x.m.seeding && !x.m.use?.loaded);
+        // A backup on a backup drive (locked) is copied, never moved off.
+        const canMove = ok.every(x => !x.m.seeding && !x.m.use?.loaded && !x.m.locked);
         const what = ok.length === 1 ? ok[0].m.name : `${ok.length} models`;
         const go = move => run(ok.map(src => ({ op: opOf(src, dst, move), pc: dst.pc.id, drive: dst.drive.drive, fromPc: src.pc.id, fromDrive: src.drive.drive, kind: src.m.kind, model: src.m.id, name: src.m.name, bytes: src.m.bytes })),
           `${move ? 'Moving' : 'Copying'} ${what} to ${dst.pc.name} ${dst.drive.drive}${ok.length > 1 ? ' one at a time' : ''}… see ${ok.length > 1 ? 'their' : 'its'} progress on the drive.`);
-        acts.push(el('button', { class: 'btn', type: 'button', 'data-key': 'ms-move', disabled: !canMove, title: canMove ? `Copies ${ok.length > 1 ? 'them' : 'it'} there, checks the copy, then removes the original` : 'A model in use now, or kept for seeding, is not moved: Copy leaves it where it is', onclick: () => go(true) }, takenFrom.length ? 'Force move' : 'Move'),
+        acts.push(el('button', { class: 'btn', type: 'button', 'data-key': 'ms-move', disabled: !canMove, title: canMove ? `Copies ${ok.length > 1 ? 'them' : 'it'} there, checks the copy, then removes the original` : 'A model in use now, kept for seeding, or locked on a backup drive is not moved: Copy leaves it where it is', onclick: () => go(true) }, takenFrom.length ? 'Force move' : 'Move'),
           el('button', { class: 'btn', type: 'button', 'data-key': 'ms-copy', title: `Copies ${ok.length > 1 ? 'them' : 'it'} there and keeps ${ok.length > 1 ? 'them' : 'it'} here too`, onclick: () => go(false) }, 'Copy'));
         if (skipped.length) lines.push(el('p', { class: 'set-about', text: `Left out: ${skipped.map(s => s.why).join('; ')}.` }));
         if (given.length) lines.push(el('p', { class: 'ms-use yellow' }, el('span', { class: 'ms-dot yellow', 'aria-hidden': 'true' }), given.map(x => `${x.m.name} is given to ${names(x.m.use.hires.map(h => h.name))}`).join('; '),
@@ -556,6 +560,10 @@
     const rest = many ? [] : all.filter(h => h !== on);
     const dels = on ? [el('button', { class: 'btn quiet', type: 'button', 'data-key': 'ms-del', disabled: !!delNo(on), title: delNo(on) ?? delTip(on), onclick: () => del([on], all.length, bks) }, `Delete from ${on.pc.name} ${on.drive.drive}`)] : [];
     const ticked = rest.filter(h => st.ticks.includes(placeKey(h.pc, h.drive)) && !delNo(h));
+    // A copy on a marked backup drive: the note, with a way to the drive on the Backups tab.
+    const locked = many ? null : all.find(h => h.m.locked);
+    const lockNote = locked ? el('p', { class: 'ms-dupes' }, `Unable to remove files from a marked backup drive (${locked.m.locked.driveName}, ${locked.pc.name} ${locked.drive.drive}). Remove it as a backup drive `,
+      el('a', { href: '#', 'data-key': 'ms-lock-here', onclick: e => { e.preventDefault(); app.modelStoreTab?.('backups'); } }, 'here'), '.') : null;
     const net = rest.length ? el('div', { class: 'ms-net' }, el('h4', { class: 'ms-net-head', text: 'Across your network' }),
       el('div', { class: 'ms-net-list' }, ...rest.map(h => {
         const k = placeKey(h.pc, h.drive);
@@ -569,6 +577,7 @@
       ...(!many && bks.length ? [el('p', { class: 'ms-use' }, backupMark(bks[0].m), ` On ${bks.map(h => `${h.pc.name} ${h.drive.drive} (${h.m.driveName})`).join(', ')}.`)] : []),
       ...(!all.length && bks.length ? [el('p', { class: 'ms-dupes', text: onlyBackups(bks) })] : []),
       ...(many ? [] : all.flatMap(useLines)),
+      ...(lockNote ? [lockNote] : []),
       ...(net ? [net] : []),
       el('div', { class: 'ms-acts ms-win-foot' }, ...dels,
         ...(many ? [] : bks.map(h => el('button', { class: 'btn quiet', type: 'button', onclick: () => delBackup(h) }, `Delete backup from ${h.pc.name} ${h.drive.drive}`))),
@@ -588,7 +597,8 @@
     return all.find(h => h.pc.here) ?? (all.length === 1 ? all[0] : null);
   }
   /** Why a copy cannot be deleted from this page, or null. */
-  const delNo = h => (h.m.copy && !h.pc.here ? `Another copy of the same file, beside the one on ${h.m.of}: from here TOMLIN deletes only that one. Delete this copy in File Explorer on ${h.pc.name}.` : h.m.seeding ? 'Kept for seeding: remove the torrent in qBittorrent to delete it' : h.m.use?.loaded ? 'Loaded now: drop it first' : null);
+  const lockNo = h => `Unable to remove files from a marked backup drive (${h.m.locked.driveName}). Remove it as a backup drive first`;
+  const delNo = h => (h.m.locked ? lockNo(h) : h.m.copy && !h.pc.here ? `Another copy of the same file, beside the one on ${h.m.of}: from here TOMLIN deletes only that one. Delete this copy in File Explorer on ${h.pc.name}.` : h.m.seeding ? 'Kept for seeding: remove the torrent in qBittorrent to delete it' : h.m.use?.loaded ? 'Loaded now: drop it first' : null);
   const delTip = h => (h.m.copy ? `Deletes only this copy: the one on ${h.m.of} stays, and staff given it use that one` : `Deletes ${h.m.name} from ${h.pc.name} ${h.drive.drive} (asked first)`);
 
   /** Deletes the copies `hs` of one model, asked once for all of them, then one at a time; each one's answer is said. */

@@ -15,7 +15,7 @@ export type Mode = 'spread' | 'mirror';
 export type Pools = Record<Job, { mode: Mode }>;
 
 /** The pools' names as the page says them. */
-export const POOL_WORDS: Record<Job, string> = { store: 'Main model storage', backups: 'Backup storage' };
+export const POOL_WORDS: Record<Job, string> = { store: 'Main model storage', backups: 'Network backups' };
 /** Backups cannot be downloaded again, so they are mirrored unless he chooses Spread; models are spread. */
 export const POOLS_FIRST: Pools = { store: { mode: 'spread' }, backups: { mode: 'mirror' } };
 /** Under this share of a pool's room free, the pool says it is nearly full. */
@@ -109,7 +109,7 @@ export function setPoolMode(pool: Job, mode: Mode): Pools {
 /** Why a linked PC may not give one of this PC's drives a job: the owner's tick for that job is off ('' when it may). */
 export function jobRefused(jobs: Job[], allow: { receive: boolean; backup: boolean }, name: string): string {
   if (jobs.includes('store') && !allow.receive) return `"${name}" does not accept models from linked PCs: its owner can turn on "Accept models from linked PCs" on This PC, then its drive can be part of Main model storage`;
-  if (jobs.includes('backups') && !allow.backup) return `"${name}" does not keep backups for linked PCs: its owner can turn on "Enable backups" on This PC, then its drive can be part of Backup storage`;
+  if (jobs.includes('backups') && !allow.backup) return `"${name}" does not keep backups for linked PCs: its owner can turn on "Enable backups" on This PC, then its drive can be part of Network backups`;
   return '';
 }
 

@@ -1,7 +1,9 @@
 // @ts-check
-// The top bar's downloads chip, beside the models loaded: while anything is downloading or waiting in a downloads list
-// (this PC's or a linked PC's: src/dlqueue.ts), or being copied between PCs, "3 downloads · 1 of 3 · 56%". It runs on
-// the servers, so it carries on with this window closed. A press opens the downloads window: one line per download,
+// The top bar's activity chip, beside the models loaded: while a PC is updating, anything is downloading or waiting in
+// a downloads list (this PC's or a linked PC's: src/dlqueue.ts), being backed up, or transferred between PCs or this
+// PC's drives. It names the most important one (lib/activity.js): "Updating Z820 · 40% · 2 more". It all runs on the
+// servers, so it carries on with this window closed. A press opens the Network activity window: each kind under its
+// own heading in that order, with Stop; then the downloads list, one line per download,
 // "Z820 · Qwen3-8B-Q4_K_M · 56%" or "pending", with Cancel; finished ones with Download again, and Clear finished.
 // One that did not finish (cancelled, stopped, failed) keeps its half-downloaded file so Download again carries on;
 // Remove deletes that file and takes the line out. Neither asks for a PIN.
@@ -13,6 +15,9 @@ const dlDlg = $('#dl-dlg');
 /** @type {{ pcs: any[] }} */
 let dlLast = { pcs: [] };
 let dlCopies = [];
+/** This PC's own drive jobs (GET /api/activity/here): a move between its drives, a model backed up to a drive. */
+/** @type {{ move: any; backup: any } | null} */
+let dlHere = null;
 let dlSaid = '';
 /** The line whose Remove was pressed and waits for a yes ("<pc>|<id>"): kept here, since the window redraws often. */
 let dlAsked = '';
@@ -30,20 +35,17 @@ function dlAll() {
 }
 
 async function dlRead() {
-  const [lists, net] = await Promise.all([api('/api/network/downloads').catch(() => null), api('/api/network/transfers').catch(() => null)]);
+  const [lists, net, here] = await Promise.all([api('/api/network/downloads').catch(() => null), api('/api/network/transfers').catch(() => null), api('/api/activity/here').catch(() => null)]);
   if (lists) dlLast = lists;
+  dlHere = here;
   // A download a linked PC makes is in its own list (shown once, there); the other copies between PCs are counted here.
   dlCopies = (net?.transfers ?? []).filter(t => t.state === 'working' && t.kind !== 'fetch');
-  const going = dlAll().filter(dlOpen);
-  const count = going.length + dlCopies.length;
-  dlChip.hidden = !count && !dlDlg.open;
-  if (count) {
-    const now = going.find(x => x.state === 'running');
-    const copy = dlCopies.find(t => !t.queued);
-    // A copy with every byte there is being checked or started at the other end: "finishing", not "100%" (copyleft.js).
-    const pct = now ? now.words : copy ? dlCopyPct(copy) : 'starting';
-    dlChip.textContent = count === 1 ? `Downloading · ${pct}` : `${count} downloads · 1 of ${count} · ${pct}`;
-    dlChip.title = 'Press to see each download, with Cancel.';
+  // The most important job first (lib/activity.js): an update, then a download, a backup, a transfer.
+  const chip = actChip(actJobs(dlAll().filter(dlOpen), dlCopies, dlHere));
+  dlChip.hidden = !chip && !dlDlg.open;
+  if (chip) {
+    dlChip.textContent = chip.text;
+    dlChip.title = chip.title;
   }
   if (dlDlg.open) dlDraw();
 }
@@ -102,19 +104,48 @@ function dlLine(x) {
 
 /** Arriving at this PC, or going to the PC named: the words for each kind of copy between PCs (src/jobrun/copies.ts). */
 const DL_HERE = ['copy', 'pull', 'bring', 'restore'];
-/** One copy between PCs: "Downloading to Worker PC · Qwen3-8B · 34% of 12.0 GB · about 6 min left", with Stop. */
-function dlCopyLine(t) {
+/** Where a copy between PCs goes, in the words of its kind: "Updating Worker PC", "Backing up to Worker PC". */
+function dlCopyWhere(t) {
   const here = DL_HERE.includes(t.kind);
+  const kind = actKindOf(t);
+  if (kind === 'update') return here ? `Updating this PC from ${t.pcName}` : `Updating ${t.pcName}`;
+  if (kind === 'backup') return t.kind === 'restore' ? `Restoring to this PC from ${t.pcName}` : `Backing up to ${t.pcName}`;
+  return here ? `Transferring to this PC from ${t.pcName}` : `Transferring to ${t.pcName}`;
+}
+/** One copy between PCs: "Transferring to Worker PC · Qwen3-8B · 34% of 12.0 GB · about 6 min left", with Stop. */
+function dlCopyLine(t) {
   const pct = t.bytes ? Math.floor((t.done / t.bytes) * 100) : 0;
   const fill = el('span', { class: 'dl-fill' });
   fill.style.width = `${pct}%`;
   // Its PC went off part way: said, instead of a time left that no longer counts down.
   const words = t.away ? [t.bytes ? `${pct}% of ${dlGB(t.bytes)}` : '', `waiting for ${t.pcName} to come back`].filter(Boolean).join(' · ') : t.bytes ? [`${pct}% of ${dlGB(t.bytes)}`, dlLeft(t)].filter(Boolean).join(' · ') : t.wait || 'starting';
   return el('li', { class: 'dl-line is-running' },
-    el('span', { class: 'dl-line-pc', text: here ? `Downloading to this PC from ${t.pcName}` : `Downloading to ${t.pcName}` }),
+    el('span', { class: 'dl-line-pc', text: dlCopyWhere(t) }),
     el('span', { class: 'dl-line-name', text: t.what }),
     el('span', { class: 'dl-line-words', text: words }),
+    // An update has its own steps screen (network.js): opened from here as from the PC's card.
+    t.kind === 'update' || t.kind === 'pull' ? el('button', { class: 'btn quiet', type: 'button', 'data-key': `copy|${t.id}|steps`, text: 'See steps', title: 'Shows each step of the update and how far it is.', onclick: () => { dlDlg.close(); app.showUpdate?.(t.id); } }) : null,
     el('button', { class: 'btn quiet', type: 'button', 'data-key': `copy|${t.id}|stop`, text: 'Stop', title: 'Stops it; what has come is kept, and copying it again carries on from there.', onclick: async () => { await api('/api/network/stop', { id: t.id }).catch(e => { dlSaid = e.message; }); await dlRead(); } }),
+    el('div', { class: 'dl-track', 'aria-hidden': 'true' }, fill));
+}
+/**
+ * A job on this PC's own drives (lib/activity.js): "This PC · Backing up Qwen3-8B to Archive · 34% of 12.0 GB · 2
+ * waiting" or "This PC · Moving Qwen3-8B to D:\\models · 34% of 12.0 GB", with Stop.
+ */
+function dlDriveLine(j) {
+  const x = j.item;
+  const pct = x.bytes ? Math.floor((x.got / x.bytes) * 100) : 0;
+  const fill = el('span', { class: 'dl-fill' });
+  fill.style.width = `${pct}%`;
+  const backup = j.src === 'drive-backup';
+  const what = backup ? `Backing up ${x.now || 'a model'}${x.to ? ` to ${x.to}` : ''}` : `Moving ${x.now || 'the models'}${x.to ? ` to ${x.to}` : ''}`;
+  const words = [x.bytes ? `${pct}% of ${dlGB(x.bytes)}` : 'starting', backup && x.waiting ? `${x.waiting} waiting` : ''].filter(Boolean).join(' · ');
+  const stop = async () => { await api(backup ? '/api/backups/stop' : '/api/models/move/stop', {}).catch(e => { dlSaid = e.message; }); await dlRead(); };
+  return el('li', { class: 'dl-line is-running' },
+    el('span', { class: 'dl-line-pc', text: 'This PC' }),
+    el('span', { class: 'dl-line-name', text: what }),
+    el('span', { class: 'dl-line-words', text: words }),
+    el('button', { class: 'btn quiet', type: 'button', 'data-key': `${j.src}|stop`, text: 'Stop', title: backup ? 'Stops this backup and the ones waiting; the model stays as it is.' : 'Stops the move; each model is still where it was until all of it is in place.', onclick: stop }),
     el('div', { class: 'dl-track', 'aria-hidden': 'true' }, fill));
 }
 /** Finished, in two parts: the ones that did not finish (failed, stopped, cancelled), five at first, then the newest
@@ -141,20 +172,26 @@ function dlDraw() {
   const recent = done.filter(x => x.state === 'done');
   const off = dlLast.pcs.filter(p => !p.ok && p.why);
   const stay = dlStayOn(dlCopies, open);
+  // Each kind under its own heading, the most important first (lib/activity.js); downloads keep their own list below.
+  const jobs = actJobs([], dlCopies, dlHere);
+  const parts = ACT_ORDER.flatMap(k => {
+    if (k === 'download') return open.length ? [
+      el('h3', { text: ACT_WORD.download }),
+      el('p', { class: 'hint', text: 'From the internet. Each PC works through its own list, one download at a time, even with this PC turned off.' }),
+      el('ol', { class: 'dl-lines' }, ...open.map(dlLine))] : [];
+    const mine = jobs.filter(j => j.kind === k);
+    return mine.length ? [el('h3', { text: ACT_WORD[k] }), el('ol', { class: 'dl-lines' }, ...mine.map(j => (j.src === 'copy' ? dlCopyLine(j.item) : dlDriveLine(j))))] : [];
+  });
   // null for a part left out (el and replaceChildren would write it as text).
   // The window is drawn again every 4 s while open: the keyboard stays on the same button (each has a data-key).
   keepPlace(dlDlg, () => dlDlg.replaceChildren(...[
     // The title with an X at the top right; Close stays at the foot.
-    el('div', { class: 'dlg-top dl-top' }, el('h2', { id: 'dl-title', text: 'Downloads' }),
+    el('div', { class: 'dlg-top dl-top' }, el('h2', { id: 'dl-title', text: 'Network activity' }),
       el('button', { class: 'btn quiet dlg-x', type: 'button', 'data-key': 'dl-x', text: '✕', title: 'Close', 'aria-label': 'Close', onclick: () => dlDlg.close() })),
     // What must stay on for it, first: so a PC is not switched off part way through a copy.
     stay.length ? el('p', { class: 'dl-stay' }, 'This runs in the background. Other PCs can be used or turned off, as long as these stay on: ', el('b', { text: stay.join(', ') }), '.') : null,
-    !open.length && !dlCopies.length ? el('p', { class: 'hint', text: 'Nothing is downloading or waiting.' }) : null,
-    dlCopies.length ? el('h3', { text: 'Between your PCs' }) : null,
-    dlCopies.length ? el('ol', { class: 'dl-lines' }, ...dlCopies.map(dlCopyLine)) : null,
-    open.length ? el('h3', { text: 'From the internet' }) : null,
-    open.length ? el('p', { class: 'hint', text: 'Each PC works through its own list, one download at a time, even with this PC turned off.' }) : null,
-    open.length ? el('ol', { class: 'dl-lines' }, ...open.map(dlLine)) : null,
+    !parts.length ? el('p', { class: 'hint', text: 'Nothing is updating, downloading, backing up or being transferred.' }) : null,
+    ...parts,
     ...off.map(p => el('p', { class: 'hint', text: `${p.pcName}: ${p.why}` })),
     done.length ? el('h3', { text: 'Finished' }) : null,
     ...dlPart('problems', 'Did not finish', problems, DL_PROBLEMS_SHOWN),

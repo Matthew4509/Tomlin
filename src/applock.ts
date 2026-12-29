@@ -60,7 +60,7 @@ export function gateOf(path: string): 'open' | 'door' | 'shut' {
  * (or for a browser that has not opened it): help for a new password, the first lock, "Send host", unlocking, a
  * recovery code, and locking. 'set' must answer before any lock exists.
  */
-export const LOCKED_OK_ACTIONS = ['generate', 'strength', 'set', 'ask', 'unlock', 'recover', 'lock'] as const;
+export const LOCKED_OK_ACTIONS = ['generate', 'strength', 'set', 'ask', 'extend', 'unlock', 'recover', 'lock'] as const;
 /** These need the app open in this browser: a locked one is answered 423. */
 export const OPEN_ONLY_ACTIONS = ['touch', 'idle', 'codes-new', 'change', 'off'] as const;
 

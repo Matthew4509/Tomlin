@@ -1,5 +1,6 @@
 // The jobs, the linking of PCs and this PC's worker door (src/jobrun.ts), given the server's parts.
 import { askText } from '../share.ts';
+import { log } from '../log.ts';
 import { runnerTesting } from '../faults.ts';
 import { readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -158,11 +159,19 @@ export function startJobs(): void {
       for (const p of [...runners]) if (still() && (p.view.state === 'connected' || p.view.state === 'loading')) await p.disconnect();
       if (still() && (images.pane.view.state === 'connected' || images.pane.view.state === 'loading')) await images.pane.disconnect();
     },
-    onNodeAway: name => void notifier.tell('stuck', `${name}: I need to log off for now. Its work goes to other PCs.`, 'nodes:').catch(() => undefined),
+    onNodeAway: name => {
+      // Logged as it arrives (2.4.2): the lock screen's "Send now" and "I need to use the pc" both come this way.
+      log.info('node', `"${name}": I need to log off for now. Its work goes to other PCs; what runs there now has a minute to finish.`);
+      void notifier.tell('stuck', `${name}: I need to log off for now. Its work goes to other PCs.`, 'nodes:').catch(() => undefined);
+    },
     slotsOf: id => panesSlots.slotsOf(id),
     slotNote: id => panesSlots.slotNotes.get(id) ?? '',
     onPassAsk: (pc, guest) => void notifier.tell('question', `"${guest}" asks for more time with its guest pass${pc ? ` on "${pc}"` : ''}. Answer it on the Network page (Guest passes).`, 'nodes:').catch(() => undefined),
-    onNodeAsk: (name, hours) => void notifier.tell('stuck', `${name}: ${askText(hours)}. Answer it on Home.`, 'nodes:').catch(() => undefined),
+    onNodeAsk: (name, hours) => {
+      // Logged as it arrives, so both PCs' logs show the request (its sending is logged on that PC).
+      log.info('node', `"${name}": ${askText(hours)}. It stops hosting by itself within a minute; Log out on Home ends it at once.`);
+      void notifier.tell('stuck', `${name}: ${askText(hours)}. Answer it on Home.`, 'nodes:').catch(() => undefined);
+    },
     onClaim: (name, pc) => void notifier.tell('question', `${name} wants their backups on a new PC (${pc}). Allow or Don't allow it on the Network page.`, 'nodes:').catch(() => undefined),
     onLinked: (name, dropped, guest) => void notifier.tell('question', guest
       ? `"${name}" linked to this PC with the guest pass "${guest}". To stop it, remove the pass on the Network page (Guest passes).${dropped ? ` Its oldest link with that pass, "${dropped}", was removed (3 at most).` : ''}`

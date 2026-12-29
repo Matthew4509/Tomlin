@@ -44,7 +44,7 @@ import { queueHelper, queueOn } from './queue.ts';
 import { callWords, docSeed, inCallOrder, sitesNamed, sourcesWithPages, WEB_LINE, WEB_ROUNDS, WEB_TOOLS, WebTurn, type ToolUse } from '../webtools.ts';
 import * as savePoints from '../savepoints.ts';
 import { ARTIST_LINE, ASK_ARTIST, artistArgs, artistCallWords } from '../artisttool.ts';
-import { FILES_HELD_NOTE, FILE_GROW, FILE_ROUNDS, FILE_TOOLS, FileTurn, NONE_SAVED_NOTE, NO_BLENDER_NOTE, actionClaimed, asksBlender, noMcpCallNote, NO_SAVE, UNRUN_BLOCK_NOTE, endsInUnrunCall, asksChangeIn, changeClaimed, claimRecheck, owedChange, sameFile, savePath, deniedFor, toolsFor, earlierFilesLine, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, mcpWroteNote, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
+import { FILES_HELD_NOTE, FILE_GROW, FILE_ROUNDS, FILE_TOOLS, FileTurn, keptSavesLine, NONE_SAVED_NOTE, NO_BLENDER_NOTE, actionClaimed, asksBlender, noMcpCallNote, NO_SAVE, UNRUN_BLOCK_NOTE, endsInUnrunCall, asksChangeIn, changeClaimed, claimRecheck, owedChange, sameFile, savePath, deniedFor, toolsFor, earlierFilesLine, editDetail, fileCallWords, filesAskFor, filesFor, filesTooSmallWords, hadFileTools, isFileTool, isSaveTool, mcpWroteNote, unsavedNote, wantsFiles, wantsFilesFor, withFilesLine } from '../filetools.ts';
 import { Gate, cleanPermissions, cleanPermit, deniedWords, isTierKind, tierOf, type Kind, type Permit } from '../permits.ts';
 import { asksForHelper, checkPicks, claimFollowUps, dismissReplies, dropChatRuns, followUpFor, helperChatLine, helperMarks, HELPER_TOOL, hereNow, isCollected, isFollowUp, lastLeadIndex, markPosted, NO_HELPER_NOTE, runsOf, stopChatRuns, stopRun, type HelperRun, type Picks } from '../helpers.ts';
 import { helperToolFor, recoverLost } from './helpertool.ts';
@@ -61,6 +61,7 @@ import { linkedCall, linkedServers, mcpServers } from './mcp.ts';
 import { callHash, MCP_FAR_ROUNDS, MCP_GROW, MCP_ROUNDS, mcpKit, type McpKit } from '../mcp/kit.ts';
 import { RoundRoom, roundRoom } from '../roundroom.ts';
 import { MAX_ROUNDS } from '../jobrun/tooltalk.ts';
+import { autoCarryNext, carriedOf, outWhyOf, type RoundsEndSaid } from '../rounds.ts';
 import { claimRecheckMcp } from '../claims.ts';
 import { pageLines, withoutWorkEcho, workCall, workRecord, type WorkCall } from '../lastwork.ts';
 import { PictureShelf, seenNote, type PicsSeen } from '../toolpics.ts';
@@ -162,7 +163,7 @@ function chatFaultWords(e: unknown): string {
   return `${text} Look at the chat after a reload, and send it again if it is not there.`;
 }
 
-async function chatMessageBody(res: ServerResponse, message: string, to: SendTarget, from = '', agree = false, think = false, now = false, web = false, scanOk = false, room = 0, max = false, retry = false, pic: Picture | null = null, keeps: MemoryWrites = 'owner', folder = ''): Promise<void> {
+async function chatMessageBody(res: ServerResponse, message: string, to: SendTarget, from = '', agree = false, think = false, now = false, web = false, scanOk = false, room = 0, max = false, retry = false, pic: Picture | null = null, keeps: MemoryWrites = 'owner', folder = '', carried = 0): Promise<void> {
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', ...SECURITY_HEADERS });
   const send = (event: string, data: unknown) => sse.write(res, event, data);
   // A message that looks like a pasted attempt to take a model over (src/promptscan.ts): nothing is saved or sent on until
@@ -310,7 +311,7 @@ async function chatMessageBody(res: ServerResponse, message: string, to: SendTar
     send('done', { text: reply, perSecond: 0, ran: 'written by the app, no model', note: '', saved: !('error' in r) });
     return void res.end();
   }
-  return answerTurn(res, { who, member, own, file, openId, mode: 'message', message, from, think, web, room, max, retry, ...(pic ? { picture: pic } : {}), ...(keeps !== 'owner' ? { keeps } : {}) });
+  return answerTurn(res, { who, member, own, file, openId, mode: 'message', message, from, think, web, room, max, retry, ...(pic ? { picture: pic } : {}), ...(keeps !== 'owner' ? { keeps } : {}), ...(carried ? { carried } : {}) });
 }
 
 /**
@@ -467,7 +468,7 @@ async function answerTurn(first: Follower, t: TurnAsk): Promise<void> {
 }
 
 /** `think`: Think was chosen for this message (the model works it out first, when it can). */
-type TurnAsk = { who: string; member: StaffMember | undefined; own: boolean; file: string; openId: string; mode: 'message' | 'continue' | 'handoff'; message: string; from?: string; queued?: string; think?: boolean; web?: boolean; room?: number; max?: boolean; retry?: boolean; picture?: Picture; keeps?: MemoryWrites; /** A shared queue's message (src/queuesplit.ts): the hire answers on this model ref only. */ on?: string };
+type TurnAsk = { who: string; member: StaffMember | undefined; own: boolean; file: string; openId: string; mode: 'message' | 'continue' | 'handoff'; message: string; from?: string; queued?: string; think?: boolean; web?: boolean; room?: number; max?: boolean; retry?: boolean; picture?: Picture; keeps?: MemoryWrites; /** A shared queue's message (src/queuesplit.ts): the hire answers on this model ref only. */ on?: string; /** This is the page's own Carry on, sent by itself this many times for the person's message (AUTO_CARRY_MOST). */ carried?: number };
 
 /**
  * What a message may write to memory: 'owner' (the person: "remember ..." keeps a line), 'inbox' (an app whose key may
@@ -594,6 +595,8 @@ export class LiveAnswer {
 
 async function answerTurnBody(send: (event: string, data: unknown) => unknown, t: TurnAsk, live: LiveAnswer): Promise<void> {
   const { who, member, own, file, openId, mode, message } = t;
+  // When this answer's work began: its tools' time budget (Grow.from) counts from here, not from its first round.
+  const startedAt = Date.now();
   // The chat this answer is in, said first: a new chat's id is known from here, so Stop reaches it while a model loads.
   send('chat', { chat: openId });
   const books = notebooksOf(who);
@@ -1094,7 +1097,9 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
   const mcpWrote: string[] = [];
   // Every helper call of this answer (ask_helper, check_helpers, wait_for_helpers), for the tool line under it.
   const helperUses: ToolUse[] = [];
-  const keepMcpUses = (k: McpKit | null) => { if (k) { mcpUses.push(...k.uses); for (const p of k.wrote) if (!mcpWrote.includes(p)) mcpWrote.push(p); } };
+  // An MCP server stopped answering (Blender hung by a command): what happened and what to do, under the answer (L9).
+  let mcpGoneNote = '';
+  const keepMcpUses = (k: McpKit | null) => { if (k) { mcpUses.push(...k.uses); for (const p of k.wrote) if (!mcpWrote.includes(p)) mcpWrote.push(p); mcpGoneNote = k.goneNote || mcpGoneNote; } };
   // The MCP calls of this answer with the start of what came back, kept on its line for the next message (src/lastwork.ts).
   const mcpWork: WorkCall[] = [];
   // A picture an MCP tool sent was kept in TOMLIN's own folder for this chat: said under the answer, with where to find it.
@@ -1105,6 +1110,8 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
   let mcpLeftNote = '';
   // An answer that used MCP tools and ran out of rounds: the limit it reached (0: it did not), for Carry on under it (Q5).
   let outOfRounds = 0;
+  // Why those rounds ended, when the box grew (src/rounds.ts growRounds): Carry on goes by itself only after the ceiling or time.
+  let roundsEnd: RoundsEndSaid | null = null;
   // Every call this answer's tools ran (any kind), for the ask-again on a program change claimed with no call.
   let callsMade = 0;
   // The last round a tool of this PC ran in (0 the first; -1 none): how a linked PC's model running out is seen here.
@@ -1114,6 +1121,9 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
   const earlierFiles = earlierFilesLine(history);
   // This answer's file tools, when it had them: what save_file saved is held against what the answer says it saved.
   let fileTurn: FileTurn | null = null;
+  // Asked again after a full context: the same FileTurn carries on, so what the first try saved stays in this answer's
+  // Saved line, Undo and save point, and its saves are not asked again blind (Codex audit, finding 1).
+  let keepFiles = false;
   let webNo = '';
   const WEB_NOT_ALLOWED = 'Web was not allowed for this answer, so it answered from what it knows.';
   // The model called a web tool and the call was refused (a no on the card, or nobody answered it in time).
@@ -1285,7 +1295,7 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
     const research = perms.research && webAsked && !webWhy;
     const turnWeb = webAsked && !webWhy ? new WebTurn(webSeed, { search, perCall: i.webPerCall, total: i.webTotal, onStatus: i.say, ...(research ? { pagesPerAnswer: RESEARCH_BUDGET.pagesPerAnswer } : {}) }) : null;
     web = turnWeb;
-    const files = i.filesRoot ? new FileTurn(i.filesRoot, { perCall: i.webPerCall, allowed: true }) : null;
+    const files = i.filesRoot ? (keepFiles && fileTurn ? fileTurn : new FileTurn(i.filesRoot, { perCall: i.webPerCall, allowed: true })) : null;
     fileTurn = files;
     // S1-10: none for a message an app sent with its key, as with MCP (below): an app is not a person who can answer a
     // card, and its key's ticks do not reach the owner's screen, coding and research tools.
@@ -1315,7 +1325,7 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
     // A message that asks for no change (only to read, look or summarise): each save is asked on its own card (below).
     // A short follow-up to a save the answer before owed ("where is the file?" after a "Saved x.md" that saved nothing)
     // asks for that save (owedChange).
-    // Each ask of the answer starts these again (asked again after a full context: its FileTurn is new too).
+    // Each ask of the answer starts these again (asked again after a full context, its FileTurn is kept: keepFiles).
     // A no or a card that ran out on the first try is kept: a second try that only claims the save owes nothing.
     saveFailed = otherRan = fileRead = false;
     const ownEarlier = history.filter(l => l.role === 'user' && !l.refused).map(l => l.content);
@@ -1455,15 +1465,19 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
       // Web calls in one go run side by side: each site keeps its own pace, so pages on two sites take turns.
       // Helpers too: each works on its own PC (src/helpers.ts keeps one a PC and three a chat).
       parallel: (n: string) => !!helpers?.has(n) || (!isFileTool(n) && n !== 'ask_artist' && !turnKit?.has(n) && !mcpTools?.has(n)),
-      // A model on a linked PC with MCP tools keeps to the rounds given, not grown there, so this PC knows when it ran
-      // out (each call says its round); a model here says so itself (onOutOfRounds). It is given MCP_FAR_ROUNDS at once.
+      // A model on a linked PC with MCP tools starts with MCP_FAR_ROUNDS. It grows there as here when that PC says it can
+      // (tooltalk ROUNDS_CAN), and says when it ran out (a toolnote, onOutOfRounds below); a PC that cannot is sent no
+      // grow (src/jobrun/links.ts), keeps to MCP_FAR_ROUNDS, and this PC sees it ran out from its last call's round.
       rounds: mcpTools && i.sees === 'far' ? Math.max(turnRounds, MCP_FAR_ROUNDS) : turnRounds,
-      // Here, an MCP answer grows while its calls work and are new (MCP_GROW), a file answer while it reads and saves
-      // files it had not (FILE_GROW); with both, the larger of the two and either kind of progress counts.
-      ...((files || mcpTools) && !(mcpTools && i.sees === 'far') ? { grow: files && mcpTools ? { step: Math.max(FILE_GROW.step, MCP_GROW.step), most: Math.max(FILE_GROW.most, MCP_GROW.most), mcp: true } : files ? { ...FILE_GROW } : { ...MCP_GROW } } : {}),
+      // An MCP answer grows while its calls work and are new or it tries new ones (MCP_GROW), a file answer while it reads
+      // and saves files it had not (FILE_GROW); with both, the larger of the two and either kind of progress counts. The
+      // time budget counts from the start of the question (from), here and, as the time left, on a linked PC.
+      ...(files || mcpTools ? { grow: files && mcpTools ? { step: Math.max(FILE_GROW.step, MCP_GROW.step), most: Math.max(FILE_GROW.most, MCP_GROW.most), mcp: true, ms: Math.max(FILE_GROW.ms, MCP_GROW.ms), from: startedAt } : files ? { ...FILE_GROW, from: startedAt } : { ...MCP_GROW, from: startedAt } } : {}),
       // Set below for an answer offered MCP tools (claimRecheckMcp).
       claimCheck: false,
-      ...(mcpTools ? { onOutOfRounds: (n: number) => { if (mcpWork.length) outOfRounds = n; } } : {}),
+      // An MCP server that stopped answering ends the calls of this answer (src/mcp/kit.ts goneNote, L9).
+      ...(mcpTools ? { halt: () => !!mcpTools.goneNote } : {}),
+      ...(mcpTools ? { onOutOfRounds: (n: number, end?: RoundsEndSaid) => { if (mcpWork.length) { outOfRounds = n; roundsEnd = end ?? null; } } } : {}),
       // A long research answer: older results are cut down and the working notes handed back (src/researchtools.ts).
       ...(turnKit?.fold ? { fold: turnKit.fold } : {}),
       // A claimed save with none made is asked about once more (claimRecheck): only for a message that asked for a change,
@@ -1592,9 +1606,9 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
       }
       perSecond = target.brain.last?.write ?? 0;
       roundsSaid = target.brain.last?.rounds ?? null;
-      // A model on a linked PC with this PC's MCP tools keeps to the rounds given (not grown there; every PC takes 24): a
-      // call of this PC's run in the last of them means it ran out (Q5), as onOutOfRounds says for a model here.
-      if (farBox?.tools && mcpWork.length && !farBox.tools.grow && !ac.signal.aborted && lastRound + 1 >= Math.min(farBox.tools.rounds, MAX_ROUNDS)) outOfRounds = Math.min(farBox.tools.rounds, MAX_ROUNDS);
+      // A model on a linked PC that cannot grow an MCP answer (no ROUNDS_CAN) keeps to the rounds given: a call of this
+      // PC's run in the last of them means it ran out (Q5), as onOutOfRounds says for a model here or a PC that can.
+      if (farBox?.tools && mcpWork.length && !outOfRounds && !jobRoutes.canGrow(target.ref) && !ac.signal.aborted && lastRound + 1 >= Math.min(farBox.tools.rounds, MAX_ROUNDS)) outOfRounds = Math.min(farBox.tools.rounds, MAX_ROUNDS);
       // The word-pieces that PC wrote (it sends them with its speed): the done event said none for every linked PC's
       // answer, so a program reading it could not tell a stall from a long answer (overnight test, 21 Dec 2026).
       tokens = target.brain.last?.tokens ?? 0;
@@ -1657,6 +1671,9 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
           // The chat's words came to more word-pieces than the guess of 3 characters each (JSON, lock files, another
           // alphabet): built again once, smaller by what llama.cpp counted, and asked again.
           await buildSmaller(error.tokens);
+          keepFiles = true;
+          const already = keptSavesLine((fileTurn as FileTurn | null)?.saved ?? []);
+          if (already) turns = withLine(turns, already);
           try {
             r = await ask();
           } catch (again) {
@@ -1778,7 +1795,7 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
   // The message asked for a helper and none was asked: said by TOMLIN, as a model can say it tried when it did not.
   // Never under TOMLIN's own follow-up after a helper answered (its words name the helpers, and it asks for none).
   const noHelper = mode === 'message' && !helperCalls && !ac.signal.aborted && !isFollowUp(message) && asksForHelper(message) ? NO_HELPER_NOTE : '';
-  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, noHelper, stoppedSaid, used?.note() ?? '', notSaved, noneSaved, noMcpCall, noBlender, sumNote, unrunBlock, filesHeld, mcpPicturesNote, seenNote(mcpSeen), mcpLeftNote].filter(Boolean).join(' ');
+  const answerNote = [stalledNote, looped ? 'The answer began repeating itself, so it was stopped there.' : ac.signal.aborted ? 'Stopped.' : target?.note ?? '', thinkNote, heldNote, ...permitLate, noHelper, stoppedSaid, used?.note() ?? '', notSaved, noneSaved, noMcpCall, noBlender, sumNote, unrunBlock, filesHeld, mcpPicturesNote, seenNote(mcpSeen), mcpLeftNote, mcpGoneNote].filter(Boolean).join(' ');
   // A save point of the project folder after an answer that saved files in it (src/savepoints.ts): what it changed can
   // be seen (What changed under the answer, by its id) and put back. Said under the answer only the first time, or when
   // something was left out or went wrong. Not for a project kept at the top of the workspace: that history would hold
@@ -1885,8 +1902,12 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
   // An MCP answer that ran out of rounds (not one stopped): Carry on under it, which sends a short message that picks up
   // from the calls it made (src/lastwork.ts carries them), so nobody has to type it (Q5).
   const roundsOut = outOfRounds && mode === 'message' && !ac.signal.aborted ? outOfRounds : 0;
+  // It ended at its ceiling or time while still getting on: the page sends Carry on by itself (AUTO_CARRY_MOST a message).
+  const autoCarry = autoCarryNext(roundsOut, roundsEnd, t.carried ?? 0, live.hurry.signal.aborted || (linkRef?.kind === 'remote' && !!jobRoutes.lastHello(linkRef.pc)?.guest));
+  // Why its rounds ended (src/rounds.ts outWhyOf), for the words under it: no progress, the same calls again, the time or the rounds.
+  const outWhy = outWhyOf(roundsOut, roundsEnd);
   const wholeSeconds = Math.round((Date.now() - askedAt) / 100) / 10;
-  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(firstWordSaid ? { firstWord: firstWordSaid } : {}), ...(wholeSeconds > 0 ? { seconds: wholeSeconds } : {}), ...(deliveryRead ? { delivery: forLine(deliveryRead) } : {}), ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(roundsOut ? { outOfRounds: roundsOut } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(work ? { work } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(owesSave ? { owesSave: true as const } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
+  const line: ChatLine = { role: 'assistant', content: shown, at: new Date().toISOString(), perSecond, ran, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(firstWordSaid ? { firstWord: firstWordSaid } : {}), ...(wholeSeconds > 0 ? { seconds: wholeSeconds } : {}), ...(deliveryRead ? { delivery: forLine(deliveryRead) } : {}), ...(lineNote ? { note: lineNote } : {}), ...(cut ? { cut } : {}), ...(roundsOut ? { outOfRounds: roundsOut } : {}), ...(outWhy ? { outWhy } : {}), ...(ac.signal.aborted && !looped ? { stopped: true } : {}), ...(shownSources ? { sources: shownSources } : {}), ...(thought ? { thought } : {}), ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(work ? { work } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(owesSave ? { owesSave: true as const } : {}), ...(point?.id ? { savePoint: point.id } : {}) };
   // A stand-in for this answer (owed, src/server/owed.ts) never stays beside the answer itself.
   // Marked with its request id, so a collection round (owed.json could not be cleared) puts in no second copy (CR01).
   const rid = owe?.rid;
@@ -1924,7 +1945,7 @@ async function answerTurnBody(send: (event: string, data: unknown) => unknown, t
   // the words (saving, a queued check, the memory's suggestion) shows apart from the delivery.
   const deliverySaid = deliveryRead ? finished(deliveryRead) : null;
   if (deliverySaid) log.info('chat', deliveryWords(deliveryBy, perSecond, deliverySaid, !target || target.here));
-  send('done', { text: shown, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(roundsOut ? { outOfRounds: roundsOut } : {}), ...(deliverySaid ? { delivery: deliverySaid } : {}), ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
+  send('done', { text: shown, ...(roundsSaid ? { rounds: roundsSaid } : {}), ...(roundsOut ? { outOfRounds: roundsOut } : {}), ...(outWhy ? { outWhy } : {}), ...(autoCarry ? { autoCarry } : {}), ...(deliverySaid ? { delivery: deliverySaid } : {}), ...(roomUp.length ? { room: { now: thinkRoom, sizes: roomUp } } : {}), perSecond, ...(tokens ? { tokens } : {}), ran, cut, sources: shownSources, thought, ...(drafts.length ? { drafts } : {}), ...(tools.length ? { tools } : {}), ...(savedSaid ? { filesSaved: savedSaid } : {}), ...(point?.id ? { savePoint: point.id } : {}), ...(undo.length && mode === 'message' ? { undo } : {}), ...(findings.length ? { findings } : {}), large: largeOf(marked), suggest: sug.suggest, ...inbox, scope: suggestScope, book: books.own ? `${books.name}'s memory` : 'the team memory', note: said, ...(perm.length ? { perm } : {}), ...(unsaved ? { unsaved } : {}) });
   // Web is off and the message plainly asked for it (a link or address, "search the web"): a card under the answer says
   // so and offers the switch, with the web permission rows. Nothing is switched on here: the person chooses.
   // The model called a web tool it was not given comes first; with neither, a quiet line (the page shows it once a chat)
@@ -2369,7 +2390,7 @@ export const chatPost: Routes = {
     // route checks it; refused, the message is not sent. Given to a chat already made, it is ignored (Folder sets that).
     const folder = at.chat ? null : chatFolders.given(b.folder, b.drive);
     if (folder && 'error' in folder) return json(res, 400, { error: `${folder.error} The message was not sent.` });
-    return chatMessage(res, message, at, cleanFrom(b.from), b.agree === true, b.think === true, b.now === true, b.web === true, b.scanOk === true, pickedRoom(b.room), b.max === true, b.retry === true, pic, b.keeps === 'inbox' || b.keeps === 'none' ? b.keeps : 'owner', folder?.folder ?? '');
+    return chatMessage(res, message, at, cleanFrom(b.from), b.agree === true, b.think === true, b.now === true, b.web === true, b.scanOk === true, pickedRoom(b.room), b.max === true, b.retry === true, pic, b.keeps === 'inbox' || b.keeps === 'none' ? b.keeps : 'owner', folder?.folder ?? '', carriedOf(b.carry, message));
   },
   '/api/chat/sees': async ({ res, b }) => {
     // {chatId, who, model}: whether a picture can go with a message in that chat now ({why: ''}), or why not.

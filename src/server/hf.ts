@@ -5,12 +5,12 @@ import { plainFault } from '../plainfault.ts';
 import { open, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { totalmem } from 'node:os';
-import { FileClash, cursorPlaces, fetchChecked, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type HfLookup } from '../download.ts';
+import { FileClash, TEMPLATE_MOST, cursorPlaces, fetchChecked, gitBlobHash, hfFetch, hfHashes, hfUnreached, hfUrl, lookUpHf, searchHf, usualModel, writerOf, type GitFile, type HfLookup, type HfModel } from '../download.ts';
 import { rangesOf } from '../dlranges.ts';
 import { archsOf, hasVisionFlags, isMoe, ordered, pick } from '../hflist.ts';
 import { noRunnerReads } from '../runnerarch.ts';
 import { archsHere } from './runnerlatest.ts';
-import { capsPass, cleanKinds } from '../capabilities.ts';
+import { capsPass, cleanKinds, drafterPathFor, drafterSaveName, noteSaveName, templateSaveName, visionPathFor, visionSaveName } from '../capabilities.ts';
 import { GB, HOME, type Routes, chatModels, hfList, hidden, json, modelsHome } from './core.ts';
 import { folderOpener } from './places.ts';
 import { folderPicker, fromThisPc } from '../folderpick.ts';
@@ -19,7 +19,7 @@ import { sameDir } from '../models.ts';
 import { SPARE, driveOf, drives, freeOn, otherDriveHint } from '../modelhome.ts';
 import { approvedHomes, noRoomWords, placeDownload, placedWhy, queuedByDrive } from '../autodrive.ts';
 import { readData, updateData, writeAtomic } from '../atomic.ts';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as DQ from '../dlqueue.ts';
 import { jobsHere } from '../drivejobs.ts';
 import { isNetworkPath, NETWORK_WHY } from '../workspace.ts';
@@ -199,15 +199,88 @@ export async function knownHashes(name: string): Promise<Record<string, string>>
 }
 
 /** Where one of a download's files is written: the models folder, or the Model store folder on its drive. */
-const dlTarget = (x: DQ.DlItem, path: string) => {
+const dlTarget = (x: DQ.DlItem, f: Pick<DQ.DlFile, 'path' | 'as'>) => {
+  const path = f.path;
   // Checked here as well as when looked up and read back: a file is never written outside its folder.
   if (!DQ.safeFilePath(path)) throw new Error(`Hugging Face named a file "${path.slice(0, 120)}", which would be written outside the models folder. Not downloaded.`);
   if (x.to === 'store') return join(DQ.storeRoot(x.drive, existsSync), path);
+  // A vision add-on goes under the name of its model (DlFile.as), so the model finds it beside it.
+  const name = f.as && DQ.safeSaveName(f.as) ? f.as : basename(path);
   // Placed in another models folder (the models folder's drive had no room): its chat folder, as the models folder keeps.
-  return x.home ? join(x.home, 'chat', basename(path)) : chatModels.target(path);
+  return x.home ? join(x.home, 'chat', name) : chatModels.target(name);
 };
+/**
+ * The vision add-on that comes with a model's download (its mmproj in the repo), or null: the repo has none for it, or
+ * one is beside the model here already (one size downloaded before, or put there by hand), which is never written over.
+ * To the models folder it is kept under its model's name (src/capabilities.ts visionSaveName); the Model store keeps the
+ * repo's own path.
+ */
+function visionToGet(m: HfModel, to: DQ.DlTo, home: string): DQ.DlFile | null {
+  const v = m.vision;
+  if (!v || !m.files.length) return null;
+  if (to === 'store') return { path: v.path, bytes: v.bytes, sha256: v.sha256 };
+  const as = visionSaveName(m.files[0].path, v.path);
+  if (!as || !DQ.safeSaveName(as)) return null;
+  const modelAt = home ? join(home, 'chat', basename(m.files[0].path)) : chatModels.target(m.files[0].path);
+  if (visionPathFor(modelAt)) return null;
+  return { path: v.path, bytes: v.bytes, sha256: v.sha256, as };
+}
+
+/**
+ * The MTP drafter that comes with a model's download (the repo's mtp-<model>.gguf: a guesser run beside it, faster
+ * answers when the Auto test finds it helps), or null: the repo has none for it, one is beside the model here already
+ * (another size of it brought it), or it is not small beside the model (over a quarter of its size: a drafter is a few
+ * per cent). Kept under the model's name (src/capabilities.ts drafterSaveName); the Model store keeps the repo's path.
+ */
+function drafterToGet(m: HfModel, to: DQ.DlTo, home: string): DQ.DlFile | null {
+  const d = m.drafter;
+  if (!d || !m.files.length || d.bytes > m.bytes / 4) return null;
+  if (to === 'store') return { path: d.path, bytes: d.bytes, sha256: d.sha256 };
+  const as = drafterSaveName(m.files[0].path, d.path);
+  if (!as || !DQ.safeSaveName(as)) return null;
+  const modelAt = home ? join(home, 'chat', basename(m.files[0].path)) : chatModels.target(m.files[0].path);
+  if (drafterPathFor(modelAt)) return null;
+  return { path: d.path, bytes: d.bytes, sha256: d.sha256, as };
+}
+
+/**
+ * The small files that come with a model's download: the repo's chat template for it, and its licence and README. Each
+ * is left out when the repo has none, one is beside the model here already (never written over), or it could not be
+ * fetched and checked: the model still downloads, and the reason is logged. Hugging Face keeps such a file in git and
+ * lists only git's hash of it, not a SHA-256: so it is fetched here once and held against git's hash, and its SHA-256
+ * then goes into the line, which checks it as every file is. To the models folder each is kept under its model's name
+ * (src/capabilities.ts templateSaveName, noteSaveName); the Model store keeps the repo's own path.
+ */
+async function smallFilesToGet(repo: string, rev: string, m: HfModel, to: DQ.DlTo, home: string): Promise<DQ.DlFile[]> {
+  if (!m.files.length) return [];
+  const modelAt = home ? join(home, 'chat', basename(m.files[0].path)) : chatModels.target(m.files[0].path);
+  const wanted: Array<{ f: GitFile; as: string | null; what: string; without: string }> = [
+    ...(m.template ? [{ f: m.template, as: templateSaveName(m.files[0].path), what: 'chat template', without: ' The model uses the template inside its file.' }] : []),
+    ...(m.licence ? [{ f: m.licence, as: noteSaveName(m.files[0].path, 'licence'), what: 'licence', without: '' }] : []),
+    ...(m.readme ? [{ f: m.readme, as: noteSaveName(m.files[0].path, 'readme'), what: 'README', without: '' }] : []),
+  ];
+  const out: DQ.DlFile[] = [];
+  for (const w of wanted) {
+    if (to !== 'store' && (!w.as || !DQ.safeSaveName(w.as) || existsSync(join(dirname(modelAt), w.as)))) continue;
+    try {
+      const r = await hfFetch(hfUrl(repo, rev, w.f.path));
+      if (!r.ok) throw new Error(`Hugging Face answered ${r.status}`);
+      const b = Buffer.from(await r.arrayBuffer());
+      if (b.length !== w.f.bytes || b.length > TEMPLATE_MOST) throw new Error(`it is ${b.length} bytes, not the ${w.f.bytes} listed`);
+      if (gitBlobHash(b) !== w.f.oid) throw new Error('its bytes do not match the hash Hugging Face lists for it');
+      out.push({ path: w.f.path, bytes: b.length, sha256: createHash('sha256').update(b).digest('hex'), ...(to !== 'store' && w.as ? { as: w.as } : {}) });
+    } catch (e) {
+      console.log(`${m.name}: its ${w.what} (${w.f.path}) was not added to the download: ${(e as Error).message}.${w.without}`);
+    }
+  }
+  return out;
+}
+
 /** The folders this PC keeps models in that the owner chose (src/autodrive.ts), the models folder now first. */
 const homesNow = () => approvedHomes(modelsHome.dir(), modelsHome.others(), modelsHome.usual);
+
+/** Told when a chat model has downloaded whole into a models folder (its first file's name): set by src/server/backups.ts. */
+export const downloadHooks: { done?: (m: { kind: 'chat'; file: string }) => void } = {};
 
 /** Starts the next one waiting, when none runs; each one that ends starts the next. */
 function dlPump(): void {
@@ -230,12 +303,12 @@ function dlPump(): void {
       if (placedNot) throw new Error(placedNot);
       for (const f of x.files) {
         at = f.path;
-        await fetchChecked(hfUrl(x.repo, x.rev, f.path), dlTarget(x, f.path), f.bytes, f.sha256, pr => { x.got = before + pr.got; }, ac.signal);
+        await fetchChecked(hfUrl(x.repo, x.rev, f.path), dlTarget(x, f), f.bytes, f.sha256, pr => { x.got = before + pr.got; }, ac.signal);
         before += f.bytes;
         x.got = before;
       }
       if (x.to === 'models') {
-        await keepSource(x.name, { repo: x.repo, rev: x.rev, bytes: x.bytes, at: new Date().toISOString(), files: x.files.map(f => ({ path: f.path, sha256: f.sha256 })) }).catch(e => console.error(`Where ${x.name} came from was not written down: ${(e as Error).message}`));
+        await keepSource(x.name, { repo: x.repo, rev: x.rev, bytes: x.bytes, at: new Date().toISOString(), files: x.files.filter(f => !f.as).map(f => ({ path: f.path, sha256: f.sha256 })) }).catch(e => console.error(`Where ${x.name} came from was not written down: ${(e as Error).message}`));
         chatModels.forget();
         void loadShapes().catch(() => undefined);
       }
@@ -252,6 +325,19 @@ function dlPump(): void {
     if (dlRun === run) dlRun = null;
     dlSet(dlNow().map(y => (y.id === x.id ? { ...y, state, error, got: x.got, ended: new Date().toISOString(), ...(clash ? { clash } : {}) } : y)));
     dlPump();
+    // A chat model downloaded whole into a models folder: backed up by itself to a backup drive (src/server/backups.ts sets downloadHooks).
+    if (state === 'done' && x.to === 'models') {
+      // Its first part (a split model's -00001-of-), never a vision projector beside it.
+      const ggufs = x.files.filter(f => !f.as && /\.gguf$/i.test(f.path) && !/mmproj/i.test(f.path));
+      const file = (ggufs.find(f => /-00001-of-\d{5}\.gguf$/i.test(f.path)) ?? ggufs[0])?.path.split('/').pop() ?? '';
+      if (file) {
+        try {
+          downloadHooks.done?.({ kind: 'chat', file });
+        } catch {
+          // a backup not started never fails the download
+        }
+      }
+    }
   })();
 }
 
@@ -318,7 +404,7 @@ export async function clashFix(id: string, act: string): Promise<{ status: numbe
   if (!c || x.state !== 'failed') return { status: 409, json: { error: 'That download has nothing to fix now: it did not stop on a file already there.' } };
   let file: string;
   try {
-    file = dlTarget(x, c.path);
+    file = dlTarget(x, x.files.find(f => f.path === c.path) ?? { path: c.path });
   } catch (e) {
     return { status: 400, json: { error: (e as Error).message } };
   }
@@ -367,7 +453,7 @@ export async function removeDl(id: string): Promise<{ status: number; json: Reco
   dlRemoving.add(id);
   try {
     for (const f of r.files) {
-      const dest = dlTarget(x, f.path);
+      const dest = dlTarget(x, f);
       // Something writes it this moment (a copy from a linked PC, or a download still letting go of it): left alone.
       if (writerOf(dest)) return { status: 409, json: { error: `${x.name} is being written to just now. Try Remove again in a moment.` } };
       try {
@@ -439,12 +525,19 @@ async function addHf(repo: string, rev: string, name: string, place: { to?: DQ.D
     }
     const free = to === 'store' ? await freeOn(`${drive}\\`) : home ? Infinity : m.files.length ? await freeOn(dirname(chatModels.target(m.files[0].path))) : Infinity;
     const before = DQ.stillToCome(dlNow(), to, drive);
+    const files: DQ.DlFile[] = m.files.map(f => ({ path: f.path, bytes: f.bytes, sha256: f.sha256 }));
+    const vision = visionToGet(m, to, home);
+    if (vision) files.push(vision);
+    const drafter = drafterToGet(m, to, home);
+    if (drafter) files.push(drafter);
+    files.push(...(await smallFilesToGet(found.repo, found.rev, m, to, home)));
+    const bytes = files.reduce((t, f) => t + f.bytes, 0);
     // SPARE (2 GB) is left free on the drive after it, as every other writer keeps; the ones before it in line count.
-    if (m.bytes + before + SPARE > free) {
+    if (bytes + before + SPARE > free) {
       const ahead = before ? `, and the downloads before it in the list need ${(before / GB).toFixed(1)} GB of that` : '';
-      return { status: 507, json: { error: `Not enough free disk space: ${m.name} needs ${(m.bytes / GB).toFixed(1)} GB, and ${to === 'store' ? `drive ${drive}` : 'the drive'} has ${(free / GB).toFixed(1)} GB free${ahead}. Free some space (or delete a model you no longer use), then try again.${to === 'models' ? otherDriveHint(m.bytes, chatModels.own, await drives().catch(() => [])) : ''}`, room: { name: m.name, bytes: m.bytes, free } } };
+      return { status: 507, json: { error: `Not enough free disk space: ${m.name} needs ${(bytes / GB).toFixed(1)} GB${vision ? ' with its vision add-on' : ''}, and ${to === 'store' ? `drive ${drive}` : 'the drive'} has ${(free / GB).toFixed(1)} GB free${ahead}. Free some space (or delete a model you no longer use), then try again.${to === 'models' ? otherDriveHint(bytes, chatModels.own, await drives().catch(() => [])) : ''}`, room: { name: m.name, bytes, free } } };
     }
-    const item: DQ.DlItem = { id: `d${Date.now().toString(36)}${randomBytes(3).toString('hex')}`, repo: found.repo, rev: found.rev, name: m.name, bytes: m.bytes, files: m.files.map(f => ({ path: f.path, bytes: f.bytes, sha256: f.sha256 })), to, drive, ...(home ? { home, placed } : {}), state: 'waiting', got: 0, error: '', added: new Date().toISOString(), by: place.by || 'This PC' };
+    const item: DQ.DlItem = { id: `d${Date.now().toString(36)}${randomBytes(3).toString('hex')}`, repo: found.repo, rev: found.rev, name: m.name, bytes, files, to, drive, ...(home ? { home, placed } : {}), state: 'waiting', got: 0, error: '', added: new Date().toISOString(), by: place.by || 'This PC' };
     if (placed) console.log(`Download of ${m.name}: ${placed}`);
     dlSet([...dlNow(), item]);
     dlPump();

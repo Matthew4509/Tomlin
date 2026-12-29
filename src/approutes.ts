@@ -14,6 +14,8 @@ export interface AppRoute {
   tick: Tick | null;
   /** Another tick that also opens the route (the compute routes: "compute" or "gpu"); the handler checks which. */
   orTick?: Tick;
+  /** A third tick that also opens it (the hold routes: "outside", for the app's own work). */
+  alsoTick?: Tick;
   /** Asked on screen as well: every time, only for a download over 10 GB, or only when a hire's own "prompt" changes. */
   ask?: 'always' | 'over 10 GB' | 'new prompt';
   what: string;
@@ -90,12 +92,17 @@ export const APP_ROUTES: readonly AppRoute[] = [
   { method: 'POST', path: '/compute/stop', tick: 'compute', orTick: 'gpu', uncounted: true, what: 'Stops one of this key\'s compute jobs; its own call then answers 409 "stopped".',
     request: '{"job": "5d1e0a9c3b7f"}',
     answer: '{"ok": true, "job": "5d1e0a9c3b7f", "pc": "7c9e1f20"}' },
-  { method: 'POST', path: '/pcs/reserve', tick: 'compute', orTick: 'gpu', what: 'Holds a PC for this key\'s compute for "minutes" (1 to 1440, default 60; ask again to make it longer): with tick "modelLoad", its models that are not answering and sat unused for the key\'s "idleMinutes" are freed (at once with tick "forceFree"; a linked PC frees what nobody is using there), and another app\'s compute job, model load or free is refused there. It ends by itself after the minutes, when the key is paused or removed, or when that PC\'s owner wants it. TOMLIN\'s own chats may still use it: for AI during a job, release, chat, then reserve again. 409 "reserved": another app holds it.',
-    request: '{"pc": "7c9e1f20", "minutes": 120}',
-    answer: '{"ok": true, "pc": "7c9e1f20", "until": "2026-12-11T12:00:00.000Z"}' },
-  { method: 'POST', path: '/pcs/release', tick: 'compute', orTick: 'gpu', what: 'Lets a PC this key reserved go.',
+  { method: 'POST', path: '/pcs/reserve', tick: 'compute', orTick: 'gpu', alsoTick: 'outside', what: 'Holds a PC for this key\'s compute for "minutes" (1 to 1440, default 60; ask again to make it longer): with tick "modelLoad", its models that are not answering and sat unused for the key\'s "idleMinutes" are freed (at once with tick "forceFree"; a linked PC frees what nobody is using there), and another app\'s compute job, model load or free is refused there. It ends by itself after the minutes, when the key is paused or removed, or when that PC\'s owner wants it. TOMLIN\'s own chats may still use it: for AI during a job, release, chat, then reserve again. 409 "reserved": another app holds it. With "outside": true (needs tick "outside" instead): holds it for work the app runs itself, outside TOMLIN (a miner, a render, a program of its own). TOMLIN cannot stop that work, so the app must: when the PC is wanted back (its owner pressed Send now on its lock screen, or a chat, agent or job step of TOMLIN\'s needs that PC), GET /events sends "wanted" with "saveBy" (55 seconds) and "stopAt" (60 seconds); stop the work, then POST /pcs/release. At "stopAt" the hold ends whatever the app did ("ended", "why": "wanted" or "owner") and TOMLIN goes ahead. A hold that is wanted is not made longer. TOMLIN\'s own work that needs the PC waits for that minute at most, and the chat says so.',
+    request: '{"pc": "7c9e1f20", "minutes": 120, "outside": true}',
+    answer: '{"ok": true, "pc": "7c9e1f20", "until": "2026-12-11T12:00:00.000Z", "outside": true}' },
+  { method: 'POST', path: '/pcs/release', tick: 'compute', orTick: 'gpu', alsoTick: 'outside', what: 'Lets a PC this key reserved go.',
     request: '{"pc": "7c9e1f20"}',
     answer: '{"ok": true, "pc": "7c9e1f20"}' },
+  { method: 'POST', path: '/pcs/using', tick: 'compute', orTick: 'gpu', alsoTick: 'outside', what: 'Says what this app uses on a PC it holds (POST /pcs/reserve), so TOMLIN tells the truth about that PC: "cpu" and "gpu" in percent (0 to 100), "vramMb" (graphics-card memory, whole megabytes), each or null, at least one given, and "what" (a short line, at most 60 characters, such as "frames 1-200"). Shown on that PC\'s lock screen under "TOMLIN is using", and logged on this PC and on that PC when it starts, when "what" changes and when it ends. Send it every 10 seconds or so while the work runs: a report older than 30 seconds is no longer shown. 404 "not_reserved": this key does not hold that PC.',
+    request: '{"pc": "7c9e1f20", "cpu": 35, "gpu": 92, "vramMb": 6144, "what": "frames 1-200"}',
+    answer: '{"ok": true, "pc": "7c9e1f20"}' },
+  { method: 'GET', path: '/events', tick: null, what: 'An event stream (server-sent events) for this key, open as long as the app runs, so it need not poll. It starts with "holds" (this key\'s holds: [{"pc", "until", "outside", "wanted"}]). Then: "wanted" ({"pc", "reason": "owner" or "chat", "why", "saveBy", "stopAt"}): give that PC back; "unwanted" ({"pc"}): the chat that wanted it was stopped, the hold goes on; "ended" ({"pc", "why": "released", "time", "key", "owner" or "wanted", "outside"}); and with tick "pcs", "pc" each time a PC\'s state changes ({"id", "on", "busy", "ownerAway", "freeForWork", "freeForGpu", "reserved", "reservedByMe"}, looked at every 10 seconds). A comment line ": keep-alive" comes every 20 seconds: skip lines that start with ":". At most 4 open at once for a key (429 "too_many_streams"). If it drops, open it again: the "holds" it starts with says what you hold. Each event comes as two lines, "event: <name>" and "data: <JSON>", then a blank line; the answer below is one event, as its name and its data.',
+    answer: '{"event": "wanted", "data": {"pc": "7c9e1f20", "reason": "chat", "why": "Fern\'s work needs it", "saveBy": "2026-12-11T10:00:55.000Z", "stopAt": "2026-12-11T10:01:00.000Z"}}' },
   { method: 'POST', path: '/models/delete', tick: 'modelDelete', ask: 'always', what: 'Deletes a model\'s files from this PC or a linked PC. A linked PC may also want its own PIN, which only a person can type in TOMLIN.',
     request: '{"model": "Qwen3-4B-Q4_K_M", "pc": "here"}',
     answer: '{"ok": true}' },
@@ -114,7 +121,8 @@ export const KEY_PLACEHOLDER = `${KEY_PREFIX}YOUR_KEY`;
 export function routeLines(r: AppRoute): string[] {
   const tick = r.tick ? TICKS.find(t => t.id === r.tick)! : null;
   const or = r.orTick ? TICKS.find(t => t.id === r.orTick)! : null;
-  const needs = tick ? `tick "${tick.id}" (${tick.label})${or ? ` or tick "${or.id}" (${or.label})` : ''}${r.ask === 'always' ? ', and Allow on screen every time' : r.ask === 'new prompt' ? ', and Allow on screen when "prompt" is new words' : r.ask ? ', and Allow on screen when it is over 10 GB' : ''}` : 'any key';
+  const also = r.alsoTick ? TICKS.find(t => t.id === r.alsoTick)! : null;
+  const needs = tick ? `tick "${tick.id}" (${tick.label})${or ? ` or tick "${or.id}" (${or.label})` : ''}${also ? ` or tick "${also.id}" (${also.label})` : ''}${r.ask === 'always' ? ', and Allow on screen every time' : r.ask === 'new prompt' ? ', and Allow on screen when "prompt" is new words' : r.ask ? ', and Allow on screen when it is over 10 GB' : ''}` : 'any key';
   return [
     `- ${r.method} ${APP_BASE}${r.path}: ${r.what} Needs: ${needs}.`,
     ...(r.request ? [`  Send: ${r.request}`] : []),
@@ -154,6 +162,7 @@ export function rulesLines(base: string, key: string): string[] {
     '- On 429, wait the seconds it says. On 423 or "no_answer", stop and tell the person; do not retry in a loop.',
     '- One chat at a time for each member of staff: a second message waits its turn behind the first.',
     '- Compute: POST /compute and /compute/stop do not count against the calls a minute (GET /compute does), and each PC runs one job at a time. Send chunks of a second or more each, to PCs whose "freeForWork" is true, and give a PC its next chunk when its last one answers. Release a PC you reserved as soon as the work is done.',
+    '- Your own work on a PC (a hold with "outside": true): keep GET /events open the whole time. On "wanted", stop and save at once (by "saveBy" at the latest), POST /pcs/release, and do not reserve that PC again until GET /pcs says it is "freeForWork". While the work runs, POST /pcs/using every 10 seconds or so. Local AI always comes first: at "stopAt" TOMLIN goes ahead whether the work stopped or not.',
     '- A compute module in AssemblyScript (build with: asc mod.ts --importMemory --runtime stub -O3 -o mod.wasm):',
     '    export function input(len: i32): usize { return heap.alloc(len); }',
     '    export function run(ptr: usize, len: i32, thread: i32, threads: i32): usize {',

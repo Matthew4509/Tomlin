@@ -14,7 +14,7 @@ import { appFiles, video } from './files.ts';
 import { hardwareRescan, hello, stats } from './hello.ts';
 import { agents, logDoor, result, stop, taken, usage } from './outbox.ts';
 import { ctxSet, downloads, driveJobs, failedRemove, free, letGo, load, modelRemove, modelsWhere, runSet, torrentFolder, modelToDrive } from './models.ts';
-import { askAnswer, back, claim, claimState, hostPin, ownerSetDoor, permSet, powerOff } from './owner.ts';
+import { askAnswer, awayEnd, back, claim, claimState, hostPin, ownerSetDoor, permSet, powerOff } from './owner.ts';
 import { clockSet } from './clock.ts';
 import { CLOCK_DOOR } from '../../clocksync.ts';
 import { passAnswer, passAsk, passesPut } from './passes.ts';
@@ -34,6 +34,8 @@ import { driveList } from './drives.ts';
 import { mcpCall, mcpList } from './mcp.ts';
 import { MCP_CALL_DOOR, MCP_LIST_DOOR } from '../../mcp/linked.ts';
 import { SAID_DOOR, streamSaid } from '../streamlog.ts';
+import { appUse } from './appuse.ts';
+import { APP_USE_DOOR } from '../../appuse.ts';
 
 export const DOORS: Record<string, Door> = {
   '/worker/hello': hello,
@@ -50,6 +52,7 @@ export const DOORS: Record<string, Door> = {
   '/worker/peer-copy': peerCopyDoor,
   '/worker/ask-answer': askAnswer,
   '/worker/back': back,
+  '/worker/away-end': awayEnd,
   '/worker/owner-set': ownerSetDoor,
   '/worker/claim': claim,
   '/worker/claim-state': claimState,
@@ -59,6 +62,8 @@ export const DOORS: Record<string, Door> = {
   [PERM_DOOR]: permSet,
   // The admin PC's time, to set this PC's clock to (src/clocksync.ts): a host's door only.
   [CLOCK_DOOR]: clockSet,
+  // What a host's app says it uses here, for the lock screen and the log (src/appuse.ts): a host's door only.
+  [APP_USE_DOOR]: appUse,
   // The MCP servers this PC offers its linked PCs (src/mcp/linked.ts): a host's doors only.
   [MCP_LIST_DOOR]: mcpList,
   [MCP_CALL_DOOR]: mcpCall,

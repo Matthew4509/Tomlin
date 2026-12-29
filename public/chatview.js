@@ -489,7 +489,10 @@ function send(message, from = '', agree = false, now = false, scanOk = false, ro
   log.append(out);
   app.chatToEnd();
   large.hidden = true;
-  return talk('/api/chat', { ...chatNamed(), message, ...(from ? { from } : {}), ...(agree ? { agree: true } : {}), ...(now ? { now: true } : {}), ...(scanOk ? { scanOk: true } : {}), ...(room ? { room } : {}), ...(retry ? { retry: true } : {}), ...(thinkOn() ? { think: true } : {}), ...(webOn() ? { web: true } : {}), ...(maxOn() ? { max: true } : {}), ...(picture ? { picture } : {}), ...(app.newChatFolder?.() ?? {}) }, out, message, from);
+  // The server takes the count only with the Carry on words (src/rounds.ts carriedOf).
+  const carry = app.carryCount ?? 0;
+  app.carryCount = 0;
+  return talk('/api/chat', { ...chatNamed(), message, ...(carry ? { carry } : {}), ...(from ? { from } : {}), ...(agree ? { agree: true } : {}), ...(now ? { now: true } : {}), ...(scanOk ? { scanOk: true } : {}), ...(room ? { room } : {}), ...(retry ? { retry: true } : {}), ...(thinkOn() ? { think: true } : {}), ...(webOn() ? { web: true } : {}), ...(maxOn() ? { max: true } : {}), ...(picture ? { picture } : {}), ...(app.newChatFolder?.() ?? {}) }, out, message, from);
 }
 
 // ---- A picture for the model to look at (src/askpics.ts): added with the button, pasted or dropped; sent with the next message ----
@@ -805,8 +808,11 @@ app.scanWarn = (scan, message, words = {}) => new Promise(resolve => {
  * chat's own words and a waiting picture) is not part of it and is never sent with it: it is put aside and back in the
  * box once the text has left it, after the text when that is still waiting there (outside audit C01).
  */
-app.sendNow = (text, from) => {
+app.sendNow = (text, from, carry = 0) => {
   const own = input.value;
+  // Carry on sent by itself (app.js carryOnBy): how many times it went by itself for the person's message, taken by
+  // the next send only; 0 for any other.
+  app.carryCount = carry;
   const ownPic = pendingPic;
   input.value = text.trim();
   pendingPic = null;
@@ -898,6 +904,9 @@ async function talk(url, body, out, message, from = '') {
   let scanned = false;
   // Why the answer did not come (an error, a refusal, the message sent back to the box): the queue waits for Resume then.
   let failed = '';
+  // The server said Carry on goes by itself after this answer (autoCarry): sent once this stream has ended.
+  /** @type {{ rounds: number, n: number, why: string } | null} */
+  let carryBy = null;
   // The model's working before its answer (Think): folded above the answer as it streams. While it works, Answer now
   // stops the working and asks for the answer with what it has worked out so far.
   /** @type {HTMLElement | null} */
@@ -1237,7 +1246,10 @@ async function talk(url, body, out, message, from = '') {
             drawAverage();
           }
           if (data.cut) out.append(continueButton());
-          else if (data.outOfRounds > 0) out.append(carryOnButton(data.outOfRounds));
+          else if (data.outOfRounds > 0 && data.autoCarry > 0) {
+            carryBy = { rounds: data.outOfRounds, n: data.autoCarry, why: data.outWhy ?? '' };
+            out.append(carryOnLine(data.outOfRounds, data.autoCarry, data.outWhy));
+          } else if (data.outOfRounds > 0) out.append(carryOnButton(data.outOfRounds, data.outWhy));
           if (data.waiting) {
             out.append(reconnectLine(data.waiting));
             watchOwed(chatId);
@@ -1406,6 +1418,8 @@ async function talk(url, body, out, message, from = '') {
     } else {
       if (again === 'reload') api(chatUrl(chatId)).then(r => { if (here()) showChat(r); }).catch(() => undefined);
       app.afterSend?.(sentTo, chatId, who);
+      // Carry on by itself: never ahead of a message of the person's waiting in this chat's queue (that goes first).
+      if (carryBy) carryOnBy(out, carryBy.rounds, carryBy.n, here() && !failed && !queues.get(sentTo)?.items.length, carryBy.why);
       kickQueue(sentTo);
       // A helper's line came into this chat while it answered: read now (after any queued message has started).
       if (helperLater.delete(sentTo)) setTimeout(() => void app.helperPosted?.(sentTo, true), 0);

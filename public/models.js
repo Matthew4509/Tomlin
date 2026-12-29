@@ -1610,6 +1610,11 @@ async function mpWhereLoad() {
 function mpWhereDraw(w) {
   $('#mp-where-now').textContent = w.missing ? `${w.dir} (not there now)` : `${w.dir}${w.free !== null ? `, ${MP_GB(w.free)} free on ${w.drive}` : ''}`;
   $('#mp-where-usual').hidden = w.isUsual;
+  // Which disk that is, so a drive swapped under the same letter is plain (src/diskid.ts).
+  $('#mp-where-disk').hidden = !w.disk || !!w.missing;
+  $('#mp-where-disk').textContent = w.disk ? `On ${w.drive}: ${w.disk}${w.vol ? `, ${w.vol}` : ''}.` : '';
+  $('#mp-where-swap').hidden = !w.swapped || !!w.missing;
+  $('#mp-where-swap-line').textContent = w.swapped ?? '';
   // The chosen folder's drive is unplugged: said here, where an empty list would give no reason.
   $('#mp-where-line').textContent = w.missing ? `The folder your models are kept in, ${w.missing}, is not there now. Plug its drive in, or choose another folder. Nothing can be downloaded until then.` : [mpWhere.said, w.advice].filter(Boolean).join(' ');
   const moving = w.move.state === 'moving';
@@ -1665,6 +1670,7 @@ $('#mp-move-go').addEventListener('click', () => {
   mpWhereAsk('/api/models/move', {});
 });
 $('#mp-move-stop').addEventListener('click', () => mpWhereAsk('/api/models/move/stop', {}));
+$('#mp-where-swap-ok').addEventListener('click', () => mpWhereAsk('/api/models/drive-ok', {}));
 
 
 // cat: a category to show alone ('all': every one), or 'import': Import models opened (a file you already have).

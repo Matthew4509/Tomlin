@@ -41,6 +41,7 @@ export async function askAnswered(b: Record<string, unknown>, by: string): Promi
   if (a.answer) return { status: 409, body: { error: `that request was answered already (${a.answer === 'yes' ? 'logged out' : 'not now'}, by ${a.by ?? 'a linked PC'}).` } };
   const yes = b.yes === true;
   const ask = { ...a, answer: yes ? ('yes' as const) : ('no' as const), by: String(by).slice(0, 40), answeredAt: new Date().toISOString() };
+  log.info('node', `"${ask.by}" answered the request from this PC: ${yes ? 'yes, log out' : `not now${a.forced ? ' (hosting had stopped already)' : '; hosting stops anyway when the minute is up'}`}.`);
   if (!yes) {
     await changeShare({ ask });
     return { status: 200, body: { text: `"${shareState.name}" was told: not now.` } };
@@ -60,7 +61,10 @@ function dropWhenFree(): Promise<void> {
     while (shareState.away && (d.busy() || drawing || serving.size)) await sleep(2000);
     // Started again part-way: what is still loaded stays loaded.
     if (shareState.away) await d.unloadAll(() => !!shareState.away);
-  })().finally(() => { dropping = null; });
+  })()
+    // Called as `void`: a failed unload is said in the log, never lost (the models then stay loaded until the next try).
+    .catch((e: unknown) => log.warn('node', `Could not unload the models for the lockout: ${(e as Error)?.message ?? String(e)}`))
+    .finally(() => { dropping = null; });
   return dropping;
 }
 
@@ -73,8 +77,9 @@ export async function comeBack(confirm: boolean, by: string): Promise<{ status: 
   if (!a) return { status: 200, body: { text: `${shareState.name} is working already.` } };
   const minutes = Math.floor((Date.now() - Date.parse(a.since)) / 60_000);
   if (minutes < 60 && !confirm) return { status: 409, body: { needConfirm: true, error: `someone at ${shareState.name} pressed "I need to use the pc" ${minutes < 1 ? 'less than a minute' : `${minutes} minute${minutes > 1 ? 's' : ''}`} ago. Start it again anyway? (After an hour it starts without asking.)` } };
-  // The request that logged it out is done with: the lock screen no longer shows its answer.
-  await changeShare({ away: null, ...(shareState.ask?.answer ? { ask: null } : {}) });
+  // The request that logged it out is done with, answered or not: the lock screen no longer shows it, and the hello no
+  // longer says it (one never answered was kept, and said to the main PC at each of its starts).
+  await changeShare({ away: null, ...(shareState.ask ? { ask: null } : {}) });
   cancelGiveBack();
   void loadAgain(a.held);
   const what = [...a.held.chat, ...(a.held.image ? [a.held.image] : [])].length;

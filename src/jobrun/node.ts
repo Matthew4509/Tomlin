@@ -86,6 +86,8 @@ import { clockNode } from './clocknode.ts';
 import { WIN_ASK_FILE, cleanClockMode } from '../clocksync.ts';
 import { pair } from './doors/pairing.ts';
 import { RULES_CAN, withAskerRules } from '../rules.ts';
+import { OwnCpu } from '../ownuse.ts';
+import { appUseWords, appUsesNow } from '../appuse.ts';
 
 /** A change a linked PC made here, or one made for it, that the owner may want to read later: in the window and the log. */
 const noted = (line: string) => {
@@ -265,13 +267,37 @@ export const computeThreadsView = () => ({ choice: cleanThreadsChoice(shareState
  */
 export function nodeView() {
   const a = shareState.ask;
-  return { on: shareState.on, away: shareState.away?.since ?? null, until: shareState.away?.until ?? null, name: shareState.name, ask: a ? { hours: a.hours, at: a.at, answer: a.answer ?? null, by: a.by ?? null, answeredAt: a.answeredAt ?? null } : null, updating: updateNode?.incoming() ?? null, version: d.version, build: update.shortBuild(d.build()) };
+  // ends: when it starts again by itself (its end, or 12 hours from the start when none is set or it was set later), for
+  // the page's note; until: its end as set, never past that most (an older lockout set to 24 hours ends at 12).
+  const ends = share.awayEnds(shareState.away);
+  return { on: shareState.on, away: shareState.away?.since ?? null, until: shareState.away?.until && !Number.isNaN(ends) ? new Date(ends).toISOString() : null, ends: Number.isNaN(ends) ? null : new Date(ends).toISOString(), name: shareState.name, ask: a ? { hours: a.hours, at: a.at, answer: a.answer ?? null, by: a.by ?? null, answeredAt: a.answeredAt ?? null, forceAt: a.forceAt ?? null, forced: a.forced ?? null, seen: askSeen === a.at } : null, use: shareState.on ? useNow() : null, updating: updateNode?.incoming() ?? null, version: d.version, build: update.shortBuild(d.build()) };
+}
+
+/** TOMLIN's processor use here (TOMLIN and the runners it started), read while the lock screen asks (src/ownuse.ts). */
+const ownCpu = new OwnCpu();
+/** "TOMLIN is using": its processor share, and the graphics card's share its models use (the sampler's engine readings). */
+function useNow(): { cpu: number | null; gpu: number | null; card: boolean; apps: string[] } {
+  const pids = [process.pid, ...d.loadedChats().map(id => d.runnerFor(id)?.view.pid ?? 0), d.imagePane.view.pid ?? 0].filter(p => p > 0);
+  const m = d.memory() as { gpu?: unknown; load?: { models?: number | null } } | null;
+  // What apps say they run here themselves (2.4.2, src/appuse.ts): TOMLIN's own figures leave that out.
+  return { cpu: ownCpu.get(pids), gpu: m?.load?.models ?? null, card: !!m?.gpu, apps: appUsesNow().map(appUseWords) };
+}
+
+/** The request the main PC has read in this PC's hello (its `at`): the lock screen says "the host has it". */
+let askSeen: string | null = null;
+/** Told by the hello door when the main PC has read a request: once each, and logged. */
+export function askReadByHost(at: string, by: string): void {
+  if (askSeen === at || shareState.ask?.at !== at) return;
+  askSeen = at;
+  log.info('node', `"${by}" has the request: ${share.askText(shareState.ask.hours)}.`);
 }
 
 /**
- * "Send host" on the lock screen (no PIN): "I need to use this PC, halt all use for N hours" goes to the main PC in
- * its next hello (within a minute; at once while its page is open). The main PC decides: nothing changes here until
- * it says yes. A new request takes the place of one still waiting.
+ * "Send now" on the lock screen (no PIN): "I need to use this PC, halt all use for N hours". Hosting takes no new work
+ * from now (the main PC reads it in its next hello: within a minute, at once while its page is open, and logs it); the
+ * work already running gets ASK_FORCE_MS to finish and save; then whatever still runs is stopped, as Stop would, and the
+ * models are let go. The hours off count from that stop. Logged here and on the main PC. (2.4.2: before, the request
+ * waited on the main PC's yes, and nothing happened when it never arrived.)
  */
 export async function askHost(hoursIn: unknown): Promise<{ ok: true } | { error: string }> {
   await shareLoaded;
@@ -279,9 +305,107 @@ export async function askHost(hoursIn: unknown): Promise<{ ok: true } | { error:
   const hours = share.cleanAskHours(hoursIn);
   if (!hours) return { error: `Pick ${share.ASK_HOURS.join(', ')} hours.` };
   if (shareState.away) return { error: 'TOMLIN is logged out here already: the PC is yours.' };
-  shareState.ask = { hours, at: new Date().toISOString() };
-  await saveShare();
+  const at = new Date();
+  const forceAt = new Date(at.getTime() + share.ASK_FORCE_MS);
+  const { goAway } = await import('./giveway.ts');
+  const r = await goAway(share.askUntil(hours, forceAt.getTime()), { ask: { hours, at: at.toISOString(), forceAt: forceAt.toISOString() } });
+  if ('error' in r) return r;
+  log.info('node', `Someone at this PC asked the host: ${share.askText(hours)}. No new work from now; the work running has ${share.ASK_FORCE_MS / 1000} seconds to finish and save, then it is stopped.`);
+  forceWhenDue();
   return { ok: true };
+}
+
+/** The timer that stops the work still running when a request's minute runs out. */
+let forceTimer: ReturnType<typeof setTimeout> | null = null;
+/** Sets (or sets again) the timer for the request; at start, one whose minute ran out while TOMLIN was closed stops at once. */
+export function forceWhenDue(): void {
+  if (forceTimer) clearTimeout(forceTimer);
+  forceTimer = null;
+  const a = shareState.ask;
+  if (!a?.forceAt || a.forced) return;
+  const left = Date.parse(a.forceAt) - Date.now();
+  // At 55 s the work running is told to save and stop; at 60 s whatever still runs is ended.
+  if (left > share.ASK_WRAP_MS) forceTimer = setTimeout(() => void wrapUp(a.at), left - share.ASK_WRAP_MS);
+  else forceTimer = setTimeout(() => forceLogged(a.at), Math.max(0, left));
+  forceTimer.unref?.();
+}
+
+/** 55 s: the work running for linked PCs is stopped as Stop does (an answer ends with what it wrote; a step saves what it has). */
+function wrapUp(at: string): void {
+  forceTimer = null;
+  const a = shareState.ask;
+  if (!a || a.at !== at || a.forced) return;
+  const still = serving.size + lending.size;
+  if (shareState.away && still) {
+    box.stopAll();
+    log.info('node', `${share.ASK_WRAP_MS / 1000} seconds left: the work still running for linked PCs (${still}) was told to save and stop.`);
+  }
+  forceTimer = setTimeout(() => forceLogged(at), Math.max(0, Date.parse(a.forceAt ?? '') - Date.now()));
+  forceTimer.unref?.();
+}
+
+/**
+ * The work this PC runs for linked PCs, ended as Stop would end it, and waited on up to 20 s to let go ("Update now
+ * anyway" and "Shut down anyway" on the admin PC). Its own owner's work is never ended this way.
+ */
+async function endLinkedWork(): Promise<void> {
+  box.stopAll();
+  for (const t0 = Date.now(); (serving.size > 0 || lending.size > 0) && Date.now() - t0 < 20_000; ) await sleep(250);
+}
+
+/**
+ * The minute's stop, run from its timer: a stop that fails is logged with why. Before, it was let go unseen, the request
+ * was never marked stopped, and the node went on telling the main PC of it.
+ */
+function forceLogged(at: string): void {
+  forceNow(at).catch(e => log.warn('node', `The stop at the end of the minute did not finish: ${(e as Error).message}`));
+}
+
+async function forceNow(at: string): Promise<void> {
+  forceTimer = null;
+  const a = shareState.ask;
+  if (!a || a.at !== at || !share.askForceDue(a)) return;
+  const still = serving.size + lending.size;
+  // 60 s: what is still running is ended hard: its models are let go now, whatever they are doing. An unload that fails
+  // is logged and the stop still counts, so the hours off start and the request is not told again.
+  if (shareState.away && still) await d.unloadAll(() => !!shareState.away).catch(e => log.warn('node', `The minute is up, but the models could not all be let go: ${(e as Error).message}`));
+  // The hours off count from now; kept as they are when the person extended them already.
+  const until = share.askUntil(a.hours);
+  const away = shareState.away;
+  await share.changeSaved(shareState, { ask: { ...a, forced: new Date().toISOString() }, ...(away && (!away.until || Date.parse(away.until) < Date.parse(until)) ? { away: { ...away, until } } : {}) }, saveShare);
+  log.info('node', `The minute is up: ${still ? `ended ${still} piece${still === 1 ? '' : 's'} of work still running for linked PCs` : 'nothing was still running'}; the models are let go. TOMLIN is off here until ${new Date(shareState.away?.until ?? until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`);
+}
+
+/** "Extend" on the lock screen while TOMLIN is off here: `hours` more, no PIN (the PC is its owner's for that time). */
+export async function extendAway(hoursIn: unknown): Promise<{ ok: true } | { error: string }> {
+  await shareLoaded;
+  const hours = share.cleanAskHours(hoursIn);
+  if (!hours) return { error: `Pick ${share.ASK_HOURS.join(', ')} hours.` };
+  const away = shareState.away;
+  if (!away) return { error: 'TOMLIN is not off here, so there is nothing to extend.' };
+  const until = share.extendUntil(away.until, hours, Date.now(), away.since);
+  const at = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  // At most 12 hours from when it began: an Extend that would not move the end later (or would end it now) changes nothing.
+  if (Date.parse(until) <= Math.max(Date.now(), away.until ? Date.parse(away.until) : 0)) return { error: `A lockout can last at most 12 hours from when it began (${at(away.since)}), so it cannot be extended.${away.until ? ` It ends at ${at(new Date(share.awayEnds(away)).toISOString())}.` : ''}` };
+  await share.changeSaved(shareState, { away: { ...away, until } }, saveShare);
+  if (Date.parse(until) < Date.now() + hours * 3600_000 - 60_000 && Date.parse(until) - Date.parse(away.since) >= share.AWAY_MOST_MS - 60_000) log.info('node', `Extend stopped at the most a halt can run (12 hours from when it stopped): TOMLIN is off until ${at(until)}.`);
+  log.info('node', `The person at this PC extended the time off by ${hours} hour${hours === 1 ? '' : 's'}: TOMLIN is off until ${new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`);
+  return { ok: true };
+}
+
+/**
+ * Change time on the admin's lockout card: a new end for the lockout here, sooner or later, but never past 12 hours from
+ * when it began (share.awayEndAsked). From this PC's own page (with its app lock PIN, as Remove lock) or from an admin
+ * PC over its link (/worker/away-end, refused to a guest as /worker/back is). `by`: who changed it, for the log.
+ */
+export async function setAwayEnd(untilIn: unknown, by: string): Promise<{ ok: true; until: string } | { error: string }> {
+  await shareLoaded;
+  const away = shareState.away;
+  const asked = share.awayEndAsked(untilIn, away);
+  if ('error' in asked || !away) return { error: 'error' in asked ? asked.error : 'TOMLIN is not locked out there.' };
+  await share.changeSaved(shareState, { away: { ...away, until: asked.until } }, saveShare);
+  log.info('node', `${by} changed the lockout here: TOMLIN is off until ${new Date(asked.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, then starts again by itself.`);
+  return { ok: true, until: asked.until };
 }
 
 /** When the TOMLIN running here was put here: its update from a linked PC, else when its folder was made. */
@@ -1918,8 +2042,8 @@ const nodeSide = {
   get permNode() { return permNode; },
   clockHere,
   workerJson, saveShare, keepOf, lockOf, noted, sharedNow, stickApps, LINUX_DOOR, line, lineKick, GUEST_CAN, installedAt,
-  keptDiskNow, memRoomNow, modelsRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere,
-  loadedForPc, ownerSet, claimAsk, claimView, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, letGoHere, loadHere,
+  keptDiskNow, memRoomNow, modelsRoomNow, videosNow, runnerHello, imageHello, onThisPc, clusterHello, lanList, chatCharsHere, askReadByHost,
+  loadedForPc, ownerSet, claimAsk, claimView, setAwayEnd, videoNode, followerOf, runSetHere, ctxSetHere, freeHere, letGoHere, loadHere,
   usbAdminCheck, notOnPass, lineTurn, lineOld, lineNotStarted, collectHere, workerDraw, modelChat, runFor, projectOf, webFor,
   hostToolsFor, callsTools, boxFor, askOpts, usedHere, toolWaits, loopWaits, guard, nodePairKey, usePairNonce,
   readPeerHellos: readNodeClusterHellos,
@@ -2170,6 +2294,8 @@ export async function startShare() {
     if (!Number.isSafeInteger(shareState.passGen)) delete shareState.passGen;
   } finally {
     shareRead();
+    // A request from the lock screen whose minute ran out while TOMLIN was closed stops hosting now; one still in its minute keeps its timer.
+    forceWhenDue();
     // The links read: a job set over a link that is not here any more (removed while TOMLIN was closed, pushed out by a
     // newer link, or dropped as it started) does not run from now (AJ3). Nothing is deleted here: a share.json that
     // could not be read reads as no links at all, and the person deletes such a job on its card. Set here even when the
@@ -2384,6 +2510,11 @@ export async function setShare(b: Record<string, unknown>) {
     if ('error' in r) return { status: 409, body: r };
   }
   if (b.back === true) await comeBack(true, 'this PC');
+  // Change time on the lockout card: a new end, up to 12 hours from when the lockout began, with the PIN as Remove lock.
+  if ('awayUntil' in b && b.back !== true) {
+    const r = await setAwayEnd(b.awayUntil, 'The admin at this PC');
+    if ('error' in r) return { status: 409, body: r };
+  }
   if ('autostart' in b) {
     try {
       await d.autostart.set(b.autostart === true);
@@ -2553,10 +2684,19 @@ export function startNode(): void {
     onChange: () => noted(`The CUDA runner on this PC changed (a linked PC sent it, or took it away).`),
   });
 
-  // Logged out for the hours the main PC agreed to: it starts again by itself when they are up.
+  // Logged out for the hours asked for: it starts again by itself when they are up. One with no end set (from an older
+  // TOMLIN, or "I need to use the pc") ends 12 hours from when it began (and one set later than that, from when the most
+  // was 24 hours, ends then too), as far as Extend ever goes: one ran for weeks.
+  // A request whose hours have passed is let go too, whatever became of it, so the hello never says it again.
   setInterval(() => {
-    const until = shareState.away?.until;
-    if (until && Date.now() >= Date.parse(until)) void comeBack(true, 'the end of the time asked for').catch(() => undefined);
+    const away = shareState.away;
+    if (away && Date.now() >= share.awayEnds(away)) {
+      const asked = !!away.until && Date.now() >= Date.parse(away.until);
+      if (!asked) log.info('node', `TOMLIN was off here for 12 hours${away.until ? ' (the most a lockout runs)' : ' with no end set'}: it starts again by itself now.`);
+      void comeBack(true, asked ? 'the end of the time asked for' : 'the end of 12 hours off').catch(() => undefined);
+    } else if (shareState.ask && share.askOver(shareState.ask)) {
+      void share.changeSaved(shareState, { ask: null }, saveShare).catch(e => log.warn('node', `An old request could not be let go: ${(e as Error).message}`));
+    }
   }, 30_000).unref();
   /** Why this PC cannot restart or go off now (someone at it, or work for a linked PC), or null. */
   // A speed test running here is named as one (L12): its tries answer on the model, which read as someone getting an answer.
@@ -2578,10 +2718,7 @@ export function startNode(): void {
   // "Anyway" on the admin PC (Update now anyway, Shut down anyway): the work this PC runs for linked PCs is ended, as
   // Stop would end it, and waited on up to 20 s to let go. Its own owner's work is never ended this way. An answer stuck
   // for hours held an update and a shutdown both (5 Dec 2026).
-  const endWork = async (): Promise<void> => {
-    box.stopAll();
-    for (const t0 = Date.now(); (serving.size > 0 || lending.size > 0) && Date.now() - t0 < 20_000; ) await sleep(250);
-  };
+  const endWork = endLinkedWork;
   updateNode = update.updateSide({
     root: d.update.root,
     version: d.version,

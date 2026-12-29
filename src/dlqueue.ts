@@ -8,7 +8,14 @@
 export type DlState = 'waiting' | 'running' | 'done' | 'failed' | 'stopped' | 'cancelled';
 export type DlTo = 'models' | 'store';
 
-export interface DlFile { path: string; bytes: number; sha256: string }
+/**
+ * `as`: the file name it is kept under in the models folder, when not its own (a vision add-on, named for its model:
+ * src/capabilities.ts visionSaveName). The Model store keeps the repo's own paths.
+ */
+export interface DlFile { path: string; bytes: number; sha256: string; as?: string }
+
+/** A plain file name for `as` (a .gguf, a chat template .jinja, a licence .txt or a README .md): no folder, no drive, nothing Windows reads as another place. */
+export const safeSaveName = (name: string): boolean => name.length <= 200 && /^[^\\/:*?"<>|\x00-\x1f]+\.(?:gguf|jinja|txt|md)$/i.test(name) && !/^\.+$/.test(name.replace(/\.(?:gguf|jinja|txt|md)$/i, ''));
 
 export interface DlItem {
   id: string;
@@ -86,7 +93,9 @@ function cleanFile(v: unknown): DlFile | null {
   const path = str(o.path, 500);
   const sha256 = str(o.sha256, 64).toLowerCase();
   if (!safeFilePath(path) || !/^[0-9a-f]{64}$/.test(sha256)) return null;
-  return { path, bytes: num(o.bytes), sha256 };
+  // A save name that is not a plain file name is never kept: the file goes under its own name.
+  const as = str(o.as, 200);
+  return { path, bytes: num(o.bytes), sha256, ...(as && safeSaveName(as) ? { as } : {}) };
 }
 
 export function cleanItem(v: unknown): DlItem | null {

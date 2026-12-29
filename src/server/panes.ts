@@ -37,7 +37,7 @@ import { Images } from '../images.ts';
 import { TONES } from '../persona.ts';
 import { cacheBytes, knownLookupTables, lookupTables, modelShape, tensorParts, type ModelShape } from '../gguf.ts';
 import { cardRestOf, computeBytes, MOE_MARGIN, moeSplit, moeWords, placesMoe } from '../moeplace.ts';
-import { modelCaps, visionPathFor, type Caps } from '../capabilities.ts';
+import { drafterPathFor, modelCaps, templatePathFor, visionPathFor, type Caps } from '../capabilities.ts';
 import { toolGroup } from '../toolgroups.ts';
 import { asSaved, autoCache, bigContextNote, cleanRunWith, devicesForRun, guessersFor, hasLazyMode, lazyOffFor, loadWayLine, pickRoomyCtx, readInFor, withLendersRoomy } from '../runset.ts';
 import { cleanFoldWait } from '../layers.ts';
@@ -60,7 +60,7 @@ import { labelOf, lenderEndOf, loanBusyWhy, maxCandidates, maxLent, maxLoad, opt
 import { LENDER_NOT_CRASH, RPC_GONE } from '../loanend.ts';
 import { lastHello } from '../jobrun/links.ts';
 import { hasCluster } from '../cluster/members.ts';
-import { fitsOnePc, type AloneFacts } from '../cluster/engine.ts';
+import { aloneRefusal, fitsOnePc, type AloneFacts } from '../cluster/engine.ts';
 import { MaxSpeeds, maxEngine, maxGate, maxReload, maxRoute, reloadWhy, swapOutFor, type Engine, type Gate } from '../maxmode.ts';
 import { writeAtomic } from '../atomic.ts';
 import { maxPlaced, maxSplit } from '../jobrun/maxplaced.ts';
@@ -608,7 +608,22 @@ export function linkedToolGroup(file: string, bytes?: number) {
 export const toolsModels = () => chatModels.list().filter(m => capsOf.get(m.id)?.tools).map(m => ({ id: m.id, name: m.file.split('/').pop()!.replace(/\.gguf$/i, ''), loaded: !!runnerFor(m.id) }));
 
 /** This PC's chat models as src/runset.ts checks them (a guessing model counts only while it is still on this PC). */
-const listed = () => chatModels.list().map(m => ({ id: m.id, name: plainModelName(m.file), bytes: m.bytes, ...(m.missing?.length ? { incomplete: true } : {}), ...((shapes.get(m.id)?.mtp ?? 0) > 0 ? { mtp: true } : {}), ...(shapes.get(m.id)?.vocab ? { vocab: shapes.get(m.id)!.vocab } : {}) }));
+/**
+ * Whether a model has a built-in guesser (spec 'mtp'): an MTP head in its file, or an MTP drafter downloaded beside it
+ * (2.4.2, src/capabilities.ts drafterPathFor). The folder is read at most every 10 s for each model, not on every list.
+ */
+const drafterSeen = new Map<string, { at: number; has: boolean }>();
+export function hasMtp(id: string): boolean {
+  if ((shapes.get(id)?.mtp ?? 0) > 0) return true;
+  const path = chatModels.path(id);
+  if (!path) return false;
+  const seen = drafterSeen.get(path);
+  if (seen && Date.now() - seen.at < 10_000) return seen.has;
+  const has = !!drafterPathFor(path);
+  drafterSeen.set(path, { at: Date.now(), has });
+  return has;
+}
+const listed = () => chatModels.list().map(m => ({ id: m.id, name: plainModelName(m.file), bytes: m.bytes, ...(m.missing?.length ? { incomplete: true } : {}), ...(hasMtp(m.id) ? { mtp: true } : {}), ...(shapes.get(m.id)?.vocab ? { vocab: shapes.get(m.id)!.vocab } : {}) }));
 /**
  * The context a model starts with when nobody chose one for it: 8,192, or 16,384 or 32,768 when the model was trained for it
  * and still fits this PC with 4 GB to spare at that size. At 8,192 an answer may run to 2,048 word-pieces and then stops
@@ -695,7 +710,7 @@ export function chatList() {
     // What each context size costs in memory, for the settings hint (only sizes the model was trained for, and 8k).
     const cost = shape ? Object.fromEntries((['f16', 'q8_0', 'q4_0'] as const).map(c => [c, Object.fromEntries(CONTEXTS.filter(n => n <= Math.max(8192, shape.trainedContext || 8192)).map(n => [n, Math.round(cacheBytes(shape, n, c))]))])) : null;
     // A split model by its plain name (not "...-00001-of-00004"); `incomplete`: why one with a part missing cannot load.
-    return { id: m.id, name: plainModelName(m.file), incomplete: incompleteWords(plainModelName(m.file), m), bytes: m.bytes, where: m.where, ...(m.memory ? { memory: true as const } : {}), fit: fit(fitBytes(m.id, m.bytes) + contextBytes(m.id, run) + draftBytes(run), 'chat', run.cards), fitsAlone: (f => (f ? fitsOnePc(f) : null))(aloneOf(m.id, run, s?.chat.asked ?? 'auto')), run, ctxNote: contextNote(m.id, run, s?.chat.asked ?? 'auto'), trained: shape?.trainedContext ?? null, moe: (shape?.experts ?? 0) > 0, caps: capsOf.get(m.id) ?? null, toolGroup: toolGroupOf(m.id), mtp: (shape?.mtp ?? 0) > 0, guessers: guessersFor(listed().find(x => x.id === m.id) ?? { id: m.id, name: '', bytes: m.bytes }, listed()), places: placesHere(m.id), cost, reading: readSpeedsNow()[m.id] ?? null, foldWait: cleanFoldWait(s?.foldWait?.[m.id]) };
+    return { id: m.id, name: plainModelName(m.file), incomplete: incompleteWords(plainModelName(m.file), m), bytes: m.bytes, where: m.where, ...(m.memory ? { memory: true as const } : {}), fit: fit(fitBytes(m.id, m.bytes) + contextBytes(m.id, run) + draftBytes(run), 'chat', run.cards), fitsAlone: (f => (f ? fitsOnePc(f) : null))(aloneOf(m.id, run, s?.chat.asked ?? 'auto')), run, ctxNote: contextNote(m.id, run, s?.chat.asked ?? 'auto'), trained: shape?.trainedContext ?? null, moe: (shape?.experts ?? 0) > 0, caps: capsOf.get(m.id) ?? null, toolGroup: toolGroupOf(m.id), mtp: hasMtp(m.id), guessers: guessersFor(listed().find(x => x.id === m.id) ?? { id: m.id, name: '', bytes: m.bytes }, listed()), places: placesHere(m.id), cost, reading: readSpeedsNow()[m.id] ?? null, foldWait: cleanFoldWait(s?.foldWait?.[m.id]) };
   });
 }
 
@@ -1284,7 +1299,11 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   const cards = pinned ? pinned.ids : startCards(run.cards, cardsHere, builtInHere);
   // The model's vision add-on beside it (an mmproj file): started with it, it can look at pictures sent in a chat.
   const mmproj = visionPathFor(path);
-  let started: ChatRun = { ...run, cards, draft: draftPath ?? undefined, moe: (shapes.get(id)?.experts ?? 0) > 0, ...(max?.endpoints.length ? { rpc: max.endpoints } : {}), ...(mmproj ? { mmproj } : {}) };
+  // The chat template its repo keeps beside it, downloaded with it (2.4.2): used in place of the one inside the file.
+  const template = templatePathFor(path);
+  // The built-in guesser (spec 'mtp') of a file with no MTP head of its own: the drafter downloaded beside it (2.4.2).
+  const mtpDraft = run.spec === 'mtp' && !run.draft && !((shapes.get(id)?.mtp ?? 0) > 0) ? drafterPathFor(path) : null;
+  let started: ChatRun = { ...run, cards, draft: draftPath ?? undefined, moe: (shapes.get(id)?.experts ?? 0) > 0, ...(max?.endpoints.length ? { rpc: max.endpoints } : {}), ...(mmproj ? { mmproj } : {}), ...(template ? { template } : {}), ...(mtpDraft ? { mtpDraft } : {}) };
   const draftName = draftPath ? draftPath.split(/[\\/]/).pop()!.replace(/\.gguf$/i, '') : '';
   const beside = at.replaces === null ? runners.filter(p => p !== runner && p.view.state === 'connected').map(p => ({ name: shortName(p.view.modelName ?? '') })) : [];
   const runnerWords: Record<RunnerName, string> = { cuda: 'CUDA 12', cuda13: 'CUDA 13', vulkan: 'Vulkan', rocm: 'ROCm' };
@@ -1361,7 +1380,13 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
   if (spread?.maxPlace) started = { ...started, maxPlace: spread.maxPlace };
   else if (!ep && max?.endpoints.length && !started.maxPlace) {
     // No plan (the devices could not be listed, or the model's size read): llama.cpp's own fit would place layers on
-    // the lenders past their RAM limits (14 Nov 2026: a 24 GB PC given about 16 GB hung), so it loads on this PC alone.
+    // the lenders past their RAM limits (14 Nov 2026: a 24 GB PC given about 16 GB hung), so it loads on this PC alone,
+    // when it fits here by itself.
+    const refused = aloneRefusal(name, alone, run.load === 'lazy');
+    if (refused) {
+      log.info('max', refused);
+      return { error: refused };
+    }
     const { rpc: _lent, ...rest } = started;
     started = rest;
     max = { ...max, endpoints: [], lent: [], ids: [] };
@@ -1513,10 +1538,12 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     return { name, keeps: n => need(n) <= free };
   };
   const wantSlots = slotsLib.slotWant.want(id);
+  // More than one slot only for a plain load (nothing borrowed), whose every context lives on this PC: so only this
+  // PC's free memory counts, never what lending PCs offer (Codex cluster audit, finding 1).
   if (wantSlots > 1) {
     const exe = devices[0] ? chatExe(devices[0] as Device, held, run, want).exe : '';
     const support = exe ? slotsLib.parallelSupport(await slotsLib.runnerHelp(exe)) : { parallel: false, split: false };
-    const plan = slotsLib.slotPlan({ want: wantSlots, support, need: n => chatNeed(fitBytes(id, entry.bytes) + draftBytes(run), contextBytes(id, { ...run, ctx: run.ctx * n })), free: freemem() + maxLent(), plain: !ep && !placed && !started.rpc?.length && !started.maxPlace, card: devices[0] ? await slotCard(devices[0] as Device) : undefined });
+    const plan = slotsLib.slotPlan({ want: wantSlots, support, need: n => chatNeed(fitBytes(id, entry.bytes) + draftBytes(run), contextBytes(id, { ...run, ctx: run.ctx * n })), free: freemem(), plain: !ep && !placed && !started.rpc?.length && !started.maxPlace, card: devices[0] ? await slotCard(devices[0] as Device) : undefined });
     started = { ...started, ...(plan.n > 1 ? { slots: plan.n, slotSplit: support.split } : {}) };
     runnerSlots.set(runner, plan.n);
     if (plan.note) slotNotes.set(id, plan.note);
@@ -1565,6 +1592,8 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     return { ...chatExe(device, held, run, want), args: (port: number, key: string) => (notePlainStart(runner, false), chatArgs(path, port, device, threads, false, ubFor(device, on), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit };
   };
   if (late()) return { error: placeGivenUp(id) };
+  // Why a failed split was not started again on this PC alone (it does not fit here), said as the load's fault.
+  let aloneNo: string | null = null;
   const loading = runner.connect({
     model: id,
     modelName: name,
@@ -1581,27 +1610,52 @@ async function placeChat(id: string, asked: Asked, threads: number, main: boolea
     // One that would not open the vision add-on is started again without it: the model loads, and cannot look at pictures.
     retry: (device, tail) => {
       // Written as plain steps (S1-31); what each fallback does is unchanged.
+      aloneNo = null;
       if (started.mmproj && VISION_FAULT.test(tail) && !TEMPLATE_FAULT.test(tail)) {
         log.info('chat', `${name}: it would not start with its vision add-on (${started.mmproj.split(/[\\/]/).pop()}), so it is started again without it.`);
         started = { ...started, mmproj: undefined };
+        return build(device);
+      }
+      // One that failed with its MTP drafter (a llama.cpp too old for its kind, or one that aborts with the card's
+      // settings) is started again without the guesser: the model answers as it would with none, only not sped up.
+      if (started.mtpDraft) {
+        log.info('chat', `${name}: it would not start with its MTP drafter (${started.mtpDraft.split(/[\\/]/).pop()}), so it is started again without the guesser. The runner's last words: ${tail.replace(/\s+/g, ' ').trim().slice(-600) || '(none)'}`);
+        started = { ...started, mtpDraft: undefined, spec: undefined, draftMax: undefined };
         return build(device);
       }
       if (ep) {
         log.info('max', `${name}: the expert parallel start failed, so ${maxPath ? 'it is started again on this PC alone (Max mode never uses the layer split)' : 'llama.cpp\'s own layer split is tried'}. The runner's last words: ${tail.replace(/\s+/g, ' ').trim().slice(-1500) || '(none)'}`);
         epFailed(tail);
       }
+      // The repo's chat template that the runner would not take: started again with the one inside the model file first,
+      // before llama.cpp's plain formats (which lose a template's tool calls).
+      if (started.template && TEMPLATE_FAULT.test(tail)) {
+        log.info('chat', `${name}: it would not start with its repo's chat template (${started.template.split(/[\\/]/).pop()}), so it is started again with the template inside the model file.`);
+        started = { ...started, template: undefined };
+        return build(device);
+      }
       if (TEMPLATE_FAULT.test(tail)) return { ...(ep && device === 'cuda' ? { ...chatExe(device, held, run, want), exe: ep.exe, env: started.env } : chatExe(device, held, run, want)), args: (port, key) => (notePlainStart(runner, true), chatArgs(path, port, device, threads, true, ubFor(device, started), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit };
       if (!started.maxPlace) return cardsAgain(device, tail);
+      // Started again alone only when it fits here by itself, read again now the failed start has ended: Cluster
+      // borrowed for a model that does not fit, and loading that alone takes as long again, then reads from disk on
+      // every word or runs out of memory late (Codex cluster audit, finding 2). The reason is the load's fault (why).
+      const fresh = aloneOf(id, run, asked);
+      aloneNo = fresh ? aloneRefusal(name, fresh, run.load === 'lazy') : null;
+      if (aloneNo) {
+        log.info('max', aloneNo);
+        return null;
+      }
       // Worked out as the runner asks for its words, as before: this PC alone, without the layers dealt by room.
-      const alone = () => {
+      const soloStart = () => {
         if (maxPath) maxAlone(runner, name);
         else log.info('max', `${name}: the start with the layers dealt by room failed, so it is started again on this PC alone (llama.cpp's own fit ignores the lenders' RAM limits).`);
         return { ...started, maxPlace: undefined, env: undefined, batch: undefined, rpc: undefined };
       };
-      return { ...chatExe(device, held, run, want), args: (port, key) => (notePlainStart(runner, false), chatArgs(path, port, device, threads, false, ubFor(device, alone()), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit };
+      return { ...chatExe(device, held, run, want), args: (port, key) => (notePlainStart(runner, false), chatArgs(path, port, device, threads, false, ubFor(device, soloStart()), cardFor(device), key)), ready, device, timeoutSeconds: timeLimit };
     },
-    // The build named is the one that start used (its pin), as the runner fault names it.
-    why: (tail, pin) => whyItFailed(tail, entry.file, runtimes.buildOfPin(pin ?? '')),
+    // The build named is the one that start used (its pin), as the runner fault names it; a split not started again
+    // alone because it does not fit here says that first.
+    why: (tail, pin) => aloneNo ?? whyItFailed(tail, entry.file, runtimes.buildOfPin(pin ?? '')),
     fileFault,
     // A card start that put the model on the CPU counts as failed (Max mode's lent cards aside): the next device is
     // tried, and Auto skips that runner from now on.

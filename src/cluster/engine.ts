@@ -238,6 +238,19 @@ export function fitsOnePc(f: Pick<AloneFacts, 'need' | 'card' | 'ram'>): boolean
 }
 
 /**
+ * Before a split load falls back to this PC alone (its start failed, or the layers could not be dealt by each PC's
+ * room): null when the model fits here, else why it is not started alone. A model Cluster borrowed for because it does
+ * not fit would otherwise be loaded again by itself, which can take as long again and then read from disk on every
+ * word or run out of memory late (Codex cluster audit, finding 2). `lazy`: the person chose to read the model from
+ * disk as it is used (Load: lazy), so a slow run alone is what they asked for.
+ */
+export function aloneRefusal(name: string, f: Pick<AloneFacts, 'need' | 'card' | 'ram'>, lazy = false): string | null {
+  if (lazy || fitsOnePc(f)) return null;
+  const here = f.card + f.ram;
+  return `${name} was not started on this PC alone: the split with the lending PCs did not start, and it does not fit here by itself (needs ${gbText(f.need)}, ${gbText(here)} free here on the card and in RAM, ${gbText(f.need - here)} short). Check that the lending PCs are on and linked, then Connect again.`;
+}
+
+/**
  * Before a load with the Max switch off (the automatic borrowing that Cluster uses; unchanged by the chat's Max switch):
  * borrow the other PCs or run on this PC alone, and why in plain words. The rule is "never slower
  * than one machine". The layer split adds memory, not speed (the PCs take turns), and the network costs on every word:

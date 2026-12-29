@@ -2,7 +2,7 @@
 // OpenAI-style /v1/chat/completions). The plain functions are tested in test/engine.test.ts.
 import { randomBytes } from 'node:crypto';
 import { scope, usedFromPieces, usedFromTimings, type Used } from './meter.ts';
-import { FREE_ROUNDS, freeRound, grownRounds, LOOP_TIMES, ROUNDS_WARN, roundsLeftLine, toolFailed, type CallSeen, type Grow } from './rounds.ts';
+import { FREE_ROUNDS, freeRound, growRounds, LOOP_TIMES, roundsLeftLine, toolFailed, warnNow, type Grow, type RoundsEndSaid, type RoundsSeen } from './rounds.ts';
 import { plainFault } from './plainfault.ts';
 import { runnerHeaders } from './runnerkeys.ts';
 import { rulesNow, withRules } from './rules.ts';
@@ -1504,8 +1504,8 @@ export interface AskOpts {
   stallMs?: number;
   /** Which round of tool calls this is, 0 the first (set by streamChat). */
   round?: number;
-  /** The calls made so far, for a tool box that grows (src/rounds.ts): those of the blocks before, and of this block (set by streamChat). */
-  callsSeen?: { before: CallSeen[]; block: CallSeen[] };
+  /** The calls made so far, for a tool box that grows (src/rounds.ts): those of the blocks before, and of this block, and how its rounds ended (set by streamChat). */
+  callsSeen?: RoundsSeen;
   /** The tools whose last call could not be read and was asked for again: a second broken one is not asked again (set by streamChat). */
   retrying?: string[];
   /** The calls made in each of the last LOOP_TIMES - 1 rounds of this answer, by name and arguments (set by streamChat). */
@@ -1565,9 +1565,15 @@ export interface ToolBox {
   rounds: number;
   /**
    * Told once when the rounds are used up with the model still calling tools: it is asked for its answer with the
-   * tools off, with `rounds` the limit it reached (grown ones too). Not for Answer now or any other last ask.
+   * tools off, with `rounds` the limit it reached (grown ones too). Not for Answer now or any other last ask. `end`: why a
+   * box that grows was given no more (src/rounds.ts growRounds); unset for a box that does not grow.
    */
-  onOutOfRounds?: (rounds: number) => void;
+  onOutOfRounds?: (rounds: number, end?: RoundsEndSaid) => void;
+  /**
+   * Asked after each round of calls: true ends the calls there (an MCP server stopped answering: src/mcp/kit.ts
+   * goneNote), so the next ask has the tools off. It is not said to have run out of rounds.
+   */
+  halt?: () => boolean;
   /**
    * More rounds for an answer that is getting on (src/rounds.ts): when `rounds` are used up, `step` more while the last
    * block read or saved a file it had not before and did not loop, never past `most`. Unset: `rounds` is the end.
@@ -1816,7 +1822,7 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
   // Tools: offered while rounds are left; the last round says none may be called, so the model answers in words.
   const round = opts.round ?? 0;
   // The rounds used up with calls in the last one: this is the ask with the tools off (Answer now and the like are final).
-  if (opts.tools && round > 0 && round >= opts.tools.rounds && !opts.final) opts.tools.onOutOfRounds?.(opts.tools.rounds);
+  if (opts.tools && round > 0 && round >= opts.tools.rounds && !opts.final && !opts.tools.halt?.()) opts.tools.onOutOfRounds?.(opts.tools.rounds, opts.callsSeen?.end);
   const inTemplate = !!opts.tools && toolsInTemplate(model);
   // In the template, the tools are left out once the rounds are used up (llama.cpp's own: tool_choice none).
   const tools = !opts.tools ? {} : inTemplate ? (round >= opts.tools.rounds ? {} : { chat_template_kwargs: { ...((style.sampling.chat_template_kwargs as Record<string, unknown> | undefined) ?? {}), tools: opts.tools.defs } }) : { tools: opts.tools.defs, tool_choice: round >= opts.tools.rounds ? 'none' : 'auto' };
@@ -2246,21 +2252,30 @@ async function streamRound(base: string, model: string, turns: ChatTurn[], onTex
       // FREE_ROUNDS an answer, so a model that keeps sending refused scripts still ends (Blender test, 27 Dec 2026).
       const free = freeRound(contents) && (opts.freeRounds ?? 0) < FREE_ROUNDS;
       if (free) box = { ...box, rounds: box.rounds + 1 };
+      // How long this answer has run, for the time budget (Grow.ms): from the start of the question when the box says
+      // so (Grow.from), else from the end of its first round.
+      const since = seen?.since ?? tools.grow?.from ?? Date.now();
       if (tools.grow) {
-        seen = { before: seen?.before ?? [], block: [...(seen?.block ?? []), ...asked.map((c, i) => ({ name: c.name, args: c.args, ok: !toolFailed(contents[i] ?? '') }))] };
+        seen = { ...seen, since, before: seen?.before ?? [], block: [...(seen?.block ?? []), ...asked.map((c, i) => ({ name: c.name, args: c.args, ok: !toolFailed(contents[i] ?? '') }))] };
         if (round + 1 >= box.rounds) {
-          const more = grownRounds(box.rounds, tools.grow, seen.before, seen.block, wasFolded(opts.toolTurns ?? []));
-          if (more > box.rounds) {
-            box = { ...box, rounds: more };
-            seen = { before: [...seen.before, ...seen.block], block: [] };
-          }
+          const more = growRounds(box.rounds, tools.grow, seen.before, seen.block, { folded: wasFolded(opts.toolTurns ?? []), tried: seen.tried ?? 0, ms: Date.now() - since });
+          if (more.rounds > box.rounds) {
+            box = { ...box, rounds: more.rounds };
+            seen = { ...seen, before: [...seen.before, ...seen.block], block: [], tried: more.tried };
+          } else if (more.end) seen = { ...seen, end: more.end };
         }
       }
-      // A long tool box (12 rounds or more: files, MCP, research) tells the model when ROUNDS_WARN are left, after this
-      // round's last result, so a build is finished and saved rather than cut off (a CAD build ran out mid-way, 27 Dec).
+      // A server that stopped answering (tools.halt): no more rounds of calls, the next ask has the tools off (L9).
+      if (tools.halt?.()) box = { ...box, rounds: round + 1 };
+      // A long tool box tells the model once when ROUNDS_WARN are left, after this round's last result, so a build is
+      // finished and saved rather than cut off (a CAD build ran out mid-way, 27 Dec): one that grows only before a real
+      // end, its ceiling or its time (src/rounds.ts warnNow), not at the end of each block it grows past.
       const left = box.rounds - (round + 1);
       const lastSaid = said[said.length - 1];
-      if (box.rounds >= 12 && left === ROUNDS_WARN && lastSaid?.role === 'tool' && typeof lastSaid.content === 'string') lastSaid.content = `${lastSaid.content}\n\n${roundsLeftLine(left)}`;
+      if (!seen?.warned && warnNow(box.rounds, left, tools.grow, round, Date.now() - since) && lastSaid?.role === 'tool' && typeof lastSaid.content === 'string') {
+        lastSaid.content = `${lastSaid.content}\n\n${roundsLeftLine(left)}`;
+        if (seen) seen = { ...seen, warned: true };
+      }
       const next = await streamChat(base, model, turns, onText, signal, maxTokens, { ...opts, tools: box, ...(seen ? { callsSeen: seen } : {}), ...(free ? { freeRounds: (opts.freeRounds ?? 0) + 1 } : {}), retrying: [...retrying], ...(toolPics?.length ? { toolPics } : {}), roundCalls: [...(opts.roundCalls ?? []), [...madeThisRound]].slice(-(LOOP_TIMES - 1)), toolTurns: tools.fold ? tools.fold([...(opts.toolTurns ?? []), ...said]) : await foldNow(opts.raise?.base ?? base, turns, [...(opts.toolTurns ?? []), ...said], maxTokens), round: round + 1 });
       const drafts = [draft, ...(next.drafts ?? [])].filter(Boolean);
       return { ...next, thought: [thought, next.thought].filter(Boolean).join('\n\n'), thoughtSeconds: thoughtSeconds + next.thoughtSeconds, ...(drafts.length ? { drafts } : {}) };

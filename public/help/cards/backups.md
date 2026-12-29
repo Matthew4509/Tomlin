@@ -16,8 +16,8 @@ TOMLIN backs up your chats, staff and settings on this PC, and your workspace an
 3. Backups only, ticked on a linked PC's card under Network, makes that PC a place for backups and nothing else.
 
 ## Model backups
-Place: Settings > Model storage > Backups
-Models are not in these backups. A backup drive for models is under Settings, Model storage, Backups.
+Place: Settings > Model storage > Model backup drives
+Models are not in these backups. A backup drive for models is under Settings, Model storage, Model backup drives.
 
 ## What is not backed up
 Anything else on your PC (Documents, Desktop, email), files over 256 MB in a ticked project, a project's git history, and models. Backups go only to your own PCs at home, never to the cloud.

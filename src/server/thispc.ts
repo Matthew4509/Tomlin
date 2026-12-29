@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { hostname } from 'node:os';
 import { diskOf, modelRoom, partsPresent, removeWhy, sameCopy, unproved } from '../carry.ts';
 import * as cleanup from '../cleanup.ts';
+import { lockedNow } from '../backuphooks.ts';
 import { assignedTo, staffLines } from '../assigned.ts';
 import { nowModel } from '../staff.ts';
 import { writeAtomic } from '../atomic.ts';
@@ -87,7 +88,8 @@ export function memoryNow() {
     held,
     // Live load as last read (2.2.84), for an app's GET /app/v1/pcs: the CPU's use, the card's use, and whether another
     // program (not TOMLIN's models) keeps the card busy (src/pcbusy.ts GPU_BUSY).
-    load: { cpu: Math.round(snap.cpu.percent), gpu: snap.gpu?.busy ?? null, otherGpu: snap.gpu?.busy != null && snap.gpu.busy - (snap.gpu.models ?? 0) >= GPU_BUSY },
+    // models: the card's busy share TOMLIN's own models use (a node's lock screen: "TOMLIN is using").
+    load: { cpu: Math.round(snap.cpu.percent), gpu: snap.gpu?.busy ?? null, models: snap.gpu?.models ?? null, otherGpu: snap.gpu?.busy != null && snap.gpu.busy - (snap.gpu.models ?? 0) >= GPU_BUSY },
   };
 }
 
@@ -311,7 +313,7 @@ async function heldOpen(path: string): Promise<boolean> {
 export async function removeBlock(kind: unknown, id: string): Promise<string> {
   if (hidden.has(id)) return 'That model is hidden, which keeps it from being removed. Press Unhide first.';
   const got = await filesOf(kind, id);
-  return 'error' in got ? got.error : '';
+  return 'error' in got ? got.error : lockedNow(got.files);
 }
 
 /**
@@ -325,6 +327,9 @@ export async function deleteModelHere(kind: unknown, id: string, proved?: string
   if (hidden.has(id)) return { status: 409, body: { error: 'That model is hidden, which keeps it from being deleted. Press Unhide first, then Delete.' } };
   const got = await filesOf(kind, id);
   if ('error' in got) return { status: got.status, body: { error: got.error } };
+  // A backup on a backup drive (its list names a file): copied, never deleted, also at the end of a move.
+  const lock = await lockedNow(got.files);
+  if (lock) return { status: 409, body: { error: lock } };
   if (proved) {
     const left = unproved(got.files, proved);
     if (left.length) return { status: 409, body: { error: `${got.name} was not deleted here: the move copied and checked ${proved.length} file${proved.length === 1 ? '' : 's'}, and ${left.length === 1 ? `${left[0]} is` : `${left.length} other files (${left.join(', ')}) are`} here too. Nothing was deleted.` } };
@@ -398,6 +403,8 @@ export async function deleteCopyHere(kind: unknown, id: string, drive: string): 
   if (match.why === 'differ') return { status: 409, body: { error: `${got.name} on ${want} is not the same as the copy on ${cleanup.driveOf(base)} (its parts or sizes differ). Nothing was deleted.` } };
   if (!('files' in match)) return { status: 409, body: { error: `${got.name} on ${want} could not be checked. Nothing was deleted.` } };
   const files = match.files;
+  const lock = await lockedNow(files);
+  if (lock) return { status: 409, body: { error: lock } };
   // Names and sizes are not enough: the copy that stays could be damaged at the same size, or another version (R2).
   // Both are held byte for byte (each part's SHA-256, remembered, src/copyproof.ts) before this one goes.
   const keepParts = partPaths(basename(base), files.length > 1 ? files.length : undefined).map(n => join(dirname(base), n));

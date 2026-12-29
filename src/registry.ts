@@ -90,6 +90,8 @@ export class Registry {
   elsewhere: (need: number) => Promise<string> = async () => '';
   /** Why nothing can be downloaded now (the chosen models folder's drive is not there), or ''. */
   noHome: () => string = () => '';
+  /** Told when a model's download has finished whole (its id): backed up by itself to a backup drive (src/server/backups.ts). */
+  onDone: (id: string) => void = () => undefined;
   private downloads = new Map<string, { state: DownloadState; ac: AbortController }>();
   /** The last download asked for: the next one starts when it ends (one at a time). */
   private line: Promise<unknown> = Promise.resolve();
@@ -252,6 +254,11 @@ export class Registry {
           state.got = before2;
         }
         state.done = true;
+        try {
+          this.onDone(id);
+        } catch {
+          // a backup not started never fails the download
+        }
       } catch (error) {
         state.error = ac.signal.aborted ? 'Stopped. Press Download to carry on from where it stopped.' : plainDownloadFault(error);
       } finally {

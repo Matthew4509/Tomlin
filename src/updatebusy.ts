@@ -188,6 +188,15 @@ export async function rootJobsNow(read: (rel: string) => Promise<string>): Promi
 }
 
 /** Update now refused for this PC's own work: "Update now would cut work in progress on this PC: …". */
+/**
+ * Why Update now waits for a backup drive on this PC: a model being backed up (`b`, src/backuphooks.ts backingUp), or
+ * this PC's runners being copied (src/runnerbackup.ts runnerJob); '' when neither. The restart would cut either half way.
+ */
+export function driveBackupWords(b: { name: string; to: string } | null, runners: boolean): string {
+  if (b) return `${b.name} is being backed up to ${b.to} now. Wait for it to finish, or press Stop on the Backups tab, then press Update now again.`;
+  return runners ? "This PC's runners are being copied to a backup drive now. Wait a few minutes for it to finish, then press Update now again." : '';
+}
+
 export const ownUpdateWords = (items: string[]) => `Update now would cut work in progress on this PC: ${items.join(', ')}. Wait for it to finish (or stop it), then press Update now again.`;
 
 // ---- "Update once it's done": the ask is kept on this PC and that PC looked at again until nothing is in progress ----

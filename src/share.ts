@@ -419,13 +419,76 @@ export interface PcAsk {
   /** The main PC that answered, and when. */
   by?: string;
   answeredAt?: string;
+  /**
+   * When hosting stops whatever the main PC says (2.4.2: the owner at the PC is never kept waiting): ASK_FORCE_MS after
+   * it was sent. `forced`: when it did stop that way (no yes came in time).
+   */
+  forceAt?: string;
+  forced?: string;
 }
+
+/** How long the work running has after "Send now" before it is ended: the lock screen counts it down. */
+export const ASK_FORCE_MS = 60_000;
+/** The last part of that minute: the work running is told to save and stop (as Stop does) this long before the hard stop. */
+export const ASK_WRAP_MS = 5_000;
+
+/** A request whose minute has run out and whose work is not ended yet: whatever the host said, it is ended now. */
+export const askForceDue = (a: PcAsk | null | undefined, now = Date.now()): boolean =>
+  !!a && !a.forced && !!a.forceAt && Date.parse(a.forceAt) <= now;
+
+/** "Extend" on the lock screen: `hours` more, from the end already set (or from now, when that has passed). */
+export const extendUntil = (until: string | null | undefined, hours: number, now = Date.now(), since?: string | null): string => {
+  const want = Math.max(now, until ? Date.parse(until) || now : now) + hours * 3600_000;
+  // Never past 12 hours from when it began (`since`): Extend stops there.
+  const start = since ? Date.parse(since) : NaN;
+  return new Date(Number.isNaN(start) ? want : Math.min(want, start + AWAY_MOST_MS)).toISOString();
+};
+
+/** The longest a halt can run: 12 hours from when it began, however often Extend is pressed or its time is changed. */
+export const AWAY_MOST_MS = 12 * 3600_000;
+
+/**
+ * Change time (the admin's lockout card): a new end for a lockout, from now up to 12 hours from when it began. The
+ * time asked for, checked: an error when it is not a time, is already past, or is past the most a lockout can run.
+ */
+export const awayEndAsked = (v: unknown, away: { since: string } | null | undefined, now = Date.now()): { until: string } | { error: string } => {
+  if (!away) return { error: 'TOMLIN is not locked out there, so there is no time to change.' };
+  const t = typeof v === 'string' ? Date.parse(v) : NaN;
+  if (Number.isNaN(t)) return { error: 'Pick a new end for the lockout.' };
+  if (t <= now + 30_000) return { error: 'That time has passed: pick a later one, or press Remove lock.' };
+  const most = Date.parse(away.since) + AWAY_MOST_MS;
+  // A minute's room, for a page that worked out "until the most" a moment ago.
+  if (!Number.isNaN(most) && t > most + 60_000) return { error: `A lockout can last at most 12 hours from when it began, so it can end ${new Date(most).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} at the latest.` };
+  return { until: new Date(Number.isNaN(most) ? t : Math.min(t, most)).toISOString() };
+};
 
 /** The request as it is sent and shown, word for word. */
 export const askText = (hours: number) => `I need to use this PC, halt all use for ${hours} hour${hours === 1 ? '' : 's'}`;
 
-/** A request still waiting for an answer, as a node's hello tells it; null when none. */
-export const askPending = (a: PcAsk | null | undefined): { hours: number; at: string } | null => (a && !a.answer ? { hours: a.hours, at: a.at } : null);
+/**
+ * A request whose hours have all passed since it was sent: done with, whatever became of it. One that never got an
+ * answer or its stop (TOMLIN closed in its minute, or the stop failed) was told again at each start of the main PC, days
+ * later; past its hours it is not told, not shown and not kept.
+ */
+export const askOver = (a: { hours: number; at: string } | null | undefined, now = Date.now()): boolean =>
+  !!a && !(Date.parse(a.at) + a.hours * 3600_000 > now);
+
+/** A request still waiting for an answer, as a node's hello tells it; null when none (or when its hours have passed). */
+export const askPending = (a: PcAsk | null | undefined, now = Date.now()): { hours: number; at: string } | null => (a && !a.answer && !a.forced && !askOver(a, now) ? { hours: a.hours, at: a.at } : null);
+
+/**
+ * When a lockout ends by itself: its end time, or for one with none (from before ends were kept, or "I need to use the
+ * pc"), 12 hours from when it began, as far as Extend ever goes. Before, one with no end ran until someone typed the PIN
+ * and pressed Start it again: one ran for weeks. An older one set to end later than that (the most was 24 hours) ends
+ * 12 hours from when it began too.
+ */
+export const awayEnds = (a: { since: string; until?: string | null } | null | undefined): number => {
+  if (!a) return NaN;
+  const most = Date.parse(a.since) + AWAY_MOST_MS;
+  const until = a.until ? Date.parse(a.until) : NaN;
+  if (Number.isNaN(until)) return most;
+  return Number.isNaN(most) ? until : Math.min(until, most);
+};
 
 /** One of the hours offered, or null. */
 export const cleanAskHours = (v: unknown): number | null => (ASK_HOURS as readonly number[]).includes(Number(v)) ? Number(v) : null;

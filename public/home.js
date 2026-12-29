@@ -425,8 +425,36 @@ function pcDidWord(p) {
   return did.kind === 'off' ? 'Shutting down' : 'Updating';
 }
 
-/** @param {{ key: string, name: any, avatar: any, sub?: any, level?: any, inline?: boolean, artist?: boolean, state?: any, stateText?: any, activity?: any, activityWord?: any, busy?: any, count?: any, active?: any, title?: string, onClick?: any, onEdit?: any, editTitle?: any, mutable?: boolean, flag?: any, updating?: any }} row */
-function staffRow({ key, name, avatar, sub, level, inline = false, artist = false, state, stateText, activity, activityWord, busy, count, active, title, onClick, onEdit, editTitle, mutable = true, flag, updating }) {
+/** A small padlock (an SVG, no colour of its own) for a PC its owner has locked out, with its words on hover. */
+function lockMark(words) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '13', height: '13', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'aria-hidden': 'true' })) s.setAttribute(k, v);
+  for (const d of ['M6 11h12v10H6z', 'M8 11V8a4 4 0 0 1 8 0v3']) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    s.append(p);
+  }
+  // Pressed, it opens the lockout card (adminpc.js openLockCard: Remove lock and Change time), not the PC's own page.
+  // The top bar's "PC locked" chip opens the same card from the keyboard.
+  const said = `${words}\nPress the padlock to remove the lock or change its time.`;
+  return el('span', { class: 'rail-lock can-press', role: 'img', 'aria-label': said, title: said, onclick: e => {
+    e.stopPropagation();
+    e.preventDefault();
+    app.openLockCard?.();
+  } }, s);
+}
+
+/** The padlock's words: locked out by its owner, and until when (an older TOMLIN there does not say). */
+function lockWords(p) {
+  const until = p.awayUntil ? new Date(p.awayUntil) : null;
+  if (!until || Number.isNaN(until.getTime())) return 'Locked out by its owner. No work goes there; that PC does not say until when (its TOMLIN is older).';
+  const day = until.toDateString() === new Date().toDateString() ? '' : ` on ${until.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}`;
+  return `Locked out by its owner until ${until.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${day}. No work goes there until then; it starts again by itself.`;
+}
+
+/** @param {{ key: string, name: any, avatar: any, sub?: any, level?: any, inline?: boolean, artist?: boolean, state?: any, stateText?: any, activity?: any, activityWord?: any, busy?: any, count?: any, active?: any, title?: string, onClick?: any, onEdit?: any, editTitle?: any, mutable?: boolean, flag?: any, updating?: any, lock?: string }} row */
+function staffRow({ key, name, avatar, sub, level, inline = false, artist = false, state, stateText, activity, activityWord, busy, count, active, title, onClick, onEdit, editTitle, mutable = true, flag, updating, lock }) {
   // Muted (right-click the row, or Mute all): a bell with a line and "Muted until …", a grey dot in place of the number.
   const muted = mutable ? app.mutedBy?.([key]) : null;
   const bits = app.muteBits?.(muted, count) ?? { icon: null, count: count ? el('span', { class: 'rail-count', text: String(count) }) : null };
@@ -439,8 +467,8 @@ function staffRow({ key, name, avatar, sub, level, inline = false, artist = fals
       // flag: a yellow (!) at the right of the name line, with its words (a linked PC behind this one).
       // updating: in its place a turning wheel while an update goes there (or comes here from it), with its words.
       updating ? el('span', { class: 'rail-name has-flag' }, el('span', { class: 'rail-name-text', text: name }), el('span', { class: 'net-spin rail-spin', role: 'img', 'aria-label': updating, title: updating }))
-      : flag ? el('span', { class: 'rail-name has-flag' }, el('span', { class: 'rail-name-text', text: name }), el('span', { class: 'rail-flag', role: 'img', 'aria-label': flag, title: flag, text: '!' }))
-        : el('span', { class: 'rail-name' }, name, inline ? el('span', { class: `rail-level rail-now ${activity ? `a-${activity}` : `s-${busy ? 'on' : state}`}`, text: ` | ${busy ? 'Working' : word}` }) : level ? el('span', { class: 'rail-level', text: ` | ${level}` }) : null),
+      : flag ? el('span', { class: 'rail-name has-flag' }, el('span', { class: 'rail-name-text', text: name }), lock ? lockMark(lock) : null, el('span', { class: 'rail-flag', role: 'img', 'aria-label': flag, title: flag, text: '!' }))
+        : el('span', { class: 'rail-name' }, name, lock ? lockMark(lock) : null, inline ? el('span', { class: `rail-level rail-now ${activity ? `a-${activity}` : `s-${busy ? 'on' : state}`}`, text: ` | ${busy ? 'Working' : word}` }) : level ? el('span', { class: 'rail-level', text: ` | ${level}` }) : null),
       el('span', { class: 'rail-sub', text: sub }),
       (level || inline) && (inline || !busy) && !muted ? null : inline ? el('span', { class: 'rail-state', text: app.mutedWords?.(muted) ?? '' }) : el('span', { class: `rail-state ${activity ? `a-${activity}` : `s-${busy ? 'on' : state}`}`, text: [busy && level ? 'Working' : word, app.mutedWords?.(muted)].filter(Boolean).join(' · ') })),
     bits.icon, bits.count);
@@ -834,6 +862,8 @@ function drawRail() {
       title: upd ? `${[upd, full].filter(Boolean).join('\n')}
 ${name} at ${p.url}` : `${flag ? `${flag}
 ` : ''}${name} at ${p.url}: its uptime, total tokens and what its work cost`, onClick: () => (p.updating ? app.showUpdate?.(p.updating.id) : app.openPc?.(p.id)), mutable: false, flag: flag || undefined, updating: upd || (did ? `${did}: "${name}"` : undefined),
+      // Locked out by its owner ("I need to use this PC"): a padlock beside its name, the end time on hover.
+      lock: p.activity === 'owner' ? lockWords(p) : undefined,
     }) });
   }
   const card = x => {

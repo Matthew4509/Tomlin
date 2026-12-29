@@ -25,6 +25,12 @@ import * as update from '../update.ts';
 import { BUILD, HOME, ROOT, type Routes, VERSION, chatModels, chats, json, restartInto, staff } from './core.ts';
 import { starAsk, updatedBefore } from '../starask.ts';
 import { backupRunning } from './bridge.ts';
+import { backingUp } from '../backuphooks.ts';
+import { runnerJob } from '../runnerbackup.ts';
+import { driveBackupWords } from '../updatebusy.ts';
+
+/** Why Update now waits for a backup drive here ('' when nothing is being written to one). */
+const driveBackupWhy = (): string => driveBackupWords(backingUp(), runnerJob.running);
 import { jobRoutes } from './jobs.ts';
 import { ownWorkList } from '../jobrun/node.ts';
 import { ownUpdateWords } from '../updatebusy.ts';
@@ -198,6 +204,13 @@ export async function takeZip(req: IncomingMessage, res: ServerResponse): Promis
     return refuse(507, `The zip was not taken: ${room}`);
   }
   ready = null;
+  // The answer goes only after the uploaded zip is deleted and busy is cleared: Update now pressed the moment the page
+  // hears it was once refused as "being opened or tested already" (29 Dec 2026).
+  const done = async (status: number, body: Record<string, unknown>) => {
+    await rm(ZIP, { force: true }).catch(() => undefined);
+    busy = false;
+    json(res, status, body);
+  };
   try {
     await rm(STAGING, { recursive: true, force: true });
     let got = 0;
@@ -222,17 +235,20 @@ export async function takeZip(req: IncomingMessage, res: ServerResponse): Promis
     } finally {
       clearInterval(quiet);
     }
-    if (!got) return json(res, 400, { error: 'Nothing came in: pick the zip again.' });
+    if (!got) return done(400, { error: 'Nothing came in: pick the zip again.' });
     const sha = hash.digest('hex');
     const opened = await openZip('file', version => zipCheck(sig, version, sha));
-    if ('error' in opened) return json(res, 400, opened);
-    return json(res, 200, opened);
+    if ('error' in opened) return done(400, opened);
+    return done(200, opened);
   } catch (e) {
     await rm(STAGING, { recursive: true, force: true }).catch(() => undefined);
-    return json(res, 500, { error: `The zip was not taken: ${(e as Error).message.replace(/\.$/, '')}. Try again.` });
+    return done(500, { error: `The zip was not taken: ${(e as Error).message.replace(/\.$/, '')}. Try again.` });
   } finally {
-    await rm(ZIP, { force: true }).catch(() => undefined);
-    busy = false;
+    // Only for a refusal or fault that skipped done(): the answer itself is sent after this is cleared.
+    if (busy) {
+      await rm(ZIP, { force: true }).catch(() => undefined);
+      busy = false;
+    }
   }
 }
 
@@ -300,6 +316,9 @@ export const selfUpdatePost: Routes = {
       const serving = jobRoutes.servingNow();
       if (serving.length) return json(res, 409, { error: 'A linked PC is using this one now (an answer or a picture). Wait for it to finish, then press Update now again.' });
       if (backupRunning()) return json(res, 409, { error: backupRunning() });
+      // A model backup or a runner copy to a backup drive: the restart would cut it, so the update waits for it.
+      const drive = driveBackupWhy();
+      if (drive) return json(res, 409, { error: drive });
       // This PC's own downloads, copies and moves, its transfers with linked PCs, and an update a linked PC is putting in:
       // the restart would cut them, so they are named and the update waits for them (stable review U2; the same list as a
       // host's Shut down of this PC asks about, handoff L3).

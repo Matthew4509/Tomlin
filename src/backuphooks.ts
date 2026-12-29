@@ -30,13 +30,38 @@ export interface MapBackup {
   onlyCopy: string;
 }
 
+/** A model in a backup drive's models folder that the drive's list names: it can be copied, never deleted or moved off. */
+export interface MapLock { driveId: string; driveName: string; /** The question before its backup is deleted, and the line once it is the only copy left. */ delAsk?: string; onlyCopy?: string }
+
 /** A PC of the map, as the marks need it. */
-export interface MarkPc { id: string; name: string; here: boolean; drives: { drive: string; backups?: MapBackup[]; backupDrive?: { id: string; name: string } }[] }
+export interface MarkPc { id: string; name: string; here: boolean; drives: { drive: string; models?: { kind: string; id: string; name: string; bytes: number; locked?: MapLock }[]; backups?: MapBackup[]; backupDrive?: { id: string; name: string } }[] }
 
 export const hooks: {
   /** Adds the backups on each PC's drives to Model storage's map (its PCs, changed in place). */
   mapMarks?: (pcs: MarkPc[]) => Promise<void>;
+  /** The name of the backup drive whose list names any of these files (full paths), '' for none. */
+  lockedBy?: (paths: string[]) => string;
+  /** Reads the backup drives again for the locks (lockedNow). */
+  freshLocks?: () => Promise<void>;
 } = {};
+
+/**
+ * Why files cannot be deleted or moved off their drive ('' when they can): a backup drive's list names one of them, so it
+ * is a backup there. It can still be copied. Unset (a test, a node without backups), nothing is locked.
+ */
+/**
+ * lockedWhy with the backup drives read again first (at most every 15 s, src/server/backups.ts freshLocks): a delete or a
+ * move just after TOMLIN starts, or after a drive is swapped, is checked against the drives as they are now.
+ */
+export async function lockedNow(paths: string[]): Promise<string> {
+  await hooks.freshLocks?.().catch(() => undefined);
+  return lockedWhy(paths);
+}
+
+export function lockedWhy(paths: string[]): string {
+  const drive = hooks.lockedBy?.(paths) ?? '';
+  return drive ? `Unable to remove files from a marked backup drive (${drive}). Remove it as a backup drive on the Backups tab (Stop using this drive), then try again. It can still be copied.` : '';
+}
 
 /**
  * The lock between a Move and a backup, in plain words ('' when it may go on). A Move of a model is refused while that

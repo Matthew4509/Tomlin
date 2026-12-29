@@ -120,6 +120,12 @@ function drawPad(kind) {
 const clock = iso => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /**
+ * Whether the node's last ask is still worth saying at `now`: one counting down to the forced stop always is; else only
+ * until its hours have run out from when it was sent (an ask with no hours: for an hour).
+ */
+const askLive = (a, now) => !!a && (!!(a.forceAt && !a.forced && Date.parse(a.forceAt) > now) || now < Date.parse(a.at) + (Number(a.hours) > 0 ? Number(a.hours) : 1) * 3_600_000);
+
+/**
  * On a node, the lock screen carries "Send now": whoever sits at this PC asks the admin PC to halt all use for 1, 2, 4
  * or 8 hours, no PIN needed. The main PC decides (it may be running work there); nothing stops here until it says yes.
  */
@@ -128,15 +134,55 @@ function drawLockNode(view) {
   $('#applock-node').hidden = !n?.on;
   drawUpdating(n);
   if (!n?.on) return;
-  const a = n.ask;
-  $('#applock-ask-row').hidden = !!n.away;
-  $('#applock-node-line').textContent = n.away && n.until
-    ? `All use halted until ${clock(n.until)}${a?.answer === 'yes' && a.by ? ` ("${a.by}" said yes)` : ''}. The PC is yours until then; TOMLIN starts again by itself.`
+  const now = Date.now();
+  // An ask left unanswered, or answered no, is said only for as long as it asked for: "Sent at 2:45 am" goes once its hours have passed.
+  const a = askLive(n.ask, now) ? n.ask : null;
+  // "Send now" pressed: no new work from then; the work running has the minute to finish and save, then it is ended.
+  const counting = a && !a.forced && a.forceAt ? Math.max(0, Math.ceil((Date.parse(a.forceAt) - now) / 1000)) : null;
+  $('#applock-ask-row').hidden = !!n.away || counting !== null;
+  $('#applock-node-line').textContent = counting !== null
+    ? `Sent at ${clock(a.at)}: no new work from now (${a.seen ? 'the host has it' : now - Date.parse(a.at) > 120_000 ? 'not reached the host yet' : 'on its way to the host'}).`
+    : n.away && n.until
+    ? `All use halted until ${clock(n.until)}${a?.answer === 'yes' && a.by ? ` ("${a.by}" said yes)` : a?.forced ? ' (stopped from this PC)' : ''}. The PC is yours until then; TOMLIN starts again by itself.`
     : n.away ? `All use halted since ${clock(n.away)}. The admin PC can start it again.`
-    : a && !a.answer ? `Sent at ${clock(a.at)}: waiting for the host to answer.`
+    : a && !a.answer ? `Sent at ${clock(a.at)}: ${a.seen ? 'the host has it.' : now - Date.parse(a.at) > 120_000 ? 'not reached the host yet (it may be off). Hosting stops here anyway.' : 'on its way to the host.'}`
     : a?.answer === 'no' ? `The host said not now (${clock(a.answeredAt)}).`
     : '';
+  const count = $('#applock-count');
+  count.hidden = counting === null;
+  count.textContent = counting === null ? '' : counting > 5 ? `Forcing hosting to stop in ${counting} seconds… (the work running can finish and save)` : counting > 0 ? `Saving work and stopping… ${counting}` : 'Stopping hosting now…';
+  // Off with an end time: the minutes left, counting down, and Extend for more.
+  const left = n.away && n.until && counting === null ? Math.max(0, Math.ceil((Date.parse(n.until) - now) / 60_000)) : null;
+  $('#applock-extend-row').hidden = left === null;
+  $('#applock-off').textContent = left === null ? '' : left >= 60 ? `TOMLIN is off for ${Math.floor(left / 60)} h ${left % 60} min` : `TOMLIN is off for ${left} min${left === 1 ? '' : 's'}`;
+  // What TOMLIN itself is using here: its processes on the processor, its models on the graphics card.
+  const use = n.use;
+  $('#applock-use').hidden = !use;
+  if (use) $('#applock-use').textContent = `TOMLIN is using: CPU ${use.cpu === null ? 'reading…' : `${use.cpu}%`}${use.card ? ` · GPU ${use.gpu === null ? 'not known' : `${use.gpu}%`}` : ''}`;
+  // Apps running their own work here say so (2.4.2): one line each, under TOMLIN's own.
+  const apps = Array.isArray(use?.apps) ? use.apps : [];
+  $('#applock-apps').hidden = !apps.length;
+  $('#applock-apps').textContent = apps.join('\n');
 }
+
+// The countdown and the minutes left tick every second from the state last read (it is read again every 4 s).
+setInterval(() => {
+  if (app.lockShown && appLockUi.view?.node?.on) drawLockNode(appLockUi.view);
+}, 1000);
+
+$('#applock-extend').addEventListener('click', async () => {
+  const btn = $('#applock-extend');
+  btn.disabled = true;
+  $('#applock-fault').hidden = true;
+  try {
+    appLockUi.view = await api('/api/applock', { action: 'extend', hours: Number($('#applock-extend-hours').value) });
+    drawLockNode(appLockUi.view);
+  } catch (err) {
+    $('#applock-fault').textContent = err.message;
+    $('#applock-fault').hidden = false;
+  }
+  btn.disabled = false;
+});
 
 /** "Keep this window open": an update coming in from the main PC, on the lock screen or (unlocked) at the foot of the page. */
 function drawUpdating(n) {
@@ -184,6 +230,8 @@ setInterval(async () => {
     }
     if (said?.build && lockSeen && !lockSeen.build) lockSeen = said;
     appLockUi.view = { ...was, ...v };
+    // The note at the top of the page (adminpc.js drawLockout) follows the lockout from this same read: no timer of its own.
+    app.drawLockout?.(v);
     if (app.lockShown) drawLockNode(v);
     else drawUpdating(v.node);
   } catch {
@@ -378,6 +426,9 @@ $('#applock-form').addEventListener('submit', async e => {
     await appLockOpened();
     // Opened without a reload (windows kept through the lock): said here; after a reload, home.js says it as it loads.
     app.nodeOnDone?.();
+    // A node its owner locked out: the card offers to remove the lock after every unlock (after a reload, as the page
+    // loads), and the note at the top of the page says it (adminpc.js lockedOutAsk).
+    app.lockedOutAsk?.();
   } catch (err) {
     fault.textContent = err.message;
     fault.hidden = false;

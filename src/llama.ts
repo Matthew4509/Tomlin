@@ -188,7 +188,8 @@ function modelsIn(rel: string, files: { name: string; size: number }[]): ModelFi
   // Each split model in this folder, by its name and part count: the parts there, their size together, its first part.
   const groups = new Map<string, { of: number; have: Set<number>; bytes: number; first: { part: number; name: string } }>();
   for (const { name: n, size } of files) {
-    if (!/\.gguf$/i.test(n) || /mmproj/i.test(n)) continue;
+    // Add-ons, not models: a vision file (mmproj) and an MTP drafter (mtp-<model>.gguf, run beside its model).
+    if (!/\.gguf$/i.test(n) || /mmproj/i.test(n) || /^mtp[-_]/i.test(n)) continue;
     const split = splitPart(n);
     if (split) {
       const key = `${split.base.toLowerCase()}|${split.of}`;
@@ -438,6 +439,16 @@ export interface ChatRun {
    * can look at a picture sent with a message. Unset: no add-on, or it would not start with it (VISION_FAULT).
    */
   mmproj?: string;
+  /**
+   * The chat template downloaded beside the model (its repo's .jinja, src/capabilities.ts templatePathFor): started with
+   * it in place of the template inside the model file. Unset: none, or the runner would not start with it (TEMPLATE_FAULT).
+   */
+  template?: string;
+  /**
+   * The MTP drafter beside the model (src/capabilities.ts drafterPathFor), for spec 'mtp' when the model file has no MTP
+   * head of its own: run beside it as --model-draft. Unset: the head in the file, or no drafter (or it would not start).
+   */
+  mtpDraft?: string;
 }
 
 /** The most RAM, in MB, the chat runner keeps for the readings of earlier prompts (llama.cpp's own default is 8192). */
@@ -514,9 +525,24 @@ export function chatArgs(model: string, port: number, device: 'cpu' | 'vulkan' |
     if (run.cache !== 'f16') args.push('-ctkd', run.cache, '-ctvd', run.cache);
     else if (run.draftCache) args.push('-ctkd', run.draftCache, '-ctvd', run.draftCache);
   } else if (run.spec === 'ngram') args.push('--spec-type', 'ngram-mod');
-  else if (run.spec === 'mtp') args.push('--spec-type', 'draft-mtp');
+  else if (run.spec === 'mtp') {
+    args.push('--spec-type', 'draft-mtp');
+    // A drafter file of its own, on the card with the model (or in RAM on the CPU). Its makers: run it with flash
+    // attention off on CUDA, where the drafter aborts in that kernel (unsloth's Gemma 4 MTP notes, June 2026). A
+    // quantized cache needs flash attention, so it keeps it: a start that fails is started again without the drafter.
+    if (run.mtpDraft) {
+      args.push('-md', run.mtpDraft, '-ngld', device === 'cpu' ? '0' : '999');
+      if (device === 'cuda' && run.cache === 'f16') {
+        const at = args.indexOf('-fa');
+        if (at >= 0) args[at + 1] = 'off';
+        else args.push('-fa', 'off');
+      }
+    }
+  }
   if ((run.draft || run.spec === 'mtp') && run.draftMax) args.push('--spec-draft-n-max', String(run.draftMax));
   if (slots > 1) args.push('-np', String(slots), ...(run.slotSplit ? ['--no-kv-unified'] : []));
   if (run.mmproj) args.push('--mmproj', run.mmproj);
+  // The repo's own chat template: never with plain templates (--no-jinja), which is the start after a template fault.
+  if (run.template && !plainTemplates) args.push('--chat-template-file', run.template);
   return args;
 }

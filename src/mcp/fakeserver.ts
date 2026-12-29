@@ -10,10 +10,13 @@
 // --leak NAME (the value of environment line NAME in its name, version and instructions, in a tool's title,
 // description and every kind of text in its schema, and as a tool's name), --progress (one more tool, progress, that
 // works for `ms` and says so every `every` ms with notifications/progress on the call's own token), --drift-mid (one
-// more tool, drift_now, that changes echo's description and says the list changed, as a server that updates itself).
+// more tool, drift_now, that changes echo's description and says the list changed, as a server that updates itself),
+// --blender-port N (with --blender: each call goes to a socket on 127.0.0.1:N as mcp-for-blender sends it to Blender's
+// add-on, and fails in that server's words when the port is shut or no answer comes in --blender-wait MS, default 1000).
 
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 
 const argv = process.argv.slice(2);
 const flag = (name: string): boolean => argv.includes(name);
@@ -123,11 +126,28 @@ if (gc) {
   writeFileSync(gc, String(child.pid));
 }
 
+/** One command to the add-on's socket: '' when it answered, else mcp-for-blender's words for the fault. */
+function toAddon(port: number, name: string): Promise<string> {
+  return new Promise(done => {
+    const sock = connect({ host: '127.0.0.1', port });
+    const end = (why: string) => { clearTimeout(timer); sock.destroy(); done(why); };
+    const timer = setTimeout(() => end('Communication error with Blender: timed out'), Number(value('--blender-wait') ?? 1000));
+    sock.on('connect', () => sock.write(JSON.stringify({ type: name, params: {} })));
+    sock.on('data', () => end(''));
+    sock.on('error', () => end('Could not connect to Blender. Make sure the Blender addon is running.'));
+  });
+}
+
 async function onCall(id: unknown, p: Json): Promise<void> {
   const args = (p.arguments ?? {}) as Json;
   seen.calls.push(String(p.name));
   if (flag('--scene')) return onScene(id, p.name, args);
   if (flag('--blender')) {
+    const port = value('--blender-port');
+    if (port) {
+      const said = await toAddon(Number(port), String(p.name));
+      if (said) return reply(id, text(said));
+    }
     if (p.name === 'execute_blender_code' && String(args.code ?? '').includes('fail')) return reply(id, fail('Error executing code: AttributeError: no such setting'));
     return reply(id, text(`ok ${String(p.name)}`));
   }

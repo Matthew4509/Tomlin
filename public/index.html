@@ -23,6 +23,9 @@
   </div>
   <div class="loaded" id="loaded" aria-label="Models active"></div>
   <button class="chip dl-chip" type="button" id="dl-chip" hidden></button>
+  <!-- Any of the admin's PCs locked out (this one or a linked one): a padlock and "PC locked"; it opens the card with
+       Remove lock and Change time for each (adminpc.js drawLockChip, openLockCard). -->
+  <button class="chip lock-chip" type="button" id="lock-chip" hidden><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 11h12v10H6z"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span id="lock-chip-text">PC locked</span></button>
   <!-- A chat with someone on a linked PC: that PC beside this one (its name, the model loaded there, its meters). -->
   <div class="bar-node" id="bar-node" hidden>
     <div class="bar-pc" id="bar-pc"><strong class="bar-pc-name" id="bar-pc-name"></strong><span class="bar-pc-line"><span class="bar-pc-model" id="bar-pc-model"></span><button class="chip-drop" type="button" id="bar-pc-drop" hidden>Drop</button></span></div>
@@ -46,6 +49,8 @@
   <button class="btn quiet settings-open icon-only" type="button" id="settings-open" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M19.14 12.94a7.5 7.5 0 0 0 .05-.94 7.5 7.5 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.3 7.3 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54a7.3 7.3 0 0 0-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.5 7.5 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.7 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54a7.3 7.3 0 0 0 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"/></svg></button>
   <button class="btn quiet" type="button" id="help-open" data-help="help-title">Help</button>
 </header>
+<!-- A node its owner locked out: said at the top of every page, above any other notice, with Remove lock (adminpc.js drawLockout). -->
+<div class="lockout-note" id="lockout-note" hidden><span id="lockout-note-text" role="status"></span><button class="btn" type="button" id="lockout-note-remove">Remove lock</button><span class="lockout-note-said" id="lockout-note-said" hidden></span></div>
 <div class="bar-ask" id="bar-ask" hidden></div>
 
 <div class="shell" id="shell" data-view="home">
@@ -600,7 +605,7 @@
           </div>
           <div class="share-tile">
             <div class="share-tile-top"><span class="share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M8 20h8M12 16v4M8 9l2 2-2 2M12 13h4"/></svg></span><span class="perm-switch"><input type="checkbox" id="allow-compute" data-allow="compute" aria-describedby="allow-compute-tip"><span class="perm-knob"></span></span></div>
-            <div class="share-tile-name"><label for="allow-compute">Run compute for apps</label><span class="info"><button class="info-mark" type="button" aria-label="About Run compute for apps" aria-describedby="allow-compute-tip"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/></svg></button><span class="info-tip" role="tooltip" id="allow-compute-tip">An app on your admin PC may run a calculation here on this PC's CPU and memory, with no model. It is a WebAssembly program that can only calculate: no files, network or other programs. Never while a model here is answering or you are using this PC. On for a new node until you switch it off.</span></span></div>
+            <div class="share-tile-name"><label for="allow-compute">Run compute for apps</label><span class="info"><button class="info-mark" type="button" aria-label="About Run compute for apps" aria-describedby="allow-compute-tip"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/></svg></button><span class="info-tip" role="tooltip" id="allow-compute-tip">An app on your admin PC may run a calculation here on this PC's CPU and memory, with no model. It is a WebAssembly program that can only calculate: no files, network or other programs. Never while a model here is answering or you are using this PC. It also lets an app hold this PC for work it runs itself: Send now on this PC's lock screen tells it to stop, and it has a minute. On for a new node until you switch it off.</span></span></div>
             <p class="hint"><label for="node-compute-threads">CPU threads apps may use</label> <select id="node-compute-threads"></select></p>
           </div>
           <div class="share-tile">
@@ -849,6 +854,9 @@
           <h4 id="mp-tile-where">Where models are kept</h4>
           <p>Models are big. If this drive is small, keep them on another drive (D:, or a USB drive): new downloads go to the folder you choose here.</p>
           <p class="mp-path" id="mp-where-now"></p>
+          <!-- The physical disk under the folder (src/diskid.ts), and a line when it is not the disk it was. -->
+          <p class="hint" id="mp-where-disk" hidden></p>
+          <div class="fault-line" id="mp-where-swap" role="alert" hidden><span id="mp-where-swap-line"></span> <button class="btn" type="button" id="mp-where-swap-ok">This is the right drive</button></div>
           <form id="mp-where-form" class="team-hire">
             <label class="field grow"><span class="sr-only">The folder to keep models in</span><input id="mp-where" type="text" autocomplete="off" placeholder="D:\TOMLIN\models"></label>
             <button class="btn" type="submit">Keep models here</button>
@@ -932,7 +940,7 @@
     <h2 id="modelstore-title">Model storage</h2>
   </div>
   <div class="help-body page-body set-page">
-    <p class="ms-tabs"><span class="storage-seg"><button class="btn" type="button" id="ms-tab-drives" aria-pressed="true">Drives</button><button class="btn" type="button" id="ms-tab-backups" aria-pressed="false">Backups</button></span></p>
+    <p class="ms-tabs"><span class="storage-seg"><button class="btn" type="button" id="ms-tab-drives" aria-pressed="true">Drives</button><button class="btn" type="button" id="ms-tab-backups" aria-pressed="false">Model backup drives</button></span></p>
     <div id="ms-view-drives">
     <p class="set-lead">List of all connected PCs, drives and models available.</p>
     <details class="manage-more"><summary>More</summary><p class="hint">Click a model to light up every drive that holds it. Ctrl and click picks several to move or copy at once: they go one at a time, the rest queued.</p></details>
@@ -949,12 +957,13 @@
     </details>
     </div>
     <div id="ms-view-backups" hidden>
-    <p class="set-lead">A backup drive keeps a second copy of your models, each copy checked. Pick a drive under Back up to, then choose which models go on it. A backup is not loaded from.</p>
+    <p class="set-lead">A backup drive keeps a second copy of your models, each copy checked, in its own models folder. Pick a drive under Back up to, then choose which models go on it. Backups on it are locked: they can be copied, but not deleted or moved off while it is a backup drive.</p>
     <p class="set-said" id="bk-said" role="status"></p>
     <div id="bk-drives"></div>
     <div id="bk-copy"></div>
     <div id="bk-to"></div>
     <p><button class="btn quiet" type="button" id="bk-again">Look again</button></p>
+    <div id="bk-history"></div>
     </div>
   </div>
 </section>
@@ -1729,7 +1738,8 @@
     <p class="hint applock-off-note" id="applock-off-note">You can disable pin locks in Settings, Data and lock</p>
     <button class="link lock-recover-open" type="button" id="applock-recover-open" hidden>Use a recovery code</button>
     <div class="applock-node" id="applock-node" hidden>
-      <p class="applock-node-about">This PC is set as a node. This means another PC on your network can use your CPU and GPU.<br>You can stop this by sending a message to the admin PC.</p>
+      <p class="applock-node-about"><b>This PC is a TOMLIN node.</b> <span class="applock-use" id="applock-use" role="status" hidden></span></p>
+      <p class="applock-node-about">You can stop this by sending a message to the admin PC.</p>
       <div class="applock-row applock-ask-row" id="applock-ask-row">
         <label for="applock-hours">I need to use this PC, halt all use for</label>
         <select id="applock-hours">
@@ -1741,6 +1751,18 @@
         <button class="btn primary" type="button" id="applock-ask">Send now</button>
       </div>
       <p class="hint" id="applock-node-line" role="status"></p>
+      <p class="applock-count" id="applock-count" role="timer" aria-live="polite" hidden></p>
+      <div class="applock-row applock-extend-row" id="applock-extend-row" hidden>
+        <span class="applock-off" id="applock-off" role="timer"></span>
+        <select id="applock-extend-hours" aria-label="How much longer">
+          <option value="1">1 hour</option>
+          <option value="2">2 hours</option>
+          <option value="4">4 hours</option>
+          <option value="8">8 hours</option>
+        </select>
+        <button class="btn" type="button" id="applock-extend">Extend</button>
+      </div>
+      <p class="hint applock-use applock-apps" id="applock-apps" role="status" hidden></p>
     </div>
     <p class="applock-keep" id="applock-update" role="status" hidden></p>
   </form>
@@ -1801,7 +1823,7 @@
   </form>
 </dialog>
 <dialog id="keep-dlg" class="small-dlg" aria-labelledby="keep-title"></dialog>
-<!-- Downloads: every PC's downloads list, from the top bar's downloads chip (dlchip.js). -->
+<!-- Network activity: updates, downloads, backups and transfers on every PC, from the top bar's activity chip (dlchip.js). -->
 <dialog id="dl-dlg" class="small-dlg dl-dlg" aria-labelledby="dl-title"></dialog>
 <!-- Fix now on a download stopped by a file of its name already here: both files, Delete mine and download, Keep mine, Show in folder (dlclash.js). -->
 <dialog id="clash-dlg" class="small-dlg" aria-labelledby="clash-title"></dialog>
@@ -2796,6 +2818,7 @@
 <script src="lib/cleanupmath.js"></script>
 <script src="lib/codesave.js"></script>
 <script src="lib/copyleft.js"></script>
+<script src="lib/activity.js"></script>
 <script src="lib/farsettings.js"></script>
 <script src="lib/faultbox.js"></script>
 <script src="lib/ctxroom.js"></script>

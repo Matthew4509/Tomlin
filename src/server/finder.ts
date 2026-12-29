@@ -23,7 +23,7 @@ import { lastStart } from '../worker.ts';
 import { buildNeededFor, buildNo } from '../runnerneed.ts';
 import { buildOf, pinOfRunner } from '../runtimes.ts';
 import { BUILD, HOME, type Routes, chatModels, hardware, json, runtimes, sampler, speeds, store } from './core.ts';
-import { CONTEXTS, cardRunners, chatCards, cleanRun, connectChat, readCards, runOf, runOn, runnerFor, runners, runnersForCard, safePins } from './panes.ts';
+import { CONTEXTS, cardRunners, chatCards, cleanRun, connectChat, hasMtp, readCards, runOf, runOn, runnerFor, runners, runnersForCard, safePins } from './panes.ts';
 import { answeringBusy, endAnswer, takeChat } from './answering.ts';
 import { SMALLER_NAME, getSmaller, offerView, smallerOffer, type SmallerOffer } from './smaller.ts';
 import { dropOffer, forgetGot, getGuesser, guesserOffer, guesserView, type GuesserOffer } from './guesserget.ts';
@@ -108,7 +108,7 @@ async function factsFor(id: string, run: RunOptions): Promise<{ pc: PcFacts; mod
   const otherBuilds = newEnough.filter(pin => pin !== startsOn).map(pin => ({ id: pin, name: runtimes.pins[pin].name }));
   return {
     pc: { cards: finderCards(known, card, runnersForCard), cores: hardware.cores, logical: hardware.threads, threads: s.chat.threads, models: list, runners: cardRunners(), ramFree: freemem() },
-    model: { ...m, moe, ...(otherBuilds.length ? { otherBuilds } : {}), ...(parts ? { cardRest: cardRestOf(parts) } : {}), ...(cardExtra > 0 ? { cardExtra } : {}), ...((shape?.mtp ?? 0) > 0 ? { mtp: true } : {}), layers, expertsPerLayer: perLayer, rest, ctxBytes: shape ? cacheBytes(shape, run.ctx, run.cache) : 0, guesser: g ? { ...g, ctxBytes: gShape ? cacheBytes(gShape, run.ctx, 'f16') : 0 } : null },
+    model: { ...m, moe, ...(otherBuilds.length ? { otherBuilds } : {}), ...(parts ? { cardRest: cardRestOf(parts) } : {}), ...(cardExtra > 0 ? { cardExtra } : {}), ...(hasMtp(m.id) ? { mtp: true } : {}), layers, expertsPerLayer: perLayer, rest, ctxBytes: shape ? cacheBytes(shape, run.ctx, run.cache) : 0, guesser: g ? { ...g, ctxBytes: gShape ? cacheBytes(gShape, run.ctx, 'f16') : 0 } : null },
   };
 }
 

@@ -6,7 +6,7 @@ export const clock = { now: (): Date => new Date() };
 
 /**
  * One short line for the system turn of a chat answer: the day, the date and this PC's time zone, in plain words
- * ("Today is Friday 4 December 2026 (time zone Australia/Sydney, UTC+11:00)."). `zone`: a time zone name in place of
+ * ("Today is Friday 4 December 2026 (time zone Europe/Lisbon, UTC+00:00)."). `zone`: a time zone name in place of
  * this PC's own.
  */
 export function todayLine(now: Date = clock.now(), zone?: string): string {

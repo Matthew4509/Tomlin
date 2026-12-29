@@ -1,5 +1,5 @@
 // @ts-check
-// Storage (left panel, Storage): two tiles side by side, Main model storage and Backup storage (the pools of
+// Storage (left panel, Storage): two tiles side by side, Main model storage and Network backups (the pools of
 // src/drivejobs.ts: the Model store and Backups jobs). Each tile says how its drives work together, Duplicate (each
 // file twice, on two different PCs: the pool's "mirror") or Extended (each file once, the room adds up: "spread"),
 // lists its drives with Remove, and has + Add: a picker of every PC and its drives, where Select gives that drive the
@@ -13,7 +13,7 @@
   /** The two tiles: the pool each one is, its name, and what it is for. */
   const TILES = [
     { job: 'store', name: 'Main model storage', note: 'You can queue models to download directly, and it will download by itself even if all other PCs are off.', about: 'A copy of each model for all your PCs, so none has to download one again. Models run from each PC\'s own drive, set below.' },
-    { job: 'backups', name: 'Backup storage', about: 'Where your PCs keep their backups and restore points.',
+    { job: 'backups', name: 'Network backups', about: 'Where your PCs keep restore points and project backups. Model backups are on a model backup drive: Model storage, Model backup drives.',
       // Exactly what goes in, from src/keep.ts (the restore point: a zip of TOMLIN's data folder) and src/gitstore.ts (the
       // project backups), and what does not.
       kept: [
@@ -21,7 +21,7 @@
         "Project backups: your workspace's projects, and the Bridge projects ticked \"Copy to my nodes\", every few minutes. Every version is kept, as a git repository on the backup PC (git, GitHub Desktop or VS Code can open it).",
       ],
       notKept: [
-        "Models: they are in Main model storage, or download again.",
+        "Models: they are in Main model storage, on a model backup drive (Settings > Model storage > Model backup drives), or download again.",
         "TOMLIN itself: install it again from its zip.",
         "In a restore point kept on another PC: this PC's keys to its linked PCs, its setup code, PIN and recovery codes, and the Bootable USB admin key. They stay on this PC only, and putting the restore point back keeps this PC's own.",
         "The Bridge's page-snapshot browser, its hosting connections and run logs, and half-saved files.",

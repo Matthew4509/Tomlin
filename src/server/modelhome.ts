@@ -3,8 +3,13 @@
 import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { totalmem } from 'node:os';
-import { backingUp, lockWhy } from '../backuphooks.ts';
+import { backingUp, lockWhy, lockedNow, lockedWhy } from '../backuphooks.ts';
+import { runnerJob } from '../runnerbackup.ts';
+
+/** A move waits while this PC's runners are copied to a backup drive: one disk job at a time (29 Dec 2026). */
+const runnerCopyWhy = (): string => (runnerJob.running ? "This PC's runners are being copied to a backup drive now. Wait a few minutes for it to finish, then move the models." : '');
 import { driveAdvice } from '../driveadvice.ts';
+import { type DiskId, diskIds, diskWords, readMark, swapLine, volWords, writeMark } from '../diskid.ts';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { modelParts, partPaths } from '../carry.ts';
@@ -143,6 +148,25 @@ function modelsHere(): { name: string; path: string; bytes: number }[] {
 }
 
 /** What the page shows under "Where models are kept". */
+/** data/models-drive.json: the disk under the models folder when it was marked (src/diskid.ts). */
+const MARK = join(HOME.data, 'models-drive.json');
+
+/**
+ * The disk under the models folder, and the line said when it is not the disk marked for that folder ('' when it is).
+ * The first time, and after another folder is chosen, the disk there now is marked: nothing is said then. Windows only.
+ */
+async function driveMark(dir: string, drive: string, mark = true): Promise<{ disk: DiskId | null; swapped: string }> {
+  if (process.platform !== 'win32' || modelsHome.missing()) return { disk: null, swapped: '' };
+  const now = (await diskIds().catch(() => ({} as Record<string, DiskId>)))[drive.toUpperCase()] ?? null;
+  if (!now || (!now.serial && !now.part && !now.vol)) return { disk: now, swapped: '' };
+  const was = await readMark(MARK);
+  if (!was || was.dir.toLowerCase() !== dir.toLowerCase()) {
+    if (mark) await writeMark(MARK, { dir, id: now, at: new Date().toISOString() }).catch(() => undefined);
+    return { disk: now, swapped: '' };
+  }
+  return { disk: now, swapped: swapLine(was, now) };
+}
+
 async function view() {
   // The drives as last read, read again behind, as the Storage page does: the page asks often, and each reading
   // started a PowerShell (about a second). Look again, a folder chosen or a move done reads them afresh first.
@@ -152,8 +176,14 @@ async function view() {
   const waiting = filesToMove(modelsHome.movable(), undefined, dir);
   const free = missing ? null : await freeOn(dir).then(n => (Number.isFinite(n) ? n : null));
   const drive = driveOf(dir);
+  const { disk, swapped } = await driveMark(dir, drive);
   return {
     dir,
+    // The physical disk the models are on ("WDC WD40EFZZ-68CPAN0, hard disk on SATA, serial WD-…"), and the line said
+    // when it is not the one it was (Model storage offers This is the right drive).
+    disk: diskWords(disk),
+    vol: volWords(disk),
+    swapped,
     usual: modelsHome.usual,
     isUsual: modelsHome.chosen() === null,
     missing,
@@ -248,6 +278,7 @@ export const modelHomePost: Routes = {
   '/api/models/move': async ({ res }) => {
     if (moving()) return json(res, 200, await view());
     if (downloading()) return json(res, 409, { error: 'A model is downloading now. Wait for it, or stop it, then move the models.' });
+    if (runnerCopyWhy()) return json(res, 409, { error: runnerCopyWhy() });
     const gone = noHomeWhy();
     if (gone) return json(res, 400, { error: gone });
     const from = modelsHome.movable();
@@ -258,7 +289,9 @@ export const modelHomePost: Routes = {
     void (async () => {
       try {
         await cleared;
-        await moveModels(from, modelsHome.dir(), { state: job.state, signal: job.ac.signal, inUse: p => inUseNow().has(resolve(p).toLowerCase()) });
+        // A backup on a backup drive (its list names it) stays where it is, as a loaded model does (the drives read first).
+        await lockedNow([]);
+        await moveModels(from, modelsHome.dir(), { state: job.state, signal: job.ac.signal, inUse: p => inUseNow().has(resolve(p).toLowerCase()) || !!lockedWhy([p]) });
       } catch (e) {
         job.state.state = 'failed';
         job.state.said = `The move stopped: ${((e as Error).message || String(e)).split('\n')[0].slice(0, 200)}. What was moved so far is in the new folder, and the rest is where it was.`;
@@ -306,6 +339,14 @@ export const modelHomePost: Routes = {
     const r = await moveToDrive(b);
     return json(res, r.status, r.body);
   },
+  // This is the right drive: the disk under the models folder now is marked as the one, and the line about it goes.
+  '/api/models/drive-ok': async ({ res }) => {
+    const dir = modelsHome.dir();
+    const now = (await diskIds(true).catch(() => ({} as Record<string, DiskId>)))[driveOf(dir).toUpperCase()];
+    if (!now) return json(res, 409, { error: 'Windows did not say which disk that drive is just now. Try again in a moment.' });
+    await writeMark(MARK, { dir, id: now, at: new Date().toISOString() });
+    return json(res, 200, { ...(await view()), said: `${driveOf(dir)} is marked as the drive your models are on: ${diskWords(now) || 'its disk'}.` });
+  },
   '/api/models/move/stop': async ({ res }) => {
     if (moving()) move?.ac.abort();
     return json(res, 200, await view());
@@ -322,10 +363,11 @@ async function toSsd(res: Parameters<Routes[string]>[0]['res'], b: Record<string
     if (!m || !path) return json(res, 404, { error: 'That model is not on this PC any more.' });
     const name = basename(m.file).replace(/\.gguf$/i, '');
     if (m.where !== 'own') return json(res, 400, { error: `${name} is kept in another program's folder, so TOMLIN does not move it: that program would lose it. Move it in that program, or copy it into TOMLIN's models folder.` });
-    const locked = lockWhy({ doing: 'move', model: { kind: 'chat', id, name }, backup: backingUp() });
+    const locked = lockWhy({ doing: 'move', model: { kind: 'chat', id, name }, backup: backingUp() }) || runnerCopyWhy();
     if (locked) return json(res, 409, { error: locked });
     await heldRefresh();
     if (seedingWhy(name, [path])) return json(res, 409, { error: seedingWhy(name, [path]) });
+    if (await lockedNow([path])) return json(res, 409, { error: lockedWhy([path]) });
     if ((await inUseRead()).has(resolve(path).toLowerCase())) return json(res, 409, { error: `${name} is loaded now: press Drop in the top bar first, then Move to SSD.` });
     const notWhole = await notWholeWhy(path, name);
     if (notWhole) return json(res, 409, { error: notWhole });
@@ -409,6 +451,7 @@ async function toDrive(b: Record<string, unknown>): Promise<{ status: number; bo
   if (m.where !== 'own' && !keep) return wrap(400, { error: `${name} is kept in another program's folder, so TOMLIN does not move it: that program would lose it.` });
   await heldRefresh();
   if (!keep && seedingWhy(name, [path])) return wrap(409, { error: seedingWhy(name, [path]) });
+  if (!keep && (await lockedNow([path]))) return wrap(409, { error: lockedWhy([path]) });
   if (driveOf(path).toUpperCase() === drive) return wrap(400, { error: `${name} is on ${drive} already.` });
   if (!keep && (await inUseRead()).has(resolve(path).toLowerCase())) return wrap(409, { error: `${name} is loaded now: press Drop in the top bar first, then move it.` });
   const notWhole = await notWholeWhy(path, name);
@@ -431,7 +474,7 @@ export async function moveToDrive(b: Record<string, unknown>): Promise<{ status:
   if (moving() || ssdStarting) return { status: 409, body: { error: 'Models are being moved now. Wait for that to finish, then try again.' } };
   const id = typeof b.id === 'string' ? b.id : '';
   const kind = b.kind === 'image' || b.kind === 'video' ? 'image' : 'chat';
-  const locked = lockWhy({ doing: 'move', model: { kind, id, name: backingUp()?.name ?? id }, backup: backingUp() });
+  const locked = lockWhy({ doing: 'move', model: { kind, id, name: backingUp()?.name ?? id }, backup: backingUp() }) || runnerCopyWhy();
   if (locked) return { status: 409, body: { error: locked } };
   ssdStarting = true;
   try {
@@ -457,7 +500,7 @@ async function pictureToDrive(id: string, drive: string, keep = false): Promise<
     .filter(f => driveOf(f.path).toUpperCase() !== drive);
   if (!files.length) return wrap(400, { error: `${name} is on ${drive} already.` });
   await heldRefresh();
-  const seeding = keep ? '' : seedingWhy(name, files.map(f => f.path));
+  const seeding = keep ? '' : seedingWhy(name, files.map(f => f.path)) || (await lockedNow(files.map(f => f.path)));
   if (seeding) return wrap(409, { error: seeding });
   const need = files.reduce((n, f) => n + f.bytes, 0);
   forgetDrives();

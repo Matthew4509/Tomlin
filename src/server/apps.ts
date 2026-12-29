@@ -33,7 +33,9 @@ import { GPU_CAN, GPU_DOOR, cleanGpuJob, gpuComputing, gpuHooks, gpuJobBody, gpu
 import { log } from '../log.ts';
 import { memoryNow } from './thispc.ts';
 import * as carry from '../carry.ts';
-import { Reservations } from '../appreserve.ts';
+import { Reservations, cleanUse, giveBackWait, wantTimes, type EndWhy, type Reservation, type WantReason } from '../appreserve.ts';
+import { APP_USE_DOOR, appUseWords, endAppUse, noteAppUse, setPcWanted } from '../appuse.ts';
+import { ASK_FORCE_MS, ASK_WRAP_MS } from '../share.ts';
 import { wireFor } from '../jobrun/copies.ts';
 import { asksTo, helloSoon } from '../jobrun/links.ts';
 import { inUseRefusal, loadedRefusal } from '../jobrun/doors/compute.ts';
@@ -423,17 +425,157 @@ export function appsHere() {
 }
 setAppsHereHook(appsHere);
 
-/** PCs reserved by an app for its compute (src/appreserve.ts), in memory. */
+/** PCs reserved by an app for its compute or its own work (src/appreserve.ts), in memory. */
 const reservations = new Reservations();
 /** A key that may still hold a PC: there, not paused, not ended. */
 const keyLive = (id: string) => { const k = appKeys.get(id); return !!k && !k.paused && K.endsAt(k) > Date.now(); };
-/** Whether `pc`'s owner wants it now (its lock screen's "I need to log off"): then no app holds it. */
-const ownerWants = (pc: string) => (pc === 'here' ? !!jobRoutes.nodeView().away : !!jobRoutes.lastHello(pc)?.away);
-/** Who holds `pc` now, after letting go a hold that ended or whose PC its owner wants back. */
+/** When `pc`'s owner took it back (its lock screen's Send now or "I need to log off"), in ms; null while they have not. */
+function ownerSince(pc: string): number | null {
+  const away: unknown = pc === 'here' ? jobRoutes.nodeView().away : jobRoutes.lastHello(pc)?.away;
+  if (!away) return null;
+  const t = typeof away === 'string' ? Date.parse(away) : NaN;
+  return Number.isFinite(t) ? t : Date.now();
+}
+/** Whether `pc`'s owner wants it now: then no app may hold it. */
+const ownerWants = (pc: string) => ownerSince(pc) !== null;
+
+// ---- Giving a PC back (2.4.2): the events stream, the want, the end ----
+
+/** Each key's open event streams (GET /app/v1/events), by key id. */
+const listeners = new Map<string, Set<(event: string, data: unknown) => void>>();
+/** The most event streams one key may have open. */
+export const EVENTS_MAX = 4;
+/** Sends `event` to every open stream of `key`. */
+function tell(key: string, event: string, data: unknown): void {
+  for (const f of listeners.get(key) ?? []) f(event, data);
+}
+/** A PC as the log names it. */
+const pcLog = (pc: string) => (pc === 'here' ? 'this PC' : `"${store.peek()?.remotes.find(r => r.id === pc)?.name ?? pc}"`);
+const appName = (key: string) => appKeys.get(key)?.name ?? 'An app';
+const clockOf = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
+const END_WORDS: Record<EndWhy, string> = {
+  released: 'the app let it go',
+  time: 'its minutes ran out',
+  key: 'its key was paused or removed',
+  owner: 'the PC\'s owner wanted it back',
+  wanted: 'TOMLIN\'s own work needed it and the minute to give it back ran out',
+};
+/** A hold as the events stream gives it. */
+const holdView = (pc: string, r: Reservation) => ({ pc, until: new Date(r.until).toISOString(), outside: !!r.outside, wanted: r.wanted ? { reason: r.wanted.reason, why: r.wanted.why, ...Object.fromEntries(Object.entries(wantTimes(r.wanted.at)).map(([k, v]) => [k, new Date(v).toISOString()])) } : null });
+
+reservations.onEnd = (pc, r, why) => {
+  const app = appName(r.key);
+  tell(r.key, 'ended', { pc, why, outside: !!r.outside });
+  if (r.outside) log.info('apps', `${app}: its hold on ${pcLog(pc)} for its own work ended (${END_WORDS[why]}).`);
+  if (r.use) useEnded(pc, app);
+};
+
+/**
+ * `pc` is wanted back from an app's own work: the app is told once, with the minute the lock screen gives (save by 55 s,
+ * gone at 60 s), and it is logged. A compute hold (TOMLIN's own jobs) is let go at once, as before.
+ */
+function wantBack(pc: string, reason: WantReason, why: string, at = Date.now()): Reservation | null {
+  const r = reservations.holder(pc, keyLive);
+  if (!r) return null;
+  if (!r.outside) {
+    if (reason === 'owner') reservations.drop(pc, 'owner');
+    return null;
+  }
+  const w = reservations.want(pc, reason, why, keyLive, at);
+  if (!w) return null;
+  if (w.fresh) {
+    const t = wantTimes(w.r.wanted!.at);
+    tell(w.r.key, 'wanted', { pc, reason, why, saveBy: new Date(t.saveBy).toISOString(), stopAt: new Date(t.stopAt).toISOString() });
+    log.info('apps', `${appName(w.r.key)} was asked to give ${pcLog(pc)} back (${why}): save by ${clockOf(t.saveBy)}; at ${clockOf(t.stopAt)} its hold ends and TOMLIN goes ahead.`);
+  }
+  return w.r;
+}
+
+/** Who holds `pc` now, after letting go a hold that ended; one whose PC its owner took back is wanted back (or let go). */
 function holderOf(pc: string) {
-  if (ownerWants(pc)) reservations.drop(pc);
+  const since = ownerSince(pc);
+  // The owner's minute counts from their press, as their lock screen counts it; one heard late still gets 5 s to save.
+  if (since !== null) wantBack(pc, 'owner', 'its owner pressed Send now on its lock screen', Math.max(since, Date.now() - (ASK_FORCE_MS - ASK_WRAP_MS)));
   return reservations.holder(pc, keyLive);
 }
+
+/** A use report that ended with its hold: let go here (and logged), or told to the linked PC it was about. */
+function useEnded(pc: string, app: string): void {
+  if (pc === 'here') {
+    if (endAppUse(null, app)) log.info('apps', `${app} stopped saying what it uses on this PC (its hold ended).`);
+    return;
+  }
+  log.info('apps', `${app} stopped saying what it uses on ${pcLog(pc)} (its hold ended).`);
+  void sendUse(pc, { app, ended: true });
+}
+/** When a use report was last sent to each linked PC (one every 10 s at most, unless it is new or changed). */
+const useSent = new Map<string, number>();
+async function sendUse(pc: string, b: Record<string, unknown>): Promise<void> {
+  const r = (await store.settings()).remotes.find(x => x.id === pc);
+  if (!r) return;
+  useSent.set(pc, Date.now());
+  // An older TOMLIN there has no such door (404): it shows nothing, and this PC's log still has it.
+  await wireFor(r).ask(APP_USE_DOOR, b).catch(() => undefined);
+}
+
+/** How many chats wait on each PC's want: a chat's want is withdrawn only when none waits any more. */
+const wantWaiting = new Map<string, number>();
+/**
+ * A chat, agent or job step of TOMLIN's needs `pc` (src/jobrun/who.ts hireBrain): an app holding it for its own work is
+ * asked to give it back, and this waits until it does or its minute is over, saying so in the chat. Local AI comes
+ * first: it never waits longer than the minute. Stopped while waiting, the want is withdrawn when no other chat waits.
+ */
+async function pcWantedByChat(pc: string, forWhat: string, stage: (text: string) => void, signal: AbortSignal): Promise<void> {
+  const r = holderOf(pc);
+  if (!r?.outside) return;
+  const app = appName(r.key);
+  const held = wantBack(pc, 'chat', `${forWhat} needs it`);
+  if (!held?.wanted) return;
+  const { stopAt } = wantTimes(held.wanted.at);
+  wantWaiting.set(pc, (wantWaiting.get(pc) ?? 0) + 1);
+  try {
+    const how = await giveBackWait({ stillHeld: () => reservations.holder(pc, keyLive) === held, stopAt, signal, say: left => stage(`${app} is using ${pcLog(pc)} for its own work: it was asked to give it back (${left} s left)…`) });
+    stage(how === 'time' ? `${app} did not give ${pcLog(pc)} back in time: TOMLIN goes ahead.` : `${app} gave ${pcLog(pc)} back.`);
+  } finally {
+    const n = (wantWaiting.get(pc) ?? 1) - 1;
+    if (n > 0) wantWaiting.set(pc, n);
+    else {
+      wantWaiting.delete(pc);
+      if (signal.aborted && reservations.holder(pc, keyLive) === held && reservations.unwant(pc)) {
+        tell(held.key, 'unwanted', { pc });
+        log.info('apps', `${app} may keep ${pcLog(pc)}: the work that wanted it was stopped.`);
+      }
+    }
+  }
+}
+setPcWanted(pcWantedByChat);
+
+/** The PCs' states last sent on each key's streams (GET /app/v1/events "pc"), to send only what changed. */
+const pcSent = new Map<string, Map<string, string>>();
+let pcLooking = false;
+/** Every second: holds that ended or are wanted back are dealt with; every 10 s, the PCs' states for open streams. */
+let tickN = 0;
+setInterval(() => {
+  for (const pc of reservations.all(keyLive).keys()) holderOf(pc);
+  if (++tickN % 10 || pcLooking || !listeners.size) return;
+  pcLooking = true;
+  void (async () => {
+    for (const [keyId, fs] of listeners) {
+      const key = appKeys.get(keyId);
+      if (!key || !fs.size || !key.ticks.includes('pcs')) continue;
+      const sent = pcSent.get(keyId) ?? new Map<string, string>();
+      pcSent.set(keyId, sent);
+      for (const p of await pcsView(key).catch(() => [] as Record<string, unknown>[])) {
+        const v = { id: p.id, on: p.on, busy: p.busy, ownerAway: p.ownerAway, freeForWork: p.freeForWork, freeForGpu: p.freeForGpu, reserved: p.reserved, reservedByMe: p.reservedByMe };
+        const text = JSON.stringify(v);
+        if (sent.get(String(p.id)) === text) continue;
+        // The first look after a stream opens is sent too: the app learns where each PC stands.
+        sent.set(String(p.id), text);
+        tell(keyId, 'pc', v);
+      }
+    }
+  })().finally(() => { pcLooking = false; });
+}, 1000).unref();
 /** True when another key holds `pc`. */
 const reservedFor = async (pc: string, key: K.AppKey) => { const h = holderOf(pc); return !!h && h.key !== key.id; };
 /** True when this key holds `pc` (POST /pcs/reserve). */
@@ -1050,17 +1192,70 @@ const HANDLERS: Record<string, Handler> = {
   },
 
   // Holds a PC for this key's compute: its unused models are freed, and another key's compute job is refused there.
+  // With "outside": for work the app runs itself (2.4.2), given back when its owner or TOMLIN's own work wants it.
   'POST /pcs/reserve': async ({ key, b }) => {
     const pc = await pcOf(key, b.pc);
     const minutes = Reservations.minutes(b.minutes);
     if (minutes === null) throw new Refused(400, 'bad_request', '"minutes": a whole number from 1 to 1440 (a day).');
+    if (b.outside !== undefined && typeof b.outside !== 'boolean') throw new Refused(400, 'bad_request', '"outside": true or false.');
+    const outside = b.outside === true;
+    const need: K.Tick[] = outside ? ['outside'] : ['compute', 'gpu'];
+    if (!need.some(t => key.ticks.includes(t))) throw new Refused(403, 'no_tick', outside ? `The key for "${key.name}" has not got the tick "${K.TICKS.find(t => t.id === 'outside')!.label}". Ticks are changed in TOMLIN, Settings, API.` : `A hold for TOMLIN's compute needs tick "compute" or "gpu"; for the app's own work send "outside": true (tick "outside").`);
     // A linked PC that /pcs shows as off is not held (L30): from what it said last, as /pcs reads it, so nothing waits.
-    if (pc !== 'here' && !(await linkedPcs()).find(x => x.id === pc)?.ok) throw new Refused(409, 'pc_off', 'That PC is off or not answering: GET /app/v1/pcs says which are on.');
+    const linked = pc === 'here' ? null : (await linkedPcs()).find(x => x.id === pc);
+    if (pc !== 'here' && !linked?.ok) throw new Refused(409, 'pc_off', 'That PC is off or not answering: GET /app/v1/pcs says which are on.');
+    // The app's own work on a linked PC: only where its owner lets apps work there ("Run compute for apps" or its GPU tick).
+    if (outside && linked && linked.allow?.compute !== true && linked.allow?.gpu !== true) throw new Refused(403, 'compute_off', `"${linked.name}"'s owner has not ticked "Run compute for apps" there, so no app may hold it for its own work.`);
     if (ownerWants(pc)) throw new Refused(409, 'owner_away', 'That PC\'s owner wants it for now.');
-    const r = reservations.reserve(pc, key.id, minutes, keyLive);
+    const was = reservations.holder(pc, keyLive);
+    if (was?.key === key.id && !!was.outside !== outside) throw new Refused(409, 'reserved', `This key holds that PC already ${was.outside ? 'for its own work' : 'for compute'}: release it first.`);
+    const r = reservations.reserve(pc, key.id, minutes, keyLive, outside);
     if ('heldBy' in r) throw new Refused(409, 'reserved', `That PC is reserved by another app until ${new Date(r.heldBy.until).toISOString()}.`);
+    if (r.ok.wanted) throw new Refused(409, 'wanted', `That PC is wanted back (${r.ok.wanted.why}): it is not held longer. Release it.`, { stopAt: new Date(wantTimes(r.ok.wanted.at).stopAt).toISOString() });
+    if (outside && !was) log.info('apps', `${key.name} holds ${pcLog(pc)} for its own work until ${clockOf(r.ok.until)}.`);
     const freed = await freeUnused(key, pc).catch(() => '');
-    return { body: { ok: true, pc, until: new Date(r.ok.until).toISOString(), ...(freed ? { said: freed } : {}) }, said: `${pc} for ${minutes} min` };
+    return { body: { ok: true, pc, until: new Date(r.ok.until).toISOString(), ...(outside ? { outside: true } : {}), ...(freed ? { said: freed } : {}) }, said: `${pc} for ${minutes} min${outside ? ' (its own work)' : ''}` };
+  },
+
+  // What the app uses on a PC it holds (2.4.2): on that PC's lock screen and in the logs here and there.
+  'POST /pcs/using': async ({ key, b }) => {
+    const pc = await pcOf(key, b.pc);
+    const u = cleanUse(b, Date.now());
+    if ('error' in u) throw new Refused(400, 'bad_request', u.error);
+    const was = reservations.holder(pc, keyLive);
+    const before = was?.key === key.id ? was.use : undefined;
+    if (!reservations.use(pc, key.id, u, keyLive)) throw new Refused(404, 'not_reserved', 'This key does not hold that PC: POST /pcs/reserve first.');
+    const fresh = !before || u.at - before.at >= 30_000;
+    const changed = !fresh && before!.what !== u.what;
+    const words = appUseWords({ ...u, app: key.name, from: null });
+    if (fresh || changed) log.info('apps', `On ${pcLog(pc)}: ${words}.`);
+    if (pc === 'here') noteAppUse({ ...u, app: key.name, from: null });
+    else if (fresh || changed || Date.now() - (useSent.get(pc) ?? 0) >= 10_000) void sendUse(pc, { app: key.name, cpu: u.cpu, gpu: u.gpu, vramMb: u.vramMb, what: u.what });
+    return { body: { ok: true, pc }, said: words };
+  },
+
+  // The key's events (2.4.2): its holds, a PC wanted back, a hold ended, and (tick "pcs") the PCs' states as they change.
+  'GET /events': async ({ key, req, res }) => {
+    const mine = listeners.get(key.id) ?? new Set();
+    if (mine.size >= EVENTS_MAX) throw new Refused(429, 'too_many_streams', `At most ${EVENTS_MAX} event streams may be open for one key: close one first.`);
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' });
+    const send = (event: string, data: unknown) => { if (!res.writableEnded && !res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+    mine.add(send);
+    listeners.set(key.id, mine);
+    // A stream opened again learns every PC's state afresh.
+    pcSent.delete(key.id);
+    send('holds', { holds: [...reservations.all(keyLive)].filter(([, r]) => r.key === key.id).map(([pc, r]) => holdView(pc, r)) });
+    const beat = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.write(': keep-alive\n\n'); }, APP_STREAM.keepAliveMs);
+    await new Promise<void>(done => {
+      const close = () => done();
+      req.once('close', close);
+      res.once('close', close);
+    });
+    clearInterval(beat);
+    mine.delete(send);
+    if (!mine.size) listeners.delete(key.id);
+    if (!res.writableEnded) res.end();
+    return { body: {}, said: 'closed', streamed: true };
   },
 
   'POST /pcs/release': async ({ key, b }) => {
@@ -1220,7 +1415,7 @@ export async function appApi(req: IncomingMessage, res: ServerResponse, path: st
   // The route is known first, so a compute call is not counted against the key's calls a minute; one the key has not
   // the tick for is counted all the same, so looping a refused route meets the limit too.
   const asked = path.startsWith(`${APP_BASE}/`) ? appRoute(req.method, short) : undefined;
-  const ticked = (k: K.AppKey) => !asked?.tick || k.ticks.includes(asked.tick) || (!!asked.orTick && k.ticks.includes(asked.orTick));
+  const ticked = (k: K.AppKey) => !asked?.tick || k.ticks.includes(asked.tick) || (!!asked.orTick && k.ticks.includes(asked.orTick)) || (!!asked.alsoTick && k.ticks.includes(asked.alsoTick));
   const got = appKeys.check(req.headers.authorization, k => !asked?.uncounted || !ticked(k));
   if (!got.ok) return refuse(got.status, got.code, got.error, got.app, got.wait ? { wait: got.wait } : {}, got.wait ? { 'retry-after': String(got.wait) } : {});
   const key = got.key;

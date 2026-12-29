@@ -663,6 +663,8 @@ a.rail-row { text-decoration: none; box-sizing: border-box; }
 .rail-name.has-flag { display: flex; align-items: center; gap: 6px; }
 .rail-name-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rail-flag { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #f5c518; color: #3d2e00; border: 1px solid #b38b00; font-size: 12px; font-weight: 800; line-height: 1; }
+/* A PC locked out by its owner: a padlock beside its name, in the text colour, with the end time on hover. */
+.rail-lock { flex: none; display: inline-flex; align-items: center; margin-left: 4px; color: var(--muted, currentColor); vertical-align: -2px; }
 .rail-sub, .rail-state { font-size: var(--fs-xs); color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* "Name | Level" on a hire's row: the level in the softer ink, not bold. */
 .rail-level { font-weight: 400; color: var(--ink-soft); }
@@ -1842,9 +1844,20 @@ body.app-locked > :not(#applock) { display: none !important; }
 .applock-row.applock-pin-row { grid-template-columns: minmax(0, 1fr) 7.5rem; }
 /* The node's ask: its words, the hours, then Send now at the right. */
 .applock-row.applock-ask-row { grid-template-columns: minmax(0, 1fr) 7rem 7.5rem; }
-.applock-node-about { margin: 0; }
+/* The node's two lines (what it is and what TOMLIN uses now, then how to stop it): one line each, never wrapped. */
+.applock-node-about { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.applock-node-about .applock-use[hidden] { display: none; }
+/* Room for the ask row's words on one line beside the hours and Send now. */
+.applock-card:has(#applock-node:not([hidden])) { width: min(620px, 100%); }
+.applock-ask-row label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The minute before hosting stops (2.4.2), and the time off with Extend. */
+.applock-count { margin: 0; font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.applock-row.applock-extend-row { grid-template-columns: minmax(0, 1fr) 7rem 7.5rem; align-items: center; }
+.applock-off { font-weight: 600; font-variant-numeric: tabular-nums; }
+.applock-use { margin: 0; font-variant-numeric: tabular-nums; }
+.applock-apps { white-space: pre-line; }
 .applock-row input, .applock-row select { width: 100%; min-width: 0; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
-@media (max-width: 480px) { .applock-row, .applock-row.applock-ask-row { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 480px) { .applock-row, .applock-row.applock-ask-row, .applock-row.applock-extend-row { grid-template-columns: minmax(0, 1fr); } }
 /* "Keep this window open" while an update comes in: a ring mark as well as the words. */
 .applock-keep { margin: 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; }
 .applock-keep::before { content: "⟳ "; }
@@ -1862,6 +1875,10 @@ body.app-locked > :not(#applock) { display: none !important; }
 .codes-list { margin: 0; padding: 10px 10px 10px 36px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 20px; border: 1px solid var(--line); border-radius: 8px; font: 600 1.05em/1.5 ui-monospace, Consolas, monospace; user-select: all; }
 @media (max-width: 480px) { .codes-list { grid-template-columns: minmax(0, 1fr); } }
 .update-banner { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 60; width: max-content; max-width: calc(100% - 32px); box-shadow: var(--shadow); }
+/* A node its owner locked out: one line under the top bar, above every other notice, with Remove lock beside it. */
+.lockout-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 6px 20px; border-bottom: 1px solid var(--warn); background: var(--warn-bg); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; }
+.lockout-note .btn { padding-top: 2px; padding-bottom: 2px; }
+.lockout-note-said { font-weight: 400; color: var(--ink-soft); }
 
 /* Long chats (PLAN F10 G1): Continue under a cut answer, the "getting large" bar, the handoff a chat started with */
 .msg .cut-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
@@ -3954,6 +3971,14 @@ dialog.cluster-measured-dlg { width: min(1100px, 96vw); }
 .bar .mute-all { margin-left: auto; }
 .dl-chip { flex: none; white-space: nowrap; font: inherit; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; background: var(--accent-soft); border-color: var(--accent); color: var(--ink); cursor: pointer; }
 .dl-chip[hidden] { display: none; }
+/* The top bar's "PC locked" chip: the note's warning colours (pale yellow with a yellow border), the padlock before the words. */
+.lock-chip { flex: none; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font: inherit; font-size: var(--fs-sm); background: var(--warn-bg); border-color: var(--warn); color: var(--ink); cursor: pointer; }
+.lock-chip[hidden] { display: none; }
+/* The lockout card: one block per locked PC; Change time's list and button kept together. */
+.lock-row { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+.lock-row p { margin: 0 0 6px; }
+.lock-time { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rail-lock.can-press { cursor: pointer; }
 /* The downloads window (dlchip.js): one line per download, its PC, its file, how far, and Cancel. */
 dialog.dl-dlg { width: min(680px, 94vw); }
 .dl-lines { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
@@ -3963,6 +3988,8 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 .dl-line-name { overflow-wrap: anywhere; }
 .dl-line-words { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--ink-soft); }
 .dl-line.is-running .dl-line-words { color: var(--ink); }
+/* A failure's reason is long: it gets its own row and wraps, so the model name keeps its width. */
+.dl-line.is-failed .dl-line-words { grid-column: 1 / -1; grid-row: 2; white-space: normal; }
 .dl-line .dl-track { grid-column: 1 / -1; }
 /* When it ended (or was added), small, on its own row under the line. */
 .dl-line-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
@@ -4141,7 +4168,10 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 /* Model storage, the Backups tab (modelbackups.js) */
 .ms-tabs { display: flex; margin: 0 0 10px; }
 .bk-list { display: grid; gap: 6px; }
-.bk-drive { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr) minmax(0, 1.4fr) auto auto; gap: 12px; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: var(--fs-sm); }
+/* Its parts in a row that wraps: each keeps its words on one line where it can, so none is squeezed to a narrow column. */
+.bk-drive { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: var(--fs-sm); }
+.bk-drive > b { min-width: 110px; }
+.bk-drive > .btn { margin-left: auto; }
 .bk-drive.off { border-style: dashed; color: var(--ink-soft); }
 .bk-pcs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; align-items: start; }
 /* The same card as a PC on the left side of Home (.pc-card, which is also a place to drop a hire: not reused). */
@@ -4155,8 +4185,25 @@ dialog.dl-dlg { width: min(680px, 94vw); }
 .bk-pick:disabled { cursor: default; color: var(--ink-soft); }
 .bk-is { font-size: var(--fs-xs); font-weight: 600; }
 .bk-note { margin: 0 8px 6px; }
+/* Back up to: each drive's kind as a colour mark with its words (the same marks as Model storage), a key above. */
+.bk-pick-room { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px; }
+.bk-key { margin: 0 0 6px; }
+.bk-key .ms-speed { font-weight: 400; }
+/* A USB node: its note that opens, in place of an empty list of drives. */
+.bk-usb summary { cursor: pointer; color: var(--ink-soft); font-size: var(--fs-sm); }
+.bk-usb p { margin: 4px 0 0; max-width: 46ch; }
+.bk-disk { margin: 0; color: var(--ink-soft); overflow-wrap: anywhere; }
 .bk-going { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; font-size: var(--fs-sm); }
 .bk-going-bar { flex: 1 0 100%; max-width: none; margin: 0; }
+.bk-scan { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+.bk-scan details { margin: 4px 0; font-size: var(--fs-sm); }
+.bk-scan ul { margin: 4px 0 4px 18px; padding: 0; }
+/* A file found at a missing backup's size: its words, then Put its name back on the same row, with room before Start backup. */
+.bk-scan .bk-held.bk-renamed { margin: 4px 0 10px; }
+.bk-scan .bk-held.bk-renamed li { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.bk-hist { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); }
+.bk-hist th, .bk-hist td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.bk-hist-pages { display: flex; align-items: center; gap: 8px; }
 .bk-name { display: grid; gap: 4px; margin: 0 0 10px; }
 dialog.bk-dlg { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink); width: min(900px, 96vw); height: min(760px, 92vh); padding: 0; overflow: hidden; }
 dialog.bk-dlg[open] { display: flex; flex-direction: column; }

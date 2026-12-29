@@ -13,6 +13,7 @@ import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { writeAtomicSync } from './atomic.ts';
+import { type DiskId, diskIdsKnown, diskProbe } from './diskid.ts';
 import { diskHashFile } from './diskread.ts';
 import { gbText } from './bytes.ts';
 import { notSaved } from './log.ts';
@@ -460,6 +461,8 @@ export interface DriveReport {
   /** 'nvme': an SSD on the NVMe bus. */
   kind?: DriveKind | 'nvme';
   read?: number;
+  /** The physical disk under it (src/diskid.ts), when it has been read. */
+  disk?: DiskId;
 }
 
 /**
@@ -519,6 +522,8 @@ export async function driveReport(): Promise<DriveReport[]> {
  */
 let loadingNow: () => boolean = () => false;
 export const setLoadingNow = (f: () => boolean): void => void (loadingNow = f);
+// The disks' own reading (src/diskid.ts) waits the same way.
+diskProbe.held = () => diskHeld();
 const diskHeld = (): boolean => {
   try {
     return loadingNow();
@@ -548,10 +553,12 @@ export function keepDrivesForTest(list: Drive[] | null, at = Date.now()): void {
 
 function reportOf(all: Drive[]): DriveReport[] {
   const read = driveRatesNow();
+  const disks = diskIdsKnown();
   return [...all].sort((a, b) => Number(a.removable) - Number(b.removable) || a.drive.localeCompare(b.drive)).slice(0, 8).map(d => ({
     drive: d.drive, label: d.label, total: Math.round(d.total), free: Math.round(d.free),
     ...(kindOfDrive(d.drive) ? { kind: kindOfDrive(d.drive)! } : {}),
     ...(read[d.drive] > 0 ? { read: Math.round(read[d.drive]) } : {}),
+    ...(disks[d.drive] ? { disk: disks[d.drive] } : {}),
   }));
 }
 

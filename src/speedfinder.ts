@@ -283,7 +283,7 @@ export function setupsFor(pc: PcFacts, m: ModelFacts, now: NowFacts, size: 'quic
   // gain of the guessing tricks, tried first among them. A file without one says so (the runner would refuse it).
   const { draft: _d, draftOn: _o, draftCache: _c, draftCard: _k, spec: _s, draftMax: _m, ...plain } = r;
   if (m.mtp && r.spec !== 'mtp') {
-    cand.unshift({ id: 'mtp', name: 'Built-in guesser (MTP)', why: 'This file carries its own guesser: it guesses the next few words from inside the model, which checks them. The answer is its own; no second model.', run: { ...plain, spec: 'mtp' }, quick: true });
+    cand.unshift({ id: 'mtp', name: 'Built-in guesser (MTP)', why: 'This model has its own guesser (in its file, or a small MTP drafter downloaded beside it): it guesses the next few words, and the model checks them. The answer is its own.', run: { ...plain, spec: 'mtp' }, quick: true });
   } else if (!m.mtp) left.push({ name: 'Built-in guesser (MTP)', why: 'this file has none: an MTP version of the same model may have one' });
 
   // Longer guesses: up to 8 words a time (llama.cpp's own is 3). A model that is often right ahead (code, a dense model

@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as nap } from 'node:timers/promises';
 import type { ToolBox } from '../engine.ts';
 import { TOOL_END } from '../outbox.ts';
-import type { Grow } from '../rounds.ts';
+import { GROW_MS, MOST_ROUNDS, type Grow, type RoundsEnd, type RoundsEndSaid } from '../rounds.ts';
 import { claimRecheckMcp } from '../claims.ts';
 import { blindWords, capPictures, PictureShelf, shownWords, type ToolPicture } from '../toolpics.ts';
 
@@ -48,8 +48,17 @@ export const MAX_LINK_ARGS_CHARS = 200_000;
 export const MAX_RESULT_CHARS = 200_000;
 /** The most rounds an answer is given at the start (48 from 2.3.58: MCP answers on a linked PC, src/mcp/kit.ts MCP_FAR_ROUNDS; 24 before). */
 export const MAX_ROUNDS = 48;
-/** The most rounds one answer may grow to (src/rounds.ts: a file answer that is getting on is granted more). */
-export const MAX_GROWN = 60;
+/**
+ * The most rounds one answer may grow to (src/rounds.ts: an answer that is getting on is granted more): the same safety
+ * ceiling as on the asking PC (MOST_ROUNDS), so a model here and one on a linked PC end the same way. 60 before.
+ */
+export const MAX_GROWN = MOST_ROUNDS;
+/**
+ * Said in the hello of a PC that grows an MCP answer sent with `grow` and says when it ran out (a toolnote of kind
+ * "out"). A PC without it is sent an MCP answer's tools with no grow and keeps to its start (48), as before, so the
+ * asking PC still knows it ran out from its last call's round.
+ */
+export const ROUNDS_CAN = 'rounds-grow';
 
 /**
  * What goes over: the definitions the model is shown, how many rounds of calls, and which may run side by side. `grow`:
@@ -73,19 +82,39 @@ const nameOf = (def: unknown): string | null => {
 /** The asking PC's tool box as it goes over the link. */
 export function toWire(box: Pick<ToolBox, 'defs' | 'rounds' | 'parallel' | 'grow' | 'claimCheck'>): WireTools {
   const names = box.defs.map(nameOf).filter((n): n is string => !!n);
-  return { defs: box.defs, rounds: box.rounds, parallel: box.parallel ? names.filter(n => box.parallel!(n)) : [], ...(box.grow ? { grow: { step: box.grow.step, most: box.grow.most, ...(box.grow.mcp ? { mcp: true } : {}) } } : {}), ...(box.claimCheck ? { claimCheck: true } : {}) };
+  return { defs: box.defs, rounds: box.rounds, parallel: box.parallel ? names.filter(n => box.parallel!(n)) : [], ...(box.grow ? { grow: { step: box.grow.step, most: box.grow.most, ...(box.grow.mcp ? { mcp: true } : {}), ...(box.grow.ms ? { ms: timeLeft(box.grow) } : {}) } } : {}), ...(box.claimCheck ? { claimCheck: true } : {}) };
 }
+
+/**
+ * The time budget as it goes over the link: what is left of it now, counted from the start of the question (Grow.from),
+ * at least 1 ms (none left: the other PC grows no more). The two PCs' clocks may differ, so no time of day goes over.
+ */
+export const timeLeft = (grow: Pick<Grow, 'ms' | 'from'>, now = Date.now()): number => Math.max(1, Math.floor((grow.ms ?? 0) - (grow.from ? Math.max(0, now - grow.from) : 0)));
 
 /** The most rounds an answer may have, grown or not: what the asking PC holds the other PC to. */
 export const roundsCap = (box: Pick<ToolBox, 'rounds' | 'grow'>): number => Math.max(1, box.rounds, box.grow ? Math.min(MAX_GROWN, box.grow.most) : 0);
 
+/**
+ * The box as it is sent to a PC with `can` in its hello: one that cannot grow an MCP answer (no ROUNDS_CAN) gets it with
+ * no grow, so it keeps to the rounds given and this PC sees when it ran out (Q5). A file answer's grow goes to every PC.
+ */
+export function boxForPc<T extends Pick<ToolBox, 'grow'>>(box: T, can: readonly string[]): T {
+  if (!box.grow?.mcp || can.includes(ROUNDS_CAN)) return box;
+  const { grow: _grow, ...rest } = box;
+  return rest as T;
+}
+
+/** The most calls this PC runs for one answer on a linked PC: MAX_HOST_CALLS, or two a round for an answer that grows. */
+export const hostCalls = (box: Pick<ToolBox, 'rounds' | 'grow'>): number => (box.grow ? Math.max(MAX_HOST_CALLS, roundsCap(box) * 2) : MAX_HOST_CALLS);
 /** A `grow` from the wire, within MAX_GROWN, or null when it is not one. */
 function cleanGrow(v: unknown, rounds: number): Grow | null {
   const g = v as Partial<Grow> | null | undefined;
   if (!g || typeof g !== 'object') return null;
   const step = Math.floor(Number(g.step));
   const most = Math.min(MAX_GROWN, Math.floor(Number(g.most)));
-  return Number.isFinite(step) && step >= 1 && Number.isFinite(most) && most > rounds ? { step: Math.min(step, MAX_GROWN), most, ...(g.mcp === true ? { mcp: true } : {}) } : null;
+  // The time budget: never longer than this PC's own (GROW_MS).
+  const ms = Math.min(GROW_MS, Math.floor(Number(g.ms)));
+  return Number.isFinite(step) && step >= 1 && Number.isFinite(most) && most > rounds ? { step: Math.min(step, MAX_GROWN), most, ...(g.mcp === true ? { mcp: true } : {}), ...(Number.isFinite(ms) && ms > 0 ? { ms } : {}) } : null;
 }
 
 /** What the model's PC accepts from the wire: well-formed function definitions only, capped. Null: no tools asked. */
@@ -103,8 +132,10 @@ export function cleanWire(v: unknown): WireTools | null {
   }
   if (!defs.length) return null;
   const parallel = (Array.isArray(w.parallel) ? w.parallel : []).filter((n): n is string => typeof n === 'string' && seen.has(n));
-  const rounds = Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Number(w.rounds) || 1)));
-  const grow = cleanGrow(w.grow, rounds);
+  // A wire that grows may start past MAX_ROUNDS (never past MAX_GROWN); one that does not keeps to MAX_ROUNDS, as before.
+  const asked = Math.max(1, Math.floor(Number(w.rounds) || 1));
+  const grow = cleanGrow(w.grow, Math.min(MAX_ROUNDS, asked));
+  const rounds = Math.min(grow ? Math.min(MAX_GROWN, grow.most) : MAX_ROUNDS, asked);
   return { defs, rounds, parallel, ...(grow ? { grow } : {}), ...(w.claimCheck === true ? { claimCheck: true } : {}) };
 }
 
@@ -181,7 +212,8 @@ export function nodeBox(wire: WireTools, send: (event: string, data: Record<stri
     picturesOf: text => shelf.take(text),
     defs: wire.defs,
     rounds: wire.rounds,
-    ...(wire.grow ? { grow: wire.grow } : {}),
+    // The time budget here counts from when the ask came (the asking PC sent what was left of it: timeLeft).
+    ...(wire.grow ? { grow: wire.grow.ms ? { ...wire.grow, from: Date.now() } : wire.grow } : {}),
     // Asked of the asking PC: an answer that says it changed the program with no call sent there is asked once more.
     ...(wire.claimCheck ? { claimCheck: true, recheck: (text: string) => claimRecheckMcp(text, n) } : {}),
     parallel: name => parallel.has(name),
@@ -189,6 +221,8 @@ export function nodeBox(wire: WireTools, send: (event: string, data: Record<stri
     // goes to the asking PC as a call: it is told as a note, so the chat there shows the same status line as its own.
     onBroken: (name, why) => send(TOOL_NOTE, { kind: 'broken', name, why: String(why).slice(0, 300) }),
     onRepeat: name => send(TOOL_NOTE, { kind: 'repeat', name }),
+    // The rounds ran out here (grown ones too): the asking PC is told, with why, as its own engine tells it (ROUNDS_CAN).
+    onOutOfRounds: (rounds, end) => send(TOOL_NOTE, { kind: 'out', rounds, ...(end ? { why: end.why, onward: end.onward } : {}) }),
     run: async (name, args, signal, round) => {
       if (!offered.has(name)) return `There is no tool called "${name}".`;
       const said = String(args);
@@ -207,19 +241,40 @@ export function nodeBox(wire: WireTools, send: (event: string, data: Record<stri
 }
 
 /**
- * The event the model's PC sends for a call its engine answered itself, not run (`kind` broken or repeat). A PC from
- * before it came sends none, and one from before it ignores it (an event it does not know).
+ * The event the model's PC sends for a call its engine answered itself, not run (`kind` broken or repeat), or when its
+ * rounds ran out (`kind` out, ROUNDS_CAN). A PC from before it came sends none, and one from before it ignores it (an
+ * event it does not know).
  */
 export const TOOL_NOTE = 'toolnote';
+
+/** Why the rounds ended, as the model's PC said it (one of growRounds' words), or null. */
+const ENDS: readonly RoundsEnd[] = ['ceiling', 'time', 'stall', 'loop'];
+const endOf = (data: Record<string, unknown>): RoundsEndSaid | null => (ENDS.includes(data.why as RoundsEnd) ? { why: data.why as RoundsEnd, onward: data.onward === true } : null);
 
 /**
  * The asking PC: a note from the model's PC (TOOL_NOTE) told to this PC's box, as onBroken or onRepeat, so its chat says
  * it as it does for a call of its own. Only a tool it offered, and no more notes than MAX_HOST_CALLS * 2 for one answer.
+ * Its rounds running out there (kind out) is told once, as onOutOfRounds, within the rounds this PC holds it to.
  */
-export function hostNotes(box: Pick<ToolBox, 'defs' | 'onBroken' | 'onRepeat'>): (data: Record<string, unknown>) => void {
+export function hostNotes(box: Pick<ToolBox, 'defs' | 'onBroken' | 'onRepeat'> & Partial<Pick<ToolBox, 'onOutOfRounds' | 'rounds' | 'grow'>>): (data: Record<string, unknown>) => void {
   const offered = new Set(box.defs.map(nameOf).filter((n): n is string => !!n));
   let told = 0;
+  let out = false;
   return data => {
+    if (data.kind === 'out') {
+      if (out) return;
+      out = true;
+      const given = box.rounds ?? 1;
+      const rounds = Math.max(1, Math.min(roundsCap({ rounds: given, ...(box.grow ? { grow: box.grow } : {}) }), Math.floor(Number(data.rounds)) || given));
+      const end = endOf(data);
+      try {
+        if (end) box.onOutOfRounds?.(rounds, end);
+        else box.onOutOfRounds?.(rounds);
+      } catch {
+        // Saying it is never allowed to stop the answer.
+      }
+      return;
+    }
     const name = typeof data.name === 'string' ? data.name : '';
     if (!offered.has(name) || told >= MAX_HOST_CALLS * 2) return;
     try {
@@ -270,7 +325,7 @@ export function onlyTools<T extends Pick<ToolBox, 'defs' | 'run'>>(box: T, keep:
 /**
  * The asking PC: runs each call the model's PC sends, once (a connection that came back may send the same call again:
  * the result already got is posted again), and posts the result. Never throws: a tool that fails gives its words.
- * Only a tool it offered (by name), no more than MAX_HOST_CALLS calls, and no more rounds than it offered (grown to its
+ * Only a tool it offered (by name), no more than hostCalls calls, and no more rounds than it offered (grown to its
  * most, roundsCap: the model's PC decides when to grow): the rounds are counted here (each new round number the other PC
  * gives is one more), never taken from the number it sends.
  */
@@ -295,6 +350,7 @@ export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'roun
   };
   const offered = new Set(box.defs.map(nameOf).filter((n): n is string => !!n));
   const cap = roundsCap(box);
+  const most = hostCalls(box);
   /** The round numbers the other PC has used, in the order they came: a call's round here is its place in this list. */
   const rounds: string[] = [];
   let ran = 0;
@@ -314,11 +370,11 @@ export function hostHandler(box: Pick<ToolBox, 'run' | 'onCall' | 'defs' | 'roun
     if (!call) {
       // Every new call is counted, whatever its name or round: past twice the cap, the other PC is sending without end
       // (calls by names never offered, or in ever new rounds), and a new one gets no answer at all.
-      if (calls.size >= MAX_HOST_CALLS * 2) return;
+      if (calls.size >= most * 2) return;
       const said = String(data.round ?? '').slice(0, 20);
       if (!rounds.includes(said)) rounds.push(said);
       const round = rounds.indexOf(said);
-      if (++ran > MAX_HOST_CALLS) call = Promise.resolve({ text: `This PC runs no more than ${MAX_HOST_CALLS} tool calls for one answer. Answer with what you have.` });
+      if (++ran > most) call = Promise.resolve({ text: `This PC runs no more than ${most} tool calls for one answer. Answer with what you have.` });
       else if (!offered.has(name)) call = Promise.resolve({ text: `There is no tool called "${name}".` });
       else if (round >= cap) call = Promise.resolve({ text: `This PC runs tools for no more than ${cap} rounds in one answer. Answer with what you have.` });
       if (call) {

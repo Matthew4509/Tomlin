@@ -17,6 +17,7 @@ import { OWNED_WHY, ownedByTomlin } from './folders.ts';
 import { createHash } from 'node:crypto';
 import { isTestHire } from './notify.ts';
 import { CALL_INSIDE } from './toolmarkup.ts';
+import { GROW_MS, MOST_ROUNDS } from './rounds.ts';
 
 const textHash = (text: string) => createHash('sha256').update(text).digest('hex');
 /**
@@ -256,10 +257,12 @@ export function earlierFilesLine(lines: Parameters<typeof filesChangedEarlier>[0
  * Rounds of calls a file answer starts with. Six were too few: editing all six pages of a small site takes about 13 calls,
  * and 6 of 8 such answers ran out after reading and before saving. When they are used up, FILE_GROW grants FILE_GROW.step
  * more at a time while the answer reads or saves files it had not before and does not loop (src/rounds.ts), never past
- * FILE_GROW.most in all; then the answer is asked for with the tools off, as before.
+ * FILE_GROW.most in all nor for longer than its time (GROW_MS); then the answer is asked for with the tools off, as
+ * before. The same safety ceiling as MCP answers: a big site or code base is read and saved file by file, and the stall
+ * and loop rules end an answer that stops getting on.
  */
 export const FILE_ROUNDS = 15;
-export const FILE_GROW = { step: 15, most: 60 } as const;
+export const FILE_GROW = { step: 15, most: MOST_ROUNDS, ms: GROW_MS } as const;
 
 /** Added to the system turn when the file tools are on. */
 export const FILES_LINE = 'You can work on the person\'s files yourself, in the folder this chat works in: list_files shows them, read_file reads one, save_file writes one to the drive. The person is asked to allow it the first time. Read a file before you change it, save the whole file (or, for a small change to a long file, edit_file with the exact lines to change), and say which files you saved. A file too long for one answer is written in parts: its first part with save_file, then each next part added with edit_file. Do not bring up files or these tools unless the person asks for something that needs them, and never save your answer to a file unless the person asked for a file: the answer goes in the chat.';
@@ -656,6 +659,17 @@ export function fileCallWords(name: string, args: string): string {
   if (name === 'save_file') return path ? `Saving ${path}…` : 'Saving a file…';
   if (name === 'edit_file') return path ? `Changing part of ${path}…` : 'Changing part of a file…';
   return 'Looking at the files…';
+}
+
+/**
+ * The line a full-context retry of an answer is given when its first try already saved or changed files (the same
+ * FileTurn carries on, src/server/chat.ts keepFiles): which ones, so the model does not save or edit them again blind
+ * (an edit_file that adds after a line keeps its anchor, so done twice it adds twice). Empty when nothing was saved.
+ */
+export function keptSavesLine(saved: readonly string[]): string {
+  const paths = [...new Set(saved)];
+  if (!paths.length) return '';
+  return `Already saved in this answer, before the chat was cut down to fit: ${paths.join(', ')}. Those changes are made: do not save or edit them again. Read one first if you need what it holds now.`;
 }
 
 export class FileTurn {

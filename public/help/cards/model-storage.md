@@ -15,7 +15,7 @@ Model storage shows every PC with its drives and the models on each, with their 
 2. The other copies are under Across your network: tick the ones to delete, then press Delete selected copies. TOMLIN asks once first; a delete cannot be undone.
 
 ## Backups of models
-Place: Settings > Model storage > Backups
+Place: Settings > Model storage > Model backup drives
 A backup drive keeps a second copy of your models, each copy checked. Open the Backups tab, pick a drive under Back up to, then choose which models go on it. A backup is not loaded from.
 
 ## Models from other programs
@@ -24,7 +24,7 @@ Models stored or downloaded outside TOMLIN (LM Studio and the like) can be turne
 
 ## Network Storage
 Place: Settings > Network Storage
-Network Storage is a different page: two tiles, Main model storage and Backup storage, each made of drives on your PCs. Press + Add under one to give it a drive. Under the tiles, Where each PC runs its models from picks the drive new downloads go to.
+Network Storage is a different page: two tiles, Main model storage and Network backups, each made of drives on your PCs. Press + Add under one to give it a drive. Under the tiles, Where each PC runs its models from picks the drive new downloads go to.
 
 ## Usual mistakes
 - A drive on a linked PC can be used only once its owner ticks Accept models from linked PCs (or Enable backups) on that PC.
